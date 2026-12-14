@@ -1,15 +1,15 @@
 /**
  * Launches headless Chromium over `--remote-debugging-pipe`, loads an
- * interactive HTML page, drives it with pipeable `Locator.*` operations against
- * the co-provided `Page | Frame` services, and extracts schema-validated data
- * with unified `Page.evaluate(Schema, fn)`.
+ * interactive HTML page, drives it with reusable `Locator` values bound to a
+ * `Page` handle, and extracts schema-validated data with unified
+ * `page.evaluate(Schema, fn)`.
  *
  * Run from the repository root:
  *   pnpm exec tsx --tsconfig tsconfig.tests.json packages/kurogo/examples/01-locators-and-extraction.ts
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Schema } from "effect"
-import { Browser, Chromium, Locator, Page } from "kurogo"
+import { Browser, Chromium, Locator } from "kurogo"
 
 const Task = Schema.Struct({
   title: Schema.String,
@@ -105,20 +105,25 @@ const html = `<!doctype html>
 </html>`
 
 const program = Effect.gen(function*() {
-  yield* Page.setContent(html)
+  const browser = yield* Browser.Browser
+  // Opens an isolated incognito context + blank tab and closes both when the enclosing Scope exits.
+  const page = yield* browser.newPage({ viewport: { width: 1280, height: 800 } })
 
-  // Drive the form with pipeable `Locator.*` actions against the ambient `Frame` service.
-  yield* titleInput.pipe(Locator.fill("Audit CDP transport cleanup"))
-  yield* prioritySelect.pipe(Locator.selectOption("high"))
-  yield* addTaskButton.pipe(Locator.click)
-  yield* releaseNotesToggle.pipe(Locator.click)
+  yield* page.setContent(html)
+
+  // Drive the form by binding module-level locators to `page`.
+  yield* page.locator(titleInput).fill("Audit CDP transport cleanup")
+  yield* page.locator(prioritySelect).selectOption("high")
+  yield* page.locator(addTaskButton).click()
+  yield* page.locator(releaseNotesToggle).click()
 
   // Wait until the first item is visible, then read all item labels.
-  yield* taskItems.pipe(Locator.first, Locator.waitFor("visible"))
-  const labels = yield* taskItems.pipe(Locator.allInnerTexts)
+  const items = page.locator(taskItems)
+  yield* items.first.waitFor("visible")
+  const labels = yield* items.allInnerTexts
 
-  // Extract and validate structured DOM state through unified Schema-aware `Page.evaluate`.
-  const board = yield* Page.evaluate(TaskBoard, () => ({
+  // Extract and validate structured DOM state through unified Schema-aware `page.evaluate`.
+  const board = yield* page.evaluate(TaskBoard, () => ({
     heading: document.querySelector("h1")?.textContent ?? "",
     visibleCount: document.querySelectorAll("[data-testid='task-list'] li").length,
     tasks: Array.from(document.querySelectorAll("[data-testid='task-list'] li"), (li) => ({
@@ -128,16 +133,15 @@ const program = Effect.gen(function*() {
     }))
   }))
 
-  const pagePng = yield* Page.screenshot({ format: "png" })
-  const listPng = yield* taskList.pipe(Locator.screenshot({ format: "png" }))
+  const pagePng = yield* page.screenshot({ format: "png" })
+  const listPng = yield* page.locator(taskList).screenshot({ format: "png" })
 
-  yield* Console.log(`Page title: ${yield* Page.title}`)
+  yield* Console.log(`Page title: ${yield* page.title}`)
   yield* Console.log(`Labels: ${JSON.stringify(labels)}`)
   yield* Console.log(`Board: ${JSON.stringify(board, null, 2)}`)
   yield* Console.log(`Page screenshot: ${pagePng.byteLength} bytes, list screenshot: ${listPng.byteLength} bytes`)
 }).pipe(
-  // Opens an isolated incognito context + blank tab, co-provides `Page | Frame`, and closes both on exit.
-  Page.withIsolated({ viewport: { width: 1280, height: 800 } }),
+  Effect.scoped,
   Browser.withDefaultTimeout("10 seconds"),
   Effect.provide(Chromium.layerLaunch()),
   Effect.provide(NodeServices.layer)

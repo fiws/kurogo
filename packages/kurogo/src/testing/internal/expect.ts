@@ -8,33 +8,36 @@ import type { RunStep } from "./network.ts"
 import * as Runtime from "./runtime.ts"
 
 const toAttributeAssertion = (
-  locator: Locator.Locator,
+  bound: Locator.BoundLocator,
   name: string,
   expected: string | RegExp | boolean | null | undefined,
   options?: Expect.ExpectOptions | undefined
-): Expect.Assertion<any, any> => Expect.attribute(locator, name, expected === undefined ? true : expected, options)
+): Expect.Assertion<any, any> => Expect.attribute(bound, name, expected === undefined ? true : expected, options)
 
 type BindAssertion = <E, R>(
   assertion: Effect.Effect<void, E, R>
-) => Effect.Effect<void, E, Exclude<R, Page.Page | Frame.Frame>>
+) => Effect.Effect<void, E, R>
 
 /** @internal */
 export const makePlayExpect = (
   runStep: RunStep,
   bindAssertion: BindAssertion,
-  rt: Runtime.PlayRuntime
+  rt: Runtime.PlayRuntime,
+  page: Page.Page,
+  frame: Frame.Frame
 ): Play.PlayExpect => {
   const wrapAssertion = <E, R>(
     assertion: Effect.Effect<void, E, R>,
     site: Error,
     label?: string | undefined
-  ): Effect.Effect<void, Play.PlayError, Exclude<R, Page.Page | Frame.Frame>> => {
+  ): Effect.Effect<void, Play.PlayError, R> => {
     const stepped = runStep(assertion, label, site)
     const labeled = label !== undefined ? Runtime.setStepLabel(assertion, label) : assertion
     return Runtime.setRawAssertion(stepped, bindAssertion(labeled))
   }
 
   const makeMatchers = (locator: Locator.Locator, negated: boolean): Play.LocatorExpectMatchers => {
+    const bound = frame.locator(locator)
     const run = <E, R>(
       positive: Expect.Assertion<E, R>,
       fn: Function
@@ -45,32 +48,31 @@ export const makePlayExpect = (
     }
 
     const matchers: Play.LocatorExpectMatchers = {
-      toBeVisible: (options) => run(Expect.visible(locator, options), matchers.toBeVisible),
-      toBeHidden: (options) => run(Expect.hidden(locator, options), matchers.toBeHidden),
-      toBeAttached: (options) => run(Expect.attached(locator, options), matchers.toBeAttached),
-      toBeDetached: (options) => run(Expect.detached(locator, options), matchers.toBeDetached),
-      toBeInViewport: (options) => run(Expect.inViewport(locator, options), matchers.toBeInViewport),
-      toBeEnabled: (options) => run(Expect.enabled(locator, options), matchers.toBeEnabled),
-      toBeDisabled: (options) => run(Expect.disabled(locator, options), matchers.toBeDisabled),
-      toBeChecked: (options) => run(Expect.checked(locator, options), matchers.toBeChecked),
-      toBeUnchecked: (options) => run(Expect.unchecked(locator, options), matchers.toBeUnchecked),
-      toBeFocused: (options) => run(Expect.focused(locator, options), matchers.toBeFocused),
-      toBeEditable: (options) => run(Expect.editable(locator, options), matchers.toBeEditable),
-      toHaveCount: (expected, options) => run(Expect.count(locator, expected, options), matchers.toHaveCount),
-      toHaveText: (expected, options) => run(Expect.text(locator, expected, options), matchers.toHaveText),
-      toContainText: (expected, options) =>
-        run(Expect.containsText(locator, expected, options), matchers.toContainText),
-      toHaveTexts: (expected, options) => run(Expect.texts(locator, expected, options), matchers.toHaveTexts),
+      toBeVisible: (options) => run(Expect.visible(bound, options), matchers.toBeVisible),
+      toBeHidden: (options) => run(Expect.hidden(bound, options), matchers.toBeHidden),
+      toBeAttached: (options) => run(Expect.attached(bound, options), matchers.toBeAttached),
+      toBeDetached: (options) => run(Expect.detached(bound, options), matchers.toBeDetached),
+      toBeInViewport: (options) => run(Expect.inViewport(bound, options), matchers.toBeInViewport),
+      toBeEnabled: (options) => run(Expect.enabled(bound, options), matchers.toBeEnabled),
+      toBeDisabled: (options) => run(Expect.disabled(bound, options), matchers.toBeDisabled),
+      toBeChecked: (options) => run(Expect.checked(bound, options), matchers.toBeChecked),
+      toBeUnchecked: (options) => run(Expect.unchecked(bound, options), matchers.toBeUnchecked),
+      toBeFocused: (options) => run(Expect.focused(bound, options), matchers.toBeFocused),
+      toBeEditable: (options) => run(Expect.editable(bound, options), matchers.toBeEditable),
+      toHaveCount: (expected, options) => run(Expect.count(bound, expected, options), matchers.toHaveCount),
+      toHaveText: (expected, options) => run(Expect.text(bound, expected, options), matchers.toHaveText),
+      toContainText: (expected, options) => run(Expect.containsText(bound, expected, options), matchers.toContainText),
+      toHaveTexts: (expected, options) => run(Expect.texts(bound, expected, options), matchers.toHaveTexts),
       toHaveTextContent: (expected, options) =>
-        run(Expect.textContent(locator, expected, options), matchers.toHaveTextContent),
-      toHaveValue: (expected, options) => run(Expect.value(locator, expected, options), matchers.toHaveValue),
+        run(Expect.textContent(bound, expected, options), matchers.toHaveTextContent),
+      toHaveValue: (expected, options) => run(Expect.value(bound, expected, options), matchers.toHaveValue),
       toHaveAttribute: (name, expected, options) =>
-        run(toAttributeAssertion(locator, name, expected, options), matchers.toHaveAttribute),
+        run(toAttributeAssertion(bound, name, expected, options), matchers.toHaveAttribute),
       toHaveAttributes: (attributes, options) =>
-        run(Expect.attributes(locator, attributes, options), matchers.toHaveAttributes),
-      toHaveClass: (expected, options) => run(Expect.className(locator, expected, options), matchers.toHaveClass),
+        run(Expect.attributes(bound, attributes, options), matchers.toHaveAttributes),
+      toHaveClass: (expected, options) => run(Expect.className(bound, expected, options), matchers.toHaveClass),
       toHaveCss: (property, expected, options) =>
-        run(Expect.css(locator, property, expected, options), matchers.toHaveCss)
+        run(Expect.css(bound, property, expected, options), matchers.toHaveCss)
     }
 
     return matchers
@@ -90,7 +92,7 @@ export const makePlayExpect = (
     options?: Expect.ExpectOptions | undefined
   ): Effect.Effect<void, Play.PlayError> => {
     const site = Runtime.callSite(url)
-    return wrapAssertion(Expect.url(expected, options), site)
+    return wrapAssertion(Expect.url(page, expected, options), site)
   }
 
   const title = (
@@ -98,7 +100,7 @@ export const makePlayExpect = (
     options?: Expect.ExpectOptions | undefined
   ): Effect.Effect<void, Play.PlayError> => {
     const site = Runtime.callSite(title)
-    return wrapAssertion(Expect.title(expected, options), site)
+    return wrapAssertion(Expect.title(page, expected, options), site)
   }
 
   const notUrl = (
@@ -106,7 +108,7 @@ export const makePlayExpect = (
     options?: Expect.ExpectOptions | undefined
   ): Effect.Effect<void, Play.PlayError> => {
     const site = Runtime.callSite(notUrl)
-    return wrapAssertion(Expect.not(Expect.url(expected, options)), site)
+    return wrapAssertion(Expect.not(Expect.url(page, expected, options)), site)
   }
 
   const notTitle = (
@@ -114,7 +116,7 @@ export const makePlayExpect = (
     options?: Expect.ExpectOptions | undefined
   ): Effect.Effect<void, Play.PlayError> => {
     const site = Runtime.callSite(notTitle)
-    return wrapAssertion(Expect.not(Expect.title(expected, options)), site)
+    return wrapAssertion(Expect.not(Expect.title(page, expected, options)), site)
   }
 
   const all = (

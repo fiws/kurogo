@@ -5,8 +5,8 @@
  * Launches local Chromium processes using `--remote-debugging-pipe` over file
  * descriptors `3` and `4` (avoiding open TCP ports and
  * `Socket.WebSocketConstructor` requirements), connects to remote CDP
- * WebSocket or HTTP `/json/version` discovery endpoints, and exposes ambient
- * `CdpClient`, `CdpSession`, and command sending escape hatches via
+ * WebSocket or HTTP `/json/version` discovery endpoints, and exposes explicit
+ * handle escape hatches for `CdpClient`, `CdpSession`, and command sending via
  * {@link cdp}, {@link cdpSession}, and {@link send}.
  *
  * @stability experimental
@@ -34,7 +34,7 @@ import type * as Cdp from "./cdp/Cdp.ts"
 import * as CdpClient from "./cdp/CdpClient.ts"
 import * as CdpDiscovery from "./cdp/CdpDiscovery.ts"
 import * as CdpTransport from "./cdp/CdpTransport.ts"
-import * as Frame from "./Frame.ts"
+import type * as Frame from "./Frame.ts"
 import * as InternalCdpBrowser from "./internal/cdp/browser.ts"
 import * as InternalCdpErrors from "./internal/cdp/errors.ts"
 import * as InternalDrivers from "./internal/drivers.ts"
@@ -217,8 +217,8 @@ export const resolveExecutable = (options?: {
   })
 
 /**
- * Creates a scoped {@link Browser.Browser} over the {@link CdpClient.CdpClient}
- * service in context.
+ * Creates a scoped {@link Browser.Browser} over an existing
+ * {@link CdpClient.CdpClient}.
  *
  * **Details**
  *
@@ -232,16 +232,19 @@ export const resolveExecutable = (options?: {
  * @category constructors
  * @since 0.1.0
  */
-export const fromCdp = (options?: {
-  readonly defaultTimeout?: Duration.Input | undefined
-  /** Existing absolute directory path on the browser host where downloaded files are saved. Not deleted when the browser closes. */
-  readonly downloadsPath?: string | undefined
-}): Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope | CdpClient.CdpClient> =>
+export const fromCdp = (
+  client: CdpClient.CdpClient,
+  options?: {
+    readonly defaultTimeout?: Duration.Input | undefined
+    /** Existing absolute directory path on the browser host where downloaded files are saved. Not deleted when the browser closes. */
+    readonly downloadsPath?: string | undefined
+  }
+): Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope> =>
   InternalCdpBrowser.makeBrowser(
     options !== undefined
       ? { defaultTimeout: options.defaultTimeout, downloadsPath: options.downloadsPath }
       : undefined
-  )
+  ).pipe(Effect.provideService(CdpClient.CdpClient, client))
 
 /**
  * Layer that provides {@link Browser.Browser} from the
@@ -264,7 +267,10 @@ export const layerFromCdp = (options?: {
   /** Existing absolute directory path on the browser host where downloaded files are saved. Not deleted when the browser closes. */
   readonly downloadsPath?: string | undefined
 }): Layer.Layer<Browser.Browser, BrowserError.BrowserError, CdpClient.CdpClient> =>
-  Layer.effect(Browser.Browser, fromCdp(options))
+  Layer.effect(
+    Browser.Browser,
+    Effect.flatMap(CdpClient.CdpClient, (client) => fromCdp(client, options))
+  )
 
 /**
  * Options shared by {@link connect}, {@link layerConnect},
@@ -307,15 +313,13 @@ export const makeWebSocket = (
       headers: InternalEncoding.headerRecordFromInput(options?.headers),
       highWaterMark: options?.highWaterMark
     }).pipe(InternalCdpErrors.mapCdpError)
-    const cdp = yield* CdpClient.make({ timeout: options?.cdpTimeout }).pipe(
+    const client = yield* CdpClient.make({ timeout: options?.cdpTimeout }).pipe(
       Effect.provideService(CdpTransport.CdpTransport, transport)
     )
-    return yield* fromCdp({
+    return yield* fromCdp(client, {
       defaultTimeout: options?.defaultTimeout,
       downloadsPath: options?.downloadsPath
-    }).pipe(
-      Effect.provideService(CdpClient.CdpClient, cdp)
-    )
+    })
   })
 
 /**
@@ -423,17 +427,20 @@ export const connect = (
  * import { NodeHttpClient } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Chromium, Page } from "kurogo"
+ * import { Browser, Chromium } from "kurogo"
  *
  * const RemoteBrowser = Chromium.layerConnect("http://127.0.0.1:9222").pipe(
  *   Layer.provide(Layer.mergeAll(NodeHttpClient.layerUndici, Socket.layerWebSocketConstructorGlobal))
  * )
  *
- * const program = Page.goto("https://example.com").pipe(
- *   Effect.andThen(Page.title),
- *   Page.withIsolated(),
- *   Effect.provide(RemoteBrowser)
- * )
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const browser = yield* Browser.Browser
+ *     const page = yield* browser.newPage()
+ *     yield* page.goto("https://example.com")
+ *     return yield* page.title
+ *   })
+ * ).pipe(Effect.provide(RemoteBrowser))
  * ```
  *
  * @see {@link connect} for the scoped `Effect` variant
@@ -626,14 +633,18 @@ export const launch: (
  * ```ts
  * import { NodeServices } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
- * import { Chromium, Page } from "kurogo"
+ * import { Browser, Chromium } from "kurogo"
  *
  * const BrowserLayer = Chromium.layerLaunch().pipe(Layer.provide(NodeServices.layer))
  *
- * const program = Effect.gen(function*() {
- *   yield* Page.goto("https://example.com")
- *   return yield* Page.title
- * }).pipe(Page.withIsolated(), Effect.provide(BrowserLayer))
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const browser = yield* Browser.Browser
+ *     const page = yield* browser.newPage()
+ *     yield* page.goto("https://example.com")
+ *     return yield* page.title
+ *   })
+ * ).pipe(Effect.provide(BrowserLayer))
  * ```
  *
  * @stability experimental
@@ -655,9 +666,9 @@ export const layerLaunch = (
  * **When to use**
  *
  * Use when you want callers to yield isolated pages directly through
- * {@link BrowserPool.layerPage} or {@link BrowserPool.withPage} while Chromium
- * processes, temporary profile directories, and concurrency limits are managed
- * automatically.
+ * `pool.newPage` or {@link BrowserPool.layerPage} while
+ * Chromium processes, temporary profile directories, and concurrency limits are
+ * managed automatically.
  *
  * **Gotchas**
  *
@@ -679,77 +690,78 @@ export const layerPool = (
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
 > => InternalLauncher.layerPoolFor(launch(options), options)
 
+const resolveCdpFrame = (target: Page.Page | Frame.Frame): Frame.Frame =>
+  "context" in target ? target.mainFrame : target
+
 /**
- * Extracts the underlying root {@link CdpClient.CdpClient} from the ambient
- * CDP-backed {@link Browser.Browser} service in context.
+ * Extracts the underlying root {@link CdpClient.CdpClient} from a CDP-backed
+ * {@link Browser.Browser}.
  *
  * **Details**
  *
  * Fails with {@link BrowserError.UnsupportedError} when called against a
  * browser backed by a non-CDP protocol.
  *
- * @see {@link cdpSession} for extracting the ambient frame's `CdpSession`
+ * @see {@link cdpSession} for extracting a page or frame's `CdpSession`
  * @see {@link send} for sending a typed CDP command directly
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
-export const cdp: Effect.Effect<CdpClient.CdpClient, BrowserError.BrowserError, Browser.Browser> = Effect.flatMap(
-  Browser.Browser,
-  (browser) => {
-    const client = InternalDrivers.getBrowserDriver(browser).cdpClient
-    return client !== undefined
-      ? Effect.succeed(client)
-      : Effect.fail(
-        InternalErrors.fromReason(
-          new BrowserError.UnsupportedError({
-            feature: "cdp",
-            description: "CDP client is not available on this browser backend"
-          })
-        )
+export const cdp = (
+  browser: Browser.Browser
+): Effect.Effect<CdpClient.CdpClient, BrowserError.BrowserError> => {
+  const client = InternalDrivers.getBrowserDriverOption(browser)?.cdpClient
+  return client !== undefined
+    ? Effect.succeed(client)
+    : Effect.fail(
+      InternalErrors.fromReason(
+        new BrowserError.UnsupportedError({
+          feature: "cdp",
+          description: "CDP client is not available on this browser backend"
+        })
       )
-  }
-)
+    )
+}
 
 /**
- * Extracts the underlying {@link CdpClient.CdpSession} from the ambient
- * CDP-backed {@link Frame.Frame} service in context.
+ * Extracts the underlying {@link CdpClient.CdpSession} from a CDP-backed
+ * {@link Page.Page} or {@link Frame.Frame}.
  *
  * **Details**
  *
  * Fails with {@link BrowserError.UnsupportedError} when called against a
- * frame backed by a non-CDP protocol. The raw CDP target identifier is
+ * backend without CDP session support. The raw CDP target identifier is
  * available on the returned session via `session.targetId`.
  *
- * @see {@link cdp} for extracting the ambient browser's root `CdpClient`
+ * @see {@link cdp} for extracting a browser's root `CdpClient`
  * @see {@link send} for sending a typed CDP command directly
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
-export const cdpSession: Effect.Effect<CdpClient.CdpSession, BrowserError.BrowserError, Frame.Frame> = Effect.flatMap(
-  Frame.Frame,
-  (frame) => {
-    const session = InternalDrivers.getFrameDriver(frame).cdpSession
-    return session !== undefined
-      ? Effect.succeed(session)
-      : Effect.fail(
-        InternalErrors.fromReason(
-          new BrowserError.UnsupportedError({
-            feature: "cdpSession",
-            description: "CDP session is not available on this browser backend"
-          })
-        )
+export const cdpSession = (
+  target: Page.Page | Frame.Frame
+): Effect.Effect<CdpClient.CdpSession, BrowserError.BrowserError> => {
+  const session = InternalDrivers.getFrameDriverOption(resolveCdpFrame(target))?.cdpSession
+  return session !== undefined
+    ? Effect.succeed(session)
+    : Effect.fail(
+      InternalErrors.fromReason(
+        new BrowserError.UnsupportedError({
+          feature: "cdpSession",
+          description: "CDP session is not available on this browser backend"
+        })
       )
-  }
-)
+    )
+}
 
 /**
- * Sends a typed Chrome DevTools Protocol {@link Cdp.Command} to the ambient
- * {@link Frame.Frame}'s {@link CdpClient.CdpSession}, mapping any `CdpError` to
- * {@link BrowserError.BrowserError}.
+ * Sends a typed Chrome DevTools Protocol {@link Cdp.Command} to `target`'s
+ * ({@link Page.Page} or {@link Frame.Frame}) {@link CdpClient.CdpSession},
+ * mapping any `CdpError` to {@link BrowserError.BrowserError}.
  *
  * **Details**
  *
@@ -758,7 +770,7 @@ export const cdpSession: Effect.Effect<CdpClient.CdpSession, BrowserError.Browse
  * compile time. Fails with {@link BrowserError.UnsupportedError} when called
  * against a non-CDP browser backend.
  *
- * **Example** (Sending a typed CDP command to the current frame)
+ * **Example** (Sending a typed CDP command to a page)
  *
  * ```ts
  * import { Effect } from "effect"
@@ -766,8 +778,9 @@ export const cdpSession: Effect.Effect<CdpClient.CdpSession, BrowserError.Browse
  * import { Emulation } from "kurogo/cdp-protocol"
  *
  * const program = Effect.gen(function*() {
- *   yield* Chromium.send(Emulation.setCPUThrottlingRate, { rate: 4 })
- *   yield* Page.goto("https://example.com")
+ *   const page = yield* Page.Page
+ *   yield* Chromium.send(page, Emulation.setCPUThrottlingRate, { rate: 4 })
+ *   yield* page.goto("https://example.com")
  * })
  * ```
  *
@@ -775,11 +788,12 @@ export const cdpSession: Effect.Effect<CdpClient.CdpSession, BrowserError.Browse
  * @see {@link cdp} for accessing the root `CdpClient`
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
 export const send = <Method extends string, Params, Result>(
+  target: Page.Page | Frame.Frame,
   command: Cdp.Command<Method, Params, Result>,
   ...args: CdpClient.CommandArgs<Params>
-): Effect.Effect<Result, BrowserError.BrowserError, Frame.Frame> =>
-  Effect.flatMap(cdpSession, (session) => session.send(command, ...args).pipe(InternalCdpErrors.mapCdpError))
+): Effect.Effect<Result, BrowserError.BrowserError> =>
+  Effect.flatMap(cdpSession(target), (session) => session.send(command, ...args).pipe(InternalCdpErrors.mapCdpError))

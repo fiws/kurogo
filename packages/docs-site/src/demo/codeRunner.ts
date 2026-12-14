@@ -84,7 +84,9 @@ export const formatRunError = (error: unknown): { readonly title: string; readon
 }
 
 const formatArg = (value: unknown): string => {
+  if (Locator.isBoundLocator(value)) return value.locator.selector
   if (Locator.isLocator(value)) return value.selector
+  if (Page.isPage(value) || Frame.isFrame(value)) return ""
   if (value instanceof RegExp) return String(value)
   if (typeof value === "string") return JSON.stringify(value)
   if (typeof value === "number" || typeof value === "boolean") return String(value)
@@ -116,17 +118,38 @@ export interface RunPlaygroundResult {
 type AnyEffectFn = (...args: ReadonlyArray<any>) => Effect.Effect<any, any, any>
 
 const CLICK_ACTIONS = new Set(["click", "dblclick", "hover", "check", "uncheck"])
-const LOCATOR_ACTIONS = ["click", "dblclick", "hover", "fill", "clear", "press", "check", "uncheck", "selectOption"]
+const BOUND_ACTIONS = new Set([
+  "click",
+  "dblclick",
+  "hover",
+  "fill",
+  "clear",
+  "press",
+  "pressSequentially",
+  "check",
+  "uncheck",
+  "selectOption"
+])
+const BOUND_REFINEMENT_METHODS = new Set(["find", "inFrame", "filter", "and", "or", "nth", "describe"])
+const BOUND_REFINEMENT_GETTERS = new Set(["first", "last"])
 const PLAY_ACTIONS = ["click", "fill", "press", "check", "uncheck"]
 const EXPECT_METHODS = [
   "text",
+  "textContent",
   "visible",
   "hidden",
+  "attached",
+  "detached",
   "count",
   "disabled",
   "enabled",
+  "editable",
   "checked",
   "value",
+  "attribute",
+  "attributes",
+  "css",
+  "inViewport",
   "title",
   "url",
   "poll"
@@ -140,6 +163,10 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
   const totalLines = code.split("\n").length
   let lineOffset: number | null = null
   let stepId = 0
+  let activeRawPage: Page.Page | null = null
+  const rawPageByHandle = new WeakMap<Page.Page, Page.Page>()
+
+  const unwrapPage = (page: Page.Page): Page.Page => rawPageByHandle.get(page) ?? page
 
   const captureCallerLine = (): number | null => {
     if (lineOffset === null) return null
@@ -149,15 +176,24 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
     return line >= 1 && line <= totalLines ? line : null
   }
 
-  const captureFrame: Effect.Effect<void, never, Page.Page> = shouldScreenshot
-    ? Page.screenshot().pipe(
-      Effect.tap((png) => Effect.sync(() => onEvent({ _tag: "Screenshot", dataUrl: uint8ArrayToPngDataUrl(png) }))),
-      Effect.ignore
+  const captureFrame: Effect.Effect<void> = shouldScreenshot
+    ? Effect.suspend(() =>
+      activeRawPage
+        ? activeRawPage.screenshot().pipe(
+          Effect.tap((png) => Effect.sync(() => onEvent({ _tag: "Screenshot", dataUrl: uint8ArrayToPngDataUrl(png) }))),
+          Effect.ignore
+        )
+        : Effect.void
     )
     : Effect.void
 
-  const highlightLocator = (locator: Locator.Locator, label: string, kind: "action" | "assert", withClick: boolean) =>
-    Locator.boundingBox(locator).pipe(
+  const highlightBoundLocator = (
+    bound: Locator.BoundLocator,
+    label: string,
+    kind: "action" | "assert",
+    withClick: boolean
+  ): Effect.Effect<void> =>
+    bound.boundingBox.pipe(
       Effect.tap((maybeBox) =>
         Effect.sync(() => {
           if (Option.isNone(maybeBox)) return
@@ -183,7 +219,7 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
     screenshotAfter = false,
     gate = true,
     line: number | null = null
-  ): Effect.Effect<A, E, R | Page.Page> =>
+  ): Effect.Effect<A, E, R> =>
     Effect.gen(function*() {
       if (gate) yield* waitForStepGate(label, line)
       const id = ++stepId
@@ -205,32 +241,146 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
       return yield* Effect.failCause(exit.cause)
     })
 
-  const wrapMethods = <T extends Record<string, unknown>>(
-    base: T,
-    prefix: string,
-    names: ReadonlyArray<string>,
-    kind: StepLogEntry["kind"],
-    screenshotAfter: boolean
-  ): T => {
-    const out: Record<string, unknown> = { ...base }
-    for (const name of names) {
-      const fn = base[name] as AnyEffectFn | undefined
+  const instrumentBoundLocator = (rawBound: Locator.BoundLocator): Locator.BoundLocator =>
+    new Proxy(rawBound, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string") {
+          if (BOUND_REFINEMENT_GETTERS.has(prop)) {
+            const next = Reflect.get(target, prop, target) as Locator.BoundLocator
+            return instrumentBoundLocator(next)
+          }
+          if (BOUND_REFINEMENT_METHODS.has(prop)) {
+            const fn = Reflect.get(target, prop, target) as (...args: ReadonlyArray<unknown>) => Locator.BoundLocator
+            return (...args: ReadonlyArray<unknown>) => instrumentBoundLocator(fn.call(target, ...args))
+          }
+          if (BOUND_ACTIONS.has(prop)) {
+            const fn = Reflect.get(target, prop, target) as AnyEffectFn
+            return (...args: ReadonlyArray<unknown>) => {
+              const line = captureCallerLine()
+              const argSummary = args.slice(0, 1).map(formatArg).filter(Boolean).join(", ")
+              const label = argSummary
+                ? `locator(${target.locator.selector}).${prop}(${argSummary})`
+                : `locator(${target.locator.selector}).${prop}()`
+              const effect = Effect.andThen(
+                highlightBoundLocator(target, label, "action", CLICK_ACTIONS.has(prop)),
+                fn.call(target, ...args)
+              )
+              return trackStep("action", label, effect, true, true, line)
+            }
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      }
+    })
+
+  const instrumentPage = (rawPage: Page.Page): Page.Page => {
+    const proxied = new Proxy(rawPage, {
+      get(target, prop, receiver) {
+        if (prop === "locator") {
+          return (loc: Locator.Locator) => instrumentBoundLocator(target.locator(loc))
+        }
+        if (prop === "goto" || prop === "setContent" || prop === "reload") {
+          const fn = Reflect.get(target, prop, target) as AnyEffectFn
+          return (...args: ReadonlyArray<unknown>) => {
+            const line = captureCallerLine()
+            const summary = args.slice(0, 1).map(formatArg).filter(Boolean).join(", ")
+            const label = `page.${prop}(${summary})`
+            return trackStep("action", label, fn.call(target, ...args), true, true, line)
+          }
+        }
+        if (prop === "evaluate") {
+          return (...args: ReadonlyArray<unknown>) => {
+            const line = captureCallerLine()
+            const label = typeof args[0] === "function" ? "page.evaluate(fn)" : "page.evaluate(Schema, fn)"
+            return trackStep("eval", label, (target.evaluate as AnyEffectFn)(...args), false, true, line)
+          }
+        }
+        if (prop === "addRoute") {
+          return (...args: ReadonlyArray<unknown>) => {
+            const line = captureCallerLine()
+            return trackStep(
+              "network",
+              "page.addRoute(...)",
+              (target.addRoute as AnyEffectFn)(...args),
+              false,
+              true,
+              line
+            )
+          }
+        }
+        if (prop === "onDialog") {
+          return (...args: ReadonlyArray<unknown>) => {
+            const line = captureCallerLine()
+            return trackStep(
+              "dialog",
+              "page.onDialog(...)",
+              (target.onDialog as AnyEffectFn)(...args),
+              false,
+              false,
+              line
+            )
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      }
+    })
+    rawPageByHandle.set(proxied, rawPage)
+    return proxied
+  }
+
+  const wrapExpect = (): typeof Expect => {
+    const out: Record<string, unknown> = { ...Expect }
+    const instrumentAssertion = (
+      name: string,
+      target: unknown,
+      restArgs: ReadonlyArray<unknown>,
+      effect: Effect.Effect<any, any, any>,
+      line: number | null
+    ) => {
+      const summary = [target, ...restArgs.slice(0, 1)].map(formatArg).filter(Boolean).join(", ")
+      const label = `Expect.${name}(${summary})`
+      const withHighlight = Locator.isBoundLocator(target)
+        ? Effect.andThen(highlightBoundLocator(target, label, "assert", false), effect)
+        : effect
+      return trackStep("assert", label, withHighlight, true, true, line)
+    }
+
+    for (const name of EXPECT_METHODS) {
+      const fn = (Expect as Record<string, unknown>)[name]
       if (typeof fn !== "function") continue
       out[name] = (...args: ReadonlyArray<unknown>) => {
         const line = captureCallerLine()
-        const target = args[0]
-        const summary = args.slice(0, 2).map(formatArg).filter(Boolean).join(", ")
-        const label = `${prefix}.${name}(${summary})`
-        const effect = Locator.isLocator(target) && (kind === "action" || kind === "assert")
-          ? Effect.andThen(highlightLocator(target, label, kind, CLICK_ACTIONS.has(name)), fn(...args))
-          : fn(...args)
-        return trackStep(kind, label, effect, screenshotAfter, true, line)
+        const result = (fn as (...a: ReadonlyArray<unknown>) => unknown)(...args)
+        if (Effect.isEffect(result)) {
+          return instrumentAssertion(name, args[0], args.slice(1), result, line)
+        }
+        if (typeof result === "function") {
+          return (target: unknown) => {
+            const innerLine = captureCallerLine() ?? line
+            const eff = (result as (t: unknown) => unknown)(target)
+            return Effect.isEffect(eff) ? instrumentAssertion(name, target, args, eff, innerLine) : eff
+          }
+        }
+        return result
       }
     }
-    return out as T
+    return out as typeof Expect
   }
 
-  const wrapPlayCursor = (cursor: Play.Play): Play.Play => {
+  const wrapPlayCursor = (rawPage: Page.Page, cursor: Play.Play): Play.Play => {
+    const highlightPlayTarget = (
+      target: Locator.Locator | Locator.BoundLocator,
+      label: string,
+      kind: "action" | "assert",
+      withClick: boolean
+    ) =>
+      highlightBoundLocator(
+        Locator.isBoundLocator(target) ? target : rawPage.locator(target),
+        label,
+        kind,
+        withClick
+      )
+
     const wrappedExpect = Object.assign(
       (target: Locator.Locator) => {
         const base = cursor.expect(target)
@@ -244,7 +394,7 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
               return trackStep(
                 "assert",
                 label,
-                Effect.andThen(highlightLocator(target, label, "assert", false), (v as AnyEffectFn)(...args)),
+                Effect.andThen(highlightPlayTarget(target, label, "assert", false), (v as AnyEffectFn)(...args)),
                 true,
                 true,
                 line
@@ -257,8 +407,24 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
       cursor.expect
     )
 
+    const wrappedActions: Record<string, unknown> = { ...cursor }
+    for (const name of PLAY_ACTIONS) {
+      const fn = (cursor as unknown as Record<string, unknown>)[name] as AnyEffectFn | undefined
+      if (typeof fn !== "function") continue
+      wrappedActions[name] = (...args: ReadonlyArray<unknown>) => {
+        const line = captureCallerLine()
+        const target = args[0]
+        const summary = args.slice(0, 2).map(formatArg).filter(Boolean).join(", ")
+        const label = `play.${name}(${summary})`
+        const effect = (Locator.isLocator(target) || Locator.isBoundLocator(target))
+          ? Effect.andThen(highlightPlayTarget(target, label, "action", CLICK_ACTIONS.has(name)), fn(...args))
+          : fn(...args)
+        return trackStep("action", label, effect, true, true, line)
+      }
+    }
+
     return {
-      ...wrapMethods(cursor as unknown as Record<string, unknown>, "play", PLAY_ACTIONS, "action", true),
+      ...wrappedActions,
       expect: wrappedExpect as unknown as Play.Play["expect"],
       network: {
         ...cursor.network,
@@ -330,31 +496,42 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
     },
     Browser,
     BrowserContext,
-    Locator: wrapMethods(Locator, "Locator", LOCATOR_ACTIONS, "action", true),
-    Page: {
-      ...wrapMethods(Page, "Page", ["goto", "setContent"], "action", true),
-      evaluate: (...args: ReadonlyArray<unknown>) => {
+    Locator,
+    Page,
+    Frame,
+    Intercept,
+    Dialog,
+    BrowserError,
+    TinyBrowser: {
+      ...TinyBrowser,
+      bidiContext: (target: Page.Page | Frame.Frame) =>
+        TinyBrowser.bidiContext(Page.isPage(target) ? unwrapPage(target) : target),
+      send: (
+        target: Page.Page | Frame.Frame,
+        command: { readonly method: string },
+        ...args: ReadonlyArray<unknown>
+      ) => {
         const line = captureCallerLine()
+        const rawTarget = Page.isPage(target) ? unwrapPage(target) : target
+        const label = `TinyBrowser.send(${command.method})`
         return trackStep(
-          "eval",
-          typeof args[0] === "function" ? "Page.evaluate(fn)" : "Page.evaluate(Schema, fn)",
-          (Page.evaluate as AnyEffectFn)(...args),
-          false,
+          "bidi",
+          label,
+          (TinyBrowser.send as AnyEffectFn)(rawTarget, command, ...args),
+          true,
           true,
           line
         )
       }
     },
-    Frame,
-    Intercept,
-    Dialog,
-    BrowserError,
-    TinyBrowser: wrapMethods(TinyBrowser, "TinyBrowser", ["send"], "bidi", true),
     Bidi: BidiProtocol,
-    Expect: wrapMethods(Expect, "Expect", EXPECT_METHODS, "assert", true),
+    Expect: wrapExpect(),
     Play: {
       ...Play,
-      make: (opts?: Play.PlayOptions) => Play.make(opts).pipe(Effect.map(wrapPlayCursor))
+      make: (page: Page.Page, opts?: Play.PlayOptions) => {
+        const raw = unwrapPage(page)
+        return Play.make(raw, opts).pipe(Effect.map((cursor) => wrapPlayCursor(raw, cursor)))
+      }
     },
     Network,
     Dialogs,
@@ -417,23 +594,32 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
 
   const { dispose, layer } = makeTinyBrowserWasmLayer(wasmBrowser, onEvent)
 
-  const exit = yield* Effect.gen(function*() {
-    yield* Page.goto(options.initialUrl, { waitUntil: "load" })
-    yield* captureFrame
-    yield* (candidate as Effect.Effect<
-      unknown,
-      unknown,
-      Page.Page | Frame.Frame | Browser.Browser | BrowserContext.BrowserContext
-    >)
-    yield* captureFrame
-  }).pipe(
-    Page.withNew,
-    BrowserContext.withNew({ baseUrl: options.baseUrl, viewport: DEMO_VIEWPORT }),
+  const exit = yield* Effect.scoped(
+    Effect.gen(function*() {
+      const browser = yield* Browser.Browser
+      const ctx = yield* browser.newContext({ baseUrl: options.baseUrl, viewport: DEMO_VIEWPORT })
+      const rawPage = yield* ctx.newPage
+      activeRawPage = rawPage
+      const page = instrumentPage(rawPage)
+      yield* rawPage.goto(options.initialUrl, { waitUntil: "load" })
+      yield* captureFrame
+      yield* (candidate as Effect.Effect<
+        unknown,
+        unknown,
+        Page.Page | Browser.Browser | BrowserContext.BrowserContext
+      >).pipe(
+        Effect.provideService(BrowserContext.BrowserContext, ctx),
+        Effect.provideService(Page.Page, page)
+      )
+      yield* captureFrame
+    })
+  ).pipe(
     Browser.withDefaultTimeout("15 seconds"),
     Effect.provide(layer),
     Effect.exit,
     Effect.ensuring(
       Effect.sync(() => {
+        activeRawPage = null
         onEvent({ _tag: "Highlight", highlight: null })
         dispose()
         try {

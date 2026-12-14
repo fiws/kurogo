@@ -69,7 +69,7 @@ export const program = Effect.void
   })
 
   it("tokenizes TypeScript keywords, modules, strings, and comments without dropping text", () => {
-    const src = `// demo\nconst x = TinyBrowser.send(Bidi.Session.status)`
+    const src = `// demo\nconst x = TinyBrowser.send(page, Bidi.Session.status)`
     const tokens = tokenizeTs(src)
     assert.strictEqual(tokens.map((t) => t.text).join(""), src)
     assert.isTrue(tokens.some((t) => t.kind === "cmt"))
