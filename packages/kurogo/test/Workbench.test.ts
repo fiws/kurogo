@@ -4,7 +4,7 @@ import * as TestClock from "effect/testing/TestClock"
 import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
-import { BrowserPool, Page } from "kurogo"
+import { Browser, BrowserPool, type Page } from "kurogo"
 import { Dialogs, Play, Workbench } from "kurogo/testing"
 import { expectAssertionError, makeCdpNavigationHandler, makeMockBrowser, okNum, okStr } from "./fixtures.ts"
 
@@ -207,26 +207,30 @@ describe("kurogo/testing Workbench", () => {
     it.effect("navigates to the case URL, polls readyLocator, and supports explicit options.url without Workbench layer", () =>
       Effect.gen(function*() {
         const mock = yield* makeWorkbenchMock({ readyAfter: 2 })
-        yield* Effect.gen(function*() {
-          const fiber = yield* Workbench.make(TodoCases["a?b#1"], {
-            url: "http://127.0.0.1:5173/app/",
-            referer: "http://127.0.0.1:5173/",
-            viewport: { width: 1024, height: 768 }
-          }).pipe(Effect.forkChild)
-          yield* mock.awaitReadyProbes(1)
-          for (let i = 0; i < 5 && mock.getReadyProbes() < 2; i++) {
-            yield* Effect.yieldNow
-            yield* TestClock.adjust("50 millis")
-          }
-          const play = yield* Fiber.join(fiber)
-          assert.isTrue(Play.isPlay(play))
-          assert.deepStrictEqual(mock.navigated, [{
-            url: "http://127.0.0.1:5173/app/__workbench/TodoItem/a%3Fb%231?bare",
-            referrer: "http://127.0.0.1:5173/"
-          }])
-          assert.strictEqual(mock.getReadyProbes(), 2)
-          assert.isTrue(play.transcript.some((entry) => entry.label.includes("#root[data-workbench-ready]")))
-        }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const browser = yield* Browser.Browser
+            const page = yield* browser.newPage()
+            const fiber = yield* Workbench.make(page, TodoCases["a?b#1"], {
+              url: "http://127.0.0.1:5173/app/",
+              referer: "http://127.0.0.1:5173/",
+              viewport: { width: 1024, height: 768 }
+            }).pipe(Effect.forkChild)
+            yield* mock.awaitReadyProbes(1)
+            for (let i = 0; i < 5 && mock.getReadyProbes() < 2; i++) {
+              yield* Effect.yieldNow
+              yield* TestClock.adjust("50 millis")
+            }
+            const play = yield* Fiber.join(fiber)
+            assert.isTrue(Play.isPlay(play))
+            assert.deepStrictEqual(mock.navigated, [{
+              url: "http://127.0.0.1:5173/app/__workbench/TodoItem/a%3Fb%231?bare",
+              referrer: "http://127.0.0.1:5173/"
+            }])
+            assert.strictEqual(mock.getReadyProbes(), 2)
+            assert.isTrue(play.transcript.some((entry) => entry.label.includes("#root[data-workbench-ready]")))
+          })
+        ).pipe(Effect.provide(mock.layer))
 
         const cmds = yield* mock.sentCommands
         assert.isTrue(
@@ -239,7 +243,7 @@ describe("kurogo/testing Workbench", () => {
         )
       }))
 
-    it.effect("reads defaults from ambient Workbench.layer and lets per-call options override them", () =>
+    it.effect("reads defaults from Workbench.layer and lets per-call options override them", () =>
       Effect.gen(function*() {
         const mock = yield* makeWorkbenchMock({ neverReady: true })
         const env = Layer.merge(
@@ -247,27 +251,40 @@ describe("kurogo/testing Workbench", () => {
           Workbench.layer({ url: "http://127.0.0.1:5173", bare: false, waitForReady: false })
         )
 
-        yield* Effect.gen(function*() {
-          yield* Workbench.make(TodoCases.saved)
-          assert.strictEqual(mock.navigated[0]?.url, "http://127.0.0.1:5173/__workbench/TodoItem/saved")
-          assert.strictEqual(mock.getReadyProbes(), 0)
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const browser = yield* Browser.Browser
+            const wb = yield* Workbench.Workbench
+            const page = yield* browser.newPage()
+            assert.strictEqual(wb.caseUrl(TodoCases.saved), "http://127.0.0.1:5173/__workbench/TodoItem/saved")
+            assert.strictEqual(
+              wb.caseUrl(TodoCases.saved, { bare: true }),
+              "http://127.0.0.1:5173/__workbench/TodoItem/saved?bare"
+            )
 
-          yield* Workbench.make("TodoItem/saved", { bare: true })
-          assert.strictEqual(mock.navigated[1]?.url, "http://127.0.0.1:5173/__workbench/TodoItem/saved?bare")
-          assert.strictEqual(mock.getReadyProbes(), 0)
-        }).pipe(Page.withIsolated(), Effect.provide(env))
+            yield* wb.make(page, TodoCases.saved)
+            assert.strictEqual(mock.navigated[0]?.url, "http://127.0.0.1:5173/__workbench/TodoItem/saved")
+            assert.strictEqual(mock.getReadyProbes(), 0)
+
+            yield* wb.make(page, "TodoItem/saved", { bare: true })
+            assert.strictEqual(mock.navigated[1]?.url, "http://127.0.0.1:5173/__workbench/TodoItem/saved?bare")
+            assert.strictEqual(mock.getReadyProbes(), 0)
+          })
+        ).pipe(Effect.provide(env))
       }))
 
     it.effect("fails with a call-site-pinned PlayError when url is invalid instead of throwing synchronously", () =>
       Effect.gen(function*() {
         const mock = yield* makeWorkbenchMock()
-        const invalidWorkbenchCall = () => Workbench.make(TodoCases.saved, { url: "://bad-url" })
+        const invalidWorkbenchCall = (page: Page.Page) => Workbench.make(page, TodoCases.saved, { url: "://bad-url" })
 
-        const err = yield* invalidWorkbenchCall().pipe(
-          Effect.flip,
-          Page.withIsolated(),
-          Effect.provide(mock.layer)
-        )
+        const err = yield* Effect.scoped(
+          Effect.gen(function*() {
+            const browser = yield* Browser.Browser
+            const page = yield* browser.newPage()
+            return yield* invalidWorkbenchCall(page).pipe(Effect.flip)
+          })
+        ).pipe(Effect.provide(mock.layer))
         assert.isTrue(Play.isPlayError(err))
         assert.strictEqual(err.stepLabel, "workbench initialization")
         assert.include(err.stack ?? "", "invalidWorkbenchCall")
@@ -277,8 +294,8 @@ describe("kurogo/testing Workbench", () => {
       Effect.gen(function*() {
         const mock = yield* makeWorkbenchMock({ neverReady: true })
         let onFailureCalls = 0
-        const callTimedOutMake = () =>
-          Workbench.make(TodoCases.saved, {
+        const callTimedOutMake = (page: Page.Page) =>
+          Workbench.make(page, TodoCases.saved, {
             url: "http://127.0.0.1:5173",
             timeout: "60 millis",
             onFailure: () =>
@@ -289,14 +306,16 @@ describe("kurogo/testing Workbench", () => {
 
         yield* Effect.scoped(
           Effect.gen(function*() {
-            const fiber = yield* callTimedOutMake().pipe(Effect.flip, Effect.forkChild)
+            const browser = yield* Browser.Browser
+            const page = yield* browser.newPage()
+            const fiber = yield* callTimedOutMake(page).pipe(Effect.flip, Effect.forkChild)
             yield* mock.awaitReadyProbes(1)
             yield* TestClock.adjust("60 millis")
             const err = yield* Fiber.join(fiber)
             assert.isTrue(Play.isPlayError(err))
             assert.include(err.stack ?? "", "callTimedOutMake")
           })
-        ).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+        ).pipe(Effect.provide(mock.layer))
 
         assert.strictEqual(onFailureCalls, 1)
       }))
@@ -304,20 +323,26 @@ describe("kurogo/testing Workbench", () => {
     it.effect("pins end-of-scope check defects to the Workbench.make call site", () =>
       Effect.gen(function*() {
         const mock = yield* makeWorkbenchMock()
-        const openWithUnconsumedDialog = () =>
-          Workbench.make(TodoCases.saved, {
+        const openWithUnconsumedDialog = (page: Page.Page) =>
+          Workbench.make(page, TodoCases.saved, {
             url: "http://127.0.0.1:5173",
             waitForReady: false
           })
 
-        const exit = yield* Effect.exit(
-          Effect.scoped(
-            Effect.gen(function*() {
-              const play = yield* openWithUnconsumedDialog()
-              yield* play.dialogs.expect(Dialogs.accept())
-            })
-          )
-        ).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+        const exit = yield* Effect.scoped(
+          Effect.gen(function*() {
+            const browser = yield* Browser.Browser
+            const page = yield* browser.newPage()
+            return yield* Effect.exit(
+              Effect.scoped(
+                Effect.gen(function*() {
+                  const play = yield* openWithUnconsumedDialog(page)
+                  yield* play.dialogs.expect(Dialogs.accept())
+                })
+              )
+            )
+          })
+        ).pipe(Effect.provide(mock.layer))
 
         if (!Exit.isFailure(exit)) {
           return assert.fail("expected Workbench.make scope close to fail with unconsumed dialog")
@@ -340,8 +365,8 @@ describe("kurogo/testing Workbench", () => {
         const poolLayer = BrowserPool.layerFromBrowser({ maxPages: 2 }).pipe(Layer.provide(mock.layer))
         const env = Layer.mergeAll(mock.layer, poolLayer, Workbench.layer("http://127.0.0.1:5173"))
 
-        const openTimedOutCase = () =>
-          Workbench.open(TodoCases.saved, {
+        const openTimedOutCase = (wb: Workbench.Workbench, pool: BrowserPool.BrowserPool) =>
+          wb.open(pool, TodoCases.saved, {
             timeout: "50 millis",
             onFailure: () =>
               Effect.sync(() => {
@@ -351,10 +376,12 @@ describe("kurogo/testing Workbench", () => {
 
         yield* Effect.scoped(
           Effect.gen(function*() {
+            const pool = yield* BrowserPool.BrowserPool
+            const wb = yield* Workbench.Workbench
             // Exceed maxPages (2) to prove failed readiness closes the pooled page immediately.
             for (let i = 0; i < 4; i++) {
               const before = mock.getReadyProbes()
-              const fiber = yield* openTimedOutCase().pipe(Effect.flip, Effect.forkChild)
+              const fiber = yield* openTimedOutCase(wb, pool).pipe(Effect.flip, Effect.forkChild)
               yield* mock.awaitReadyProbes(before + 1)
               yield* TestClock.adjust("50 millis")
               const err = yield* Fiber.join(fiber)
@@ -363,7 +390,7 @@ describe("kurogo/testing Workbench", () => {
             }
 
             shouldBeReady = true
-            const play = yield* Workbench.open(TodoCases.saved, {
+            const play = yield* wb.open(pool, TodoCases.saved, {
               context: { viewport: { width: 800, height: 600 } }
             })
             assert.isTrue(Play.isPlay(play))
@@ -398,9 +425,19 @@ const sharedSuiteLayer = Layer.unwrap(
 layer(sharedSuiteLayer, { excludeTestServices: true })(
   "Workbench.open with @effect/vitest shared layer",
   (it) => {
-    it.effect("opens a Case using ambient BrowserPool and Workbench layers", () =>
+    it.effect("opens a Case using BrowserPool and Workbench layers", () =>
       Effect.gen(function*() {
-        const play = yield* Workbench.open(TodoCases.saved)
+        const pool = yield* BrowserPool.BrowserPool
+        const wb = yield* Workbench.Workbench
+        const play = yield* wb.open(pool, TodoCases.saved)
+        assert.isTrue(Play.isPlay(play))
+        yield* play.expect(Workbench.readyLocator).toBeAttached()
+      }))
+
+    it.effect("opens a Case using standalone Workbench.open with explicit url", () =>
+      Effect.gen(function*() {
+        const pool = yield* BrowserPool.BrowserPool
+        const play = yield* Workbench.open(pool, TodoCases.saved, { url: "http://127.0.0.1:5173" })
         assert.isTrue(Play.isPlay(play))
         yield* play.expect(Workbench.readyLocator).toBeAttached()
       }))
@@ -413,10 +450,16 @@ describe("Workbench readiness diagnostics", () => {
       const rendered = "Case \"TodoItem/missing\" not found."
       const mock = yield* makeWorkbenchMock({ neverReady: true, rootDiagnostic: rendered })
 
-      const fiber = yield* Workbench.make("TodoItem/missing", {
-        url: "http://127.0.0.1:5173",
-        timeout: "30 millis"
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer), Effect.flip, Effect.forkChild)
+      const fiber = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          return yield* Workbench.make(page, "TodoItem/missing", {
+            url: "http://127.0.0.1:5173",
+            timeout: "30 millis"
+          })
+        })
+      ).pipe(Effect.provide(mock.layer), Effect.flip, Effect.forkChild)
       yield* mock.awaitReadyProbes(1)
       yield* TestClock.adjust("30 millis")
       const err = yield* Fiber.join(fiber)
@@ -438,14 +481,20 @@ describe("Workbench readiness diagnostics", () => {
       const mock = yield* makeWorkbenchMock({ neverReady: true, rootDiagnostic: rendered })
       const hookContexts: Array<Play.FailureContext> = []
 
-      const fiber = yield* Workbench.make("TodoItem/broken", {
-        url: "http://127.0.0.1:5173",
-        timeout: "30 millis",
-        onFailure: (ctx) =>
-          Effect.sync(() => {
-            hookContexts.push(ctx)
+      const fiber = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          return yield* Workbench.make(page, "TodoItem/broken", {
+            url: "http://127.0.0.1:5173",
+            timeout: "30 millis",
+            onFailure: (ctx) =>
+              Effect.sync(() => {
+                hookContexts.push(ctx)
+              })
           })
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer), Effect.flip, Effect.forkChild)
+        })
+      ).pipe(Effect.provide(mock.layer), Effect.flip, Effect.forkChild)
       yield* mock.awaitReadyProbes(1)
       yield* TestClock.adjust("30 millis")
       const err = yield* Fiber.join(fiber)

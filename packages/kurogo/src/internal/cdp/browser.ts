@@ -17,7 +17,6 @@ import * as InternalFiles from "../files.ts"
 import * as InternalJs from "../js.ts"
 import * as InternalLifecycle from "../lifecycle.ts"
 import * as InternalProtos from "../protos.ts"
-import * as InternalServices from "../services.ts"
 import * as CdpContext from "./context.ts"
 import * as CdpErrors from "./errors.ts"
 import type * as CdpPage from "./page.ts"
@@ -232,7 +231,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
           })
           activeContexts.set(browserContextId, handle)
           for (const setup of config.contextSetups) {
-            yield* Effect.provideService(setup, InternalServices.BrowserContext, handle.context)
+            yield* setup(handle.context)
           }
           return handle.context
         })

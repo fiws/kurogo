@@ -13,18 +13,16 @@ import type * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Function from "effect/Function"
-import * as Inspectable from "effect/Inspectable"
+import type * as Inspectable from "effect/Inspectable"
 import * as Layer from "effect/Layer"
-import * as LayerMap from "effect/LayerMap"
 import * as Predicate from "effect/Predicate"
 import type * as Scope from "effect/Scope"
-import * as BrowserContext from "./BrowserContext.ts"
+import type * as BrowserContext from "./BrowserContext.ts"
 import type * as BrowserError from "./BrowserError.ts"
-import type * as Frame from "./Frame.ts"
 import * as InternalDrivers from "./internal/drivers.ts"
 import * as InternalErrors from "./internal/errors.ts"
 import * as InternalServices from "./internal/services.ts"
-import * as Page from "./Page.ts"
+import type * as Page from "./Page.ts"
 
 /**
  * Runtime type identifier for {@link Browser} instances.
@@ -34,6 +32,15 @@ import * as Page from "./Page.ts"
  * @since 0.1.0
  */
 export const TypeId = InternalServices.BrowserTypeId
+
+/**
+ * Runtime type identifier for {@link Sessions} registries.
+ *
+ * @stability experimental
+ * @category type IDs
+ * @since 0.1.0
+ */
+export const SessionsTypeId = InternalServices.SessionsTypeId
 
 /**
  * Optional ambient timeout applied to auto-waiting browser operations
@@ -72,8 +79,9 @@ export const DefaultTimeout: Context.Reference<Duration.Duration | undefined> = 
  * import { Browser, Locator, Page } from "kurogo"
  *
  * const program = Effect.gen(function*() {
- *   yield* Page.goto("https://example.com")
- *   yield* Locator.click(Locator.role("link", { name: "More information" }))
+ *   const page = yield* Page.Page
+ *   yield* page.goto("https://example.com")
+ *   yield* page.locator(Locator.role("link", { name: "More information" })).click()
  * }).pipe(Browser.withDefaultTimeout("10 seconds"))
  * ```
  *
@@ -108,14 +116,63 @@ export interface BrowserVersion {
 }
 
 /**
- * Opaque handle for a high-level browser controller managing contexts and
- * pages.
+ * Keyed registry of isolated multi-persona browser sessions created via
+ * {@link Browser.makeSessions}. Each persona gets its own incognito
+ * {@link BrowserContext.BrowserContext} and primary {@link Page.Page}, kept
+ * alive until invalidated or the owning `Scope` closes.
  *
- * **Details**
+ * **Example** (Interleaving two isolated user personas in one test)
  *
- * Interact with browsers through module-level accessors in `Browser`,
- * `BrowserContext`, and `Page`. Capture the ambient handle with
- * `yield* Browser.Browser` and re-provide it later with {@link withBrowser}.
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Browser, Locator } from "kurogo"
+ *
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const browser = yield* Browser.Browser
+ *     const sessions = yield* browser.makeSessions({
+ *       admin: { baseUrl: "http://localhost:3000" },
+ *       viewer: { baseUrl: "http://localhost:3000" }
+ *     })
+ *
+ *     const admin = yield* sessions.page("admin")
+ *     const viewer = yield* sessions.page("viewer")
+ *
+ *     yield* admin.goto("/publish")
+ *     yield* admin.locator(Locator.role("button", { name: "Publish" })).click()
+ *
+ *     yield* viewer.goto("/feed")
+ *     yield* viewer.locator(Locator.text("Published")).waitFor()
+ *   })
+ * )
+ * ```
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface Sessions<K extends string = string> extends Inspectable.Inspectable {
+  readonly [SessionsTypeId]: typeof SessionsTypeId
+  /** Lazily acquires (or returns the cached) isolated {@link BrowserContext.BrowserContext} for `name`. */
+  readonly context: (name: K) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError>
+  /** Lazily acquires (or returns the cached) primary {@link Page.Page} for `name`. */
+  readonly page: (name: K) => Effect.Effect<Page.Page, BrowserError.BrowserError>
+  /** Disposes the cached context and page for `name` so the next access creates a fresh session. */
+  readonly invalidate: (name: K) => Effect.Effect<void>
+}
+
+/**
+ * Returns whether a value is a {@link Sessions} registry.
+ *
+ * @stability experimental
+ * @category guards
+ * @since 0.1.0
+ */
+export const isSessions = (u: unknown): u is Sessions<any> => Predicate.hasProperty(u, SessionsTypeId)
+
+/**
+ * High-level browser controller managing contexts, pages, sessions, and setup
+ * hooks.
  *
  * @stability experimental
  * @category models
@@ -123,6 +180,39 @@ export interface BrowserVersion {
  */
 export interface Browser extends Inspectable.Inspectable {
   readonly [TypeId]: typeof TypeId
+  /** Retrieves version metadata from the browser backend. */
+  readonly version: Effect.Effect<BrowserVersion, BrowserError.BrowserError>
+  /** The browser's default (non-incognito) {@link BrowserContext.BrowserContext}. */
+  readonly defaultContext: BrowserContext.BrowserContext
+  /** Lists immutable {@link BrowserContext.ContextInfo} snapshots for all active contexts. */
+  readonly contexts: Effect.Effect<ReadonlyArray<BrowserContext.ContextInfo>, BrowserError.BrowserError>
+  /** Creates a scoped isolated incognito {@link BrowserContext.BrowserContext}. */
+  readonly newContext: (
+    options?: BrowserContext.ContextOptions | undefined
+  ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
+  /** Creates an isolated incognito context and opens a scoped blank {@link Page.Page} in it. */
+  readonly newPage: (
+    options?: BrowserContext.ContextOptions | undefined
+  ) => Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  /** Creates a scoped {@link Sessions} registry of isolated incognito personas. */
+  readonly makeSessions: {
+    <K extends string = string>(
+      lookup?: ((name: K) => BrowserContext.ContextOptions | undefined) | undefined
+    ): Effect.Effect<Sessions<K>, never, Scope.Scope>
+    <const Configs extends Readonly<Record<string, BrowserContext.ContextOptions>>>(
+      configs: Configs
+    ): Effect.Effect<Sessions<Extract<keyof Configs, string>>, never, Scope.Scope>
+  }
+  /** Returns a derived {@link Browser} view merging `defaults` into newly created contexts. */
+  readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => Browser
+  /** Returns a derived {@link Browser} view running `setup` on every newly created incognito context. */
+  readonly withContextSetup: (
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, Scope.Scope>
+  ) => Browser
+  /** Returns a derived {@link Browser} view running `setup` on every newly opened page. */
+  readonly withPageSetup: (
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, Scope.Scope>
+  ) => Browser
 }
 
 /**
@@ -142,49 +232,6 @@ export const Browser: Context.Service<Browser, Browser> = InternalServices.Brows
  * @since 0.1.0
  */
 export const isBrowser = (u: unknown): u is Browser => Predicate.hasProperty(u, TypeId)
-
-/**
- * Provides a {@link Browser} handle to an effect requiring the {@link Browser}
- * service.
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withBrowser: {
-  (browser: Browser): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, Exclude<R, Browser>>
-  <A, E, R>(effect: Effect.Effect<A, E, R>, browser: Browser): Effect.Effect<A, E, Exclude<R, Browser>>
-} = Function.dual(
-  2,
-  <A, E, R>(effect: Effect.Effect<A, E, R>, browser: Browser): Effect.Effect<A, E, Exclude<R, Browser>> =>
-    Effect.provideService(effect, Browser, browser)
-)
-
-/**
- * Retrieves version metadata from the {@link Browser} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const version: Effect.Effect<BrowserVersion, BrowserError.BrowserError, Browser> = Effect.flatMap(
-  Browser,
-  (browser) => InternalDrivers.getBrowserDriver(browser).version
-)
-
-/**
- * Lists immutable {@link BrowserContext.ContextInfo} snapshots for all active
- * contexts on the {@link Browser} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const contexts: Effect.Effect<
-  ReadonlyArray<BrowserContext.ContextInfo>,
-  BrowserError.BrowserError,
-  Browser
-> = Effect.flatMap(Browser, (browser) => InternalDrivers.getBrowserDriver(browser).contextInfos)
 
 /**
  * Transforms a `Layer` providing {@link Browser} so every newly created
@@ -234,14 +281,14 @@ export const withDefaultContext: {
   ): Layer.Layer<ROut | Browser, E, RIn | Exclude<Browser, ROut>> =>
     Layer.effect(
       Browser,
-      Effect.map(Browser, (browser) => InternalDrivers.getBrowserDriver(browser).withDefaultContext(defaults))
+      Effect.map(Browser, (browser) => browser.withDefaultContext(defaults))
     ).pipe(Layer.provideMerge(layer))
 )
 
 /**
  * Transforms a `Layer` providing {@link Browser} so every newly created
- * incognito context runs the scoped `setup` layer or effect before pages are
- * opened in it.
+ * incognito context runs the scoped `setup` callback before pages are opened in
+ * it.
  *
  * @see {@link withDefaultContext} for configuring default context options
  * @see {@link withPageSetup} for running scoped setup on every opened page
@@ -251,67 +298,59 @@ export const withDefaultContext: {
  * @since 0.1.0
  */
 export const withContextSetup: {
-  <RSetup>(
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+  <RSetup = never>(
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): <ROut, E, RIn>(
     layer: Layer.Layer<ROut, E, RIn>
   ) => Layer.Layer<
     ROut | Browser,
     E,
-    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | BrowserContext.BrowserContext | ROut>
+    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | Browser,
     E,
-    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | BrowserContext.BrowserContext | ROut>
+    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
 } = Function.dual(
   2,
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | Browser,
     E,
-    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | BrowserContext.BrowserContext | ROut>
+    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   > =>
     InternalDrivers.transformLayerWithSetup(
       Browser,
       layer,
       setup,
-      (browser, bound: InternalDrivers.ContextSetupEffect) =>
-        InternalDrivers.getBrowserDriver(browser).withContextSetup(bound)
+      (browser, bound) => browser.withContextSetup(bound)
     )
 )
 
 /**
  * Transforms a `Layer` providing {@link Browser} so every newly opened page
- * runs the scoped `setup` layer or effect (with `Page | Frame` provided) before
- * being handed to callers.
+ * runs the scoped `setup` callback before being handed to callers.
  *
- * **Example** (Blocking third-party images and auto-accepting dialogs on every page)
+ * **Example** (Blocking images and auto-accepting dialogs on every page)
  *
  * ```ts
  * import { NodeServices } from "@effect/platform-node"
- * import { Layer } from "effect"
+ * import { Effect, Layer } from "effect"
  * import { Browser, Chromium, Dialog, Intercept } from "kurogo"
  *
- * const pageSetup = Layer.mergeAll(
- *   Intercept.layer(Intercept.block({ resourceType: "image" })),
- *   Dialog.layerAutoAccept()
- * )
- *
  * const AppBrowser = Chromium.layerLaunch().pipe(
- *   Browser.withPageSetup(pageSetup),
+ *   Browser.withPageSetup((page) =>
+ *     Effect.gen(function*() {
+ *       yield* page.addRoute(Intercept.block({ resourceType: "image" }))
+ *       yield* page.onDialog(Dialog.autoAccept())
+ *     })
+ *   ),
  *   Layer.provide(NodeServices.layer)
  * )
  * ```
@@ -324,219 +363,37 @@ export const withContextSetup: {
  * @since 0.1.0
  */
 export const withPageSetup: {
-  <RSetup>(
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+  <RSetup = never>(
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): <ROut, E, RIn>(
     layer: Layer.Layer<ROut, E, RIn>
   ) => Layer.Layer<
     ROut | Browser,
     E,
-    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | Page.Page | Frame.Frame | ROut>
+    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | Browser,
     E,
-    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | Page.Page | Frame.Frame | ROut>
+    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
 } = Function.dual(
   2,
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | Browser,
     E,
-    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | Page.Page | Frame.Frame | ROut>
+    RIn | Exclude<Browser, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   > =>
     InternalDrivers.transformLayerWithSetup(
       Browser,
       layer,
       setup,
-      (browser, bound: InternalDrivers.PageSetupEffect) =>
-        InternalDrivers.getBrowserDriver(browser).withPageSetup(bound)
+      (browser, bound) => browser.withPageSetup(bound)
     )
 )
-
-/**
- * Runtime type identifier for {@link Sessions} registries.
- *
- * @stability experimental
- * @category type IDs
- * @since 0.1.0
- */
-export const SessionsTypeId = "~kurogo/Browser/Sessions" as const
-
-const SessionsProto: object = {
-  ...Inspectable.BaseProto,
-  toJSON(): unknown {
-    return { _id: "kurogo/Browser/Sessions" }
-  }
-}
-
-/**
- * Keyed registry of isolated multi-persona browser sessions backed by
- * `LayerMap` with `idleTimeToLive: Duration.infinity`.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface Sessions<K extends string = string> extends Inspectable.Inspectable {
-  readonly [SessionsTypeId]: typeof SessionsTypeId
-  /** Layer providing the isolated {@link BrowserContext.BrowserContext} for `name`. */
-  readonly context: (name: K) => Layer.Layer<BrowserContext.BrowserContext, BrowserError.BrowserError>
-  /** Layer providing the isolated {@link BrowserContext.BrowserContext}, primary {@link Page.Page}, and {@link Frame.Frame} for `name`. */
-  readonly page: (
-    name: K
-  ) => Layer.Layer<BrowserContext.BrowserContext | Page.Page | Frame.Frame, BrowserError.BrowserError>
-  /** Runs `effect` with the isolated {@link BrowserContext.BrowserContext} for `name`. */
-  readonly withContext: {
-    (name: K): <A, E, R>(
-      effect: Effect.Effect<A, E, R>
-    ) => Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, BrowserContext.BrowserContext>>
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      name: K
-    ): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, BrowserContext.BrowserContext>>
-  }
-  /** Runs `effect` with the isolated {@link BrowserContext.BrowserContext}, primary {@link Page.Page}, and {@link Frame.Frame} for `name`. */
-  readonly withPage: {
-    (name: K): <A, E, R>(
-      effect: Effect.Effect<A, E, R>
-    ) => Effect.Effect<
-      A,
-      E | BrowserError.BrowserError,
-      Exclude<R, BrowserContext.BrowserContext | Page.Page | Frame.Frame>
-    >
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      name: K
-    ): Effect.Effect<
-      A,
-      E | BrowserError.BrowserError,
-      Exclude<R, BrowserContext.BrowserContext | Page.Page | Frame.Frame>
-    >
-  }
-  /** Disposes the cached context and page for `name` so the next access creates a fresh session. */
-  readonly invalidate: (name: K) => Effect.Effect<void>
-}
-
-/**
- * Returns whether a value is a {@link Sessions} registry.
- *
- * @stability experimental
- * @category guards
- * @since 0.1.0
- */
-export const isSessions = (u: unknown): u is Sessions<any> => Predicate.hasProperty(u, SessionsTypeId)
-
-/**
- * Creates a scoped {@link Sessions} registry of isolated incognito personas
- * backed by `LayerMap` (`idleTimeToLive: Duration.infinity`) using the ambient
- * {@link Browser}.
- *
- * **When to use**
- *
- * Use when running multi-user or multi-persona workflows (such as `"admin"` and
- * `"guest"`) that need separate cookies, storage, and active pages kept alive
- * across interleaved steps and closed automatically when the scope closes.
- *
- * **Example** (Interleaving two isolated user personas in one test)
- *
- * ```ts
- * import { Effect } from "effect"
- * import { Browser, Locator, Page } from "kurogo"
- *
- * const program = Effect.scoped(
- *   Effect.gen(function*() {
- *     const sessions = yield* Browser.makeSessions({
- *       admin: { baseUrl: "http://localhost:3000" },
- *       viewer: { baseUrl: "http://localhost:3000" }
- *     })
- *
- *     yield* Page.goto("/publish").pipe(
- *       Effect.andThen(Locator.click(Locator.role("button", { name: "Publish" }))),
- *       sessions.withPage("admin")
- *     )
- *
- *     yield* Page.goto("/feed").pipe(
- *       Effect.andThen(Locator.waitFor(Locator.text("Published"))),
- *       sessions.withPage("viewer")
- *     )
- *   })
- * )
- * ```
- *
- * @stability experimental
- * @category constructors
- * @since 0.1.0
- */
-export const makeSessions: {
-  <K extends string = string>(
-    lookup?: ((name: K) => BrowserContext.ContextOptions | undefined) | undefined
-  ): Effect.Effect<Sessions<K>, never, Browser | Scope.Scope>
-  <const Configs extends Readonly<Record<string, BrowserContext.ContextOptions>>>(
-    configs: Configs
-  ): Effect.Effect<Sessions<Extract<keyof Configs, string>>, never, Browser | Scope.Scope>
-} = ((
-  lookupOrConfigs?:
-    | ((name: string) => BrowserContext.ContextOptions | undefined)
-    | Readonly<Record<string, BrowserContext.ContextOptions>>
-    | undefined
-) =>
-  Effect.gen(function*() {
-    const resolveOptions = (name: string): BrowserContext.ContextOptions | undefined => {
-      if (lookupOrConfigs === undefined) return undefined
-      if (typeof lookupOrConfigs === "function") return lookupOrConfigs(name)
-      return Object.hasOwn(lookupOrConfigs, name) ? lookupOrConfigs[name] : undefined
-    }
-
-    const contextMap = yield* LayerMap.make(
-      (name: string) => Layer.fresh(BrowserContext.layer(resolveOptions(name))),
-      { idleTimeToLive: Duration.infinity }
-    )
-
-    const pageMap = yield* LayerMap.make(
-      (name: string) => Layer.fresh(Page.layer).pipe(Layer.provideMerge(contextMap.get(name))),
-      { idleTimeToLive: Duration.infinity }
-    )
-
-    const withContext: Sessions["withContext"] = Function.dual(
-      2,
-      <A, E, R>(
-        effect: Effect.Effect<A, E, R>,
-        name: string
-      ): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, BrowserContext.BrowserContext>> =>
-        Effect.provide(effect, contextMap.get(name))
-    )
-
-    const withPage: Sessions["withPage"] = Function.dual(
-      2,
-      <A, E, R>(
-        effect: Effect.Effect<A, E, R>,
-        name: string
-      ): Effect.Effect<
-        A,
-        E | BrowserError.BrowserError,
-        Exclude<R, BrowserContext.BrowserContext | Page.Page | Frame.Frame>
-      > => Effect.provide(effect, pageMap.get(name))
-    )
-
-    return Object.assign(Object.create(SessionsProto), {
-      [SessionsTypeId]: SessionsTypeId,
-      context: (name: string) => contextMap.get(name),
-      page: (name: string) => pageMap.get(name),
-      withContext,
-      withPage,
-      invalidate: (name: string) => pageMap.invalidate(name).pipe(Effect.andThen(contextMap.invalidate(name)))
-    })
-  })) as any

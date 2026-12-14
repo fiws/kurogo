@@ -19,14 +19,12 @@ import type * as BrowserPool from "../BrowserPool.ts"
 import type * as CdpClient from "../cdp/CdpClient.ts"
 import type * as Dialog from "../Dialog.ts"
 import type * as Download from "../Download.ts"
-import type * as FileChooser from "../FileChooser.ts"
 import type * as Frame from "../Frame.ts"
 import type * as Intercept from "../Intercept.ts"
 import type * as Locator from "../Locator.ts"
 import type * as Page from "../Page.ts"
 import type * as InternalFiles from "./files.ts"
 import type * as InternalLocator from "./locator.ts"
-import * as InternalServices from "./services.ts"
 
 /** @internal */
 export const BrowserDriverSymbol = Symbol.for("kurogo/Browser/driver")
@@ -41,23 +39,17 @@ export const PageDriverSymbol = Symbol.for("kurogo/Page/driver")
 export const FrameDriverSymbol = Symbol.for("kurogo/Frame/driver")
 
 /** @internal */
-export const PoolDriverSymbol = Symbol.for("kurogo/BrowserPool/driver")
-
-/** @internal */
 export const DownloadDriverSymbol = Symbol.for("kurogo/Download/driver")
 
 /** @internal */
-export const FileChooserDriverSymbol = Symbol.for("kurogo/FileChooser/driver")
+export type ContextSetupEffect = (
+  context: BrowserContext.BrowserContext
+) => Effect.Effect<unknown, BrowserError.BrowserError, Scope.Scope>
 
 /** @internal */
-export type ContextSetupEffect = Effect.Effect<
-  void,
-  BrowserError.BrowserError,
-  Scope.Scope | BrowserContext.BrowserContext
->
-
-/** @internal */
-export type PageSetupEffect = Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | Page.Page | Frame.Frame>
+export type PageSetupEffect = (
+  page: Page.Page
+) => Effect.Effect<unknown, BrowserError.BrowserError, Scope.Scope>
 
 /** @internal */
 export interface ContextInfoRecord {
@@ -139,6 +131,8 @@ export interface FrameDriver extends FrameDocumentOps, Omit<InternalLocator.Fram
     iframeLocator: Locator.Locator
   ) => Effect.Effect<Frame.Frame, BrowserError.BrowserError>
   readonly name: Effect.Effect<string, BrowserError.BrowserError>
+  readonly defaultTimeout?: Duration.Duration | undefined
+  readonly baseUrl?: string | undefined
 
   // --- Protocol escape hatches ---
 
@@ -385,13 +379,9 @@ export interface BrowserDriver {
 
   readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => Browser.Browser
 
-  readonly withContextSetup: (
-    setup: Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | BrowserContext.BrowserContext>
-  ) => Browser.Browser
+  readonly withContextSetup: (setup: ContextSetupEffect) => Browser.Browser
 
-  readonly withPageSetup: (
-    setup: Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | Page.Page | Frame.Frame>
-  ) => Browser.Browser
+  readonly withPageSetup: (setup: PageSetupEffect) => Browser.Browser
 
   // --- Protocol escape hatches ---
 
@@ -401,7 +391,7 @@ export interface BrowserDriver {
 
 /** @internal */
 export interface BrowserPoolDriver {
-  readonly acquirePage: {
+  readonly newPage: {
     (
       options?: BrowserContext.ContextOptions | undefined
     ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
@@ -411,44 +401,26 @@ export interface BrowserPoolDriver {
     ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
   }
 
-  readonly acquireContext: (
+  readonly newContext: (
     options?: BrowserContext.ContextOptions | undefined
   ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
 
   readonly withPage: {
-    (
-      url: string,
-      options?: NavigatePageOptions | undefined
-    ): <A, E, R>(
-      effect: Effect.Effect<A, E, R>
-    ) => Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, Page.Page | Frame.Frame>>
     <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      url: string,
-      options?: NavigatePageOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, Page.Page | Frame.Frame>>
+      use: (page: Page.Page) => Effect.Effect<A, E, R>,
+      options?: BrowserContext.ContextOptions | undefined
+    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
     <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      options?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, Page.Page | Frame.Frame>>
-    (
-      options?: BrowserContext.ContextOptions | undefined
-    ): <A, E, R>(
-      effect: Effect.Effect<A, E, R>
-    ) => Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, Page.Page | Frame.Frame>>
+      url: string,
+      use: (page: Page.Page) => Effect.Effect<A, E, R>,
+      options?: NavigatePageOptions | undefined
+    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
   }
 
-  readonly withContext: {
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      options?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, BrowserContext.BrowserContext>>
-    (
-      options?: BrowserContext.ContextOptions | undefined
-    ): <A, E, R>(
-      effect: Effect.Effect<A, E, R>
-    ) => Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, BrowserContext.BrowserContext>>
-  }
+  readonly withContext: <A, E, R>(
+    use: (context: BrowserContext.BrowserContext) => Effect.Effect<A, E, R>,
+    options?: BrowserContext.ContextOptions | undefined
+  ) => Effect.Effect<A, E | BrowserError.BrowserError, R>
 
   readonly stats: Effect.Effect<Pool.Stats>
   readonly get: Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope>
@@ -456,36 +428,26 @@ export interface BrowserPoolDriver {
 
   readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => BrowserPool.BrowserPool
 
-  readonly withContextSetup: (
-    setup: Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | BrowserContext.BrowserContext>
-  ) => BrowserPool.BrowserPool
+  readonly withContextSetup: (setup: ContextSetupEffect) => BrowserPool.BrowserPool
 
-  readonly withPageSetup: (
-    setup: Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | Page.Page | Frame.Frame>
-  ) => BrowserPool.BrowserPool
+  readonly withPageSetup: (setup: PageSetupEffect) => BrowserPool.BrowserPool
 }
 
 /** @internal */
-export const getBrowserDriver = (browser: Browser.Browser): BrowserDriver => {
-  const driver = (browser as { readonly [BrowserDriverSymbol]?: BrowserDriver | undefined })[BrowserDriverSymbol]
-  if (driver === undefined) {
-    throw new Error("Invalid Browser handle: missing internal BrowserDriver")
-  }
-  return driver
-}
+export const getBrowserDriverOption = (browser: Browser.Browser): BrowserDriver | undefined =>
+  (browser as { readonly [BrowserDriverSymbol]?: BrowserDriver | undefined })[BrowserDriverSymbol]
 
 /** @internal */
-export const getContextDriver = (context: BrowserContext.BrowserContext): BrowserContextDriver => {
-  const driver = (context as { readonly [ContextDriverSymbol]?: BrowserContextDriver | undefined })[ContextDriverSymbol]
-  if (driver === undefined) {
-    throw new Error("Invalid BrowserContext handle: missing internal BrowserContextDriver")
-  }
-  return driver
-}
+export const getContextDriverOption = (context: BrowserContext.BrowserContext): BrowserContextDriver | undefined =>
+  (context as { readonly [ContextDriverSymbol]?: BrowserContextDriver | undefined })[ContextDriverSymbol]
+
+/** @internal */
+export const getPageDriverOption = (page: Page.Page): PageDriver | undefined =>
+  (page as { readonly [PageDriverSymbol]?: PageDriver | undefined })[PageDriverSymbol]
 
 /** @internal */
 export const getPageDriver = (page: Page.Page): PageDriver => {
-  const driver = (page as { readonly [PageDriverSymbol]?: PageDriver | undefined })[PageDriverSymbol]
+  const driver = getPageDriverOption(page)
   if (driver === undefined) {
     throw new Error("Invalid Page handle: missing internal PageDriver")
   }
@@ -493,8 +455,12 @@ export const getPageDriver = (page: Page.Page): PageDriver => {
 }
 
 /** @internal */
+export const getFrameDriverOption = (frame: Frame.Frame): FrameDriver | undefined =>
+  (frame as { readonly [FrameDriverSymbol]?: FrameDriver | undefined })[FrameDriverSymbol]
+
+/** @internal */
 export const getFrameDriver = (frame: Frame.Frame): FrameDriver => {
-  const driver = (frame as { readonly [FrameDriverSymbol]?: FrameDriver | undefined })[FrameDriverSymbol]
+  const driver = getFrameDriverOption(frame)
   if (driver === undefined) {
     throw new Error("Invalid Frame handle: missing internal FrameDriver")
   }
@@ -502,54 +468,8 @@ export const getFrameDriver = (frame: Frame.Frame): FrameDriver => {
 }
 
 /** @internal */
-export const getPoolDriver = (pool: BrowserPool.BrowserPool): BrowserPoolDriver => {
-  const driver = (pool as { readonly [PoolDriverSymbol]?: BrowserPoolDriver | undefined })[PoolDriverSymbol]
-  if (driver === undefined) {
-    throw new Error("Invalid BrowserPool handle: missing internal BrowserPoolDriver")
-  }
-  return driver
-}
-
-/** @internal */
-export const getDownloadDriver = (download: Download.Download): DownloadDriver => {
-  const driver = (download as { readonly [DownloadDriverSymbol]?: DownloadDriver | undefined })[DownloadDriverSymbol]
-  if (driver === undefined) {
-    throw new Error("Invalid Download handle: missing internal DownloadDriver")
-  }
-  return driver
-}
-
-/** @internal */
-export const getFileChooserDriver = (fileChooser: FileChooser.FileChooser): FileChooserDriver => {
-  const driver =
-    (fileChooser as { readonly [FileChooserDriverSymbol]?: FileChooserDriver | undefined })[FileChooserDriverSymbol]
-  if (driver === undefined) {
-    throw new Error("Invalid FileChooser handle: missing internal FileChooserDriver")
-  }
-  return driver
-}
-
-/**
- * Builds a `Context` providing both `Page.Page` and `Frame.Frame` (bound to
- * `page`'s main frame) for `Layer.effectContext`.
- *
- * @internal
- */
-export const makePageAndFrameContext = (page: Page.Page): Context.Context<Page.Page | Frame.Frame> => {
-  const driver = getPageDriver(page)
-  return Context.make(InternalServices.Page, page).pipe(Context.add(InternalServices.Frame, driver.mainFrame))
-}
-
-/**
- * Provides both `Page.Page` and `Frame.Frame` (bound to `page`'s main frame) to
- * `effect`.
- *
- * @internal
- */
-export const providePageAndFrame = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  page: Page.Page
-): Effect.Effect<A, E, Exclude<R, Page.Page | Frame.Frame>> => Effect.provide(effect, makePageAndFrameContext(page))
+export const getDownloadDriverOption = (download: Download.Download): DownloadDriver | undefined =>
+  (download as { readonly [DownloadDriverSymbol]?: DownloadDriver | undefined })[DownloadDriverSymbol]
 
 /** @internal */
 export const pickFrameDocumentOps = (frameDriver: FrameDocumentOps): FrameDocumentOps => ({
@@ -650,48 +570,39 @@ export const runPageSetups = (
     ? Effect.void
     : Effect.forEach(
       pageSetups,
-      (setup) => providePageAndFrame(setup, page),
+      (setup) => setup(page),
       { concurrency: 1, discard: true }
     )
 
 /** @internal */
-export const transformLayerWithSetup = <TagId, TagService, Provided, ROut, E, RIn, RSetup>(
+export const transformLayerWithSetup = <TagId, TagService, Target, ROut, E, RIn, RSetup>(
   tag: Context.Service<TagId, TagService>,
   layer: Layer.Layer<ROut, E, RIn>,
-  setup:
-    | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-    | Effect.Effect<any, BrowserError.BrowserError, RSetup>,
+  setup: (target: Target) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>,
   apply: (
     service: TagService,
-    boundSetup: Effect.Effect<void, BrowserError.BrowserError, Provided>
+    boundSetup: (target: Target) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
   ) => TagService
 ): Layer.Layer<
   ROut | TagId,
   E,
-  RIn | Exclude<TagId, ROut> | Exclude<RSetup, Provided | ROut>
+  RIn | Exclude<TagId, ROut> | Exclude<RSetup, Scope.Scope | ROut>
 > =>
   Layer.fromBuildMemo((memoMap, scope) =>
     Effect.gen(function*() {
       const provided = yield* Layer.buildWithMemoMap(layer, memoMap, scope)
-      const ambient = yield* Effect.context<Exclude<TagId, ROut> | Exclude<RSetup, Provided | ROut>>()
+      const ambient = yield* Effect.context<Exclude<TagId, ROut> | Exclude<RSetup, Scope.Scope | ROut>>()
       const captured = Context.merge(ambient, provided)
       const service = Context.get(captured as Context.Context<TagId>, tag)
-      const boundSetup: Effect.Effect<void, BrowserError.BrowserError, Provided> = Effect.flatMap(
-        Effect.context<Provided>(),
-        (checkoutCtx) => {
-          const merged = Context.merge(captured, checkoutCtx)
-          if (Layer.isLayer(setup)) {
-            return Effect.provideContext(
-              Layer.build(setup as Layer.Layer<never, BrowserError.BrowserError, RSetup>).pipe(Effect.asVoid),
-              merged as Context.Context<RSetup | Scope.Scope>
+      const boundSetup = (target: Target): Effect.Effect<void, BrowserError.BrowserError, Scope.Scope> =>
+        Effect.flatMap(
+          Effect.context<Scope.Scope>(),
+          (checkoutCtx) =>
+            Effect.provideContext(
+              Effect.asVoid(setup(target)),
+              Context.merge(captured, checkoutCtx) as Context.Context<RSetup>
             )
-          }
-          return Effect.provideContext(
-            Effect.asVoid(setup as Effect.Effect<unknown, BrowserError.BrowserError, RSetup>),
-            merged as Context.Context<RSetup>
-          )
-        }
-      )
+        )
       return Context.add(provided, tag, apply(service, boundSetup))
     })
   )

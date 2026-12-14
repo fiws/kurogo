@@ -1,15 +1,15 @@
 /**
  * Scoped, Effect-native browser play cursor for `kurogo`.
  *
- * Acquire a cursor inside `Effect.gen` with {@link make} (using an ambient
- * {@link Page.Page}) or {@link open} (checking out an isolated page from
- * {@link BrowserPool.BrowserPool}) bound to the current `Scope`. Drive the
- * browser with first-class interaction steps (`click`, `fill`, `goto`,
- * `press`, `selectOption`, etc.), fluent web-first assertions (`expect`),
- * pausable `Schema`-typed network gates (`network`), non-deadlocking dialog
- * expectations (`dialogs`), browser clock controls (`clock`), and
- * callback-scoped sub-contexts (`withinFrame`, `inPopup`, `withTabs`,
- * `withClock`, `withTimeout`, `asPersona`).
+ * Acquire a cursor inside `Effect.gen` with {@link make} (attaching to an
+ * explicit {@link Page.Page}) or {@link open} (checking out an isolated page
+ * from an explicit {@link BrowserPool.BrowserPool}) bound to the current
+ * `Scope`. Drive the browser with first-class interaction steps (`click`,
+ * `fill`, `goto`, `press`, `selectOption`, etc.), fluent web-first assertions
+ * (`expect`), pausable `Schema`-typed network gates (`network`),
+ * non-deadlocking dialog expectations (`dialogs`), browser clock controls
+ * (`clock`), and callback-scoped sub-contexts (`withinFrame`, `inPopup`,
+ * `withTabs`, `withClock`, `withTimeout`, `asPersona`).
  *
  * **Details**
  *
@@ -26,7 +26,7 @@
  * **Example** (Driving a checkout flow with a held network gate and dialog)
  *
  * ```ts
- * import { Chromium, Locator } from "kurogo"
+ * import { BrowserPool, Chromium, Locator } from "kurogo"
  * import { Dialogs, Network, Play } from "kurogo/testing"
  * import { NodeServices } from "@effect/platform-node"
  * import { assert, layer } from "@effect/vitest"
@@ -47,7 +47,8 @@
  * layer(poolLayer, { excludeTestServices: true })("orders", (it) => {
  *   it.effect("submits an order after confirmation", () =>
  *     Effect.gen(function*() {
- *       const play = yield* Play.open({
+ *       const pool = yield* BrowserPool.BrowserPool
+ *       const play = yield* Play.open(pool, {
  *         url: "http://localhost:3000/checkout",
  *         hold: [CreateOrder],
  *         failOnPageError: true
@@ -251,6 +252,10 @@ export const isPlay = (u: unknown): u is Play => Predicate.hasProperty(u, PlayTy
  *
  * **Details**
  *
+ * `page` and `frame` provide the active handles for capturing diagnostics
+ * (such as `context.page.screenshot()` or `context.frame.url`). If a hook was
+ * registered on a nested popup or tab that has already closed before teardown,
+ * `page` and `frame` fall back to the root play page and its main frame.
  * `pendingRequests`, `pageErrors`, and `consoleErrors` are formatted snapshots
  * matching {@link PlayError}, captured before held network requests are
  * released so hooks can inspect in-flight requests even though
@@ -261,6 +266,8 @@ export const isPlay = (u: unknown): u is Play => Predicate.hasProperty(u, PlayTy
  * @since 0.1.0
  */
 export interface FailureContext {
+  readonly page: Page.Page
+  readonly frame: Frame.Frame
   readonly stepIndex: number
   readonly stepLabel: string
   readonly transcript: ReadonlyArray<StepRecord>
@@ -389,7 +396,7 @@ export interface PlayNetwork {
   ): Effect.Effect<void, PlayError>
 
   /** Attaches a declarative {@link Intercept.Route} without holding matching requests in the pending queue. */
-  mock<R = never>(route: Intercept.Route<R>): Effect.Effect<void, PlayError, Exclude<R, Page.Page | Frame.Frame>>
+  mock<R = never>(route: Intercept.Route<R>): Effect.Effect<void, PlayError, R>
 
   /**
    * Marks one or more held {@link Network.RequestDef}s (on this cursor's page)
@@ -413,7 +420,7 @@ export interface PlayNetwork {
   ): Effect.Effect<
     Network.HeldRequest<Body, Response, REnc>,
     PlayError,
-    Exclude<RDef | Network.CheckContext<Ret>, Page.Page | Frame.Frame>
+    RDef | Network.CheckContext<Ret>
   >
   expect<Body, RDef, Response, REnc, Ret = void>(
     def: Network.RequestDef<Body, RDef, Response, REnc>,
@@ -426,7 +433,7 @@ export interface PlayNetwork {
   ): Effect.Effect<
     Network.HeldRequest<Body, Response, REnc>,
     PlayError,
-    Exclude<RDef | Network.CheckContext<Ret>, Page.Page | Frame.Frame>
+    RDef | Network.CheckContext<Ret>
   >
 
   /**
@@ -441,7 +448,7 @@ export interface PlayNetwork {
   ): Effect.Effect<
     Network.HeldRequest<Body, Response, REnc>,
     PlayError,
-    Exclude<RDef | Network.CheckContext<Ret>, Page.Page | Frame.Frame>
+    RDef | Network.CheckContext<Ret>
   >
   expectExact<Body, RDef, Response, REnc, Ret = void>(
     def: Network.RequestDef<Body, RDef, Response, REnc>,
@@ -455,7 +462,7 @@ export interface PlayNetwork {
   ): Effect.Effect<
     Network.HeldRequest<Body, Response, REnc>,
     PlayError,
-    Exclude<RDef | Network.CheckContext<Ret>, Page.Page | Frame.Frame>
+    RDef | Network.CheckContext<Ret>
   >
   expectExact(
     defs: ReadonlyArray<Network.RequestDef<any, any, any, any>>,
@@ -476,7 +483,7 @@ export interface PlayNetwork {
   ): Effect.Effect<
     Network.MatchedRequest<Body>,
     PlayError,
-    Exclude<RDef | Network.CheckContext<Ret>, Page.Page | Frame.Frame>
+    RDef | Network.CheckContext<Ret>
   >
   expectRecorded<Body, RDef, Ret = void>(
     def: Network.RequestDef<Body, RDef, any, any>,
@@ -489,13 +496,13 @@ export interface PlayNetwork {
   ): Effect.Effect<
     Network.MatchedRequest<Body>,
     PlayError,
-    Exclude<RDef | Network.CheckContext<Ret>, Page.Page | Frame.Frame>
+    RDef | Network.CheckContext<Ret>
   >
 
   /** Returns a snapshot of all requests recorded so far for `def` on the current page, decoding each body schema. */
   recorded<Body, RDef>(
     def: Network.RequestDef<Body, RDef, any, any>
-  ): Effect.Effect<ReadonlyArray<Network.MatchedRequest<Body>>, PlayError, Exclude<RDef, Page.Page | Frame.Frame>>
+  ): Effect.Effect<ReadonlyArray<Network.MatchedRequest<Body>>, PlayError, RDef>
 
   /**
    * Resolves either the oldest pending held request matching a
@@ -516,7 +523,7 @@ export interface PlayNetwork {
       request: Network.MatchedRequest<TargetBody<Target>>
     ) => Intercept.Action | Effect.Effect<Intercept.Action, EAction, RAction>,
     options?: ResolveOptions<Target>
-  ): Effect.Effect<void, PlayError, Exclude<TargetDecodeContext<Target> | RAction, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, PlayError, TargetDecodeContext<Target> | RAction>
 
   /**
    * Resolves either the oldest pending held request matching a
@@ -539,16 +546,13 @@ export interface PlayNetwork {
   ): Effect.Effect<
     void,
     PlayError,
-    Exclude<
-      TargetDecodeContext<Target> | TargetEncodeContext<Target> | CallbackContext<ReturnType<Fn>>,
-      Page.Page | Frame.Frame
-    >
+    TargetDecodeContext<Target> | TargetEncodeContext<Target> | CallbackContext<ReturnType<Fn>>
   >
   fulfillJson<Target extends NetworkTarget, A = TargetResponse<Target>>(
     target: Target,
     data: StaticPayload<TargetResponse<Target>, A>,
     options?: FulfillJsonOptions<Target>
-  ): Effect.Effect<void, PlayError, Exclude<TargetEncodeContext<Target>, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, PlayError, TargetEncodeContext<Target>>
 
   /**
    * Asserts that no unresolved held network requests are currently pending on
@@ -569,20 +573,20 @@ export interface PlayDialogs {
   /** Enqueues an expected JavaScript dialog to be answered when triggered by a subsequent step. */
   expect<RAction = never>(
     action: Dialog.DialogAction | Dialog.Handler<RAction>
-  ): Effect.Effect<void, PlayError, Exclude<RAction, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, PlayError, RAction>
   expect<RAction = never, Ret = void>(
     options: {
       readonly match?: Dialogs.DialogMatcher | undefined
       readonly action: Dialog.DialogAction | Dialog.Handler<RAction>
       readonly check?: ((dialog: Dialog.Dialog) => Ret & Dialogs.CheckReturn<Types.NoInfer<Ret>>) | undefined
     }
-  ): Effect.Effect<void, PlayError, Exclude<RAction | Dialogs.CheckContext<Ret>, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, PlayError, RAction | Dialogs.CheckContext<Ret>>
 
   /** Runs `trigger` while expecting and answering a single JavaScript dialog. */
   during<A, E, R, RAction = never>(
     trigger: Effect.Effect<A, E, R>,
     action: Dialog.DialogAction | Dialog.Handler<RAction>
-  ): Effect.Effect<A, PlayError, Exclude<R | RAction, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, PlayError, R | RAction>
   during<A, E, R, RAction = never, Ret = void>(
     trigger: Effect.Effect<A, E, R>,
     options: {
@@ -590,7 +594,7 @@ export interface PlayDialogs {
       readonly action: Dialog.DialogAction | Dialog.Handler<RAction>
       readonly check?: ((dialog: Dialog.Dialog) => Ret & Dialogs.CheckReturn<Types.NoInfer<Ret>>) | undefined
     }
-  ): Effect.Effect<A, PlayError, Exclude<R | RAction | Dialogs.CheckContext<Ret>, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, PlayError, R | RAction | Dialogs.CheckContext<Ret>>
 
   /** Asserts that all queued `expect` dialog expectations have been triggered, consumed, and matched. */
   expectAllConsumed(): Effect.Effect<void, PlayError>
@@ -722,20 +726,19 @@ export interface PlayExpect {
   }
   all<const Assertions extends ReadonlyArray<Effect.Effect<any, any, any>>>(
     ...assertions: Assertions & { readonly [K in keyof Assertions]: VoidEffect<Types.NoInfer<Assertions[K]>> }
-  ): Effect.Effect<void, PlayError, Exclude<Effect.Services<Assertions[number]>, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, PlayError, Effect.Services<Assertions[number]>>
   /**
    * Repeatedly executes `effect` and validates its result with `check` until
    * `check` succeeds or the timeout expires. Accepts synchronous
    * (`boolean | void`), `Effect`-returning (`Effect<boolean | void>`), and
-   * conditional sync-or-`Effect` callbacks while eliminating ambient `Page`
-   * and `Frame` requirements. Returning a `Promise` or thenable is rejected at
-   * compile time and fails immediately at runtime.
+   * conditional sync-or-`Effect` callbacks. Returning a `Promise` or thenable
+   * is rejected at compile time and fails immediately at runtime.
    */
   poll<A, E, R, Ret>(
     effect: Effect.Effect<A, E, R>,
     check: (value: A) => Ret & Expect.PollCheckReturn<Types.NoInfer<Ret>>,
     options?: (Expect.ExpectOptions & { readonly label?: string | undefined }) | undefined
-  ): Effect.Effect<void, PlayError, Exclude<R | Expect.PollCheckContext<Ret>, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, PlayError, R | Expect.PollCheckContext<Ret>>
   noPageErrors(): Effect.Effect<void, PlayError>
   noConsoleErrors(): Effect.Effect<void, PlayError>
 }
@@ -770,14 +773,14 @@ export interface Play extends Pipeable.Pipeable {
 
   /**
    * Executes an arbitrary `kurogo` or custom `Effect` through the
-   * cursor pipeline (providing `page` and `frame`, active timeout, transcript
-   * recording, `failOnPageError` racing, dialog mismatch checks, and call-site
-   * stack pinning).
+   * cursor pipeline (applying the active timeout, transcript recording,
+   * `failOnPageError` racing, dialog mismatch checks, and call-site stack
+   * pinning).
    */
   run<A, E, R>(
     effect: Effect.Effect<A, E, R>,
     label?: string | undefined
-  ): Effect.Effect<A, PlayError, Exclude<R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, PlayError, R>
 
   /**
    * Registers a diagnostic hook invoked when the enclosing play scope fails or
@@ -787,13 +790,13 @@ export interface Play extends Pipeable.Pipeable {
    */
   onFailure<R = never>(
     handler: (context: FailureContext) => Effect.Effect<void, unknown, R>
-  ): Effect.Effect<void, never, Exclude<R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, never, R>
 
   /** Applies page preconditions in strict pre-navigation order and optionally navigates or loads HTML. */
   given(options?: PlayOptions<never, never, never> | undefined): Effect.Effect<void, PlayError>
   given<RRoutes = never, RDialogs = never, RFailure = never>(
     options?: PlayOptions<RRoutes, RDialogs, RFailure> | undefined
-  ): Effect.Effect<void, PlayError, Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>>
+  ): Effect.Effect<void, PlayError, RRoutes | RDialogs | RFailure>
 
   /** Navigates the active page to `url`. */
   goto(
@@ -805,7 +808,7 @@ export interface Play extends Pipeable.Pipeable {
     } | undefined
   ): Effect.Effect<void, PlayError>
 
-  /** Loads raw HTML into the active page via `Page.setContent`. */
+  /** Loads raw HTML into the active page via `page.setContent`. */
   setContent(
     html: string,
     options?: {
@@ -941,40 +944,40 @@ export interface Play extends Pipeable.Pipeable {
   withinFrame<A, E, R>(
     iframe: Locator.Locator | readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>],
     f: (frame: Play) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, E | PlayError, R>
 
   /** Triggers a popup, runs `f` with a child cursor bound to the popup page, and closes the popup on exit. */
   inPopup<A, E, R, RTrigger = never>(
     trigger: Effect.Effect<any, any, RTrigger>,
     f: (popup: Play) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<RTrigger | R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, E | PlayError, RTrigger | R>
 
   /** Runs `f` with a {@link TabbedPlay} cursor providing named tab management via `inTab`. */
   withTabs<A, E, R>(
     f: (tabs: TabbedPlay) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<R, Page.Page | Frame.Frame | Page.Tabs>>
+  ): Effect.Effect<A, E | PlayError, R>
 
   /** Runs `f` with a scoped browser fake clock installed, restoring native timers on exit. */
   withClock<A, E, R>(
     f: (clocked: Play) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, E | PlayError, R>
   withClock<A, E, R>(
     options: BrowserClock.TimeInput | BrowserClock.ClockOptions | undefined,
     f: (clocked: Play) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, E | PlayError, R>
 
   /** Runs `f` with an overridden default timeout for all steps on the child cursor. */
   withTimeout<A, E, R>(
     duration: Duration.Input,
     f: (timed: Play) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, E | PlayError, R>
 
   /** Runs `f` with a child cursor bound to the named persona session from `sessions`. */
   asPersona<K extends string, A, E, R>(
     sessions: Browser.Sessions<K>,
     name: K,
     f: (persona: Play) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<R, BrowserContext.BrowserContext | Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, E | PlayError, R>
 }
 
 /**
@@ -990,7 +993,7 @@ export interface TabbedPlay extends Play {
   inTab<A, E, R>(
     name: string,
     f: (tab: Play) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | PlayError, Exclude<R, Page.Page | Frame.Frame>>
+  ): Effect.Effect<A, E | PlayError, R>
 }
 
 const errorFactory: InternalPlay.PlayErrorFactory = {
@@ -1000,9 +1003,8 @@ const errorFactory: InternalPlay.PlayErrorFactory = {
 }
 
 /**
- * Creates a scoped {@link Play} cursor attached to the ambient
- * {@link Page.Page} (and ambient {@link Frame.Frame}, defaulting to the page's
- * main frame).
+ * Creates a scoped {@link Play} cursor attached to `page` (bound to its main
+ * frame).
  *
  * **Details**
  *
@@ -1014,26 +1016,28 @@ const errorFactory: InternalPlay.PlayErrorFactory = {
  * not consumed, or a fatal page/console error occurred. Held requests are
  * always aborted cleanly during scope teardown.
  *
- * **Example** (Attaching a Play cursor to an existing ambient Page)
+ * **Example** (Attaching a Play cursor to an existing Page)
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Locator, Page } from "kurogo"
+ * import { Browser, Locator } from "kurogo"
  * import { Play } from "kurogo/testing"
  *
  * const program = Effect.scoped(
  *   Effect.gen(function*() {
- *     const play = yield* Play.make({
+ *     const browser = yield* Browser.Browser
+ *     const page = yield* browser.newPage()
+ *     const play = yield* Play.make(page, {
  *       html: "<button>Save</button><output></output>",
  *       failOnPageError: true
  *     })
  *     yield* play.click(Locator.role("button", { name: "Save" }))
  *     yield* play.expect(Locator.role("button")).toBeEnabled()
  *   })
- * ).pipe(Page.withIsolated())
+ * )
  * ```
  *
- * @see {@link open} to acquire an isolated page from {@link BrowserPool.BrowserPool}
+ * @see {@link open} to acquire an isolated page from a {@link BrowserPool.BrowserPool}
  * @see {@link Play} for the cursor methods
  *
  * @stability experimental
@@ -1041,35 +1045,37 @@ const errorFactory: InternalPlay.PlayErrorFactory = {
  * @since 0.1.0
  */
 export const make: {
-  (options?: PlayOptions<never, never, never> | undefined): Effect.Effect<Play, PlayError, Page.Page | Scope.Scope>
+  (
+    page: Page.Page,
+    options?: PlayOptions<never, never, never> | undefined
+  ): Effect.Effect<Play, PlayError, Scope.Scope>
   <RRoutes = never, RDialogs = never, RFailure = never>(
+    page: Page.Page,
     options?: PlayOptions<RRoutes, RDialogs, RFailure> | undefined
-  ): Effect.Effect<
-    Play,
-    PlayError,
-    Page.Page | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
-  >
-} = ((options?: PlayOptions<any, any, any> | undefined) => InternalPlay.makePlay(make, errorFactory, options)) as any
+  ): Effect.Effect<Play, PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
+} =
+  ((page: Page.Page, options?: PlayOptions<any, any, any> | undefined) =>
+    InternalPlay.makePlay(page, make, errorFactory, options)) as any
 
 /**
- * Acquires a fresh isolated page from {@link BrowserPool.BrowserPool} in the
- * current `Scope` and returns a {@link Play} cursor attached to it.
+ * Acquires a fresh isolated page from `pool` in the current `Scope` and returns
+ * a {@link Play} cursor attached to it.
  *
  * **When to use**
  *
  * Use when writing `@effect/vitest` `layer(poolLayer, { excludeTestServices: true })`
  * suites so each `it.effect` test gets an isolated browser context, scoped
  * end-of-test checks, and automatic teardown without wrapping every test in
- * `BrowserPool.withPage(...)`.
+ * `pool.withPage(...)`.
  *
  * **Details**
  *
  * Accepts all {@link PlayOptions} plus `context` (`BrowserContext.ContextOptions`)
- * forwarded when acquiring the isolated page from the pool. End-of-scope checks
+ * forwarded when acquiring the isolated page from `pool`. End-of-scope checks
  * and `onFailure` hooks run before routes unregister and before the page is
  * closed and returned to the pool.
  *
- * @see {@link make} to attach a play cursor to an existing ambient {@link Page.Page}
+ * @see {@link make} to attach a play cursor to an existing {@link Page.Page}
  * @see {@link Play} for the cursor methods
  *
  * @stability experimental
@@ -1078,17 +1084,15 @@ export const make: {
  */
 export const open: {
   (
+    pool: BrowserPool.BrowserPool,
     options?:
       | (PlayOptions<never, never, never> & { readonly context?: BrowserContext.ContextOptions | undefined })
       | undefined
-  ): Effect.Effect<Play, PlayError, BrowserPool.BrowserPool | Scope.Scope>
+  ): Effect.Effect<Play, PlayError, Scope.Scope>
   <RRoutes = never, RDialogs = never, RFailure = never>(
+    pool: BrowserPool.BrowserPool,
     options?:
       | (PlayOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
       | undefined
-  ): Effect.Effect<
-    Play,
-    PlayError,
-    BrowserPool.BrowserPool | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
-  >
-} = ((options?: any) => InternalPlay.openPlay(open, errorFactory, options)) as any
+  ): Effect.Effect<Play, PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
+} = ((pool: BrowserPool.BrowserPool, options?: any) => InternalPlay.openPlay(pool, open, errorFactory, options)) as any

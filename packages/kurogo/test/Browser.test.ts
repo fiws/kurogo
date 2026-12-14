@@ -4,18 +4,7 @@ import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as Socket from "effect/socket/Socket"
 import * as TestClock from "effect/testing/TestClock"
-import {
-  Browser,
-  BrowserContext,
-  BrowserError,
-  Chromium,
-  Dialog,
-  Frame,
-  Intercept,
-  Keyboard,
-  Locator,
-  Page
-} from "kurogo"
+import { Browser, BrowserContext, BrowserError, Chromium, Dialog, Frame, Intercept, Locator, Page } from "kurogo"
 import * as Emulation from "kurogo/cdp-protocol/Emulation"
 import * as CdpClient from "kurogo/cdp/CdpClient"
 import * as CdpError from "kurogo/cdp/CdpError"
@@ -34,8 +23,10 @@ const makeNavigationHandler = (
   onNavigate?: (url: string, cmd: { readonly params?: Record<string, unknown> | undefined }) => void
 ) => makeCdpNavigationHandler(onNavigate !== undefined ? { onNavigate } : undefined)
 
+const getBrowserVersion = Effect.flatMap(Browser.Browser, (browser) => browser.version)
+
 describe("Browser & BrowserContext", () => {
-  it.effect("manages scoped incognito context, page defaults, ambient CDP escape hatches, and LIFO cleanup", () =>
+  it.effect("manages scoped incognito context, page defaults, explicit CDP escape hatches, and LIFO cleanup", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
@@ -51,55 +42,59 @@ describe("Browser & BrowserContext", () => {
         const browser = yield* Browser.Browser
         assert.isTrue(Browser.isBrowser(browser))
 
-        const ver = yield* Browser.version
+        const ver = yield* browser.version
         assert.strictEqual(ver.product, "Chrome/132.0.0.0")
 
-        yield* Effect.gen(function*() {
-          const ctx = yield* BrowserContext.BrowserContext
-          assert.isTrue(BrowserContext.isBrowserContext(ctx))
-          assert.strictEqual(yield* BrowserContext.id, "ctx-1")
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const ctx = yield* browser.newContext({
+              viewport: { width: 1280, height: 800, deviceScaleFactor: 2 },
+              userAgent: "CustomAgent/1.0",
+              locale: "de-DE",
+              timezoneId: "Europe/Berlin",
+              colorScheme: "dark",
+              extraHeaders: { "X-Test": "1" },
+              proxy: { server: "http://proxy.internal:8080", bypass: ["localhost", "*.internal"] },
+              ignoreHttpsErrors: true,
+              offline: true,
+              permissions: ["camera", "accelerometer", "gyroscope"]
+            })
+            assert.isTrue(BrowserContext.isBrowserContext(ctx))
+            assert.strictEqual(ctx.id, "ctx-1")
 
-          yield* Effect.gen(function*() {
-            const page = yield* Page.Page
-            const frame = yield* Frame.Frame
-            assert.isTrue(Page.isPage(page))
-            assert.isTrue(Frame.isFrame(frame))
-            assert.strictEqual(yield* Page.id, yield* Frame.id)
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                const page = yield* ctx.newPage
+                const frame = page.mainFrame
+                assert.isTrue(Page.isPage(page))
+                assert.isTrue(Frame.isFrame(frame))
+                assert.strictEqual(page.id, frame.id)
 
-            // Ambient CDP escape hatches via Chromium.cdp, Chromium.cdpSession, and Chromium.send
-            const rootCdp = yield* Chromium.cdp
-            assert.isUndefined(rootCdp.sessionId)
-            const frameCdp = yield* Chromium.cdpSession
-            assert.isDefined(frameCdp.sessionId)
-            yield* Chromium.send(Emulation.setTimezoneOverride, { timezoneId: "UTC" })
+                // Explicit CDP escape hatches via Chromium.cdp, Chromium.cdpSession, and Chromium.send
+                const rootCdp = yield* Chromium.cdp(browser)
+                assert.isUndefined(rootCdp.sessionId)
+                const frameCdp = yield* Chromium.cdpSession(page)
+                assert.isDefined(frameCdp.sessionId)
+                yield* Chromium.send(page, Emulation.setTimezoneOverride, { timezoneId: "UTC" })
 
-            const pageInfos = yield* BrowserContext.pages
-            assert.strictEqual(pageInfos.length, 1)
-            assert.strictEqual(pageInfos[0]?.id, yield* Page.id)
-            assert.strictEqual(pageInfos[0]?.title, "Mock Title")
-          }).pipe(Page.withNew)
+                const pageInfos = yield* ctx.pages
+                assert.strictEqual(pageInfos.length, 1)
+                assert.strictEqual(pageInfos[0]?.id, page.id)
+                assert.strictEqual(pageInfos[0]?.title, "Mock Title")
+              })
+            )
 
-          const defaultCtxInfo = yield* Effect.gen(function*() {
-            assert.isUndefined(yield* BrowserContext.id)
-            assert.strictEqual(yield* BrowserContext.browser, browser)
-            return yield* Browser.contexts
-          }).pipe(Effect.provide(BrowserContext.layerDefault))
+            const defaultCtxInfo = yield* Effect.gen(function*() {
+              const defaultCtx = yield* BrowserContext.BrowserContext
+              assert.isUndefined(defaultCtx.id)
+              assert.isTrue(defaultCtx.isDefault)
+              assert.strictEqual(defaultCtx.browser, browser)
+              return yield* browser.contexts
+            }).pipe(Effect.provide(BrowserContext.layerDefault))
 
-          assert.strictEqual(defaultCtxInfo.length, 2)
-          assert.isTrue(defaultCtxInfo.some((c) => c.isDefault && c.id === undefined))
-          assert.isTrue(defaultCtxInfo.some((c) => !c.isDefault && c.id === "ctx-1"))
-        }).pipe(
-          BrowserContext.withNew({
-            viewport: { width: 1280, height: 800, deviceScaleFactor: 2 },
-            userAgent: "CustomAgent/1.0",
-            locale: "de-DE",
-            timezoneId: "Europe/Berlin",
-            colorScheme: "dark",
-            extraHeaders: { "X-Test": "1" },
-            proxy: { server: "http://proxy.internal:8080", bypass: ["localhost", "*.internal"] },
-            ignoreHttpsErrors: true,
-            offline: true,
-            permissions: ["camera", "accelerometer", "gyroscope"]
+            assert.strictEqual(defaultCtxInfo.length, 2)
+            assert.isTrue(defaultCtxInfo.some((c) => c.isDefault && c.id === undefined))
+            assert.isTrue(defaultCtxInfo.some((c) => !c.isDefault && c.id === "ctx-1"))
           })
         )
       }).pipe(Effect.provide(mock.layer))
@@ -135,26 +130,25 @@ describe("Browser & BrowserContext", () => {
       assert.isDefined(utcOverride?.sessionId)
     }))
 
-  it.effect("Page.withIsolated creates a scoped isolated context + page and unwraps Redacted headers", () =>
+  it.effect("browser.newPage creates a scoped isolated context + page and unwraps Redacted headers", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser()
 
-      yield* Effect.gen(function*() {
-        const page = yield* Page.Page
-        const frame = yield* Frame.Frame
-        assert.isTrue(Page.isPage(page))
-        assert.isTrue(Frame.isFrame(frame))
-        const ownerCtx = yield* Page.context
-        assert.strictEqual(yield* BrowserContext.id.pipe(BrowserContext.withContext(ownerCtx)), "ctx-1")
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage({
+            viewport: { width: 1024, height: 768 },
+            extraHeaders: { authorization: Redacted.make("Bearer ctx-secret") }
+          })
+          const frame = page.mainFrame
+          assert.isTrue(Page.isPage(page))
+          assert.isTrue(Frame.isFrame(frame))
+          assert.strictEqual(page.context.id, "ctx-1")
 
-        yield* Page.setExtraHeaders({ "x-api-key": Redacted.make("page-secret") })
-      }).pipe(
-        Page.withIsolated({
-          viewport: { width: 1024, height: 768 },
-          extraHeaders: { authorization: Redacted.make("Bearer ctx-secret") }
-        }),
-        Effect.provide(mock.layer)
-      )
+          yield* page.setExtraHeaders({ "x-api-key": Redacted.make("page-secret") })
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
       const methods = cmds.map((c) => c.method)
@@ -211,35 +205,36 @@ describe("Browser & BrowserContext", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const all = yield* BrowserContext.cookies()
-        assert.strictEqual(all.length, 2)
-        assert.isUndefined(all[0].expires)
-        assert.strictEqual(all[1].expires, 1893456000)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const all = yield* ctx.cookies()
+          assert.strictEqual(all.length, 2)
+          assert.isUndefined(all[0].expires)
+          assert.strictEqual(all[1].expires, 1893456000)
 
-        const filtered = yield* BrowserContext.cookies(["https://sub.example.com/page"])
-        assert.deepStrictEqual(filtered.map((c) => c.name), ["session"])
+          const filtered = yield* ctx.cookies(["https://sub.example.com/page"])
+          assert.deepStrictEqual(filtered.map((c) => c.name), ["session"])
 
-        yield* BrowserContext.clearCookies({ domain: "other.test" })
-        const afterClear = yield* BrowserContext.cookies()
-        assert.deepStrictEqual(afterClear.map((c) => c.name), ["session"])
+          yield* ctx.clearCookies({ domain: "other.test" })
+          const afterClear = yield* ctx.cookies()
+          assert.deepStrictEqual(afterClear.map((c) => c.name), ["session"])
 
-        yield* BrowserContext.setCookies([
-          { name: "token", value: Redacted.make("redacted-cookie-val"), domain: ".example.com", path: "/" }
-        ])
-        const withSecret = yield* BrowserContext.cookies()
-        const secretCookie = withSecret.find((c) => c.name === "token")
-        assert.strictEqual(secretCookie?.value, "redacted-cookie-val")
+          yield* ctx.setCookies([
+            { name: "token", value: Redacted.make("redacted-cookie-val"), domain: ".example.com", path: "/" }
+          ])
+          const withSecret = yield* ctx.cookies()
+          const secretCookie = withSecret.find((c) => c.name === "token")
+          assert.strictEqual(secretCookie?.value, "redacted-cookie-val")
 
-        yield* BrowserContext.grantPermissions(
-          ["clipboard-read", "clipboard-write", "accelerometer", "gyroscope", "toString"],
-          { origin: "https://example.com" }
-        )
-        yield* BrowserContext.clearPermissions
-      }).pipe(
-        BrowserContext.withNew(),
-        Effect.provide(mock.layer)
-      )
+          yield* ctx.grantPermissions(
+            ["clipboard-read", "clipboard-write", "accelerometer", "gyroscope", "toString"],
+            { origin: "https://example.com" }
+          )
+          yield* ctx.clearPermissions
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
       const grantCmd = cmds.find((c) => c.method === "Browser.grantPermissions")
@@ -261,7 +256,7 @@ describe("Browser & BrowserContext", () => {
         return undefined
       })
 
-      const reason = yield* Browser.version.pipe(
+      const reason = yield* getBrowserVersion.pipe(
         Effect.provide(mock.layer),
         expectBrowserReason("ProtocolError")
       )
@@ -269,14 +264,14 @@ describe("Browser & BrowserContext", () => {
       assert.strictEqual(reason.code, -32601)
       assert.isTrue(CdpError.isCdpError(reason.cause))
 
-      const recoveredCatchReason = yield* Browser.version.pipe(
+      const recoveredCatchReason = yield* getBrowserVersion.pipe(
         Effect.provide(mock.layer),
         Effect.catchReason("BrowserError", "ProtocolError", (err) => Effect.succeed(err.code))
       )
       assert.strictEqual(recoveredCatchReason, -32601)
 
       // BrowserError.isReason works with Effect.catchIf and narrows error.reason
-      const recoveredIsReason = yield* Browser.version.pipe(
+      const recoveredIsReason = yield* getBrowserVersion.pipe(
         Effect.provide(mock.layer),
         Effect.catchIf(BrowserError.isReason("ProtocolError"), (err) => Effect.succeed(err.reason.method))
       )
@@ -327,7 +322,7 @@ describe("Browser & BrowserContext", () => {
           )
         }
       })
-      const transportErr = yield* Browser.version.pipe(
+      const transportErr = yield* getBrowserVersion.pipe(
         Effect.provide(failingMock.layer),
         expectBrowserReason("TransportError")
       )
@@ -341,7 +336,7 @@ describe("Browser & BrowserContext", () => {
       const http404Client = HttpClient.make((req) =>
         Effect.succeed(HttpClientResponse.fromWeb(req, new Response("Not Found", { status: 404 })))
       )
-      const httpErr = yield* Browser.version.pipe(
+      const httpErr = yield* getBrowserVersion.pipe(
         Effect.provide(
           Chromium.layerConnect("http://127.0.0.1:9222").pipe(
             Layer.provide(Layer.succeed(HttpClient.HttpClient, http404Client)),
@@ -363,7 +358,7 @@ describe("Browser & BrowserContext", () => {
           )
         )
       )
-      const validationErr = yield* Browser.version.pipe(
+      const validationErr = yield* getBrowserVersion.pipe(
         Effect.provide(
           Chromium.layerConnect("http://127.0.0.1:9222").pipe(
             Layer.provide(Layer.succeed(HttpClient.HttpClient, invalidJsonClient)),
@@ -387,14 +382,17 @@ describe("Browser & BrowserContext", () => {
         }
       })
       yield* Effect.gen(function*() {
-        const browserClosed = yield* Browser.version.pipe(expectBrowserReason("ClosedError"))
+        const browser = yield* Browser.Browser
+        const browserClosed = yield* browser.version.pipe(expectBrowserReason("ClosedError"))
         assert.strictEqual(browserClosed.target, "browser")
         assert.isTrue(CdpError.isCdpError(browserClosed.cause))
 
-        const pageClosed = yield* Page.bringToFront.pipe(
-          Page.withIsolated(),
-          expectBrowserReason("ClosedError")
-        )
+        const pageClosed = yield* Effect.scoped(
+          Effect.gen(function*() {
+            const page = yield* browser.newPage()
+            return yield* page.bringToFront
+          })
+        ).pipe(expectBrowserReason("ClosedError"))
         assert.strictEqual(pageClosed.target, "page")
         assert.isTrue(CdpError.isCdpError(pageClosed.cause))
       }).pipe(Effect.provide(closedMock.layer))
@@ -405,7 +403,7 @@ describe("Browser & BrowserContext", () => {
           hold()
         }
       })
-      const timeoutFiber = yield* Browser.version.pipe(
+      const timeoutFiber = yield* getBrowserVersion.pipe(
         Effect.provide(
           Chromium.layerFromCdp().pipe(
             Layer.provide(CdpClient.layer({ timeout: "25 millis" })),
@@ -464,7 +462,7 @@ describe("Browser & BrowserContext", () => {
         }
       )
 
-      const ver = yield* Browser.version.pipe(
+      const ver = yield* getBrowserVersion.pipe(
         Effect.provide(
           Chromium.layerConnect("http://127.0.0.1:9222").pipe(
             Layer.provide(Layer.succeed(HttpClient.HttpClient, httpClient)),
@@ -486,7 +484,7 @@ describe("Browser & BrowserContext", () => {
           )
         )
       )
-      const err = yield* Browser.version.pipe(
+      const err = yield* getBrowserVersion.pipe(
         Effect.provide(
           Chromium.layerConnect("http://127.0.0.1:9222").pipe(
             Layer.provide(Layer.succeed(HttpClient.HttpClient, missingWsClient)),
@@ -513,9 +511,9 @@ describe("Browser & BrowserContext", () => {
       })
 
       yield* Effect.gen(function*() {
-        // 1. BrowserContext.withNew fails after Target.createBrowserContext succeeds -> disposes immediately
-        const ctxErr = yield* Effect.void.pipe(
-          BrowserContext.withNew({ permissions: ["geolocation"] }),
+        const browser = yield* Browser.Browser
+        // 1. browser.newContext fails after Target.createBrowserContext succeeds -> disposes immediately
+        const ctxErr = yield* Effect.scoped(browser.newContext({ permissions: ["geolocation"] })).pipe(
           expectBrowserReason("ProtocolError")
         )
         assert.strictEqual(ctxErr.code, -32000)
@@ -527,19 +525,22 @@ describe("Browser & BrowserContext", () => {
           )
         )
 
-        // 2. Page.withNew fails during attach -> closes target immediately and only once
+        // 2. ctx.newPage fails during attach -> closes target immediately and only once
         failPermissions = false
-        yield* Effect.gen(function*() {
-          const pageErr = yield* Effect.void.pipe(Page.withNew, expectBrowserReason("ProtocolError"))
-          assert.strictEqual(pageErr.code, -32000)
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const ctx = yield* browser.newContext()
+            const pageErr = yield* Effect.scoped(ctx.newPage).pipe(expectBrowserReason("ProtocolError"))
+            assert.strictEqual(pageErr.code, -32000)
 
-          const cmdsAfterPageFail = yield* mock.sentCommands
-          const closeCmdsBeforeExit = cmdsAfterPageFail.filter(
-            (c) => c.method === "Target.closeTarget" && c.params?.targetId === "target-1"
-          )
-          assert.strictEqual(closeCmdsBeforeExit.length, 1)
-          failAttach = false
-        }).pipe(BrowserContext.withNew())
+            const cmdsAfterPageFail = yield* mock.sentCommands
+            const closeCmdsBeforeExit = cmdsAfterPageFail.filter(
+              (c) => c.method === "Target.closeTarget" && c.params?.targetId === "target-1"
+            )
+            assert.strictEqual(closeCmdsBeforeExit.length, 1)
+            failAttach = false
+          })
+        )
       }).pipe(Effect.provide(mock.layer))
 
       const allCmds = yield* mock.sentCommands
@@ -559,90 +560,79 @@ describe("Browser & BrowserContext", () => {
 
         // Capture a child frame, then detach it -> target: "frame"
         let leakedPage!: Page.Page
-        yield* Effect.gen(function*() {
-          leakedPage = yield* Page.Page
-          const mainId = yield* Frame.id
-          const sessionId = mock.sessionForTarget(mainId)
-          mock.pushEvent(
-            "Page.frameAttached",
-            { frameId: "child-frame-1", parentFrameId: mainId },
-            sessionId
-          )
-          let childInfos = yield* Frame.children
-          while (childInfos.length === 0) {
-            yield* Effect.yieldNow
-            childInfos = yield* Frame.children
-          }
-          assert.strictEqual(childInfos[0]?.id, "child-frame-1")
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            leakedPage = yield* leakedBrowser.newPage()
+            const mainFrame = leakedPage.mainFrame
+            const mainId = mainFrame.id
+            const sessionId = mock.sessionForTarget(mainId)
+            mock.pushEvent(
+              "Page.frameAttached",
+              { frameId: "child-frame-1", parentFrameId: mainId },
+              sessionId
+            )
+            let childInfos = yield* mainFrame.children
+            while (childInfos.length === 0) {
+              yield* Effect.yieldNow
+              childInfos = yield* mainFrame.children
+            }
+            assert.strictEqual(childInfos[0]?.id, "child-frame-1")
 
-          const childFrame = yield* Frame.Frame.pipe(Frame.inChild(0))
-          const parentSession = yield* Chromium.cdpSession
-          const childSession = yield* Chromium.cdpSession.pipe(Frame.withFrame(childFrame))
-          assert.strictEqual(childSession, parentSession)
+            const childFrame = yield* leakedPage.childFrame(0)
+            const parentSession = yield* Chromium.cdpSession(leakedPage)
+            const childSession = yield* Chromium.cdpSession(childFrame)
+            assert.strictEqual(childSession, parentSession)
 
-          // Detach child frame -> target: "frame"
-          mock.pushEvent("Page.frameDetached", { frameId: "child-frame-1", reason: "remove" }, sessionId)
-          while ((yield* Frame.children).length > 0) {
-            yield* Effect.yieldNow
-          }
-          const frameErr = yield* Frame.evaluate(() => 1).pipe(
-            Frame.withFrame(childFrame),
-            expectBrowserReason("ClosedError")
-          )
-          assert.strictEqual(frameErr.target, "frame")
-        }).pipe(Page.withIsolated())
+            // Detach child frame -> target: "frame"
+            mock.pushEvent("Page.frameDetached", { frameId: "child-frame-1", reason: "remove" }, sessionId)
+            while ((yield* mainFrame.children).length > 0) {
+              yield* Effect.yieldNow
+            }
+            const frameErr = yield* childFrame.evaluate(() => 1).pipe(
+              expectBrowserReason("ClosedError")
+            )
+            assert.strictEqual(frameErr.target, "frame")
+          })
+        )
 
-        // Reusing captured page after withIsolated exited -> target: "page"
-        const pageTitleErr = yield* Page.title.pipe(Page.withPage(leakedPage), expectBrowserReason("ClosedError"))
+        // Reusing captured page after scope exited -> target: "page"
+        const pageTitleErr = yield* leakedPage.title.pipe(expectBrowserReason("ClosedError"))
         assert.strictEqual(pageTitleErr.target, "page")
-        const pageLocErr = yield* Locator.count(Locator.css("a")).pipe(
-          Page.withPage(leakedPage),
+        const pageLocErr = yield* leakedPage.locator(Locator.css("a")).count.pipe(
           expectBrowserReason("ClosedError")
         )
         assert.strictEqual(pageLocErr.target, "page")
-        const pageKeyErr = yield* Keyboard.press("Enter").pipe(
-          Page.withPage(leakedPage),
+        const pageKeyErr = yield* leakedPage.keyboard.press("Enter").pipe(
           expectBrowserReason("ClosedError")
         )
         assert.strictEqual(pageKeyErr.target, "page")
 
-        // Capture context + page inside BrowserContext.withNew, then reuse after it closes
+        // Capture context + page inside scoped newContext, then reuse after it closes
         let leakedCtx!: BrowserContext.BrowserContext
         let leakedCtxPage!: Page.Page
-        yield* Effect.gen(function*() {
-          leakedCtx = yield* BrowserContext.BrowserContext
-          yield* Effect.gen(function*() {
-            leakedCtxPage = yield* Page.Page
-          }).pipe(Page.withNew)
-        }).pipe(BrowserContext.withNew())
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            leakedCtx = yield* leakedBrowser.newContext()
+            leakedCtxPage = yield* leakedCtx.newPage
+          })
+        )
 
-        const ctxErr = yield* BrowserContext.cookies().pipe(
-          BrowserContext.withContext(leakedCtx),
-          expectBrowserReason("ClosedError")
-        )
+        const ctxErr = yield* leakedCtx.cookies().pipe(expectBrowserReason("ClosedError"))
         assert.strictEqual(ctxErr.target, "context")
-        const ctxPageErr = yield* Page.bringToFront.pipe(
-          Page.withPage(leakedCtxPage),
-          expectBrowserReason("ClosedError")
-        )
+        const ctxPageErr = yield* leakedCtxPage.bringToFront.pipe(expectBrowserReason("ClosedError"))
         assert.strictEqual(ctxPageErr.target, "page")
       }).pipe(Effect.provide(mock.layer))
 
       // Reusing captured browser after mock.layer closed -> target: "browser"
-      const browserErr = yield* Browser.version.pipe(
-        Browser.withBrowser(leakedBrowser),
-        expectBrowserReason("ClosedError")
-      )
+      const browserErr = yield* leakedBrowser.version.pipe(expectBrowserReason("ClosedError"))
       assert.strictEqual(browserErr.target, "browser")
-      const defaultCtxErr = yield* BrowserContext.cookies().pipe(
-        Effect.provide(BrowserContext.layerDefault),
-        Browser.withBrowser(leakedBrowser),
+      const defaultCtxErr = yield* leakedBrowser.defaultContext.cookies().pipe(
         expectBrowserReason("ClosedError")
       )
       assert.strictEqual(defaultCtxErr.target, "browser")
     }))
 
-  it.effect("co-provides Page | Frame across Page.layer, Layer.fresh(Page.layer), layerIsolated, layerGoto, withNew, and withIsolated", () =>
+  it.effect("provides Page (with mainFrame) across Page.layer, Layer.fresh(Page.layer), layerIsolated, layerGoto, ctx.newPage, and browser.newPage", () =>
     Effect.gen(function*() {
       const navigated: Array<string> = []
       const navHandler = makeNavigationHandler((url) => navigated.push(url))
@@ -658,36 +648,38 @@ describe("Browser & BrowserContext", () => {
         return undefined
       })
 
-      // 1. Page.withIsolated co-provides Page and Frame simultaneously
-      const isolatedResult = yield* Effect.gen(function*() {
-        const pageTitle = yield* Page.title
-        const frameTitle = yield* Frame.title
-        assert.strictEqual(yield* Page.id, yield* Frame.id)
-        return { pageTitle, frameTitle }
-      }).pipe(
-        Page.withIsolated({ viewport: { width: 1024, height: 768 } }),
-        Effect.provide(mock.layer)
-      )
+      // 1. browser.newPage provides Page with mainFrame
+      const isolatedResult = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage({ viewport: { width: 1024, height: 768 } })
+          const pageTitle = yield* page.title
+          const frameTitle = yield* page.mainFrame.title
+          assert.strictEqual(page.id, page.mainFrame.id)
+          return { pageTitle, frameTitle }
+        })
+      ).pipe(Effect.provide(mock.layer))
       assert.deepStrictEqual(isolatedResult, { pageTitle: "Ambient Title", frameTitle: "Ambient Title" })
 
       // 2. Page.layer (blank about:blank), Layer.fresh(Page.layer) (distinct tabs), Page.layerGoto(url), Page.layerIsolated
       yield* Effect.gen(function*() {
         // Page.layer opens blank about:blank without calling Page.navigate
-        const blankUrl = yield* Page.url.pipe(Effect.provide(Page.layer))
+        const blankUrl = yield* Effect.flatMap(Page.Page, (p) => p.url).pipe(Effect.provide(Page.layer))
         assert.strictEqual(blankUrl, "about:blank")
 
         // Layer.fresh(Page.layer) opens two distinct tabs when provided separately
         const freshIds = yield* Effect.gen(function*() {
           const freshPage = Layer.fresh(Page.layer)
-          const p1 = yield* Page.id.pipe(Effect.provide(freshPage))
-          const p2 = yield* Page.id.pipe(Effect.provide(freshPage))
+          const p1 = yield* Effect.map(Page.Page, (p) => p.id).pipe(Effect.provide(freshPage))
+          const p2 = yield* Effect.map(Page.Page, (p) => p.id).pipe(Effect.provide(freshPage))
           return [p1, p2] as const
         })
         assert.notStrictEqual(freshIds[0], freshIds[1])
 
-        // Page.layerGoto navigates to target URL and co-provides Page | Frame
+        // Page.layerGoto navigates to target URL
         const gotoResult = yield* Effect.gen(function*() {
-          return { pageUrl: yield* Page.url, frameUrl: yield* Frame.url }
+          const page = yield* Page.Page
+          return { pageUrl: yield* page.url, frameUrl: yield* page.mainFrame.url }
         }).pipe(Effect.provide(Page.layerGoto("https://example.test/start")))
         assert.strictEqual(gotoResult.pageUrl, "https://example.test/start")
         assert.strictEqual(gotoResult.frameUrl, "https://example.test/start")
@@ -697,7 +689,8 @@ describe("Browser & BrowserContext", () => {
       )
 
       const isolatedLayerIds = yield* Effect.gen(function*() {
-        return [yield* Page.id, yield* Frame.id] as const
+        const page = yield* Page.Page
+        return [page.id, page.mainFrame.id] as const
       }).pipe(
         Effect.provide(Page.layerIsolated()),
         Effect.provide(mock.layer)
@@ -706,86 +699,84 @@ describe("Browser & BrowserContext", () => {
       assert.deepStrictEqual(navigated, ["https://example.test/start"])
     }))
 
-  it.effect("supports Page.withTabs / Page.inTab and Browser.makeSessions keyed LayerMaps", () =>
+  it.effect("supports ctx.makeTabs and browser.makeSessions keyed registries", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser(makeNavigationHandler())
 
-      // 1. Page.withTabs + Page.inTab: reuses named tabs, separates distinct names, closes all on exit
-      const tabResult = yield* Effect.gen(function*() {
-        const searchId1 = yield* Page.goto("https://app.test/search").pipe(
-          Effect.andThen(Page.id),
-          Page.inTab("search")
-        )
-        const cartId = yield* Page.inTab(
-          Page.goto("https://app.test/cart").pipe(Effect.andThen(Page.id)),
-          "cart"
-        )
-        // Re-entering "search" reuses the exact same tab and preserves its URL!
-        const [searchId2, searchUrl] = yield* Effect.gen(function*() {
-          return [yield* Page.id, yield* Page.url] as const
-        }).pipe(Page.inTab("search"))
-        const openPages = yield* BrowserContext.pages
-        return { searchId1, searchId2, cartId, searchUrl, openCount: openPages.length }
-      }).pipe(
-        Page.withTabs,
-        BrowserContext.withNew(),
-        Effect.provide(mock.layer)
-      )
+      // 1. ctx.makeTabs: reuses named tabs, separates distinct names, supports invalidate, closes all on exit
+      const tabResult = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const tabs = yield* ctx.makeTabs
+          assert.isTrue(Page.isTabs(tabs))
+          assert.deepStrictEqual(tabs.toJSON(), { _id: "kurogo/Page/Tabs" })
+
+          const search1 = yield* tabs.get("search")
+          yield* search1.goto("https://app.test/search")
+          const searchId1 = search1.id
+
+          const cart = yield* tabs.get("cart")
+          yield* cart.goto("https://app.test/cart")
+          const cartId = cart.id
+
+          // Re-entering "search" reuses the exact same tab and preserves its URL!
+          const search2 = yield* tabs.get("search")
+          const searchId2 = search2.id
+          const searchUrl = yield* search2.url
+          const openPages = yield* ctx.pages
+
+          // Invalidate "work" tab -> next access opens a fresh tab
+          const work1 = yield* tabs.get("work")
+          assert.strictEqual((yield* tabs.get("work")).id, work1.id)
+          yield* tabs.invalidate("work")
+          const work2 = yield* tabs.get("work")
+          assert.notStrictEqual(work2.id, work1.id)
+
+          return { searchId1, searchId2, cartId, searchUrl, openCount: openPages.length }
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       assert.strictEqual(tabResult.searchId1, tabResult.searchId2)
       assert.notStrictEqual(tabResult.searchId1, tabResult.cartId)
       assert.strictEqual(tabResult.searchUrl, "https://app.test/search")
       assert.strictEqual(tabResult.openCount, 2)
 
-      // 2. Browser.makeSessions: isolated multi-persona contexts & pages with per-persona options + invalidate
+      // 2. browser.makeSessions: isolated multi-persona contexts & pages with per-persona options + invalidate
       yield* Effect.scoped(
         Effect.gen(function*() {
-          const sessions = yield* Browser.makeSessions({
+          const browser = yield* Browser.Browser
+          const sessions = yield* browser.makeSessions({
             alice: { userAgent: "AliceAgent/1.0" },
             bob: { userAgent: "BobAgent/1.0" }
           })
 
-          const aliceCtx1 = yield* BrowserContext.id.pipe(sessions.withContext("alice"))
-          const bobCtx = yield* BrowserContext.id.pipe(sessions.withContext("bob"))
-          assert.notStrictEqual(aliceCtx1, bobCtx)
+          const aliceCtx1 = yield* sessions.context("alice")
+          const bobCtx = yield* sessions.context("bob")
+          assert.notStrictEqual(aliceCtx1.id, bobCtx.id)
           assert.isTrue(Browser.isSessions(sessions))
           assert.deepStrictEqual(sessions.toJSON(), { _id: "kurogo/Browser/Sessions" })
 
-          // sessions.withPage provides the persona's own BrowserContext (shadowing any outer context)
-          const [alicePage1, alicePageCtx] = yield* Effect.gen(function*() {
-            yield* Page.goto("https://chat.test/alice")
-            return [yield* Page.id, yield* BrowserContext.id] as const
-          }).pipe(sessions.withPage("alice"), sessions.withContext("bob"))
-          assert.strictEqual(alicePageCtx, aliceCtx1)
-          const [alicePage2, aliceUrl] = yield* Effect.gen(function*() {
-            return [yield* Page.id, yield* Page.url] as const
-          }).pipe(sessions.withPage("alice"))
-          assert.strictEqual(alicePage1, alicePage2)
+          // sessions.page("alice") uses the persona's own BrowserContext
+          const alicePage1 = yield* sessions.page("alice")
+          yield* alicePage1.goto("https://chat.test/alice")
+          assert.strictEqual(alicePage1.context.id, aliceCtx1.id)
+          const alicePage2 = yield* sessions.page("alice")
+          const aliceUrl = yield* alicePage2.url
+          assert.strictEqual(alicePage1.id, alicePage2.id)
           assert.strictEqual(aliceUrl, "https://chat.test/alice")
 
           // Prototype keys must not leak Object.prototype properties as ContextOptions
           const widened: Browser.Sessions<string> = sessions as unknown as Browser.Sessions<string>
-          const protoCtx = yield* BrowserContext.id.pipe(widened.withContext("toString"))
-          assert.isDefined(protoCtx)
+          const protoCtx = yield* widened.context("toString")
+          assert.isDefined(protoCtx.id)
 
           // Invalidate alice -> next access creates a fresh context & page
           yield* sessions.invalidate("alice")
-          const aliceCtx2 = yield* BrowserContext.id.pipe(sessions.withContext("alice"))
-          assert.notStrictEqual(aliceCtx2, aliceCtx1)
+          const aliceCtx2 = yield* sessions.context("alice")
+          assert.notStrictEqual(aliceCtx2.id, aliceCtx1.id)
         })
       ).pipe(Effect.provide(mock.layer))
-
-      // 3. Page.makeTabs / Page.layerTabs / Page.isTabs / Page.invalidateTab
-      yield* Effect.gen(function*() {
-        const tabs = yield* Page.Tabs
-        assert.isTrue(Page.isTabs(tabs))
-        assert.deepStrictEqual(tabs.toJSON(), { _id: "kurogo/Page/Tabs" })
-        const firstId = yield* Page.inTab(Page.id, "work")
-        assert.strictEqual(yield* Page.inTab(Page.id, "work"), firstId)
-        yield* Page.invalidateTab("work")
-        const secondId = yield* Page.inTab(Page.id, "work")
-        assert.notStrictEqual(secondId, firstId)
-      }).pipe(Effect.provide(Page.layerTabs), BrowserContext.withNew(), Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
       const uaOverrides = cmds
@@ -806,24 +797,19 @@ describe("Browser & BrowserContext", () => {
           viewport: { width: 1440, height: 900 },
           userAgent: "DefaultAgent/1.0"
         }),
-        Browser.withContextSetup(
-          Intercept.layerContext(Intercept.block({ resourceType: "image" }))
-        ),
-        Browser.withContextSetup(
+        Browser.withContextSetup((ctx) => ctx.addRoute(Intercept.block({ resourceType: "image" }))),
+        Browser.withContextSetup((ctx) =>
           Effect.gen(function*() {
-            const ctxId = yield* BrowserContext.id
             const tok = yield* SetupToken
-            setupEvents.push(`ctx:${ctxId}:${tok}`)
+            setupEvents.push(`ctx:${ctx.id}:${tok}`)
           })
         ),
-        Browser.withPageSetup(Dialog.layerAutoDismiss),
-        Browser.withPageSetup(
+        Browser.withPageSetup((page) => page.onDialog(Dialog.autoDismiss)),
+        Browser.withPageSetup((page) =>
           Effect.gen(function*() {
-            const pageId = yield* Page.id
-            const frameId = yield* Frame.id
             const tok = yield* SetupToken
-            assert.strictEqual(pageId, frameId)
-            setupEvents.push(`page:${pageId}:${tok}`)
+            assert.strictEqual(page.id, page.mainFrame.id)
+            setupEvents.push(`page:${page.id}:${tok}`)
           })
         )
       )
@@ -833,21 +819,26 @@ describe("Browser & BrowserContext", () => {
         assert.deepStrictEqual(browser.toJSON(), { _id: "kurogo/Browser" })
 
         // CDP escape hatch is preserved through Browser Layer transformers
-        const rootCdp = yield* Chromium.cdp
+        const rootCdp = yield* Chromium.cdp(browser)
         assert.isUndefined(rootCdp.sessionId)
 
-        yield* Effect.gen(function*() {
-          const page = yield* Page.Page
-          const frame = yield* Frame.Frame
-          const ctx = yield* Page.context
-          const pageId = yield* Page.id
-          const ctxId = yield* BrowserContext.id.pipe(BrowserContext.withContext(ctx))
-          assert.deepStrictEqual(page.toJSON(), { _id: "kurogo/Page", id: pageId })
-          assert.deepStrictEqual(frame.toJSON(), { _id: "kurogo/Frame", id: pageId })
-          assert.deepStrictEqual(ctx.toJSON(), { _id: "kurogo/BrowserContext", id: ctxId })
-        }).pipe(Page.withIsolated({ userAgent: "OverrideAgent/2.0" }))
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const page = yield* browser.newPage({ userAgent: "OverrideAgent/2.0" })
+            const frame = page.mainFrame
+            const ctx = page.context
+            assert.deepStrictEqual(page.toJSON(), { _id: "kurogo/Page", id: page.id })
+            assert.deepStrictEqual(frame.toJSON(), { _id: "kurogo/Frame", id: page.id })
+            assert.deepStrictEqual(ctx.toJSON(), { _id: "kurogo/BrowserContext", id: ctx.id })
+          })
+        )
 
-        yield* Effect.void.pipe(Page.withNew, BrowserContext.withNew())
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const ctx = yield* browser.newContext()
+            yield* ctx.newPage
+          })
+        )
       }).pipe(Effect.provide(configuredBrowserLayer))
 
       assert.deepStrictEqual(setupEvents, [
@@ -869,41 +860,37 @@ describe("Browser & BrowserContext", () => {
       assert.isAtLeast(cmds.filter((c) => c.method === "Fetch.enable").length, 2)
     }))
 
-  it.effect("preserves outer Scope in withIsolated, withNew, and BrowserContext.withNew", () =>
+  it.effect("closes scoped browser.newPage, browser.newContext, and ctx.newPage in LIFO order with Scope finalizers", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser()
       const events: Array<string> = []
 
       yield* Effect.scoped(
         Effect.gen(function*() {
-          const [pageId, frameId] = yield* Effect.gen(function*() {
-            yield* Effect.addFinalizer(() =>
-              Effect.sync(() => {
-                events.push("isolated-outer-finalizer")
-              })
-            )
-            return [yield* Page.id, yield* Frame.id] as const
-          }).pipe(Page.withIsolated())
-
-          assert.strictEqual(frameId, pageId)
-          // Outer scope has not closed yet, so the inner effect's finalizer must NOT have run.
+          const browser = yield* Browser.Browser
+          const page1 = yield* browser.newPage()
+          assert.strictEqual(page1.mainFrame.id, page1.id)
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              events.push("isolated-outer-finalizer")
+            })
+          )
+          // Outer scope has not closed yet, so finalizers must NOT have run.
           assert.deepStrictEqual(events, [])
 
-          yield* Effect.gen(function*() {
-            yield* Effect.addFinalizer(() =>
-              Effect.sync(() => {
-                events.push("ctx-outer-finalizer")
-              })
-            )
-            yield* Effect.gen(function*() {
-              yield* Effect.addFinalizer(() =>
-                Effect.sync(() => {
-                  events.push("page-outer-finalizer")
-                })
-              )
-              assert.strictEqual(yield* Page.id, yield* Frame.id)
-            }).pipe(Page.withNew)
-          }).pipe(BrowserContext.withNew())
+          const ctx = yield* browser.newContext()
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              events.push("ctx-outer-finalizer")
+            })
+          )
+          const page2 = yield* ctx.newPage
+          assert.strictEqual(page2.mainFrame.id, page2.id)
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              events.push("page-outer-finalizer")
+            })
+          )
 
           assert.deepStrictEqual(events, [])
         })
@@ -1036,45 +1023,49 @@ describe("Browser & BrowserContext", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        // Negative expires (-1) must be normalized to undefined (session cookie)
-        assert.strictEqual(storedCookies.length, 2)
-        assert.isUndefined(storedCookies[0]?.expires)
-        assert.strictEqual(storedCookies[1]?.expires, 1900000000)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext({ storageState: decoded })
 
-        // Before any page opens, snapshot preserves cookies + pending unvisited origins
-        // and omits undefined optional keys so Schema.toCodecJson never encodes null
-        const beforeVisit = yield* BrowserContext.storageState
-        assert.strictEqual(beforeVisit.cookies.length, 2)
-        assert.isFalse("expires" in beforeVisit.cookies[0]!)
-        const encodedJson = yield* Schema.encodeEffect(Schema.toCodecJson(BrowserContext.StorageState))(beforeVisit)
-        assert.isFalse("expires" in (encodedJson as { cookies: Array<Record<string, unknown>> }).cookies[0]!)
-        assert.deepStrictEqual(beforeVisit.origins, [
-          {
-            origin: "https://app.example.com",
-            localStorage: [
-              { name: "theme", value: "dark" },
-              { name: "clerk_env", value: "prod" }
-            ]
-          },
-          {
-            origin: "https://unvisited.example.com",
-            localStorage: [{ name: "pending", value: "yes" }]
-          }
-        ])
+          // Negative expires (-1) must be normalized to undefined (session cookie)
+          assert.strictEqual(storedCookies.length, 2)
+          assert.isUndefined(storedCookies[0]?.expires)
+          assert.strictEqual(storedCookies[1]?.expires, 1900000000)
 
-        yield* Effect.gen(function*() {
+          // Before any page opens, snapshot preserves cookies + pending unvisited origins
+          // and omits undefined optional keys so Schema.toCodecJson never encodes null
+          const beforeVisit = yield* ctx.storageState
+          assert.strictEqual(beforeVisit.cookies.length, 2)
+          assert.isFalse("expires" in beforeVisit.cookies[0]!)
+          const encodedJson = yield* Schema.encodeEffect(Schema.toCodecJson(BrowserContext.StorageState))(beforeVisit)
+          assert.isFalse("expires" in (encodedJson as { cookies: Array<Record<string, unknown>> }).cookies[0]!)
+          assert.deepStrictEqual(beforeVisit.origins, [
+            {
+              origin: "https://app.example.com",
+              localStorage: [
+                { name: "theme", value: "dark" },
+                { name: "clerk_env", value: "prod" }
+              ]
+            },
+            {
+              origin: "https://unvisited.example.com",
+              localStorage: [{ name: "pending", value: "yes" }]
+            }
+          ])
+
+          const page = yield* ctx.newPage
           // Both pending origin scripts are installed on the new page
           assert.strictEqual(addedScripts.length, 2)
           assert.isTrue(addedScripts.some((s) => s.source.includes("https://app.example.com")))
           assert.isTrue(addedScripts.some((s) => s.source.includes("https://unvisited.example.com")))
 
           // Navigating to https://app.example.com removes one-shot script synchronously before goto returns
-          yield* Page.goto("https://app.example.com/alerts")
+          yield* page.goto("https://app.example.com/alerts")
           assert.strictEqual(removedScriptIds.length, 1)
 
           // Snapshot now reflects live mutated localStorage for app.example.com while retaining unvisited origin
-          const afterVisit = yield* BrowserContext.storageState
+          const afterVisit = yield* ctx.storageState
           assert.deepStrictEqual(afterVisit.origins, [
             {
               origin: "https://app.example.com",
@@ -1091,7 +1082,7 @@ describe("Browser & BrowserContext", () => {
 
           // Clearing localStorage on live origin omits it from snapshot
           liveStorage["https://app.example.com"] = []
-          const afterClear = yield* BrowserContext.storageState
+          const afterClear = yield* ctx.storageState
           assert.deepStrictEqual(afterClear.origins, [
             {
               origin: "https://unvisited.example.com",
@@ -1099,41 +1090,34 @@ describe("Browser & BrowserContext", () => {
             }
           ])
 
-          // Applying layerStorageState while page is already on https://app.example.com hydrates live immediately
+          // Applying applyStorageState while page is already on https://app.example.com hydrates live immediately
           const scriptsBeforeLive = addedScripts.length
-          yield* Effect.void.pipe(
-            Effect.provide(
-              BrowserContext.layerStorageState({
-                cookies: [],
-                origins: [
-                  { origin: "https://app.example.com", localStorage: [{ name: "live", value: "1" }] },
-                  // Opaque / malformed origins are ignored rather than leaking permanent init scripts
-                  { origin: "about:blank", localStorage: [{ name: "bad", value: "x" }] },
-                  { origin: "not-a-url", localStorage: [{ name: "bad", value: "y" }] }
-                ]
-              })
-            )
+          yield* Effect.scoped(
+            ctx.applyStorageState({
+              cookies: [],
+              origins: [
+                { origin: "https://app.example.com", localStorage: [{ name: "live", value: "1" }] },
+                // Opaque / malformed origins are ignored rather than leaking permanent init scripts
+                { origin: "about:blank", localStorage: [{ name: "bad", value: "x" }] },
+                { origin: "not-a-url", localStorage: [{ name: "bad", value: "y" }] }
+              ]
+            })
           )
           assert.strictEqual(liveEvaluateWrites, 1)
           assert.strictEqual(addedScripts.length, scriptsBeforeLive)
 
           // If live evaluation returns false (e.g. SecurityError / navigated away), falls back to one-shot init script
           liveWriteResult = false
-          yield* Effect.void.pipe(
-            Effect.provide(
-              BrowserContext.layerStorageState({
-                cookies: [],
-                origins: [{ origin: "https://app.example.com", localStorage: [{ name: "fallback", value: "2" }] }]
-              })
-            )
+          yield* Effect.scoped(
+            ctx.applyStorageState({
+              cookies: [],
+              origins: [{ origin: "https://app.example.com", localStorage: [{ name: "fallback", value: "2" }] }]
+            })
           )
           assert.strictEqual(liveEvaluateWrites, 2)
           assert.strictEqual(addedScripts.length, scriptsBeforeLive + 1)
-        }).pipe(Page.withNew)
-      }).pipe(
-        BrowserContext.withNew({ storageState: decoded }),
-        Effect.provide(mock.layer)
-      )
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("filters cookies with RFC 6265 path boundary matching (/app does not match /apple)", () =>
@@ -1183,16 +1167,20 @@ describe("Browser & BrowserContext", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const atApp = yield* BrowserContext.cookies(["https://example.com/app"])
-        assert.deepStrictEqual(atApp.map((c) => c.name), ["app", "root"])
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const atApp = yield* ctx.cookies(["https://example.com/app"])
+          assert.deepStrictEqual(atApp.map((c) => c.name), ["app", "root"])
 
-        const atAppChild = yield* BrowserContext.cookies(["https://example.com/app/foo"])
-        assert.deepStrictEqual(atAppChild.map((c) => c.name), ["app", "app-slash", "root"])
+          const atAppChild = yield* ctx.cookies(["https://example.com/app/foo"])
+          assert.deepStrictEqual(atAppChild.map((c) => c.name), ["app", "app-slash", "root"])
 
-        const atApple = yield* BrowserContext.cookies(["https://example.com/apple"])
-        assert.deepStrictEqual(atApple.map((c) => c.name), ["root"])
-      }).pipe(BrowserContext.withNew(), Effect.provide(mock.layer))
+          const atApple = yield* ctx.cookies(["https://example.com/apple"])
+          assert.deepStrictEqual(atApple.map((c) => c.name), ["root"])
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("preserves CDP cookie metadata in filtered clearCookies, skips no-op clear, and propagates fatal errors in StorageState", () =>
@@ -1248,67 +1236,68 @@ describe("Browser & BrowserContext", () => {
 
       // 1 & 2. Fallback clearCookies (when no page is open) skips no-op clear, preserves CDP-only metadata,
       // and restores host-only cookies via `url` instead of `domain`
-      yield* Effect.gen(function*() {
-        yield* BrowserContext.clearCookies({ name: "non-existent" })
-        const cmdsAfterNoop = yield* mock.sentCommands
-        assert.strictEqual(cmdsAfterNoop.filter((c) => c.method === "Storage.clearCookies").length, 0)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          yield* ctx.clearCookies({ name: "non-existent" })
+          const cmdsAfterNoop = yield* mock.sentCommands
+          assert.strictEqual(cmdsAfterNoop.filter((c) => c.method === "Storage.clearCookies").length, 0)
 
-        yield* BrowserContext.clearCookies({ name: "drop-me" })
-        assert.strictEqual(setCookiesPayloads.length, 1)
-        const restored = setCookiesPayloads[0]?.[0]
-        assert.strictEqual(restored?.name, "keep-me")
-        assert.strictEqual(restored?.url, "https://example.com/")
-        assert.isUndefined(restored?.domain)
-        assert.strictEqual(restored?.priority, "High")
-        assert.strictEqual(restored?.sourceScheme, "Secure")
-        assert.strictEqual(restored?.sourcePort, 443)
-        assert.deepStrictEqual(restored?.partitionKey, {
-          topLevelSite: "https://example.com",
-          hasCrossSiteAncestor: false
+          yield* ctx.clearCookies({ name: "drop-me" })
+          assert.strictEqual(setCookiesPayloads.length, 1)
+          const restored = setCookiesPayloads[0]?.[0]
+          assert.strictEqual(restored?.name, "keep-me")
+          assert.strictEqual(restored?.url, "https://example.com/")
+          assert.isUndefined(restored?.domain)
+          assert.strictEqual(restored?.priority, "High")
+          assert.strictEqual(restored?.sourceScheme, "Secure")
+          assert.strictEqual(restored?.sourcePort, 443)
+          assert.deepStrictEqual(restored?.partitionKey, {
+            topLevelSite: "https://example.com",
+            hasCrossSiteAncestor: false
+          })
         })
-      }).pipe(BrowserContext.withNew(), Effect.provide(mock.layer))
+      ).pipe(Effect.provide(mock.layer))
 
-      yield* Effect.gen(function*() {
-        // 2b. With an open page, filtered clearCookies uses targeted Network.deleteCookies without wiping all cookies
-        const clearCountBefore = (yield* mock.sentCommands).filter((c) => c.method === "Storage.clearCookies").length
-        yield* BrowserContext.clearCookies({ name: "drop-me" })
-        const cmds = yield* mock.sentCommands
-        assert.strictEqual(cmds.filter((c) => c.method === "Storage.clearCookies").length, clearCountBefore)
-        const deleted = cmds.filter((c) => c.method === "Network.deleteCookies")
-        assert.strictEqual(deleted.length, 1)
-        assert.strictEqual(deleted[0]?.params?.name, "drop-me")
-        assert.strictEqual(deleted[0]?.params?.domain, "example.com")
-        assert.strictEqual(deleted[0]?.params?.path, "/temp")
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          yield* ctx.newPage
 
-        // 3. layerStorageState preserves existing pending origin init script if replacing it fails
-        yield* Effect.void.pipe(
-          Effect.provide(
-            BrowserContext.layerStorageState({
-              cookies: [],
-              origins: [{ origin: "https://pending.test", localStorage: [{ name: "k", value: "v1" }] }]
-            })
-          )
-        )
-        const removedBefore = (yield* mock.sentCommands).filter(
-          (c) => c.method === "Page.removeScriptToEvaluateOnNewDocument"
-        ).length
-        failInitScript = true
-        const applyErr = yield* Effect.void.pipe(
-          Effect.provide(
-            BrowserContext.layerStorageState({
-              cookies: [],
-              origins: [{ origin: "https://pending.test", localStorage: [{ name: "k", value: "v2" }] }]
-            })
-          ),
-          expectBrowserReason("ProtocolError")
-        )
-        assert.strictEqual(applyErr.code, -32000)
-        // Old pending script must NOT have been removed when the replacement failed
-        const removedAfter = (yield* mock.sentCommands).filter(
-          (c) => c.method === "Page.removeScriptToEvaluateOnNewDocument"
-        ).length
-        assert.strictEqual(removedAfter, removedBefore)
-      }).pipe(Page.withNew, BrowserContext.withNew(), Effect.provide(mock.layer))
+          // 2b. With an open page, filtered clearCookies uses targeted Network.deleteCookies without wiping all cookies
+          const clearCountBefore = (yield* mock.sentCommands).filter((c) => c.method === "Storage.clearCookies").length
+          yield* ctx.clearCookies({ name: "drop-me" })
+          const cmds = yield* mock.sentCommands
+          assert.strictEqual(cmds.filter((c) => c.method === "Storage.clearCookies").length, clearCountBefore)
+          const deleted = cmds.filter((c) => c.method === "Network.deleteCookies")
+          assert.strictEqual(deleted.length, 1)
+          assert.strictEqual(deleted[0]?.params?.name, "drop-me")
+          assert.strictEqual(deleted[0]?.params?.domain, "example.com")
+          assert.strictEqual(deleted[0]?.params?.path, "/temp")
+
+          // 3. applyStorageState preserves existing pending origin init script if replacing it fails
+          yield* ctx.applyStorageState({
+            cookies: [],
+            origins: [{ origin: "https://pending.test", localStorage: [{ name: "k", value: "v1" }] }]
+          })
+          const removedBefore = (yield* mock.sentCommands).filter(
+            (c) => c.method === "Page.removeScriptToEvaluateOnNewDocument"
+          ).length
+          failInitScript = true
+          const applyErr = yield* ctx.applyStorageState({
+            cookies: [],
+            origins: [{ origin: "https://pending.test", localStorage: [{ name: "k", value: "v2" }] }]
+          }).pipe(expectBrowserReason("ProtocolError"))
+          assert.strictEqual(applyErr.code, -32000)
+          // Old pending script must NOT have been removed when the replacement failed
+          const removedAfter = (yield* mock.sentCommands).filter(
+            (c) => c.method === "Page.removeScriptToEvaluateOnNewDocument"
+          ).length
+          assert.strictEqual(removedAfter, removedBefore)
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       // 4. storageState snapshot propagates TransportError from page evaluation instead of swallowing it
       const transportFailMock = yield* makeControllableCdpBrowser((cmd, { fail, reply }) => {
@@ -1325,10 +1314,15 @@ describe("Browser & BrowserContext", () => {
           return true
         }
       })
-      yield* Effect.gen(function*() {
-        const snapErr = yield* BrowserContext.storageState.pipe(expectBrowserReason("TransportError"))
-        assert.include(snapErr.description, "socket dropped")
-      }).pipe(Page.withNew, BrowserContext.withNew(), Effect.provide(transportFailMock.layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          yield* ctx.newPage
+          const snapErr = yield* ctx.storageState.pipe(expectBrowserReason("TransportError"))
+          assert.include(snapErr.description, "socket dropped")
+        })
+      ).pipe(Effect.provide(transportFailMock.layer))
     }))
 
   it.effect("Browser.withDefaultContext preserves defaults when overrides specify undefined keys", () =>
@@ -1341,10 +1335,12 @@ describe("Browser & BrowserContext", () => {
         })
       )
 
-      yield* Effect.void.pipe(
-        Page.withIsolated({ userAgent: undefined, viewport: undefined }),
-        Effect.provide(configuredLayer)
-      )
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          yield* browser.newPage({ userAgent: undefined, viewport: undefined })
+        })
+      ).pipe(Effect.provide(configuredLayer))
 
       const cmds = yield* mock.sentCommands
       const uaCmd = cmds.find((c) => c.method === "Emulation.setUserAgentOverride")
@@ -1365,50 +1361,53 @@ describe("Browser & BrowserContext", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const objWithProto = JSON.parse("{\"__proto__\":{\"polluted\":true},\"ok\":1}") as Record<string, unknown>
-        yield* Page.withInitScript(
-          Effect.void,
-          (
-            p: Record<string, unknown>,
-            m: Map<string, number>,
-            s: Set<string>,
-            u: URL,
-            b: Uint8Array,
-            e: Error
-          ) => {
-            ;(globalThis as Record<string, unknown>).__captured = { p, m, s, u, b, e }
-          },
-          objWithProto,
-          new Map([["a", 1]]),
-          new Set(["x"]),
-          new URL("https://example.com/path"),
-          new Uint8Array([1, 2, 3]),
-          new TypeError("bad input")
-        )
-        const src = sources[sources.length - 1]
-        assert.isDefined(src)
-        assert.include(src, "[\"__proto__\"]:")
-        const sandbox: Record<string, any> = {}
-        new Function("globalThis", src!)(sandbox)
-        assert.isTrue(Object.hasOwn(sandbox.__captured.p, "__proto__"))
-        assert.strictEqual(Object.getPrototypeOf(sandbox.__captured.p), Object.prototype)
-        assert.strictEqual(sandbox.__captured.m.get("a"), 1)
-        assert.isTrue(sandbox.__captured.s.has("x"))
-        assert.strictEqual(sandbox.__captured.u.href, "https://example.com/path")
-        assert.deepStrictEqual(Array.from(sandbox.__captured.b), [1, 2, 3])
-        assert.instanceOf(sandbox.__captured.e, TypeError)
-        assert.strictEqual(sandbox.__captured.e.name, "TypeError")
-        assert.strictEqual(sandbox.__captured.e.message, "bad input")
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const objWithProto = JSON.parse("{\"__proto__\":{\"polluted\":true},\"ok\":1}") as Record<string, unknown>
+          yield* page.addInitScript(
+            (
+              p: Record<string, unknown>,
+              m: Map<string, number>,
+              s: Set<string>,
+              u: URL,
+              b: Uint8Array,
+              e: Error
+            ) => {
+              ;(globalThis as Record<string, unknown>).__captured = { p, m, s, u, b, e }
+            },
+            objWithProto,
+            new Map([["a", 1]]),
+            new Set(["x"]),
+            new URL("https://example.com/path"),
+            new Uint8Array([1, 2, 3]),
+            new TypeError("bad input")
+          )
+          const src = sources[sources.length - 1]
+          assert.isDefined(src)
+          assert.include(src, "[\"__proto__\"]:")
+          const sandbox: Record<string, any> = {}
+          new Function("globalThis", src!)(sandbox)
+          assert.isTrue(Object.hasOwn(sandbox.__captured.p, "__proto__"))
+          assert.strictEqual(Object.getPrototypeOf(sandbox.__captured.p), Object.prototype)
+          assert.strictEqual(sandbox.__captured.m.get("a"), 1)
+          assert.isTrue(sandbox.__captured.s.has("x"))
+          assert.strictEqual(sandbox.__captured.u.href, "https://example.com/path")
+          assert.deepStrictEqual(Array.from(sandbox.__captured.b), [1, 2, 3])
+          assert.instanceOf(sandbox.__captured.e, TypeError)
+          assert.strictEqual(sandbox.__captured.e.name, "TypeError")
+          assert.strictEqual(sandbox.__captured.e.message, "bad input")
 
-        // Unsupported exotic objects fail with EvaluationError instead of silently emitting {}
-        yield* Page.withInitScript(Effect.void, (_w: WeakMap<object, number>) => {}, new WeakMap()).pipe(
-          expectBrowserReason("EvaluationError")
-        )
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+          // Unsupported exotic objects fail with EvaluationError instead of silently emitting {}
+          yield* page.addInitScript((_w: WeakMap<object, number>) => {}, new WeakMap()).pipe(
+            expectBrowserReason("EvaluationError")
+          )
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
-  it.effect("removes storageState one-shot init script while layer is still open when hydration races with addInitScript", () =>
+  it.effect("removes storageState one-shot init script while scope is still open when hydration races with addInitScript", () =>
     Effect.gen(function*() {
       let removeCount = 0
       const addSeen = yield* Deferred.make<string | undefined>()
@@ -1431,40 +1430,43 @@ describe("Browser & BrowserContext", () => {
         return false
       })
 
-      yield* Effect.gen(function*() {
-        const applyFiber = yield* Effect.sync(() => {
-          // Must already be removed BEFORE layerStorageState scope closes because DOMContentLoaded raced during install.
-          assert.strictEqual(removeCount, 1)
-        }).pipe(
-          Effect.provide(
-            BrowserContext.layerStorageState({
-              cookies: [],
-              origins: [{ origin: "https://race.test", localStorage: [{ name: "k", value: "v" }] }]
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          yield* ctx.newPage
+          const applyFiber = yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* ctx.applyStorageState({
+                cookies: [],
+                origins: [{ origin: "https://race.test", localStorage: [{ name: "k", value: "v" }] }]
+              })
+              // Must already be removed BEFORE applyStorageState scope closes because DOMContentLoaded raced during install.
+              assert.strictEqual(removeCount, 1)
             })
-          ),
-          Effect.forkChild
-        )
+          ).pipe(Effect.forkChild)
 
-        const sessionId = yield* Deferred.await(addSeen)
-        // Simulate snapshot during in-flight install: must NOT expose uncommitted pending origin.
-        const midSnapshot = yield* BrowserContext.storageState
-        assert.deepStrictEqual(midSnapshot.origins, [])
+          const sessionId = yield* Deferred.await(addSeen)
+          // Simulate snapshot during in-flight install: must NOT expose uncommitted pending origin.
+          const midSnapshot = yield* ctx.storageState
+          assert.deepStrictEqual(midSnapshot.origins, [])
 
-        // Simulate navigation to https://race.test completing BEFORE addScriptToEvaluateOnNewDocument replies.
-        mock.pushEvent("Page.frameNavigated", {
-          frame: { id: "t1", loaderId: "l2", url: "https://race.test/app", name: "" }
-        }, sessionId)
-        mock.pushEvent("Page.lifecycleEvent", {
-          frameId: "t1",
-          loaderId: "l2",
-          name: "DOMContentLoaded",
-          timestamp: 1
-        }, sessionId)
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
+          // Simulate navigation to https://race.test completing BEFORE addScriptToEvaluateOnNewDocument replies.
+          mock.pushEvent("Page.frameNavigated", {
+            frame: { id: "t1", loaderId: "l2", url: "https://race.test/app", name: "" }
+          }, sessionId)
+          mock.pushEvent("Page.lifecycleEvent", {
+            frameId: "t1",
+            loaderId: "l2",
+            name: "DOMContentLoaded",
+            timestamp: 1
+          }, sessionId)
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
 
-        heldAdd!.respond({ identifier: "race-script-1" })
-        yield* Fiber.join(applyFiber)
-      }).pipe(Page.withNew, BrowserContext.withNew(), Effect.provide(mock.layer))
+          heldAdd!.respond({ identifier: "race-script-1" })
+          yield* Fiber.join(applyFiber)
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 })

@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, BrowserContext, Frame, Keyboard, Locator, Mouse, Page } from "kurogo"
+import { Browser, Locator, Page } from "kurogo"
 import {
   expectBrowserReason,
   type HeldBidiReply,
@@ -47,8 +47,10 @@ describe("Mid-flight fiber interruption", () => {
       })
 
       yield* Effect.gen(function*() {
-        // 1. Interrupt BrowserContext.withNew while Target.createBrowserContext is in-flight
-        const ctxFiber = yield* BrowserContext.withNew(Effect.void).pipe(Effect.forkChild)
+        const browser = yield* Browser.Browser
+
+        // 1. Interrupt browser.newContext while Target.createBrowserContext is in-flight
+        const ctxFiber = yield* Effect.scoped(browser.newContext()).pipe(Effect.forkChild)
         const heldCtx = yield* Deferred.await(createCtxSent)
         yield* interruptAndAssert(ctxFiber)
 
@@ -56,10 +58,11 @@ describe("Mid-flight fiber interruption", () => {
         heldCtx.respond({ browserContextId: "ctx-leaked" })
         assert.strictEqual(yield* Deferred.await(disposeCtxSent), "ctx-leaked")
 
-        // 2. Interrupt Page.withNew while Target.createTarget is in-flight
-        yield* BrowserContext.withNew(
+        // 2. Interrupt ctx.newPage while Target.createTarget is in-flight
+        yield* Effect.scoped(
           Effect.gen(function*() {
-            const pageFiber = yield* Page.withNew(Effect.void).pipe(Effect.forkChild)
+            const ctx = yield* browser.newContext()
+            const pageFiber = yield* Effect.scoped(ctx.newPage).pipe(Effect.forkChild)
             const heldTarget = yield* Deferred.await(createTargetSent)
             yield* interruptAndAssert(pageFiber)
 
@@ -71,7 +74,7 @@ describe("Mid-flight fiber interruption", () => {
       }).pipe(Effect.provide(mock.layer))
     }))
 
-  it.effect("CDP: cleans up target and context immediately when Page.withIsolated is interrupted during page setup", () =>
+  it.effect("CDP: cleans up target and context immediately when browser.newPage is interrupted during page setup", () =>
     Effect.gen(function*() {
       const uaSent = yield* Deferred.make<HeldCdpReply>()
 
@@ -83,7 +86,8 @@ describe("Mid-flight fiber interruption", () => {
       })
 
       yield* Effect.gen(function*() {
-        const fiber = yield* Page.withIsolated(Effect.void, { userAgent: "SlowAgent/1.0" }).pipe(Effect.forkChild)
+        const browser = yield* Browser.Browser
+        const fiber = yield* Effect.scoped(browser.newPage({ userAgent: "SlowAgent/1.0" })).pipe(Effect.forkChild)
         yield* Deferred.await(uaSent)
         yield* interruptAndAssert(fiber)
 
@@ -137,19 +141,22 @@ describe("Mid-flight fiber interruption", () => {
       })
 
       yield* Effect.gen(function*() {
-        // 1. Interrupt BrowserContext.withNew while browser.createUserContext is in-flight
-        const ucFiber = yield* BrowserContext.withNew(Effect.void).pipe(Effect.forkChild)
+        const browser = yield* Browser.Browser
+
+        // 1. Interrupt browser.newContext while browser.createUserContext is in-flight
+        const ucFiber = yield* Effect.scoped(browser.newContext()).pipe(Effect.forkChild)
         const heldUc = yield* Deferred.await(createUcSent)
         yield* interruptAndAssert(ucFiber)
 
         heldUc.respond({ userContext: "uc-leaked" })
         assert.strictEqual(yield* Deferred.await(removeUcSent), "uc-leaked")
 
-        // 2. Interrupt Page.withNew while browsingContext.create is in-flight
-        yield* BrowserContext.withNew(
+        // 2. Interrupt ctx.newPage while browsingContext.create is in-flight
+        yield* Effect.scoped(
           Effect.gen(function*() {
-            const ctxId = yield* BrowserContext.id
-            const tabFiber = yield* Page.withNew(Effect.void).pipe(Effect.forkChild)
+            const ctx = yield* browser.newContext()
+            const ctxId = ctx.id
+            const tabFiber = yield* Effect.scoped(ctx.newPage).pipe(Effect.forkChild)
             const heldTab = yield* Deferred.await(createTabSent)
             yield* interruptAndAssert(tabFiber)
 
@@ -158,8 +165,8 @@ describe("Mid-flight fiber interruption", () => {
           })
         )
 
-        // 3. Interrupt Page.withIsolated during page setup (setViewport)
-        const pageFiber = yield* Page.withIsolated(Effect.void, { viewport: { width: 800, height: 600 } }).pipe(
+        // 3. Interrupt browser.newPage during page setup (setViewport)
+        const pageFiber = yield* Effect.scoped(browser.newPage({ viewport: { width: 800, height: 600 } })).pipe(
           Effect.forkChild
         )
         yield* Deferred.await(setViewportSent)
@@ -235,46 +242,46 @@ describe("Mid-flight fiber interruption", () => {
         }
       })
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          const stopLoadingCount = () =>
-            Effect.map(mock.sentCommands, (cmds) => cmds.filter((c) => c.method === "Page.stopLoading").length)
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+        const stopLoadingCount = () =>
+          Effect.map(mock.sentCommands, (cmds) => cmds.filter((c) => c.method === "Page.stopLoading").length)
 
-          // 1. Main-frame goto interrupted while Page.navigate is in-flight
-          const gotoFiber = yield* Page.goto("https://slow.test").pipe(Effect.forkChild)
-          yield* Deferred.await(navSent)
-          yield* interruptAndAssert(gotoFiber)
-          assert.strictEqual(yield* stopLoadingCount(), 1)
+        // 1. Main-frame goto interrupted while Page.navigate is in-flight
+        const gotoFiber = yield* page.goto("https://slow.test").pipe(Effect.forkChild)
+        yield* Deferred.await(navSent)
+        yield* interruptAndAssert(gotoFiber)
+        assert.strictEqual(yield* stopLoadingCount(), 1)
 
-          // 2. Main-frame goto timed out while waiting for load lifecycle event
-          const timeoutFiber = yield* Page.goto("https://timeout.test").pipe(
-            Browser.withDefaultTimeout("50 millis"),
-            expectBrowserReason("TimeoutError"),
-            Effect.forkChild
-          )
-          yield* TestClock.adjust("100 millis")
-          yield* Fiber.join(timeoutFiber)
-          assert.strictEqual(yield* stopLoadingCount(), 2)
+        // 2. Main-frame goto timed out while waiting for load lifecycle event
+        const timeoutFiber = yield* page.goto("https://timeout.test").pipe(
+          Browser.withDefaultTimeout("50 millis"),
+          expectBrowserReason("TimeoutError"),
+          Effect.forkChild
+        )
+        yield* TestClock.adjust("100 millis")
+        yield* Fiber.join(timeoutFiber)
+        assert.strictEqual(yield* stopLoadingCount(), 2)
 
-          // 3. reload interrupted mid-flight
-          const reloadFiber = yield* Page.reload().pipe(Effect.forkChild)
-          yield* Deferred.await(reloadSent)
-          yield* interruptAndAssert(reloadFiber)
-          assert.strictEqual(yield* stopLoadingCount(), 3)
+        // 3. reload interrupted mid-flight
+        const reloadFiber = yield* page.reload().pipe(Effect.forkChild)
+        yield* Deferred.await(reloadSent)
+        yield* interruptAndAssert(reloadFiber)
+        assert.strictEqual(yield* stopLoadingCount(), 3)
 
-          // 4. goBack interrupted mid-flight
-          const backFiber = yield* Page.goBack().pipe(Effect.forkChild)
-          yield* Deferred.await(historySent)
-          yield* interruptAndAssert(backFiber)
-          assert.strictEqual(yield* stopLoadingCount(), 4)
+        // 4. goBack interrupted mid-flight
+        const backFiber = yield* page.goBack().pipe(Effect.forkChild)
+        yield* Deferred.await(historySent)
+        yield* interruptAndAssert(backFiber)
+        assert.strictEqual(yield* stopLoadingCount(), 4)
 
-          // 5. Child-frame goto interrupted must NOT call page-wide Page.stopLoading
-          const childFiber = yield* Frame.inChild(0)(Frame.goto("https://child.test")).pipe(Effect.forkChild)
-          yield* Deferred.await(childNavSent)
-          yield* interruptAndAssert(childFiber)
-          assert.strictEqual(yield* stopLoadingCount(), 4)
-        })
-      ).pipe(Effect.provide(mock.layer))
+        // 5. Child-frame goto interrupted must NOT call page-wide Page.stopLoading
+        const child = yield* page.childFrame(0)
+        const childFiber = yield* child.goto("https://child.test").pipe(Effect.forkChild)
+        yield* Deferred.await(childNavSent)
+        yield* interruptAndAssert(childFiber)
+        assert.strictEqual(yield* stopLoadingCount(), 4)
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
   it.effect("CDP: interrupts locator polling and releases remote handles on mid-flight evaluate interruption", () =>
@@ -318,48 +325,45 @@ describe("Mid-flight fiber interruption", () => {
         }
       })
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          // 1. Locator.evaluate polling loop must be interruptible (not stuck in uninterruptible acquire)
-          const pollEvalFiber = yield* Locator.css(".never-appears").pipe(
-            Locator.evaluate((el) => el.tagName),
-            Effect.forkChild
-          )
-          yield* Deferred.await(pollEvalStarted)
-          yield* interruptAndAssert(pollEvalFiber)
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
 
-          // 2. Locator.setInputFiles polling loop must also be interruptible
-          const pollFilesFiber = yield* Locator.css(".never-appears-files").pipe(
-            Locator.setInputFiles("/tmp/file.txt"),
-            Effect.forkChild
-          )
-          yield* Deferred.await(pollFilesStarted)
-          yield* interruptAndAssert(pollFilesFiber)
+        // 1. locator.evaluate polling loop must be interruptible (not stuck in uninterruptible acquire)
+        const pollEvalFiber = yield* page.locator(Locator.css(".never-appears")).evaluate((el) => el.tagName).pipe(
+          Effect.forkChild
+        )
+        yield* Deferred.await(pollEvalStarted)
+        yield* interruptAndAssert(pollEvalFiber)
 
-          // 3. Locator.evaluate interrupted while awaiting promise releases el-handle-1
-          const elEvalFiber = yield* Locator.css(".ready-el").pipe(
-            Locator.evaluate(() => new Promise<string>(() => {})),
-            Effect.forkChild
-          )
-          yield* Deferred.await(elEvalSent)
-          yield* interruptAndAssert(elEvalFiber)
+        // 2. locator.setInputFiles polling loop must also be interruptible
+        const pollFilesFiber = yield* page.locator(Locator.css(".never-appears-files")).setInputFiles(
+          "/tmp/file.txt"
+        ).pipe(Effect.forkChild)
+        yield* Deferred.await(pollFilesStarted)
+        yield* interruptAndAssert(pollFilesFiber)
 
-          // 4. Page.evaluate interrupted while awaiting promise releases global-1
-          const pageEvalFiber = yield* Page.evaluate(() => {
-            void "hang-page-eval"
-            return new Promise<string>(() => {})
-          }).pipe(Effect.forkChild)
-          yield* Deferred.await(pageEvalSent)
-          yield* interruptAndAssert(pageEvalFiber)
+        // 3. locator.evaluate interrupted while awaiting promise releases el-handle-1
+        const elEvalFiber = yield* page.locator(Locator.css(".ready-el")).evaluate(
+          () => new Promise<string>(() => {})
+        ).pipe(Effect.forkChild)
+        yield* Deferred.await(elEvalSent)
+        yield* interruptAndAssert(elEvalFiber)
 
-          const cmds = yield* mock.sentCommands
-          const releasedIds = cmds
-            .filter((c) => c.method === "Runtime.releaseObject")
-            .map((c) => c.params?.objectId)
-          assert.include(releasedIds, "el-handle-1")
-          assert.include(releasedIds, "global-1")
-        })
-      ).pipe(Effect.provide(mock.layer))
+        // 4. page.evaluate interrupted while awaiting promise releases global-1
+        const pageEvalFiber = yield* page.evaluate(() => {
+          void "hang-page-eval"
+          return new Promise<string>(() => {})
+        }).pipe(Effect.forkChild)
+        yield* Deferred.await(pageEvalSent)
+        yield* interruptAndAssert(pageEvalFiber)
+
+        const cmds = yield* mock.sentCommands
+        const releasedIds = cmds
+          .filter((c) => c.method === "Runtime.releaseObject")
+          .map((c) => c.params?.objectId)
+        assert.include(releasedIds, "el-handle-1")
+        assert.include(releasedIds, "global-1")
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
   it.effect("BiDi: interrupts locator polling and disowns remote element handles on mid-flight evaluate interruption", () =>
@@ -400,28 +404,26 @@ describe("Mid-flight fiber interruption", () => {
         }
       })
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          const pollFiber = yield* Locator.css(".missing").pipe(
-            Locator.evaluate((el) => el.tagName),
-            Effect.forkChild
-          )
-          yield* Deferred.await(pollStarted)
-          yield* interruptAndAssert(pollFiber)
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
 
-          const evalFiber = yield* Locator.css(".ready-el").pipe(
-            Locator.evaluate(() => new Promise<string>(() => {})),
-            Effect.forkChild
-          )
-          yield* Deferred.await(elEvalSent)
-          yield* interruptAndAssert(evalFiber)
+        const pollFiber = yield* page.locator(Locator.css(".missing")).evaluate((el) => el.tagName).pipe(
+          Effect.forkChild
+        )
+        yield* Deferred.await(pollStarted)
+        yield* interruptAndAssert(pollFiber)
 
-          const cmds = yield* mock.sentCommands
-          const disown = cmds.find((c) => c.method === "script.disown")
-          assert.isDefined(disown)
-          assert.deepStrictEqual(disown?.params.handles, ["bidi-el-1"])
-        })
-      ).pipe(Effect.provide(mock.layer))
+        const evalFiber = yield* page.locator(Locator.css(".ready-el")).evaluate(
+          () => new Promise<string>(() => {})
+        ).pipe(Effect.forkChild)
+        yield* Deferred.await(elEvalSent)
+        yield* interruptAndAssert(evalFiber)
+
+        const cmds = yield* mock.sentCommands
+        const disown = cmds.find((c) => c.method === "script.disown")
+        assert.isDefined(disown)
+        assert.deepStrictEqual(disown?.params.handles, ["bidi-el-1"])
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
   it.effect("CDP: releases pressed keys, mouse buttons, and screenshot background override when interrupted mid-flight", () =>
@@ -451,52 +453,51 @@ describe("Mid-flight fiber interruption", () => {
         }
       })
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          // 1. Keyboard.press interrupted during delay must release keyUp
-          const keyFiber = yield* Keyboard.press("a", { delay: "500 millis" }).pipe(Effect.forkChild)
-          yield* Deferred.await(keyDownSent)
-          yield* interruptAndAssert(keyFiber)
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
 
-          // 2. Mouse.click interrupted during delay must release mouseReleased
-          const mouseFiber = yield* Mouse.click(10, 20, { delay: "500 millis" }).pipe(Effect.forkChild)
-          yield* Deferred.await(mouseDownSent)
-          yield* interruptAndAssert(mouseFiber)
+        // 1. keyboard.press interrupted during delay must release keyUp
+        const keyFiber = yield* page.keyboard.press("a", { delay: "500 millis" }).pipe(Effect.forkChild)
+        yield* Deferred.await(keyDownSent)
+        yield* interruptAndAssert(keyFiber)
 
-          // 3. Locator.click interrupted during delay must release mouseReleased
-          const clickFiber = yield* Locator.css("button").pipe(
-            Locator.click({ delay: "500 millis" }),
-            Effect.forkChild
-          )
-          yield* Deferred.await(clickDownSent)
-          yield* interruptAndAssert(clickFiber)
+        // 2. mouse.click interrupted during delay must release mouseReleased
+        const mouseFiber = yield* page.mouse.click(10, 20, { delay: "500 millis" }).pipe(Effect.forkChild)
+        yield* Deferred.await(mouseDownSent)
+        yield* interruptAndAssert(mouseFiber)
 
-          // 4. Page.screenshot({ omitBackground: true }) interrupted mid-capture resets override and releases permit
-          const shotFiber = yield* Page.screenshot({ omitBackground: true }).pipe(Effect.forkChild)
-          yield* Deferred.await(screenshotSent)
-          yield* interruptAndAssert(shotFiber)
+        // 3. locator.click interrupted during delay must release mouseReleased
+        const clickFiber = yield* page.locator(Locator.css("button")).click({ delay: "500 millis" }).pipe(
+          Effect.forkChild
+        )
+        yield* Deferred.await(clickDownSent)
+        yield* interruptAndAssert(clickFiber)
 
-          // Subsequent screenshot succeeds immediately (proves semaphore permit was released)
-          const png = yield* Page.screenshot()
-          assert.isAbove(png.byteLength, 0)
+        // 4. page.screenshot({ omitBackground: true }) interrupted mid-capture resets override and releases permit
+        const shotFiber = yield* page.screenshot({ omitBackground: true }).pipe(Effect.forkChild)
+        yield* Deferred.await(screenshotSent)
+        yield* interruptAndAssert(shotFiber)
 
-          const cmds = yield* mock.sentCommands
-          assert.strictEqual(
-            cmds.filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyUp").length,
-            1
-          )
-          assert.strictEqual(
-            cmds.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params?.type === "mouseReleased").length,
-            2
-          )
-          const bgOverrides = cmds.filter((c) => c.method === "Emulation.setDefaultBackgroundColorOverride")
-          assert.strictEqual(bgOverrides.length, 2)
-          assert.deepStrictEqual(bgOverrides[1].params, {})
-        })
-      ).pipe(Effect.provide(mock.layer))
+        // Subsequent screenshot succeeds immediately (proves semaphore permit was released)
+        const png = yield* page.screenshot()
+        assert.isAbove(png.byteLength, 0)
+
+        const cmds = yield* mock.sentCommands
+        assert.strictEqual(
+          cmds.filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyUp").length,
+          1
+        )
+        assert.strictEqual(
+          cmds.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params?.type === "mouseReleased").length,
+          2
+        )
+        const bgOverrides = cmds.filter((c) => c.method === "Emulation.setDefaultBackgroundColorOverride")
+        assert.strictEqual(bgOverrides.length, 2)
+        assert.deepStrictEqual(bgOverrides[1].params, {})
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
-  it.effect("CDP: releases Keyboard.withHeld, Keyboard.shortcut modifiers, and Mouse.withButtonDown on interrupt", () =>
+  it.effect("CDP: releases keyboard.withHeld, keyboard.shortcut modifiers, and mouse.withButtonDown on interrupt", () =>
     Effect.gen(function*() {
       const shiftDownSent = yield* Deferred.make<void>()
       const rightMouseDownSent = yield* Deferred.make<void>()
@@ -528,49 +529,49 @@ describe("Mid-flight fiber interruption", () => {
         }
       })
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          // 1. Keyboard.withHeld interrupted while inner effect is running releases Shift
-          const heldKeyFiber = yield* Effect.never.pipe(
-            Keyboard.withHeld("Shift"),
-            Effect.forkChild
-          )
-          yield* Deferred.await(shiftDownSent)
-          yield* interruptAndAssert(heldKeyFiber)
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
 
-          // 2. Mouse.withButtonDown interrupted while inner effect is running releases right button
-          const heldMouseFiber = yield* Effect.never.pipe(
-            Mouse.withButtonDown({ button: "right" }),
-            Effect.forkChild
-          )
-          yield* Deferred.await(rightMouseDownSent)
-          yield* interruptAndAssert(heldMouseFiber)
+        // 1. keyboard.withHeld interrupted while inner effect is running releases Shift
+        const heldKeyFiber = yield* Effect.never.pipe(
+          page.keyboard.withHeld("Shift"),
+          Effect.forkChild
+        )
+        yield* Deferred.await(shiftDownSent)
+        yield* interruptAndAssert(heldKeyFiber)
 
-          // 3. Keyboard.shortcut interrupted during final key releases modifiers in LIFO order
-          const shortcutFiber = yield* Keyboard.shortcut("Control", "Shift", "a").pipe(Effect.forkChild)
-          const heldPress = yield* Deferred.await(shortcutPressHeld)
-          const interruptFiber = yield* Fiber.interrupt(shortcutFiber).pipe(Effect.forkChild)
-          heldPress.respond({})
-          yield* Fiber.join(interruptFiber)
+        // 2. mouse.withButtonDown interrupted while inner effect is running releases right button
+        const heldMouseFiber = yield* Effect.never.pipe(
+          page.mouse.withButtonDown({ button: "right" }),
+          Effect.forkChild
+        )
+        yield* Deferred.await(rightMouseDownSent)
+        yield* interruptAndAssert(heldMouseFiber)
 
-          const cmds = yield* mock.sentCommands
-          const keyUps = cmds
-            .filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyUp")
-            .map((c) => c.params?.key)
-          assert.deepStrictEqual(keyUps, ["Shift", "A", "Shift", "Control"])
-          assert.strictEqual(
-            cmds.filter(
-              (c) =>
-                c.method === "Input.dispatchMouseEvent" && c.params?.type === "mouseReleased" &&
-                c.params?.button === "right"
-            ).length,
-            1
-          )
-        })
-      ).pipe(Effect.provide(mock.layer))
+        // 3. keyboard.shortcut interrupted during final key releases modifiers in LIFO order
+        const shortcutFiber = yield* page.keyboard.shortcut("Control", "Shift", "a").pipe(Effect.forkChild)
+        const heldPress = yield* Deferred.await(shortcutPressHeld)
+        const interruptFiber = yield* Fiber.interrupt(shortcutFiber).pipe(Effect.forkChild)
+        heldPress.respond({})
+        yield* Fiber.join(interruptFiber)
+
+        const cmds = yield* mock.sentCommands
+        const keyUps = cmds
+          .filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyUp")
+          .map((c) => c.params?.key)
+        assert.deepStrictEqual(keyUps, ["Shift", "A", "Shift", "Control"])
+        assert.strictEqual(
+          cmds.filter(
+            (c) =>
+              c.method === "Input.dispatchMouseEvent" && c.params?.type === "mouseReleased" &&
+              c.params?.button === "right"
+          ).length,
+          1
+        )
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
-  it.effect("CDP: Page.withPopup cleans up late-arriving popup on trigger interrupt and closes popup on handler interrupt", () =>
+  it.effect("CDP: page.withPopup cleans up late-arriving popup on trigger interrupt and closes popup on handler interrupt", () =>
     Effect.gen(function*() {
       const popupClosed = yield* Deferred.make<string>()
       const handlerStarted = yield* Deferred.make<void>()
@@ -585,104 +586,102 @@ describe("Mid-flight fiber interruption", () => {
         }
       })
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          const triggerReady = yield* Deferred.make<void>()
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+        const triggerReady = yield* Deferred.make<void>()
 
-          // 1. Interrupt Page.withPopup while trigger is suspended after a popup target has arrived
-          const lateFiber = yield* Page.withPopup(
-            Deferred.succeed(triggerReady, undefined).pipe(Effect.andThen(Effect.never)),
-            Page.url
-          ).pipe(Effect.forkChild)
+        // 1. Interrupt page.withPopup while trigger is suspended after a popup target has arrived
+        const lateFiber = yield* page.withPopup(
+          Deferred.succeed(triggerReady, undefined).pipe(Effect.andThen(Effect.never)),
+          (popup) => popup.url
+        ).pipe(Effect.forkChild)
 
-          yield* Deferred.await(triggerReady)
-          // Subscribe a peer observer so we know deterministically when popups.publish has enqueued popup-late
-          yield* Effect.scoped(
-            Effect.gen(function*() {
-              const observer = yield* Page.subscribe("popup")
-              mock.pushEvent("Target.targetCreated", {
-                targetInfo: {
-                  targetId: "popup-late",
-                  type: "page",
-                  title: "Late Popup",
-                  url: "https://popup.test/late",
-                  attached: false,
-                  openerId: "target-1",
-                  browserContextId: "ctx-1",
-                  canAccessOpener: true
-                }
-              })
-              const observed = yield* Stream.runHead(observer)
-              assert.isTrue(Option.isSome(observed))
+        yield* Deferred.await(triggerReady)
+        // Subscribe a peer observer so we know deterministically when popups.publish has enqueued popup-late
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const observer = yield* page.subscribe("popup")
+            mock.pushEvent("Target.targetCreated", {
+              targetInfo: {
+                targetId: "popup-late",
+                type: "page",
+                title: "Late Popup",
+                url: "https://popup.test/late",
+                attached: false,
+                openerId: "target-1",
+                browserContextId: "ctx-1",
+                canAccessOpener: true
+              }
             })
-          )
-          yield* interruptAndAssert(lateFiber)
+            const observed = yield* Stream.runHead(observer)
+            assert.isTrue(Option.isSome(observed))
+          })
+        )
+        yield* interruptAndAssert(lateFiber)
 
-          // The popup acquired during the interrupted trigger must be closed without leaking an open target
-          assert.strictEqual(yield* Deferred.await(popupClosed), "popup-late")
+        // The popup acquired during the interrupted trigger must be closed without leaking an open target
+        assert.strictEqual(yield* Deferred.await(popupClosed), "popup-late")
 
-          // 2. Interrupt Page.withPopup while handler is running -> popup must close immediately
-          const handlerFiber = yield* Page.withPopup(
-            Effect.sync(() => {
-              mock.pushEvent("Target.targetCreated", {
-                targetInfo: {
-                  targetId: "popup-handler",
-                  type: "page",
-                  title: "Handler Popup",
-                  url: "https://popup.test/handler",
-                  attached: false,
-                  openerId: "target-1",
-                  browserContextId: "ctx-1",
-                  canAccessOpener: true
-                }
-              })
-            }),
-            Deferred.succeed(handlerStarted, undefined).pipe(Effect.andThen(Effect.never))
-          ).pipe(Effect.forkChild)
+        // 2. Interrupt page.withPopup while handler is running -> popup must close immediately
+        const handlerFiber = yield* page.withPopup(
+          Effect.sync(() => {
+            mock.pushEvent("Target.targetCreated", {
+              targetInfo: {
+                targetId: "popup-handler",
+                type: "page",
+                title: "Handler Popup",
+                url: "https://popup.test/handler",
+                attached: false,
+                openerId: "target-1",
+                browserContextId: "ctx-1",
+                canAccessOpener: true
+              }
+            })
+          }),
+          () => Deferred.succeed(handlerStarted, undefined).pipe(Effect.andThen(Effect.never))
+        ).pipe(Effect.forkChild)
 
-          yield* Deferred.await(handlerStarted)
-          yield* interruptAndAssert(handlerFiber)
-          assert.strictEqual(yield* Deferred.await(secondPopupClosed), "popup-handler")
-        })
-      ).pipe(Effect.provide(mock.layer))
+        yield* Deferred.await(handlerStarted)
+        yield* interruptAndAssert(handlerFiber)
+        assert.strictEqual(yield* Deferred.await(secondPopupClosed), "popup-handler")
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
-  it.effect("CDP: Page.expectEvent cancels cleanly on trigger failure and on fiber interruption", () =>
+  it.effect("CDP: page.expectEvent cancels cleanly on trigger failure and on fiber interruption", () =>
     Effect.gen(function*() {
       const mock = yield* makeControllableCdpBrowser()
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          const pageId = yield* Page.id
-          const sessionId = mock.sessionForTarget(pageId)
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+        const pageId = page.id
+        const sessionId = mock.sessionForTarget(pageId)
 
-          // 1. Trigger failure cancels the eager event subscription immediately and propagates the trigger error
-          const err = yield* Effect.fail("trigger-failed").pipe(
-            Page.expectEvent("console"),
-            Effect.flip
-          )
-          assert.strictEqual(err, "trigger-failed")
+        // 1. Trigger failure cancels the eager event subscription immediately and propagates the trigger error
+        const err = yield* Effect.fail("trigger-failed").pipe(
+          page.expectEvent("console"),
+          Effect.flip
+        )
+        assert.strictEqual(err, "trigger-failed")
 
-          // 2. Interrupting Page.expectEvent while awaiting a matching event exits cleanly without hanging
-          const triggerRan = yield* Deferred.make<void>()
-          const predicateObserved = yield* Deferred.make<void>()
-          const waitFiber = yield* Deferred.succeed(triggerRan, undefined).pipe(
-            Page.expectEvent("console", (msg) => {
-              Deferred.doneUnsafe(predicateObserved, Effect.void)
-              return msg.text.includes("never")
-            }),
-            Effect.forkChild
-          )
-          yield* Deferred.await(triggerRan)
-          mock.pushEvent(
-            "Runtime.consoleAPICalled",
-            { type: "log", args: [{ type: "string", value: "non-matching" }], executionContextId: 1, timestamp: 1 },
-            sessionId
-          )
-          yield* Deferred.await(predicateObserved)
-          yield* interruptAndAssert(waitFiber)
-        })
-      ).pipe(Effect.provide(mock.layer))
+        // 2. Interrupting page.expectEvent while awaiting a matching event exits cleanly without hanging
+        const triggerRan = yield* Deferred.make<void>()
+        const predicateObserved = yield* Deferred.make<void>()
+        const waitFiber = yield* Deferred.succeed(triggerRan, undefined).pipe(
+          page.expectEvent("console", (msg) => {
+            Deferred.doneUnsafe(predicateObserved, Effect.void)
+            return msg.text.includes("never")
+          }),
+          Effect.forkChild
+        )
+        yield* Deferred.await(triggerRan)
+        mock.pushEvent(
+          "Runtime.consoleAPICalled",
+          { type: "log", args: [{ type: "string", value: "non-matching" }], executionContextId: 1, timestamp: 1 },
+          sessionId
+        )
+        yield* Deferred.await(predicateObserved)
+        yield* interruptAndAssert(waitFiber)
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
   it.effect("BiDi: stops delayed typing and releases keys, pointer buttons, and modifiers when interrupted mid-flight", () =>
@@ -729,42 +728,39 @@ describe("Mid-flight fiber interruption", () => {
         }
       })
 
-      yield* Page.withIsolated(
-        Effect.gen(function*() {
-          // 1. Keyboard.type with delay interrupted on first char releases "a" and never types "b".."z"
-          const typeFiber = yield* Keyboard.type("abcdef", { delay: "500 millis" }).pipe(Effect.forkChild)
-          yield* Deferred.await(typeKeyDownSent)
-          yield* interruptAndAssert(typeFiber)
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
 
-          // 2. Locator.click with delay & modifier interrupted mid-delay releases both pointerUp and Shift keyUp
-          const clickFiber = yield* Locator.css("button").pipe(
-            Locator.click({
-              delay: "500 millis",
-              modifiers: ["Shift"]
-            }),
-            Effect.forkChild
+        // 1. keyboard.type with delay interrupted on first char releases "a" and never types "b".."z"
+        const typeFiber = yield* page.keyboard.type("abcdef", { delay: "500 millis" }).pipe(Effect.forkChild)
+        yield* Deferred.await(typeKeyDownSent)
+        yield* interruptAndAssert(typeFiber)
+
+        // 2. locator.click with delay & modifier interrupted mid-delay releases both pointerUp and Shift keyUp
+        const clickFiber = yield* page.locator(Locator.css("button")).click({
+          delay: "500 millis",
+          modifiers: ["Shift"]
+        }).pipe(Effect.forkChild)
+        yield* Deferred.await(clickDownSent)
+        yield* interruptAndAssert(clickFiber)
+
+        const cmds = yield* mock.sentCommands
+        const inputSteps = cmds
+          .filter((c) => c.method === "input.performActions")
+          .flatMap((c) =>
+            ((c.params.actions as Array<{
+              readonly actions: Array<{ readonly type: string; readonly value?: string }>
+            }>) ?? [])
+              .flatMap((s) => s.actions)
           )
-          yield* Deferred.await(clickDownSent)
-          yield* interruptAndAssert(clickFiber)
 
-          const cmds = yield* mock.sentCommands
-          const inputSteps = cmds
-            .filter((c) => c.method === "input.performActions")
-            .flatMap((c) =>
-              ((c.params.actions as Array<{
-                readonly actions: Array<{ readonly type: string; readonly value?: string }>
-              }>) ?? [])
-                .flatMap((s) => s.actions)
-            )
+        // "a" was pressed and released; "b" was never typed
+        assert.isDefined(inputSteps.find((s) => s.type === "keyUp" && s.value === "a"))
+        assert.isUndefined(inputSteps.find((s) => s.type === "keyDown" && s.value === "b"))
 
-          // "a" was pressed and released; "b" was never typed
-          assert.isDefined(inputSteps.find((s) => s.type === "keyUp" && s.value === "a"))
-          assert.isUndefined(inputSteps.find((s) => s.type === "keyDown" && s.value === "b"))
-
-          // Pointer button and Shift modifier (\uE008) were both released
-          assert.isDefined(inputSteps.find((s) => s.type === "pointerUp"))
-          assert.isDefined(inputSteps.find((s) => s.type === "keyUp" && s.value === "\uE008"))
-        })
-      ).pipe(Effect.provide(mock.layer))
+        // Pointer button and Shift modifier (\uE008) were both released
+        assert.isDefined(inputSteps.find((s) => s.type === "pointerUp"))
+        assert.isDefined(inputSteps.find((s) => s.type === "keyUp" && s.value === "\uE008"))
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 })

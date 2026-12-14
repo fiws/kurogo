@@ -38,24 +38,6 @@ export interface DownloadTracker {
   readonly closeBrowser: () => void
 }
 
-/** @internal */
-export const downloadError = (options: {
-  readonly url: string
-  readonly suggestedFilename?: string | undefined
-  readonly status?: "canceled" | "failed" | undefined
-  readonly description?: string | undefined
-  readonly cause?: unknown
-}): BrowserError.BrowserError =>
-  InternalErrors.fromReason(
-    new BrowserError.DownloadError({
-      url: options.url,
-      ...(options.suggestedFilename !== undefined ? { suggestedFilename: options.suggestedFilename } : {}),
-      ...(options.status !== undefined ? { status: options.status } : {}),
-      ...(options.description !== undefined ? { description: options.description } : {}),
-      ...(options.cause !== undefined ? { cause: options.cause } : {})
-    })
-  )
-
 const makeDownloadEntry = (options: {
   readonly id: Download.DownloadId
   readonly url: string

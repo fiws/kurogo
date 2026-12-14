@@ -1,28 +1,27 @@
 /**
  * Isolated browser context service for incognito sessions, cookies,
- * permissions, init scripts, and scoped pages.
+ * permissions, init scripts, interception, storage state, and scoped pages.
  *
- * Contexts created with {@link layer} or {@link withNew} are isolated browsing
- * sessions disposed automatically when their `Scope` closes. Use
- * {@link layerDefault} to target the browser's default (non-incognito) context.
- * Context-level defaults, init scripts, and interceptors apply to every page
- * created within the context.
+ * Contexts created with {@link layer} or `browser.newContext(...)` are isolated
+ * browsing sessions disposed automatically when their `Scope` closes. Use
+ * {@link layerDefault} or `browser.defaultContext` to target the browser's
+ * default (non-incognito) context.
  *
  * @stability experimental
  * @since 0.1.0
  */
 import type * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
-import * as Function from "effect/Function"
 import type * as Inspectable from "effect/Inspectable"
 import * as Layer from "effect/Layer"
 import * as Predicate from "effect/Predicate"
 import type * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
+import type * as Scope from "effect/Scope"
 import type * as Types from "effect/Types"
 import type * as Browser from "./Browser.ts"
 import type * as BrowserError from "./BrowserError.ts"
-import * as InternalDrivers from "./internal/drivers.ts"
+import type * as Intercept from "./Intercept.ts"
 import * as InternalServices from "./internal/services.ts"
 import type * as Page from "./Page.ts"
 
@@ -55,7 +54,8 @@ export type CookieSameSite = "Strict" | "Lax" | "None"
 
 /**
  * Browser permission identifier using standard W3C Permissions API names,
- * accepted by {@link ContextOptions.permissions} and {@link grantPermissions}.
+ * accepted by {@link ContextOptions.permissions} and
+ * {@link BrowserContext.grantPermissions}.
  *
  * @stability experimental
  * @category models
@@ -112,11 +112,6 @@ export const Cookie = Schema.Struct({
  * Browser cookie retrieved from a {@link BrowserContext} or serialized inside
  * a {@link StorageState}.
  *
- * **Details**
- *
- * `expires` is in Unix epoch seconds and is omitted (`undefined`) for session
- * cookies.
- *
  * @stability experimental
  * @category models
  * @since 0.1.0
@@ -124,7 +119,7 @@ export const Cookie = Schema.Struct({
 export type Cookie = typeof Cookie.Type
 
 /**
- * Cookie specification accepted by {@link setCookies}.
+ * Cookie specification accepted by {@link BrowserContext.setCookies}.
  *
  * **Details**
  *
@@ -196,9 +191,6 @@ export type OriginStorageState = typeof OriginStorageState.Type
  * per-origin `localStorage`, compatible with Playwright's `storageState` JSON
  * format.
  *
- * @see {@link storageState} to capture the current context state
- * @see {@link layerStorageState} to hydrate state onto an existing context
- *
  * @stability experimental
  * @category schemas
  * @since 0.1.0
@@ -227,7 +219,7 @@ export type StorageState = typeof StorageState.Type
  * @since 0.1.0
  */
 export interface ContextOptions {
-  /** Base URL used to resolve relative URLs passed to `goto`, `waitForUrl`, `Page.layerGoto`, `BrowserPool.withPage`, and `BrowserPool.layerPage`. */
+  /** Base URL used to resolve relative URLs passed to `goto`, `waitForUrl`, `Page.layerGoto`, `pool.newPage`, `pool.withPage`, and `BrowserPool.layerPage`. */
   readonly baseUrl?: string | undefined
   /** Initial cookies and per-origin `localStorage` to hydrate into the context. */
   readonly storageState?: StorageState | undefined
@@ -270,15 +262,33 @@ export interface ContextInfo {
 }
 
 /**
- * Opaque handle for an isolated browser context owning cookies, permissions,
- * and pages.
+ * Isolated browser context owning cookies, permissions, context-wide routes,
+ * init scripts, storage state, and pages.
  *
- * **Details**
+ * **Example** (Seeding a session cookie and opening a page)
  *
- * Interact with contexts through module-level accessors in `BrowserContext`,
- * `Page`, and `Intercept`. Capture the ambient handle with
- * `yield* BrowserContext.BrowserContext` and re-provide it later with
- * {@link withContext}.
+ * ```ts
+ * import { Effect, Redacted } from "effect"
+ * import { Browser } from "kurogo"
+ *
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const browser = yield* Browser.Browser
+ *     const context = yield* browser.newContext({ baseUrl: "http://localhost:3000" })
+ *     yield* context.setCookies([
+ *       {
+ *         name: "session",
+ *         value: Redacted.make("secret-token"),
+ *         url: "http://localhost:3000",
+ *         httpOnly: true
+ *       }
+ *     ])
+ *     const page = yield* context.newPage
+ *     yield* page.goto("/account")
+ *     return yield* page.title
+ *   })
+ * )
+ * ```
  *
  * @stability experimental
  * @category models
@@ -286,6 +296,84 @@ export interface ContextInfo {
  */
 export interface BrowserContext extends Inspectable.Inspectable {
   readonly [TypeId]: typeof TypeId
+  /** Backend identifier of this context, or `undefined` for the default context. */
+  readonly id: ContextId | undefined
+  /** Whether this context is the browser's default (non-incognito) context. */
+  readonly isDefault: boolean
+  /** Owning {@link Browser.Browser} of this context. */
+  readonly browser: Browser.Browser
+  /** Lists immutable {@link Page.PageInfo} snapshots for all open tabs in this context. */
+  readonly pages: Effect.Effect<ReadonlyArray<Page.PageInfo>, BrowserError.BrowserError>
+  /** Opens a scoped blank (`about:blank`) {@link Page.Page} in this context. */
+  readonly newPage: Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  /** Creates a scoped {@link Page.Tabs} registry of named tabs sharing this context. */
+  readonly makeTabs: Effect.Effect<Page.Tabs, never, Scope.Scope>
+
+  /**
+   * Registers a context-wide network interception {@link Intercept.Route}
+   * applied to all current and future pages in this context until the owning
+   * `Scope` closes.
+   */
+  readonly addRoute: <R = never>(
+    route: Intercept.Route<R>
+  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | R>
+
+  /**
+   * Registers a context-wide init script applied to every new document in this
+   * context until the owning `Scope` closes.
+   */
+  readonly addInitScript: <Args extends ReadonlyArray<unknown>>(
+    fn: (...args: Types.NoInfer<Args>) => void,
+    ...args: Args
+  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
+
+  /** Retrieves cookies from this context, optionally filtered by URLs. */
+  readonly cookies: (
+    urls?: ReadonlyArray<string> | undefined
+  ) => Effect.Effect<ReadonlyArray<Cookie>, BrowserError.BrowserError>
+
+  /** Sets cookies on this context. */
+  readonly setCookies: (
+    cookies: ReadonlyArray<SetCookieInput>
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+
+  /** Clears cookies on this context, optionally narrowed by `filter`. */
+  readonly clearCookies: (filter?: {
+    readonly name?: string | RegExp | undefined
+    readonly domain?: string | RegExp | undefined
+    readonly path?: string | RegExp | undefined
+  }) => Effect.Effect<void, BrowserError.BrowserError>
+
+  /**
+   * Grants permissions on this context.
+   *
+   * **Gotchas**
+   *
+   * Some backends (such as WebDriver BiDi) require an explicit `origin` and
+   * fail with {@link BrowserError.UnsupportedError} when `origin` is omitted.
+   */
+  readonly grantPermissions: (
+    permissions: ReadonlyArray<Permission>,
+    options?: { readonly origin?: string | undefined }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+
+  /** Clears granted permissions on this context. */
+  readonly clearPermissions: Effect.Effect<void, BrowserError.BrowserError>
+
+  /**
+   * Captures a serializable {@link StorageState} snapshot of cookies and
+   * per-origin `localStorage` from this context.
+   */
+  readonly storageState: Effect.Effect<StorageState, BrowserError.BrowserError>
+
+  /**
+   * Hydrates cookies and per-origin `localStorage` from `state` into this
+   * context. One-shot init scripts for unvisited origins are scoped to the
+   * owning `Scope`.
+   */
+  readonly applyStorageState: (
+    state: StorageState
+  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
 }
 
 /**
@@ -307,31 +395,9 @@ export const BrowserContext: Context.Service<BrowserContext, BrowserContext> = I
 export const isBrowserContext = (u: unknown): u is BrowserContext => Predicate.hasProperty(u, TypeId)
 
 /**
- * Provides a {@link BrowserContext} handle to an effect requiring the
- * {@link BrowserContext} service.
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withContext: {
-  (
-    context: BrowserContext
-  ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, Exclude<R, BrowserContext>>
-  <A, E, R>(effect: Effect.Effect<A, E, R>, context: BrowserContext): Effect.Effect<A, E, Exclude<R, BrowserContext>>
-} = Function.dual(
-  2,
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    context: BrowserContext
-  ): Effect.Effect<A, E, Exclude<R, BrowserContext>> => Effect.provideService(effect, BrowserContext, context)
-)
-
-/**
  * Layer that creates a scoped incognito {@link BrowserContext} from the
- * ambient {@link Browser.Browser}.
+ * {@link Browser.Browser} service.
  *
- * @see {@link withNew} for the `Effect` combinator variant
  * @see {@link layerDefault} to provide the browser's default context
  *
  * @stability experimental
@@ -343,12 +409,12 @@ export const layer = (
 ): Layer.Layer<BrowserContext, BrowserError.BrowserError, Browser.Browser> =>
   Layer.effect(
     BrowserContext,
-    Effect.flatMap(InternalServices.Browser, (browser) => InternalDrivers.getBrowserDriver(browser).newContext(options))
+    Effect.flatMap(InternalServices.Browser, (browser) => browser.newContext(options))
   )
 
 /**
  * Layer that provides the browser's default (non-incognito)
- * {@link BrowserContext} from the ambient {@link Browser.Browser}.
+ * {@link BrowserContext} from the {@link Browser.Browser} service.
  *
  * @see {@link layer} for creating an isolated incognito context
  *
@@ -358,336 +424,5 @@ export const layer = (
  */
 export const layerDefault: Layer.Layer<BrowserContext, never, Browser.Browser> = Layer.effect(
   BrowserContext,
-  Effect.map(InternalServices.Browser, (browser) => InternalDrivers.getBrowserDriver(browser).defaultContext)
+  Effect.map(InternalServices.Browser, (browser) => browser.defaultContext)
 )
-
-/**
- * Creates a scoped incognito {@link BrowserContext} from the ambient
- * {@link Browser.Browser}, provides it to `effect`, and disposes it when
- * `effect` exits.
- *
- * **Example** (Running a workflow inside an isolated context)
- *
- * ```ts
- * import { Effect } from "effect"
- * import { BrowserContext, Page } from "kurogo"
- *
- * const program = Effect.gen(function*() {
- *   yield* Page.goto("/dashboard")
- *   return yield* Page.title
- * }).pipe(
- *   Page.withNew,
- *   BrowserContext.withNew({
- *     baseUrl: "http://localhost:3000",
- *     viewport: { width: 1280, height: 800 }
- *   })
- * )
- * ```
- *
- * @see {@link layer} for the `Layer` variant
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withNew: {
-  (
-    options?: ContextOptions | undefined
-  ): <A, E, R>(
-    effect: Effect.Effect<A, E, R>
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, Browser.Browser | Exclude<R, BrowserContext>>
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    options?: ContextOptions | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Browser.Browser | Exclude<R, BrowserContext>>
-} = Function.dual(
-  (args) => Effect.isEffect(args[0]),
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    options?: ContextOptions | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Browser.Browser | Exclude<R, BrowserContext>> =>
-    InternalDrivers.withScopedResource(
-      Effect.flatMap(
-        InternalServices.Browser,
-        (browser) => InternalDrivers.getBrowserDriver(browser).newContext(options)
-      ),
-      (context) => Effect.provideService(effect, BrowserContext, context)
-    )
-)
-
-/**
- * Retrieves the backend identifier of the {@link BrowserContext} service in
- * context, or `undefined` for the default browser context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const id: Effect.Effect<ContextId | undefined, never, BrowserContext> = Effect.map(
-  BrowserContext,
-  (context) => InternalDrivers.getContextDriver(context).id
-)
-
-/**
- * Retrieves the parent {@link Browser.Browser} of the {@link BrowserContext}
- * service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const browser: Effect.Effect<Browser.Browser, never, BrowserContext> = Effect.map(
-  BrowserContext,
-  (context) => InternalDrivers.getContextDriver(context).browser
-)
-
-/**
- * Lists immutable {@link Page.PageInfo} snapshots for all open tabs in the
- * {@link BrowserContext} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const pages: Effect.Effect<ReadonlyArray<Page.PageInfo>, BrowserError.BrowserError, BrowserContext> = Effect
-  .flatMap(
-    BrowserContext,
-    (context) => InternalDrivers.getContextDriver(context).pageInfos
-  )
-
-/**
- * Layer that registers a context-wide init script on the
- * {@link BrowserContext} service in context, removing it when the layer scope
- * closes.
- *
- * **Example** (Seeding a global flag before page scripts run)
- *
- * ```ts
- * import { BrowserContext } from "kurogo"
- *
- * const flagLayer = BrowserContext.layerInitScript(
- *   (env: string) => {
- *     ;(globalThis as { __APP_ENV__?: string }).__APP_ENV__ = env
- *   },
- *   "staging"
- * )
- * ```
- *
- * @see {@link withInitScript} for the `Effect` combinator variant
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const layerInitScript = <Args extends ReadonlyArray<unknown>>(
-  fn: (...args: Types.NoInfer<Args>) => void,
-  ...args: Args
-): Layer.Layer<never, BrowserError.BrowserError, BrowserContext> =>
-  Layer.effectDiscard(
-    Effect.flatMap(BrowserContext, (context) => InternalDrivers.getContextDriver(context).addInitScript(fn, ...args))
-  )
-
-/**
- * Registers a context-wide init script on the {@link BrowserContext} service
- * in context for the duration of `effect`, removing it when `effect` exits.
- *
- * @see {@link layerInitScript} for the `Layer` variant
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withInitScript: {
-  <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Types.NoInfer<Args>) => void,
-    ...args: Args
-  ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | BrowserError.BrowserError, BrowserContext | R>
-  <A, E, R, Args extends ReadonlyArray<unknown>>(
-    effect: Effect.Effect<A, E, R>,
-    fn: (...args: Types.NoInfer<Args>) => void,
-    ...args: Args
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserContext | R>
-} = Function.dual(
-  (args) => Effect.isEffect(args[0]),
-  <A, E, R, Args extends ReadonlyArray<unknown>>(
-    effect: Effect.Effect<A, E, R>,
-    fn: (...args: Types.NoInfer<Args>) => void,
-    ...args: Args
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserContext | R> =>
-    InternalDrivers.withScopedRegistration(
-      Effect.flatMap(BrowserContext, (context) => InternalDrivers.getContextDriver(context).addInitScript(fn, ...args)),
-      effect
-    )
-)
-
-/**
- * Retrieves cookies from the {@link BrowserContext} service in context,
- * optionally filtered by URLs.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const cookies = (
-  urls?: ReadonlyArray<string> | undefined
-): Effect.Effect<ReadonlyArray<Cookie>, BrowserError.BrowserError, BrowserContext> =>
-  Effect.flatMap(BrowserContext, (context) => InternalDrivers.getContextDriver(context).cookies(urls))
-
-/**
- * Sets cookies on the {@link BrowserContext} service in context.
- *
- * **Example** (Seeding a session cookie before navigation)
- *
- * ```ts
- * import { Effect, Redacted } from "effect"
- * import { BrowserContext, Page } from "kurogo"
- *
- * const program = Effect.gen(function*() {
- *   yield* BrowserContext.setCookies([
- *     {
- *       name: "session",
- *       value: Redacted.make("secret-token"),
- *       url: "http://localhost:3000",
- *       httpOnly: true
- *     }
- *   ])
- *   yield* Page.goto("http://localhost:3000/account")
- * })
- * ```
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const setCookies = (
-  input: ReadonlyArray<SetCookieInput>
-): Effect.Effect<void, BrowserError.BrowserError, BrowserContext> =>
-  Effect.flatMap(BrowserContext, (context) => InternalDrivers.getContextDriver(context).setCookies(input))
-
-/**
- * Clears cookies on the {@link BrowserContext} service in context, optionally
- * narrowed by `filter`.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const clearCookies = (filter?: {
-  readonly name?: string | RegExp | undefined
-  readonly domain?: string | RegExp | undefined
-  readonly path?: string | RegExp | undefined
-}): Effect.Effect<void, BrowserError.BrowserError, BrowserContext> =>
-  Effect.flatMap(BrowserContext, (context) => InternalDrivers.getContextDriver(context).clearCookies(filter))
-
-/**
- * Grants permissions on the {@link BrowserContext} service in context.
- *
- * **Gotchas**
- *
- * Some backends (such as WebDriver BiDi) require an explicit `origin` and fail
- * with {@link BrowserError.UnsupportedError} when `origin` is omitted.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const grantPermissions = (
-  permissions: ReadonlyArray<Permission>,
-  options?: { readonly origin?: string | undefined }
-): Effect.Effect<void, BrowserError.BrowserError, BrowserContext> =>
-  Effect.flatMap(
-    BrowserContext,
-    (context) => InternalDrivers.getContextDriver(context).grantPermissions(permissions, options)
-  )
-
-/**
- * Clears granted permissions on the {@link BrowserContext} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const clearPermissions: Effect.Effect<void, BrowserError.BrowserError, BrowserContext> = Effect.flatMap(
-  BrowserContext,
-  (context) => InternalDrivers.getContextDriver(context).clearPermissions
-)
-
-/**
- * Captures a serializable {@link StorageState} snapshot of cookies and
- * per-origin `localStorage` from the {@link BrowserContext} service in context.
- *
- * **Details**
- *
- * `localStorage` is read from currently open pages/frames (with top-level
- * frames taking precedence over third-party partitioned subframes) plus any
- * still-pending unvisited origins from a previously applied
- * {@link StorageState}.
- *
- * **Gotchas**
- *
- * Origins belonging only to already-closed tabs or pages that have navigated
- * away are not captured in `origins`.
- *
- * @see {@link StorageState}
- * @see {@link layerStorageState}
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const storageState: Effect.Effect<StorageState, BrowserError.BrowserError, BrowserContext> = Effect.flatMap(
-  BrowserContext,
-  (context) => InternalDrivers.getContextDriver(context).storageState
-)
-
-/**
- * Layer that hydrates cookies and per-origin `localStorage` from `state` into
- * the {@link BrowserContext} service in context.
- *
- * **Details**
- *
- * Cookies are installed immediately (normalizing negative or non-finite
- * `expires` values to session cookies). Per-origin `localStorage` entries are
- * applied directly to any open page already on that origin, or via a one-shot
- * context init script that runs before document scripts on first top-level
- * visit and removes itself once the origin loads so subsequent reloads or
- * logouts are not overwritten.
- *
- * **Gotchas**
- *
- * One-shot init scripts for unvisited origins are scoped to the layer's
- * lifetime and are removed if the layer scope closes before those origins are
- * visited; cookies and already-hydrated origins persist in the context.
- *
- * **Example** (Capturing and re-hydrating authenticated storage state)
- *
- * ```ts
- * import { Effect } from "effect"
- * import { BrowserContext, Page } from "kurogo"
- *
- * const program = Effect.gen(function*() {
- *   const state = yield* BrowserContext.storageState.pipe(
- *     BrowserContext.withNew({ baseUrl: "http://localhost:3000" })
- *   )
- *
- *   yield* Page.goto("/account").pipe(
- *     Page.withNew,
- *     Effect.provide(BrowserContext.layerStorageState(state)),
- *     BrowserContext.withNew({ baseUrl: "http://localhost:3000" })
- *   )
- * })
- * ```
- *
- * @see {@link storageState}
- * @see {@link ContextOptions}
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const layerStorageState = (
-  state: StorageState
-): Layer.Layer<never, BrowserError.BrowserError, BrowserContext> =>
-  Layer.effectDiscard(
-    Effect.flatMap(BrowserContext, (context) => InternalDrivers.getContextDriver(context).applyStorageState(state))
-  )

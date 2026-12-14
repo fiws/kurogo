@@ -146,16 +146,18 @@ export type KeepPendingTarget =
 /** @internal */
 export interface NetworkController {
   readonly hold: (
+    page: Page.Page,
     defKey: object,
     defName: string,
     matcher: Intercept.Matcher
-  ) => Effect.Effect<void, BrowserError.BrowserError, Page.Page>
+  ) => Effect.Effect<void, BrowserError.BrowserError>
   readonly record: (
+    page: Page.Page,
     defKey: object,
     defName: string,
     matcher: Intercept.Matcher
-  ) => Effect.Effect<void, BrowserError.BrowserError, Page.Page>
-  readonly mock: <R>(route: Intercept.Route<R>) => Effect.Effect<void, BrowserError.BrowserError, Page.Page | R>
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  readonly mock: <R>(page: Page.Page, route: Intercept.Route<R>) => Effect.Effect<void, BrowserError.BrowserError, R>
   readonly keepPending: (
     targets: ReadonlyArray<KeepPendingTarget>,
     page: Page.Page
@@ -177,6 +179,7 @@ export interface NetworkController {
   ) => Effect.Effect<HeldRequestEntry, BrowserError.BrowserError>
   readonly waitForNextRecorded: (
     defKey: object,
+    page: Page.Page,
     timeout?: Duration.Input | undefined,
     restore?: Restore | undefined
   ) => Effect.Effect<RecordedWaitResult>
@@ -207,14 +210,18 @@ export interface DialogController {
     scope: Scope.Scope
   ) => Effect.Effect<void, BrowserError.BrowserError>
   readonly setFallback: <R>(
+    page: Page.Page,
     handler: Dialog.Handler<R>
-  ) => Effect.Effect<void, BrowserError.BrowserError, Page.Page | R>
-  readonly enqueue: <RAction = never, RCheck = never>(expectation: {
-    readonly label: string
-    readonly matcher?: DialogMatcherLike | undefined
-    readonly action: Dialog.DialogAction | Dialog.Handler<RAction>
-    readonly check?: ((dialog: Dialog.Dialog) => void | Effect.Effect<void, unknown, RCheck>) | undefined
-  }) => Effect.Effect<void, BrowserError.BrowserError, Page.Page | RAction | RCheck>
+  ) => Effect.Effect<void, BrowserError.BrowserError, R>
+  readonly enqueue: <RAction = never, RCheck = never>(
+    page: Page.Page,
+    expectation: {
+      readonly label: string
+      readonly matcher?: DialogMatcherLike | undefined
+      readonly action: Dialog.DialogAction | Dialog.Handler<RAction>
+      readonly check?: ((dialog: Dialog.Dialog) => void | Effect.Effect<void, unknown, RCheck>) | undefined
+    }
+  ) => Effect.Effect<void, BrowserError.BrowserError, RAction | RCheck>
   readonly getRemaining: (page?: Page.Page | undefined) => ReadonlyArray<QueuedDialogExpectation>
   readonly getMismatches: (page?: Page.Page | undefined) => ReadonlyArray<DialogMismatch>
   readonly clearMismatches: (page?: Page.Page | undefined) => void
@@ -271,15 +278,17 @@ export interface PlayRuntime {
   readonly addFailureHook: (
     hook: (
       ctx: FailureHookContext,
+      currentPage: Page.Page,
       activeTimeout: Duration.Duration | undefined
-    ) => Effect.Effect<void, unknown, Page.Page>,
+    ) => Effect.Effect<void, unknown>,
     scope?: Scope.Scope | undefined
   ) => Effect.Effect<void>
   readonly runFailureHooks: (
     ctx: FailureHookContext,
+    currentPage: Page.Page,
     activeTimeout: Duration.Duration | undefined,
     matchError?: unknown
-  ) => Effect.Effect<void, never, Page.Page>
+  ) => Effect.Effect<void>
   readonly recordStep: (record: StepRecord) => void
   readonly getTranscript: () => ReadonlyArray<StepRecord>
   readonly nextStepIndex: () => number
