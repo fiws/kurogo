@@ -30,19 +30,23 @@ const Summary = Schema.Struct({
 })
 
 const program = Effect.gen(function*() {
-  yield* Locator.fill(searchInput, "Effect")
-  yield* Locator.click(addButton)
-  yield* Expect.text(cartCount, "1")
+  const page = yield* Page.Page
+  const search = page.locator(searchInput)
+  const add = page.locator(addButton)
 
-  yield* Locator.fill(searchInput, "Mug")
-  yield* Locator.click(addButton)
-  yield* Expect.text(cartCount, "2")
+  yield* search.fill("Effect")
+  yield* add.click()
+  yield* Expect.text(page.locator(cartCount), "1")
 
-  yield* Locator.clear(searchInput)
-  yield* Locator.click(placeOrder)
-  yield* Expect.text(statusBanner, /confirmed/)
+  yield* search.fill("Mug")
+  yield* add.click()
+  yield* Expect.text(page.locator(cartCount), "2")
 
-  const summary = yield* Page.evaluate(Summary, () => ({
+  yield* search.clear()
+  yield* page.locator(placeOrder).click()
+  yield* Expect.text(page.locator(statusBanner), /confirmed/)
+
+  const summary = yield* page.evaluate(Summary, () => ({
     title: document.title,
     visibleCards: document.querySelectorAll('[data-testid="product-card"]:not([hidden])').length,
     cartCount: document.querySelector('[data-testid="cart-count"]')?.textContent ?? "0",
@@ -55,7 +59,7 @@ const program = Effect.gen(function*() {
   {
     id: "intercept",
     label: "Network Intercept",
-    description: "Mock JSON endpoints and block assets with a scoped Intercept layer.",
+    description: "Mock JSON endpoints and block assets with scoped page.addRoute policies.",
     appId: "shop",
     code: `const syncButton = Locator.role("button", { name: "Sync catalog" })
 const syncedItems = Locator.testId("synced-items")
@@ -72,15 +76,20 @@ const routes = Intercept.all([
   })
 ])
 
-const program = Effect.gen(function*() {
-  yield* Locator.click(syncButton)
-  yield* Expect.text(syncedItems, /alpha/)
-  yield* Expect.text(Locator.css("#banner-status"), "banner.png: blocked")
+const program = Effect.scoped(
+  Effect.gen(function*() {
+    const page = yield* Page.Page
+    yield* page.addRoute(routes)
 
-  yield* Locator.click(placeOrder)
-  yield* Expect.text(statusBanner, "Order ord_mock_99 confirmed")
-  yield* Console.log({ synced: ["alpha", "beta", "gamma"], orderId: "ord_mock_99" })
-}).pipe(Effect.provide(Intercept.layer(routes)))`
+    yield* page.locator(syncButton).click()
+    yield* Expect.text(page.locator(syncedItems), /alpha/)
+    yield* Expect.text(page.locator(Locator.css("#banner-status")), "banner.png: blocked")
+
+    yield* page.locator(placeOrder).click()
+    yield* Expect.text(page.locator(statusBanner), "Order ord_mock_99 confirmed")
+    yield* Console.log({ synced: ["alpha", "beta", "gamma"], orderId: "ord_mock_99" })
+  })
+)`
   },
   {
     id: "play",
@@ -102,7 +111,8 @@ const CreateOrder = Network.define("CreateOrder", {
 
 const program = Effect.scoped(
   Effect.gen(function*() {
-    const play = yield* Play.make({
+    const page = yield* Page.Page
+    const play = yield* Play.make(page, {
       timeout: "6 seconds",
       hold: [CreateOrder],
       failOnPageError: true
@@ -133,7 +143,8 @@ const targetDeleteButton = Locator.role("listitem").pipe(
 const remaining = Locator.testId("remaining-count")
 
 const program = Effect.gen(function*() {
-  yield* Locator.click(anyDeleteButton).pipe(
+  const page = yield* Page.Page
+  yield* page.locator(anyDeleteButton).click().pipe(
     Effect.catchReason("BrowserError", "StrictModeError", (err) =>
       Effect.gen(function*() {
         yield* Console.log({
@@ -141,12 +152,12 @@ const program = Effect.gen(function*() {
           matches: err.count,
           action: "Narrowing with Locator.filter({ hasText })"
         })
-        yield* Locator.click(targetDeleteButton)
+        yield* page.locator(targetDeleteButton).click()
       })
     )
   )
 
-  yield* Expect.text(remaining, "1")
+  yield* Expect.text(page.locator(remaining), "1")
   yield* Console.log({ remainingTasks: 1, recovered: true })
 })`
   },
@@ -156,10 +167,11 @@ const program = Effect.gen(function*() {
     description: "Send raw WebDriver BiDi commands to set a cookie, reload, locate DOM nodes, and act on them.",
     appId: "shop",
     code: `const program = Effect.gen(function*() {
-  const context = yield* TinyBrowser.bidiContext
+  const page = yield* Page.Page
+  const context = yield* TinyBrowser.bidiContext(page)
 
   // 1. Inject a cookie via BiDi storage.setCookie and reload
-  yield* TinyBrowser.send(Bidi.Storage.setCookie, {
+  yield* TinyBrowser.send(page, Bidi.Storage.setCookie, {
     cookie: {
       name: "promo",
       value: { type: "string", value: "VIP 20% OFF" },
@@ -168,20 +180,20 @@ const program = Effect.gen(function*() {
     },
     partition: { type: "context", context }
   })
-  yield* TinyBrowser.send(Bidi.BrowsingContext.reload, {
+  yield* TinyBrowser.send(page, Bidi.BrowsingContext.reload, {
     context,
     wait: "complete"
   })
 
   // 2. Locate product cards natively via BiDi locateNodes
-  const { nodes } = yield* TinyBrowser.send(Bidi.BrowsingContext.locateNodes, {
+  const { nodes } = yield* TinyBrowser.send(page, Bidi.BrowsingContext.locateNodes, {
     context,
     locator: { type: "css", value: '[data-testid="product-card"]' }
   })
 
   // 3. Highlight the first card and click its button via its BiDi sharedId
   const firstCard = nodes[0]
-  const clicked = yield* TinyBrowser.send(Bidi.Script.callFunction, {
+  const clicked = yield* TinyBrowser.send(page, Bidi.Script.callFunction, {
     target: { context },
     functionDeclaration: \`(card) => {
       card.style.borderColor = "#3b5bdb"
@@ -193,7 +205,7 @@ const program = Effect.gen(function*() {
     awaitPromise: false
   })
 
-  const { cookies } = yield* TinyBrowser.send(Bidi.Storage.getCookies, {
+  const { cookies } = yield* TinyBrowser.send(page, Bidi.Storage.getCookies, {
     partition: { type: "context", context }
   })
   yield* Console.log({
