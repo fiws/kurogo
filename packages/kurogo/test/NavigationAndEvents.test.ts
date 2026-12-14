@@ -366,33 +366,40 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
           msg: Page.ConsoleMessage
         ): msg is Page.ConsoleMessage & { readonly type: "warning" } => msg.type === "warning"
 
-        const matched = yield* Effect.sync(() => {
-          // Emitted synchronously inside trigger to prove subscription happened before trigger ran
-          mock.pushEvent(
-            "Runtime.consoleAPICalled",
-            { type: "log", args: [{ type: "string", value: "ignored" }], executionContextId: 1, timestamp: 1 },
-            sessionId
-          )
-          mock.pushEvent(
-            "Runtime.consoleAPICalled",
-            { type: "warning", args: [{ type: "string", value: "matched-warn" }], executionContextId: 1, timestamp: 2 },
-            sessionId
-          )
-        }).pipe(page.expectEvent("console", isWarn))
+        const matched = yield* page.expectEvent(
+          Effect.sync(() => {
+            // Emitted synchronously inside trigger to prove subscription happened before trigger ran
+            mock.pushEvent(
+              "Runtime.consoleAPICalled",
+              { type: "log", args: [{ type: "string", value: "ignored" }], executionContextId: 1, timestamp: 1 },
+              sessionId
+            )
+            mock.pushEvent(
+              "Runtime.consoleAPICalled",
+              {
+                type: "warning",
+                args: [{ type: "string", value: "matched-warn" }],
+                executionContextId: 1,
+                timestamp: 2
+              },
+              sessionId
+            )
+          }),
+          "console",
+          isWarn
+        )
 
         assert.strictEqual(matched.type, "warning")
         assert.strictEqual(matched.text, "matched-warn")
 
         // 2. Trigger failure cancels subscription and propagates typed trigger error
-        const triggerErr = yield* Effect.fail("trigger-failed" as const).pipe(
-          page.expectEvent("console"),
+        const triggerErr = yield* page.expectEvent(Effect.fail("trigger-failed" as const), "console").pipe(
           Effect.flip
         )
         assert.strictEqual(triggerErr, "trigger-failed")
 
         // 3. Respects Browser.DefaultTimeout
-        const timeoutFiber = yield* Effect.void.pipe(
-          page.expectEvent("console"),
+        const timeoutFiber = yield* page.expectEvent(Effect.void, "console").pipe(
           Browser.withDefaultTimeout("50 millis"),
           Effect.forkChild
         )
@@ -412,50 +419,52 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         const sessionId = mock.sessionForTarget(pageId)
 
         // Clean execution succeeds normally
-        const ok = yield* Effect.succeed("clean").pipe(page.failOnPageError())
+        const ok = yield* page.failOnPageError(Effect.succeed("clean"))
         assert.strictEqual(ok, "clean")
 
         // Uncaught pageError interrupts in-flight effect and fails with EvaluationError
-        const evalReason = yield* Effect.gen(function*() {
-          mock.pushEvent(
-            "Runtime.exceptionThrown",
-            {
-              timestamp: 1,
-              exceptionDetails: {
-                exceptionId: 1,
-                text: "Uncaught",
-                lineNumber: 0,
-                columnNumber: 0,
-                exception: { type: "object", description: "ReferenceError: nope" }
-              }
-            },
-            sessionId
-          )
-          return yield* Effect.never
-        }).pipe(page.failOnPageError(), expectBrowserReason("EvaluationError"))
+        const evalReason = yield* page.failOnPageError(
+          Effect.gen(function*() {
+            mock.pushEvent(
+              "Runtime.exceptionThrown",
+              {
+                timestamp: 1,
+                exceptionDetails: {
+                  exceptionId: 1,
+                  text: "Uncaught",
+                  lineNumber: 0,
+                  columnNumber: 0,
+                  exception: { type: "object", description: "ReferenceError: nope" }
+                }
+              },
+              sessionId
+            )
+            return yield* Effect.never
+          })
+        ).pipe(expectBrowserReason("EvaluationError"))
         assert.strictEqual(evalReason.text, "ReferenceError: nope")
 
         // Custom onError maps PageErrorEvent to custom error type
-        const customErr = yield* Effect.gen(function*() {
-          mock.pushEvent(
-            "Runtime.exceptionThrown",
-            {
-              timestamp: 2,
-              exceptionDetails: {
-                exceptionId: 2,
-                text: "Uncaught",
-                lineNumber: 0,
-                columnNumber: 0,
-                exception: { type: "object", description: "SyntaxError: bad" }
-              }
-            },
-            sessionId
-          )
-          return yield* Effect.never
-        }).pipe(
-          page.failOnPageError((ev) => ({ _tag: "CustomPageCrash" as const, msg: ev.message })),
-          Effect.flip
-        )
+        const customErr = yield* page.failOnPageError(
+          Effect.gen(function*() {
+            mock.pushEvent(
+              "Runtime.exceptionThrown",
+              {
+                timestamp: 2,
+                exceptionDetails: {
+                  exceptionId: 2,
+                  text: "Uncaught",
+                  lineNumber: 0,
+                  columnNumber: 0,
+                  exception: { type: "object", description: "SyntaxError: bad" }
+                }
+              },
+              sessionId
+            )
+            return yield* Effect.never
+          }),
+          (ev) => ({ _tag: "CustomPageCrash" as const, msg: ev.message })
+        ).pipe(Effect.flip)
         assert.deepStrictEqual(customErr, { _tag: "CustomPageCrash", msg: "SyntaxError: bad" })
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
@@ -556,20 +565,21 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
           const pageId = page.id
 
           // 1. page.withPopup eagerly subscribes, passes popup Page handle, and closes popup on exit
-          const popupInfo = yield* Effect.sync(() => {
-            mock.pushEvent("Target.targetCreated", {
-              targetInfo: {
-                targetId: "popup-with-1",
-                type: "page",
-                title: "Popup 1",
-                url: "https://example.com/popup-1",
-                attached: false,
-                openerId: pageId,
-                browserContextId: ctxId
-              }
-            })
-          }).pipe(
-            page.withPopup((popup) => Effect.succeed({ pId: popup.id, fId: popup.mainFrame.id }))
+          const popupInfo = yield* page.withPopup(
+            Effect.sync(() => {
+              mock.pushEvent("Target.targetCreated", {
+                targetInfo: {
+                  targetId: "popup-with-1",
+                  type: "page",
+                  title: "Popup 1",
+                  url: "https://example.com/popup-1",
+                  attached: false,
+                  openerId: pageId,
+                  browserContextId: ctxId
+                }
+              })
+            }),
+            (popup) => Effect.succeed({ pId: popup.id, fId: popup.mainFrame.id })
           )
 
           assert.deepStrictEqual(popupInfo, { pId: "popup-with-1", fId: "popup-with-1" })
@@ -1053,7 +1063,7 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
 
         // keyboard.withHeld releases Shift even when body fails
         const failExit = yield* Effect.exit(
-          Effect.fail("body-err" as const).pipe(page.keyboard.withHeld("Shift"))
+          page.keyboard.withHeld(Effect.fail("body-err" as const), "Shift")
         )
         assert.isTrue(Exit.isFailure(failExit))
 
@@ -1109,9 +1119,9 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
 
         // mouse.withButtonDown releases button even when body fails
         const failExit = yield* Effect.exit(
-          page.mouse.move(150, 260).pipe(
-            Effect.andThen(Effect.fail("drag-abort" as const)),
-            page.mouse.withButtonDown({ button: "right" })
+          page.mouse.withButtonDown(
+            page.mouse.move(150, 260).pipe(Effect.andThen(Effect.fail("drag-abort" as const))),
+            { button: "right" }
           )
         )
         assert.isTrue(Exit.isFailure(failExit))
@@ -1221,41 +1231,49 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         const outerScope = yield* Scope.make()
 
         // 1. expectEvent preserves caller's Scope
-        const consoleEv = yield* Effect.gen(function*() {
-          yield* Effect.addFinalizer(() => Effect.sync(() => finalized.push("expectEvent")))
-          mock.pushEvent(
-            "Runtime.consoleAPICalled",
-            { type: "log", args: [{ type: "string", value: "scoped-log" }], executionContextId: 1, timestamp: 1 },
-            sessionId
-          )
-        }).pipe(page.expectEvent("console"), Scope.provide(outerScope))
+        const consoleEv = yield* page.expectEvent(
+          Effect.gen(function*() {
+            yield* Effect.addFinalizer(() => Effect.sync(() => finalized.push("expectEvent")))
+            mock.pushEvent(
+              "Runtime.consoleAPICalled",
+              { type: "log", args: [{ type: "string", value: "scoped-log" }], executionContextId: 1, timestamp: 1 },
+              sessionId
+            )
+          }),
+          "console"
+        ).pipe(Scope.provide(outerScope))
         assert.strictEqual(consoleEv.text, "scoped-log")
         assert.deepStrictEqual(finalized, [])
 
         // 2. failOnPageError preserves caller's Scope
-        const res = yield* Effect.gen(function*() {
-          yield* Effect.addFinalizer(() => Effect.sync(() => finalized.push("failOnPageError")))
-          return "ok"
-        }).pipe(page.failOnPageError(), Scope.provide(outerScope))
+        const res = yield* page.failOnPageError(
+          Effect.gen(function*() {
+            yield* Effect.addFinalizer(() => Effect.sync(() => finalized.push("failOnPageError")))
+            return "ok"
+          })
+        ).pipe(Scope.provide(outerScope))
         assert.strictEqual(res, "ok")
         assert.deepStrictEqual(finalized, [])
 
         // 3. withPopup preserves caller's Scope on trigger
-        const popupId = yield* Effect.gen(function*() {
-          yield* Effect.addFinalizer(() => Effect.sync(() => finalized.push("withPopup")))
-          mock.pushEvent("Target.targetCreated", {
-            targetInfo: {
-              targetId: "popup-scoped-1",
-              type: "page",
-              title: "Popup",
-              url: "https://popup.test",
-              attached: false,
-              openerId: pageId,
-              canAccessOpener: true,
-              browserContextId: ctxId
-            }
-          })
-        }).pipe(page.withPopup((popup) => Effect.succeed(popup.id)), Scope.provide(outerScope))
+        const popupId = yield* page.withPopup(
+          Effect.gen(function*() {
+            yield* Effect.addFinalizer(() => Effect.sync(() => finalized.push("withPopup")))
+            mock.pushEvent("Target.targetCreated", {
+              targetInfo: {
+                targetId: "popup-scoped-1",
+                type: "page",
+                title: "Popup",
+                url: "https://popup.test",
+                attached: false,
+                openerId: pageId,
+                canAccessOpener: true,
+                browserContextId: ctxId
+              }
+            })
+          }),
+          (popup) => Effect.succeed(popup.id)
+        ).pipe(Scope.provide(outerScope))
         assert.strictEqual(popupId, "popup-scoped-1")
         assert.deepStrictEqual(finalized, [])
 
@@ -1263,8 +1281,7 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         assert.deepStrictEqual(finalized, ["withPopup", "failOnPageError", "expectEvent"])
 
         // 4. withPopup respects pageDriver.defaultTimeout
-        const timeoutFiber = yield* Effect.void.pipe(
-          page.withPopup((popup) => Effect.succeed(popup.id)),
+        const timeoutFiber = yield* page.withPopup(Effect.void, (popup) => Effect.succeed(popup.id)).pipe(
           expectBrowserReason("TimeoutError"),
           Effect.forkChild
         )
@@ -1273,30 +1290,30 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         assert.strictEqual(timeoutErr.operation, "withPopup")
 
         // 5. withPopup eagerly interrupts listener, closes any popup opened before trigger fails, and fails immediately
-        const triggerFail = yield* Effect.gen(function*() {
-          mock.pushEvent("Target.targetCreated", {
-            targetInfo: {
-              targetId: "popup-trigger-fail",
-              type: "page",
-              title: "Popup Fail",
-              url: "https://popup.test/fail",
-              attached: false,
-              openerId: pageId,
-              canAccessOpener: true,
-              browserContextId: ctxId
+        const triggerFail = yield* page.withPopup(
+          Effect.gen(function*() {
+            mock.pushEvent("Target.targetCreated", {
+              targetInfo: {
+                targetId: "popup-trigger-fail",
+                type: "page",
+                title: "Popup Fail",
+                url: "https://popup.test/fail",
+                attached: false,
+                openerId: pageId,
+                canAccessOpener: true,
+                browserContextId: ctxId
+              }
+            })
+            // Allow the popup target to attach and enqueue on the popup channel before trigger fails
+            let openIds = (yield* page.context.pages).map((p) => p.id)
+            while (!openIds.includes("popup-trigger-fail")) {
+              yield* Effect.yieldNow
+              openIds = (yield* page.context.pages).map((p) => p.id)
             }
-          })
-          // Allow the popup target to attach and enqueue on the popup channel before trigger fails
-          let openIds = (yield* page.context.pages).map((p) => p.id)
-          while (!openIds.includes("popup-trigger-fail")) {
-            yield* Effect.yieldNow
-            openIds = (yield* page.context.pages).map((p) => p.id)
-          }
-          return yield* Effect.fail("trigger-boom" as const)
-        }).pipe(
-          page.withPopup((popup) => Effect.succeed(popup.id)),
-          Effect.flip
-        )
+            return yield* Effect.fail("trigger-boom" as const)
+          }),
+          (popup) => Effect.succeed(popup.id)
+        ).pipe(Effect.flip)
         assert.strictEqual(triggerFail, "trigger-boom")
         const closedPopupCmd = (yield* mock.sentCommands).find(
           (c) => c.method === "Target.closeTarget" && c.params?.targetId === "popup-trigger-fail"
@@ -1304,18 +1321,19 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         assert.isDefined(closedPopupCmd)
 
         // 6. Predicate defect in page.expectEvent propagates immediately as a defect instead of hanging until timeout
-        const defectExit = yield* Effect.sync(() => {
-          mock.pushEvent(
-            "Runtime.consoleAPICalled",
-            { type: "log", args: [{ type: "string", value: "boom" }], executionContextId: 1, timestamp: 2 },
-            sessionId
-          )
-        }).pipe(
-          page.expectEvent("console", () => {
-            throw new Error("predicate-defect")
+        const defectExit = yield* page.expectEvent(
+          Effect.sync(() => {
+            mock.pushEvent(
+              "Runtime.consoleAPICalled",
+              { type: "log", args: [{ type: "string", value: "boom" }], executionContextId: 1, timestamp: 2 },
+              sessionId
+            )
           }),
-          Effect.exit
-        )
+          "console",
+          () => {
+            throw new Error("predicate-defect")
+          }
+        ).pipe(Effect.exit)
         assert.isTrue(Exit.isFailure(defectExit))
         assert.include(String(defectExit), "predicate-defect")
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
@@ -1420,21 +1438,22 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         //    and verify page.withPopup's PageDriver.close detaches the OOPIF session immediately
         //    even while the outer context scope stays open
         let oopifSessionId: string | undefined = undefined
-        yield* Effect.sync(() => {
-          mock.pushEvent("Target.targetCreated", {
-            targetInfo: {
-              targetId: "popup-oopif-host",
-              type: "page",
-              title: "Popup",
-              url: "https://spa.test/popup",
-              attached: false,
-              openerId: pageId,
-              canAccessOpener: true,
-              browserContextId: ctxId
-            }
-          })
-        }).pipe(
-          page.withPopup((popup) =>
+        yield* page.withPopup(
+          Effect.sync(() => {
+            mock.pushEvent("Target.targetCreated", {
+              targetInfo: {
+                targetId: "popup-oopif-host",
+                type: "page",
+                title: "Popup",
+                url: "https://spa.test/popup",
+                attached: false,
+                openerId: pageId,
+                canAccessOpener: true,
+                browserContextId: ctxId
+              }
+            })
+          }),
+          (popup) =>
             Effect.gen(function*() {
               const embed = yield* popup.frame(Locator.css("iframe#embed"))
               assert.strictEqual(yield* embed.url, "https://embed.test/start")
@@ -1449,7 +1468,6 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
               assert.strictEqual(yield* Fiber.join(oopifWait), "https://embed.test/start#step2")
               assert.strictEqual(yield* embed.url, "https://embed.test/start#step2")
             })
-          )
         )
 
         assert.isDefined(oopifSessionId)
@@ -1478,8 +1496,8 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         yield* page.keyboard.press("Insert")
         yield* page.keyboard.press("Pause")
         yield* page.keyboard.press("Return")
-        yield* page.keyboard.press("Digit1").pipe(page.keyboard.withHeld("Alt"))
-        yield* page.keyboard.press("F1").pipe(page.keyboard.withHeld("ShiftLeft"))
+        yield* page.keyboard.withHeld(page.keyboard.press("Digit1"), "Alt")
+        yield* page.keyboard.withHeld(page.keyboard.press("F1"), "ShiftLeft")
 
         // 3. mouse.drag passes held buttons bitmask (1) on mouseMoved and restores 0 after release
         yield* page.mouse.drag({ x: 10, y: 20 }, { x: 110, y: 120 }, { steps: 2 })
@@ -1828,57 +1846,63 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
             })
           )
 
-          const popupId = yield* Effect.sync(() => {
-            mock.pushEvent("Target.targetCreated", { targetInfo: null as any })
-            mock.pushEvent("Target.targetCreated", {
-              targetInfo: {
-                targetId: "orphan-popup",
-                type: "page",
-                title: "Orphan",
-                url: "https://orphan.test",
-                attached: false,
-                openerId: "oopif-child",
-                canAccessOpener: true,
-                browserContextId: "unknown-external-ctx"
-              }
-            })
-            mock.pushEvent("Target.targetCreated", {
-              targetInfo: {
-                targetId: "oopif-popup-1",
-                type: "page",
-                title: "Popup",
-                url: "https://popup.test",
-                attached: false,
-                openerId: "oopif-child",
-                canAccessOpener: true,
-                browserContextId: ctxId
-              }
-            })
-          }).pipe(page.withPopup((popup) => Effect.succeed(popup.id)))
+          const popupId = yield* page.withPopup(
+            Effect.sync(() => {
+              mock.pushEvent("Target.targetCreated", { targetInfo: null as any })
+              mock.pushEvent("Target.targetCreated", {
+                targetInfo: {
+                  targetId: "orphan-popup",
+                  type: "page",
+                  title: "Orphan",
+                  url: "https://orphan.test",
+                  attached: false,
+                  openerId: "oopif-child",
+                  canAccessOpener: true,
+                  browserContextId: "unknown-external-ctx"
+                }
+              })
+              mock.pushEvent("Target.targetCreated", {
+                targetInfo: {
+                  targetId: "oopif-popup-1",
+                  type: "page",
+                  title: "Popup",
+                  url: "https://popup.test",
+                  attached: false,
+                  openerId: "oopif-child",
+                  canAccessOpener: true,
+                  browserContextId: ctxId
+                }
+              })
+            }),
+            (popup) => Effect.succeed(popup.id)
+          )
           assert.strictEqual(popupId, "oopif-popup-1")
 
-          const oopifResp = yield* Effect.sync(() => {
-            mock.pushEvent(
-              "Network.responseReceived",
-              {
-                requestId: "req-oopif-1",
-                loaderId: "loader-oopif",
-                timestamp: 1,
-                type: "Fetch",
-                frameId: "oopif-child",
-                response: {
-                  url: "https://oopif.test/api",
-                  status: 200,
-                  statusText: "OK",
-                  headers: {},
-                  mimeType: "text/plain",
-                  fromDiskCache: false,
-                  fromServiceWorker: false
-                }
-              },
-              oopifSession
-            )
-          }).pipe(page.expectEvent("response"))
+          const oopifResp = yield* page.expectEvent(
+            Effect.sync(() => {
+              mock.pushEvent(
+                "Network.responseReceived",
+                {
+                  requestId: "req-oopif-1",
+                  loaderId: "loader-oopif",
+                  timestamp: 1,
+                  type: "Fetch",
+                  frameId: "oopif-child",
+                  response: {
+                    url: "https://oopif.test/api",
+                    status: 200,
+                    statusText: "OK",
+                    headers: {},
+                    mimeType: "text/plain",
+                    fromDiskCache: false,
+                    fromServiceWorker: false
+                  }
+                },
+                oopifSession
+              )
+            }),
+            "response"
+          )
           assert.strictEqual(oopifResp.url, "https://oopif.test/api")
           assert.strictEqual(new TextDecoder().decode(yield* oopifResp.body), `from-${oopifSession}`)
 
@@ -2264,8 +2288,7 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
 
-        const eventFiber = yield* Effect.never.pipe(
-          page.expectEvent("console", { timeout: "40 millis" }),
+        const eventFiber = yield* page.expectEvent(Effect.never, "console", { timeout: "40 millis" }).pipe(
           expectBrowserReason("TimeoutError"),
           Effect.forkChild
         )
@@ -2293,8 +2316,7 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         assert.strictEqual((yield* Fiber.join(undefPredFiber)).operation, "expectEvent(\"console\")")
 
         // Explicit { timeout: Duration.infinity } disables ambient Browser.DefaultTimeout
-        const infFiber = yield* Effect.void.pipe(
-          page.expectEvent("console", { timeout: Duration.infinity }),
+        const infFiber = yield* page.expectEvent(Effect.void, "console", { timeout: Duration.infinity }).pipe(
           Browser.withDefaultTimeout("10 millis"),
           Effect.forkChild
         )
@@ -2304,11 +2326,14 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
 
         // Explicit options.timeout does not override ambient Browser.DefaultTimeout seen by trigger
         let seenTriggerTimeout: Duration.Duration | undefined = undefined
-        const triggerFiber = yield* Effect.flatMap(Browser.DefaultTimeout, (ambient) => {
-          seenTriggerTimeout = ambient
-          return Effect.never
-        }).pipe(
-          page.expectEvent("console", { timeout: "20 millis" }),
+        const triggerFiber = yield* page.expectEvent(
+          Effect.flatMap(Browser.DefaultTimeout, (ambient) => {
+            seenTriggerTimeout = ambient
+            return Effect.never
+          }),
+          "console",
+          { timeout: "20 millis" }
+        ).pipe(
           Browser.withDefaultTimeout("5 seconds"),
           expectBrowserReason("TimeoutError"),
           Effect.forkChild
@@ -2319,8 +2344,11 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         assert.strictEqual(Duration.toMillis(seenTriggerTimeout!), 5_000)
 
         // Hanging trigger is also bounded by page.withPopup's { timeout }
-        const popupFiber = yield* Effect.never.pipe(
-          page.withPopup((popup) => Effect.succeed(popup.id), { timeout: "35 millis" }),
+        const popupFiber = yield* page.withPopup(
+          Effect.never,
+          (popup) => Effect.succeed(popup.id),
+          { timeout: "35 millis" }
+        ).pipe(
           expectBrowserReason("TimeoutError"),
           Effect.forkChild
         )

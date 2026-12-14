@@ -19,6 +19,7 @@ import * as Predicate from "effect/Predicate"
 import type * as Scope from "effect/Scope"
 import type * as BrowserContext from "./BrowserContext.ts"
 import type * as BrowserError from "./BrowserError.ts"
+import type * as Frame from "./Frame.ts"
 import * as InternalDrivers from "./internal/drivers.ts"
 import * as InternalErrors from "./internal/errors.ts"
 import * as InternalServices from "./internal/services.ts"
@@ -171,6 +172,19 @@ export interface Sessions<K extends string = string> extends Inspectable.Inspect
 export const isSessions = (u: unknown): u is Sessions<any> => Predicate.hasProperty(u, SessionsTypeId)
 
 /**
+ * Combined context and initial navigation options accepted by
+ * {@link Browser.newPage} when passing a URL.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface NavigatePageOptions extends BrowserContext.ContextOptions {
+  readonly waitUntil?: Frame.WaitUntil | undefined
+  readonly referer?: string | undefined
+}
+
+/**
  * High-level browser controller managing contexts, pages, sessions, and setup
  * hooks.
  *
@@ -190,10 +204,20 @@ export interface Browser extends Inspectable.Inspectable {
   readonly newContext: (
     options?: BrowserContext.ContextOptions | undefined
   ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
-  /** Creates an isolated incognito context and opens a scoped blank {@link Page.Page} in it. */
-  readonly newPage: (
-    options?: BrowserContext.ContextOptions | undefined
-  ) => Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  /**
+   * Creates an isolated incognito context and opens a scoped {@link Page.Page}
+   * in it, optionally navigating to `url` after running context and page
+   * setups.
+   */
+  readonly newPage: {
+    (
+      options?: BrowserContext.ContextOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    (
+      url: string,
+      options?: NavigatePageOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  }
   /** Creates a scoped {@link Sessions} registry of isolated incognito personas. */
   readonly makeSessions: {
     <K extends string = string>(

@@ -1065,8 +1065,7 @@ export const make: {
  *
  * Use when writing `@effect/vitest` `layer(poolLayer, { excludeTestServices: true })`
  * suites so each `it.effect` test gets an isolated browser context, scoped
- * end-of-test checks, and automatic teardown without wrapping every test in
- * `pool.withPage(...)`.
+ * end-of-test checks, and automatic teardown in a single call.
  *
  * **Details**
  *

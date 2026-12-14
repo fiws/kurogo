@@ -94,7 +94,7 @@ Use `Intercept.route` when a response depends on request details or Effect servi
 
 ## Testing with `@effect/vitest`
 
-`BrowserPool` pairs directly with `@effect/vitest`'s `layer` / `it.layer`. Share one browser process across a suite while each test yields `BrowserPool.BrowserPool` and calls `pool.withPage(...)` (or `pool.newPage(...)`), which opens a fresh isolated incognito context and tab, runs any configured setup, passes the `Page` handle to your callback, and tears both down when the test exits.
+`BrowserPool` pairs directly with `@effect/vitest`'s `layer` / `it.layer`. Share one browser process across a suite while each test yields `BrowserPool.BrowserPool` and acquires an isolated scoped page with `pool.newPage(...)`, which opens a fresh incognito context and tab, runs any configured setup, and tears both down when the test scope closes.
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
@@ -116,17 +116,16 @@ layer(poolLayer, { excludeTestServices: true, concurrent: true })("checkout", (i
   it.effect("loads the homepage", () =>
     Effect.gen(function*() {
       const pool = yield* BrowserPool.BrowserPool
-      yield* pool.withPage("http://localhost:3000", (page) => Expect.title(page, "Shop"))
+      const page = yield* pool.newPage("http://localhost:3000")
+      yield* page.pipe(Expect.title("Shop"))
     }))
 
   it.effect("adds an item to the cart", () =>
     Effect.gen(function*() {
       const pool = yield* BrowserPool.BrowserPool
-      yield* pool.withPage("http://localhost:3000/items/1", (page) =>
-        Effect.gen(function*() {
-          yield* page.locator(addToCartButton).click()
-          yield* Expect.text(page.locator(cartCount), "1")
-        }))
+      const page = yield* pool.newPage("http://localhost:3000/items/1")
+      yield* page.locator(addToCartButton).click()
+      yield* page.locator(cartCount).pipe(Expect.text("1"))
     }))
 })
 ```
@@ -222,34 +221,33 @@ Key behaviors in `kurogo/testing`:
 
 ### Testing `effect/ui` cases (`Workbench`)
 
-Reuse `effect/ui` `Case` definitions served by `DevToolsVite`'s `/__workbench/` route with the same `Play` API. Yield `Workbench.Workbench` and call `wb.open(pool, ...)` (or `wb.make(page, ...)` on an existing `Page`), or call the standalone `Workbench.open(pool, target, { url })` directly—both navigate to `/__workbench/<Component>/<key>?bare`, wait for `#root[data-workbench-ready]`, and return a `Play` cursor:
+Reuse `effect/ui` `Case` definitions served by `DevToolsVite`'s `/__workbench/` route with the same `Play` API. Provide `Workbench.layer(url)` over a `BrowserPool`, yield `Workbench.Workbench`, and call `wb.open(target, options?)` (or construct a handle directly with `Workbench.fromPool(pool, url)`, or call standalone `Workbench.open(pool, target, { url })` / `Workbench.make(page, target, { url })`)—each navigates to `/__workbench/<Component>/<key>?bare`, waits for `#root[data-workbench-ready]`, and returns a `Play` cursor:
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
 import { layer } from "@effect/vitest"
 import { Effect, Layer } from "effect"
-import { BrowserPool, Chromium, Locator } from "kurogo"
+import { Chromium, Locator } from "kurogo"
 import { Workbench } from "kurogo/testing"
 import { TodoItemCases } from "../src/TodoItem.cases.ts"
 
-const testLayer = Layer.merge(
-  Layer.provide(Chromium.layerPool(), NodeServices.layer),
-  Workbench.layer("http://127.0.0.1:5173")
+const testLayer = Workbench.layer("http://127.0.0.1:5173").pipe(
+  Layer.provideMerge(Chromium.layerPool()),
+  Layer.provide(NodeServices.layer)
 )
 
 layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
   it.effect("renders saved state", () =>
     Effect.gen(function*() {
-      const pool = yield* BrowserPool.BrowserPool
       const wb = yield* Workbench.Workbench
-      const play = yield* wb.open(pool, TodoItemCases.saved, { failOnPageError: true })
+      const play = yield* wb.open(TodoItemCases.saved, { failOnPageError: true })
       yield* play.expect(Locator.role("button")).toBeVisible()
       yield* play.expect(Locator.role("button")).toHaveText("saved")
     }))
 })
 ```
 
-You can also call `Workbench.open(pool, target, { url })` inline to omit `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
+You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.fromPool(pool, url)` without `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
 
 ## Browsers and raw protocol access
 

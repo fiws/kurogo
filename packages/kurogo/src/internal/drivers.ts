@@ -373,9 +373,15 @@ export interface BrowserDriver {
     options?: BrowserContext.ContextOptions | undefined
   ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
 
-  readonly newPage: (
-    options?: BrowserContext.ContextOptions | undefined
-  ) => Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  readonly newPage: {
+    (
+      options?: BrowserContext.ContextOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    (
+      url: string,
+      options?: NavigatePageOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  }
 
   readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => Browser.Browser
 
@@ -405,23 +411,6 @@ export interface BrowserPoolDriver {
     options?: BrowserContext.ContextOptions | undefined
   ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
 
-  readonly withPage: {
-    <A, E, R>(
-      use: (page: Page.Page) => Effect.Effect<A, E, R>,
-      options?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
-    <A, E, R>(
-      url: string,
-      use: (page: Page.Page) => Effect.Effect<A, E, R>,
-      options?: NavigatePageOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
-  }
-
-  readonly withContext: <A, E, R>(
-    use: (context: BrowserContext.BrowserContext) => Effect.Effect<A, E, R>,
-    options?: BrowserContext.ContextOptions | undefined
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, R>
-
   readonly stats: Effect.Effect<Pool.Stats>
   readonly get: Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope>
   readonly invalidate: (browser: Browser.Browser) => Effect.Effect<void>
@@ -431,6 +420,28 @@ export interface BrowserPoolDriver {
   readonly withContextSetup: (setup: ContextSetupEffect) => BrowserPool.BrowserPool
 
   readonly withPageSetup: (setup: PageSetupEffect) => BrowserPool.BrowserPool
+}
+
+/** @internal */
+export const splitNavigateOptions = (
+  options?: NavigatePageOptions | undefined
+): {
+  readonly contextOptions: BrowserContext.ContextOptions | undefined
+  readonly gotoOptions: {
+    readonly waitUntil?: Frame.WaitUntil | undefined
+    readonly referer?: string | undefined
+  } | undefined
+} => {
+  if (options === undefined) {
+    return { contextOptions: undefined, gotoOptions: undefined }
+  }
+  const { referer, waitUntil, ...rest } = options
+  const hasContext = Object.keys(rest).length > 0
+  const hasGoto = waitUntil !== undefined || referer !== undefined
+  return {
+    contextOptions: hasContext ? rest : undefined,
+    gotoOptions: hasGoto ? { waitUntil, referer } : undefined
+  }
 }
 
 /** @internal */

@@ -1469,4 +1469,77 @@ describe("Browser & BrowserContext", () => {
         })
       ).pipe(Effect.provide(mock.layer))
     }))
+
+  it.effect("supports browser.newPage(url, options?) with strict setup ordering and cleans up context on navigation failure", () =>
+    Effect.gen(function*() {
+      const events: Array<string> = []
+      const navigations: Array<{ readonly url: unknown; readonly referrer: unknown }> = []
+      let failNav = false
+
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Page.navigate") {
+          events.push("goto")
+          navigations.push({ url: cmd.params?.url, referrer: cmd.params?.referrer })
+          if (failNav) {
+            return { result: { frameId: "f1", errorText: "net::ERR_CONNECTION_REFUSED" } }
+          }
+          return { result: { frameId: "f1", loaderId: "l1" } }
+        }
+        return undefined
+      })
+
+      const configuredLayer = mock.layer.pipe(
+        Browser.withDefaultContext({ baseUrl: "https://app.example.com" }),
+        Browser.withContextSetup(() =>
+          Effect.sync(() => {
+            events.push("contextSetup")
+          })
+        ),
+        Browser.withPageSetup(() =>
+          Effect.sync(() => {
+            events.push("pageSetup")
+          })
+        )
+      )
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage("/dashboard", {
+            waitUntil: "commit",
+            referer: "https://ref.example.com/",
+            viewport: { width: 1024, height: 600 }
+          })
+          assert.isTrue(Page.isPage(page))
+        })
+      ).pipe(Effect.provide(configuredLayer))
+
+      assert.deepStrictEqual(events, ["contextSetup", "pageSetup", "goto"])
+      assert.deepStrictEqual(navigations, [
+        { url: "https://app.example.com/dashboard", referrer: "https://ref.example.com/" }
+      ])
+
+      const cmds = yield* mock.sentCommands
+      assert.isTrue(
+        cmds.some(
+          (c) =>
+            c.method === "Emulation.setDeviceMetricsOverride" &&
+            c.params?.width === 1024 &&
+            c.params?.height === 600
+        )
+      )
+
+      // When initial navigation fails, the isolated context is disposed immediately
+      failNav = true
+      const beforeDisposes = cmds.filter((c) => c.method === "Target.disposeBrowserContext").length
+      const err = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          return yield* browser.newPage("/broken", { waitUntil: "commit" })
+        })
+      ).pipe(Effect.provide(configuredLayer), Effect.flip)
+      assert.strictEqual(err.reason._tag, "NavigationError")
+      const afterDisposes = (yield* mock.sentCommands).filter((c) => c.method === "Target.disposeBrowserContext").length
+      assert.strictEqual(afterDisposes, beforeDisposes + 1)
+    }))
 })

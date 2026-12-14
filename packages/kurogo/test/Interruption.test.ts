@@ -533,16 +533,14 @@ describe("Mid-flight fiber interruption", () => {
         const page = yield* Page.Page
 
         // 1. keyboard.withHeld interrupted while inner effect is running releases Shift
-        const heldKeyFiber = yield* Effect.never.pipe(
-          page.keyboard.withHeld("Shift"),
+        const heldKeyFiber = yield* page.keyboard.withHeld(Effect.never, "Shift").pipe(
           Effect.forkChild
         )
         yield* Deferred.await(shiftDownSent)
         yield* interruptAndAssert(heldKeyFiber)
 
         // 2. mouse.withButtonDown interrupted while inner effect is running releases right button
-        const heldMouseFiber = yield* Effect.never.pipe(
-          page.mouse.withButtonDown({ button: "right" }),
+        const heldMouseFiber = yield* page.mouse.withButtonDown(Effect.never, { button: "right" }).pipe(
           Effect.forkChild
         )
         yield* Deferred.await(rightMouseDownSent)
@@ -657,8 +655,7 @@ describe("Mid-flight fiber interruption", () => {
         const sessionId = mock.sessionForTarget(pageId)
 
         // 1. Trigger failure cancels the eager event subscription immediately and propagates the trigger error
-        const err = yield* Effect.fail("trigger-failed").pipe(
-          page.expectEvent("console"),
+        const err = yield* page.expectEvent(Effect.fail("trigger-failed"), "console").pipe(
           Effect.flip
         )
         assert.strictEqual(err, "trigger-failed")
@@ -666,13 +663,14 @@ describe("Mid-flight fiber interruption", () => {
         // 2. Interrupting page.expectEvent while awaiting a matching event exits cleanly without hanging
         const triggerRan = yield* Deferred.make<void>()
         const predicateObserved = yield* Deferred.make<void>()
-        const waitFiber = yield* Deferred.succeed(triggerRan, undefined).pipe(
-          page.expectEvent("console", (msg) => {
+        const waitFiber = yield* page.expectEvent(
+          Deferred.succeed(triggerRan, undefined),
+          "console",
+          (msg) => {
             Deferred.doneUnsafe(predicateObserved, Effect.void)
             return msg.text.includes("never")
-          }),
-          Effect.forkChild
-        )
+          }
+        ).pipe(Effect.forkChild)
         yield* Deferred.await(triggerRan)
         mock.pushEvent(
           "Runtime.consoleAPICalled",

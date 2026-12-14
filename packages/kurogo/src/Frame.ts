@@ -15,6 +15,7 @@ import type * as Effect from "effect/Effect"
 import type * as Headers from "effect/http/Headers"
 import type * as Inspectable from "effect/Inspectable"
 import type * as Option from "effect/Option"
+import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import type * as Schema from "effect/Schema"
 import type * as Types from "effect/Types"
@@ -131,7 +132,7 @@ export type ChildFrameSelector =
  * @category models
  * @since 0.1.0
  */
-export interface FrameOps {
+export interface FrameOps extends Pipeable.Pipeable {
   /** Backend identifier of this frame (or the page's main frame). */
   readonly id: FrameId
   /** Top-level main {@link Frame} owning this frame or page. */

@@ -666,7 +666,7 @@ export const layerLaunch = (
  * **When to use**
  *
  * Use when you want callers to yield isolated pages directly through
- * `pool.newPage`, `pool.withPage`, or {@link BrowserPool.layerPage} while
+ * `pool.newPage` or {@link BrowserPool.layerPage} while
  * Chromium processes, temporary profile directories, and concurrency limits are
  * managed automatically.
  *

@@ -25,7 +25,7 @@ import type * as Page from "./Page.ts"
  *   const page = yield* Page.Page
  *   const boundRows = page.locator(rows)
  *   yield* boundRows.nth(0).click()
- *   yield* boundRows.nth(3).click().pipe(page.keyboard.withHeld("Shift"))
+ *   yield* page.keyboard.withHeld(boundRows.nth(3).click(), "Shift")
  *   yield* page.keyboard.shortcut("Control", "KeyK")
  * })
  * ```
@@ -69,10 +69,10 @@ export interface Keyboard {
    * Holds `key` down for the duration of `effect`, guaranteeing `keyUp` is
    * dispatched even if `effect` fails or is interrupted.
    */
-  readonly withHeld: {
-    (key: string): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | BrowserError.BrowserError, R>
-    <A, E, R>(effect: Effect.Effect<A, E, R>, key: string): Effect.Effect<A, E | BrowserError.BrowserError, R>
-  }
+  readonly withHeld: <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    key: string
+  ) => Effect.Effect<A, E | BrowserError.BrowserError, R>
 
   /**
    * Presses a keyboard chord (such as `page.keyboard.shortcut("Control", "Shift", "KeyA")`),

@@ -219,7 +219,7 @@ export type StorageState = typeof StorageState.Type
  * @since 0.1.0
  */
 export interface ContextOptions {
-  /** Base URL used to resolve relative URLs passed to `goto`, `waitForUrl`, `Page.layerGoto`, `pool.newPage`, `pool.withPage`, and `BrowserPool.layerPage`. */
+  /** Base URL used to resolve relative URLs passed to `goto`, `waitForUrl`, `Page.layerGoto`, `browser.newPage`, `pool.newPage`, and `BrowserPool.layerPage`. */
   readonly baseUrl?: string | undefined
   /** Initial cookies and per-origin `localStorage` to hydrate into the context. */
   readonly storageState?: StorageState | undefined

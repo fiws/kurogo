@@ -87,10 +87,16 @@ declare const pool: BrowserPool.BrowserPool
 declare const wb: Workbench.Workbench
 
 describe("kurogo/testing Workbench types", () => {
-  it("types Workbench handle methods and standalone Workbench.make / Workbench.open with zero leaked handles in R", () => {
-    expect(Workbench.layer("http://127.0.0.1:5173")).type.toBe<Layer.Layer<Workbench.Workbench>>()
+  it("types Workbench handle methods, fromPool, pool-bound layer, and standalone make / open with zero leaked handles in R", () => {
+    expect(Workbench.layer("http://127.0.0.1:5173")).type.toBe<
+      Layer.Layer<Workbench.Workbench, never, BrowserPool.BrowserPool>
+    >()
     expect(Workbench.layer({ url: "http://127.0.0.1:5173", bare: false, waitForReady: false })).type.toBe<
-      Layer.Layer<Workbench.Workbench>
+      Layer.Layer<Workbench.Workbench, never, BrowserPool.BrowserPool>
+    >()
+    expect(Workbench.fromPool(pool, "http://127.0.0.1:5173")).type.toBe<Workbench.Workbench>()
+    expect(Workbench.fromPool(pool, { url: "http://127.0.0.1:5173", bare: false, waitForReady: false })).type.toBe<
+      Workbench.Workbench
     >()
 
     const u: unknown = null
@@ -121,14 +127,14 @@ describe("kurogo/testing Workbench types", () => {
       Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
 
-    expect(wb.open(pool, htmlCases.ready)).type.toBe<
+    expect(wb.open(htmlCases.ready)).type.toBe<
       Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
-    expect(wb.open(pool, htmlCases.ready, { url: maybeUrl })).type.toBe<
+    expect(wb.open(htmlCases.ready, { url: maybeUrl })).type.toBe<
       Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
     expect(
-      wb.open(pool, htmlCases.ready, {
+      wb.open(htmlCases.ready, {
         context: { viewport: { width: 1280, height: 720 } }
       })
     ).type.toBe<Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>>()
@@ -156,6 +162,7 @@ describe("kurogo/testing Workbench types", () => {
     expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready, { failOnPageError: true })
     expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready, { url: undefined })
     expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready, { url: maybeUrl })
+    expect(wb.open).type.not.toBeCallableWith(pool, htmlCases.ready)
   })
 
   it("propagates setup option requirements (RRoutes | RDialogs | RFailure) without leaking handles", () => {
@@ -188,7 +195,7 @@ describe("kurogo/testing Workbench types", () => {
     >()
 
     expect(
-      wb.open(pool, htmlCases.ready, {
+      wb.open(htmlCases.ready, {
         routes: route,
         dialogs: dialogHandler,
         onFailure: (ctx) => Effect.all([ctx.page.title, FailureDep], { discard: true })
@@ -221,7 +228,7 @@ describe("kurogo/testing Workbench types", () => {
     expect(Workbench.open(pool, genericCases.ready, { url: "http://127.0.0.1:5173" })).type.toBe<
       Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
-    expect(wb.open(pool, hostCases.needsHtmlHost)).type.toBe<
+    expect(wb.open(hostCases.needsHtmlHost)).type.toBe<
       Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
     expect(wb.make(page, genericCases.ready)).type.toBe<
@@ -231,13 +238,13 @@ describe("kurogo/testing Workbench types", () => {
     expect(Workbench.url).type.not.toBeCallableWith(htmlCases.missingService, "http://127.0.0.1:5173")
     expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.missingService, { url: "http://127.0.0.1:5173" })
     expect(Workbench.make).type.not.toBeCallableWith(page, htmlCases.missingService, { url: "http://127.0.0.1:5173" })
-    expect(wb.open).type.not.toBeCallableWith(pool, htmlCases.missingService)
+    expect(wb.open).type.not.toBeCallableWith(htmlCases.missingService)
     expect(wb.make).type.not.toBeCallableWith(page, htmlCases.missingService)
 
     expect(Workbench.url).type.not.toBeCallableWith(foreignCase, "http://127.0.0.1:5173")
     expect(Workbench.open).type.not.toBeCallableWith(pool, foreignCase, { url: "http://127.0.0.1:5173" })
     expect(Workbench.make).type.not.toBeCallableWith(page, foreignCase, { url: "http://127.0.0.1:5173" })
-    expect(wb.open).type.not.toBeCallableWith(pool, foreignCase)
+    expect(wb.open).type.not.toBeCallableWith(foreignCase)
     expect(wb.make).type.not.toBeCallableWith(page, foreignCase)
   })
 
@@ -250,7 +257,7 @@ describe("kurogo/testing Workbench types", () => {
       url: "http://127.0.0.1:5173",
       html: "<div/>"
     })
-    expect(wb.open).type.not.toBeCallableWith(pool, htmlCases.ready, { html: "<div/>" })
+    expect(wb.open).type.not.toBeCallableWith(htmlCases.ready, { html: "<div/>" })
     expect(wb.make).type.not.toBeCallableWith(page, htmlCases.ready, { html: "<div/>" })
   })
 })

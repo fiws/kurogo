@@ -1,6 +1,6 @@
 /**
  * Demonstrates managed `BrowserPool` configuration (`withDefaultContext`,
- * `withPageSetup`, `pool.withPage`), explicit-handle CDP escape hatches
+ * `withPageSetup`, `pool.newPage`), explicit-handle CDP escape hatches
  * (`Chromium.send` with `kurogo/cdp-protocol`), concurrent isolated pages,
  * PDF rendering, and selective `BrowserError` recovery with `Effect.catchReason`.
  *
@@ -31,8 +31,10 @@ const inspectTarget = (
   pool: BrowserPool.BrowserPool,
   target: (typeof targets)[number]
 ) =>
-  pool.withPage((page) =>
+  Effect.scoped(
     Effect.gen(function*() {
+      const page = yield* pool.newPage()
+
       // Explicit-handle CDP escape hatch (`R = never`).
       yield* Chromium.send(page, Emulation.setTimezoneOverride, {
         timezoneId: target.timezoneId

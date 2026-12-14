@@ -379,24 +379,9 @@ export interface Page extends Frame.FrameOps, Inspectable.Inspectable {
   /**
    * Subscribes eagerly to page events of `kind` before running `trigger`, and
    * resolves with the first event matching the optional predicate or
-   * `Predicate.Refinement`. Supports both data-first and pipeable data-last
-   * forms.
+   * `Predicate.Refinement`.
    */
   readonly expectEvent: {
-    <K extends PageEventKind, B extends PageEventMap[K]>(
-      kind: K,
-      refinement: Predicate.Refinement<PageEventMap[K], B>,
-      options?: { readonly timeout?: Duration.Input | undefined } | undefined
-    ): <A, E, R>(trigger: Effect.Effect<A, E, R>) => Effect.Effect<B, E | BrowserError.BrowserError, R>
-    <K extends PageEventKind>(
-      kind: K,
-      options: { readonly timeout?: Duration.Input | undefined } | undefined
-    ): <A, E, R>(trigger: Effect.Effect<A, E, R>) => Effect.Effect<PageEventMap[K], E | BrowserError.BrowserError, R>
-    <K extends PageEventKind>(
-      kind: K,
-      predicate?: Predicate.Predicate<PageEventMap[K]> | undefined,
-      options?: { readonly timeout?: Duration.Input | undefined } | undefined
-    ): <A, E, R>(trigger: Effect.Effect<A, E, R>) => Effect.Effect<PageEventMap[K], E | BrowserError.BrowserError, R>
     <A, E, R, K extends PageEventKind, B extends PageEventMap[K]>(
       trigger: Effect.Effect<A, E, R>,
       kind: K,
@@ -418,13 +403,9 @@ export interface Page extends Frame.FrameOps, Inspectable.Inspectable {
 
   /**
    * Races `effect` against uncaught JavaScript exceptions emitted on this page,
-   * interrupting and failing immediately if a `pageError` occurs. Supports both
-   * data-first and pipeable data-last forms.
+   * interrupting and failing immediately if a `pageError` occurs.
    */
   readonly failOnPageError: {
-    <E2 = BrowserError.BrowserError>(
-      onError?: ((event: PageErrorEvent) => E2) | undefined
-    ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | E2 | BrowserError.BrowserError, R>
     <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | BrowserError.BrowserError, R>
     <A, E, R, E2>(
       effect: Effect.Effect<A, E, R>,
@@ -435,60 +416,35 @@ export interface Page extends Frame.FrameOps, Inspectable.Inspectable {
   /**
    * Eagerly subscribes to popups on this page, executes `trigger`, passes the
    * opened popup {@link Page} to `handler`, and automatically closes the popup
-   * when `handler` exits. Supports both data-first and pipeable data-last
-   * forms.
+   * when `handler` exits.
    */
-  readonly withPopup: {
-    <B, E2, R2>(
-      handler: (popup: Page) => Effect.Effect<B, E2, R2>,
-      options?: { readonly timeout?: Duration.Input | undefined }
-    ): <A, E, R>(trigger: Effect.Effect<A, E, R>) => Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2>
-    <A, E, R, B, E2, R2>(
-      trigger: Effect.Effect<A, E, R>,
-      handler: (popup: Page) => Effect.Effect<B, E2, R2>,
-      options?: { readonly timeout?: Duration.Input | undefined }
-    ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2>
-  }
+  readonly withPopup: <A, E, R, B, E2, R2>(
+    trigger: Effect.Effect<A, E, R>,
+    handler: (popup: Page) => Effect.Effect<B, E2, R2>,
+    options?: { readonly timeout?: Duration.Input | undefined }
+  ) => Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2>
 
   /**
    * Eagerly subscribes to `"download"` events on this page, executes `trigger`,
    * passes the first matching {@link Download.Download} to `handler`, and
    * cancels the download best-effort if it is still in progress when `handler`
-   * exits. Supports both data-first and pipeable data-last forms.
+   * exits.
    */
-  readonly withDownload: {
-    <B, E2, R2>(
-      handler: (download: Download.Download) => Effect.Effect<B, E2, R2>,
-      options?: {
-        readonly predicate?: Predicate.Predicate<Download.Download> | undefined
-        readonly timeout?: Duration.Input | undefined
-      }
-    ): <A, E, R>(trigger: Effect.Effect<A, E, R>) => Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2>
-    <A, E, R, B, E2, R2>(
-      trigger: Effect.Effect<A, E, R>,
-      handler: (download: Download.Download) => Effect.Effect<B, E2, R2>,
-      options?: {
-        readonly predicate?: Predicate.Predicate<Download.Download> | undefined
-        readonly timeout?: Duration.Input | undefined
-      }
-    ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2>
-  }
+  readonly withDownload: <A, E, R, B, E2, R2>(
+    trigger: Effect.Effect<A, E, R>,
+    handler: (download: Download.Download) => Effect.Effect<B, E2, R2>,
+    options?: {
+      readonly predicate?: Predicate.Predicate<Download.Download> | undefined
+      readonly timeout?: Duration.Input | undefined
+    }
+  ) => Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2>
 
   /**
    * Eagerly enables file chooser interception on this page, executes `trigger`,
    * and either supplies `files` directly via `chooser.setFiles(files)` or
    * invokes `handler` with the intercepted {@link FileChooser.FileChooser}.
-   * Supports both data-first and pipeable data-last forms.
    */
   readonly withFileChooser: {
-    (
-      files: Locator.FileInput,
-      options?: { readonly timeout?: Duration.Input | undefined }
-    ): <A, E, R>(trigger: Effect.Effect<A, E, R>) => Effect.Effect<void, E | BrowserError.BrowserError, R>
-    <B, E2, R2>(
-      handler: (chooser: FileChooser.FileChooser) => Effect.Effect<B, E2, R2>,
-      options?: { readonly timeout?: Duration.Input | undefined }
-    ): <A, E, R>(trigger: Effect.Effect<A, E, R>) => Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2>
     <A, E, R>(
       trigger: Effect.Effect<A, E, R>,
       files: Locator.FileInput,

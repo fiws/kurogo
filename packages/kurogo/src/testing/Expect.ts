@@ -192,27 +192,32 @@ const SingleShotRef: Context.Reference<boolean> = Context.Reference<boolean>(
   }
 )
 
-const AssertionDefaultTimeout = new WeakMap<object, Duration.Duration>()
-
-const setAssertionDefaultTimeout = <T extends object>(
-  value: T,
-  timeout: Duration.Duration | undefined
-): T => {
-  if (timeout !== undefined) {
-    AssertionDefaultTimeout.set(value, timeout)
-  }
-  return value
-}
+const AssertionDefaultTimeoutSymbol = Symbol.for("kurogo/testing/Expect/defaultTimeout")
 
 const getAssertionDefaultTimeout = (value: unknown): Duration.Duration | undefined =>
-  typeof value === "object" && value !== null ? AssertionDefaultTimeout.get(value) : undefined
+  typeof value === "object" && value !== null
+    ? (value as { readonly [AssertionDefaultTimeoutSymbol]?: Duration.Duration | undefined })[
+      AssertionDefaultTimeoutSymbol
+    ]
+    : undefined
 
 const makeAssertion = <E, R>(
-  effect: Effect.Effect<void, AssertionError | E, R>
+  effect: Effect.Effect<void, AssertionError | E, R>,
+  defaultTimeout?: Duration.Duration | undefined
 ): Assertion<E, R> =>
-  Object.defineProperty(effect, AssertionTypeId, {
-    value: AssertionTypeId,
-    enumerable: false
+  Object.defineProperties(effect, {
+    [AssertionTypeId]: {
+      value: AssertionTypeId,
+      enumerable: false
+    },
+    ...(defaultTimeout !== undefined
+      ? {
+        [AssertionDefaultTimeoutSymbol]: {
+          value: defaultTimeout,
+          enumerable: false
+        }
+      }
+      : {})
   }) as Assertion<E, R>
 
 const isRetryableProbeError = (error: unknown): boolean => {
@@ -320,10 +325,7 @@ const pollProbe = <E, R>(
       }))
   )
 
-  return setAssertionDefaultTimeout(
-    Runtime.setStepLabel(makeAssertion(effect), descriptor.label),
-    descriptor.defaultTimeout
-  )
+  return Runtime.setStepLabel(makeAssertion(effect, descriptor.defaultTimeout), descriptor.label)
 }
 
 type StrictProbeResult<A> =
@@ -1931,10 +1933,7 @@ export const not: {
       })
     )
 
-    return setAssertionDefaultTimeout(
-      Runtime.setStepLabel(makeAssertion(effect), stepLabel),
-      innerDefaultTimeout
-    )
+    return Runtime.setStepLabel(makeAssertion(effect, innerDefaultTimeout), stepLabel)
   }
 )
 
@@ -2100,10 +2099,7 @@ export const all: <const Assertions extends ReadonlyArray<Effect.Effect<any, any
     })
   })
 
-  return setAssertionDefaultTimeout(
-    Runtime.setStepLabel(makeAssertion(effect), stepLabel),
-    sharedDefaultTimeout
-  )
+  return Runtime.setStepLabel(makeAssertion(effect, sharedDefaultTimeout), stepLabel)
 }
 
 type PromisePollCheckError =

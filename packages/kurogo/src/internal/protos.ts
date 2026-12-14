@@ -1,7 +1,6 @@
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
-import * as Function from "effect/Function"
 import * as Inspectable from "effect/Inspectable"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
@@ -77,6 +76,9 @@ const FrameProto: object = {
       _id: "kurogo/Frame",
       id: this.id
     }
+  },
+  pipe(this: unknown) {
+    return Pipeable.pipeArguments(this, arguments)
   }
 }
 
@@ -87,6 +89,9 @@ const PageProto: object = {
       _id: "kurogo/Page",
       id: this.id
     }
+  },
+  pipe(this: unknown) {
+    return Pipeable.pipeArguments(this, arguments)
   }
 }
 
@@ -467,18 +472,15 @@ export const makeFrameHandle = (driver: InternalDrivers.FrameDriver): Frame.Fram
 }
 
 const makeKeyboardHandle = (kb: InternalDrivers.KeyboardDriver): Keyboard.Keyboard => {
-  const withHeld: Keyboard.Keyboard["withHeld"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      key: string
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R> =>
-      Effect.acquireUseRelease(
-        kb.down(key),
-        () => effect,
-        () => kb.up(key).pipe(Effect.ignore)
-      )
-  )
+  const withHeld: Keyboard.Keyboard["withHeld"] = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    key: string
+  ): Effect.Effect<A, E | BrowserError.BrowserError, R> =>
+    Effect.acquireUseRelease(
+      kb.down(key),
+      () => effect,
+      () => kb.up(key).pipe(Effect.ignore)
+    )
 
   return {
     press: (key, options) =>
@@ -571,21 +573,18 @@ const makeMouseHandle = (
     })
   }
 
-  const withButtonDown: Mouse.Mouse["withButtonDown"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      options?: {
-        readonly button?: Locator.MouseButton | undefined
-        readonly clickCount?: number | undefined
-      }
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R> =>
-      Effect.acquireUseRelease(
-        m.down(options),
-        () => effect,
-        () => m.up(options).pipe(Effect.ignore)
-      )
-  )
+  const withButtonDown: Mouse.Mouse["withButtonDown"] = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    options?: {
+      readonly button?: Locator.MouseButton | undefined
+      readonly clickCount?: number | undefined
+    }
+  ): Effect.Effect<A, E | BrowserError.BrowserError, R> =>
+    Effect.acquireUseRelease(
+      m.down(options),
+      () => effect,
+      () => m.up(options).pipe(Effect.ignore)
+    )
 
   return {
     move: (x, y, options) =>
@@ -646,14 +645,11 @@ const makeClockHandle = (page: Page.Page): BrowserClock.BrowserClock => {
           : "BrowserClock.install()"
     )
 
-  const withClock: BrowserClock.BrowserClock["withClock"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      options?: BrowserClock.ClockOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R> =>
-      InternalDrivers.withScopedRegistration(install(options), effect)
-  )
+  const withClock: BrowserClock.BrowserClock["withClock"] = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    options?: BrowserClock.ClockOptions | undefined
+  ): Effect.Effect<A, E | BrowserError.BrowserError, R> =>
+    InternalDrivers.withScopedRegistration(install(options), effect)
 
   return {
     install,
@@ -881,165 +877,150 @@ export const makePageHandle = (driver: InternalDrivers.PageDriver): Page.Page =>
       )
     })
 
-  const expectEvent: Page.Page["expectEvent"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R, K extends Page.PageEventKind>(
-      trigger: Effect.Effect<A, E, R>,
-      kind: K,
-      predicateOrOptions?:
-        | Predicate.Predicate<Page.PageEventMap[K]>
-        | { readonly timeout?: Duration.Input | undefined }
-        | undefined,
-      maybeOptions?: { readonly timeout?: Duration.Input | undefined } | undefined
-    ): Effect.Effect<Page.PageEventMap[K], E | BrowserError.BrowserError, R> => {
-      const predicate = typeof predicateOrOptions === "function" ? predicateOrOptions : undefined
-      const options = predicateOrOptions !== undefined && typeof predicateOrOptions !== "function"
-        ? predicateOrOptions
-        : maybeOptions
-      return InternalStepRecorder.withRecord(
-        InternalChannel.awaitTriggeredStream({
-          subscribe: driver.subscribe(kind),
-          trigger,
-          closedDescription: `Page closed before "${kind}" event occurred`,
-          predicate,
-          waitTimeout: {
-            operation: `expectEvent("${kind}")`,
-            defaultTimeout: driver.defaultTimeout,
-            timeout: options?.timeout
-          }
-        }),
-        () => `Page.expectEvent("${kind}")`
-      )
-    }
-  )
+  const expectEvent = (<A, E, R, K extends Page.PageEventKind>(
+    trigger: Effect.Effect<A, E, R>,
+    kind: K,
+    predicateOrOptions?:
+      | Predicate.Predicate<Page.PageEventMap[K]>
+      | { readonly timeout?: Duration.Input | undefined }
+      | undefined,
+    maybeOptions?: { readonly timeout?: Duration.Input | undefined } | undefined
+  ): Effect.Effect<Page.PageEventMap[K], E | BrowserError.BrowserError, R> => {
+    const predicate = typeof predicateOrOptions === "function" ? predicateOrOptions : undefined
+    const options = predicateOrOptions !== undefined && typeof predicateOrOptions !== "function"
+      ? predicateOrOptions
+      : maybeOptions
+    return InternalStepRecorder.withRecord(
+      InternalChannel.awaitTriggeredStream({
+        subscribe: driver.subscribe(kind),
+        trigger,
+        closedDescription: `Page closed before "${kind}" event occurred`,
+        predicate,
+        waitTimeout: {
+          operation: `expectEvent("${kind}")`,
+          defaultTimeout: driver.defaultTimeout,
+          timeout: options?.timeout
+        }
+      }),
+      () => `Page.expectEvent("${kind}")`
+    )
+  }) as Page.Page["expectEvent"]
 
-  const failOnPageError: Page.Page["failOnPageError"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R, E2 = BrowserError.BrowserError>(
-      effect: Effect.Effect<A, E, R>,
-      onError?: ((event: Page.PageErrorEvent) => E2) | undefined
-    ): Effect.Effect<A, E | E2 | BrowserError.BrowserError, R> =>
-      Effect.scopedWith((localScope) =>
-        Effect.gen(function*() {
-          const errorStream = yield* driver.subscribe("pageError").pipe(Scope.provide(localScope))
-          const watchPageError: Effect.Effect<never, E2 | BrowserError.BrowserError> = Stream.runHead(errorStream).pipe(
-            Effect.flatMap(
-              Option.match({
-                onNone: () => Effect.never,
-                onSome: (event) =>
-                  Effect.fail(
-                    onError !== undefined
-                      ? onError(event)
-                      : InternalErrors.fromReason(
-                        new BrowserError.EvaluationError({
-                          text: event.message,
-                          stackTrace: event.stack
-                        })
-                      )
-                  )
-              })
-            )
+  const failOnPageError = (<A, E, R, E2 = BrowserError.BrowserError>(
+    effect: Effect.Effect<A, E, R>,
+    onError?: ((event: Page.PageErrorEvent) => E2) | undefined
+  ): Effect.Effect<A, E | E2 | BrowserError.BrowserError, R> =>
+    Effect.scopedWith((localScope) =>
+      Effect.gen(function*() {
+        const errorStream = yield* driver.subscribe("pageError").pipe(Scope.provide(localScope))
+        const watchPageError: Effect.Effect<never, E2 | BrowserError.BrowserError> = Stream.runHead(errorStream).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.never,
+              onSome: (event) =>
+                Effect.fail(
+                  onError !== undefined
+                    ? onError(event)
+                    : InternalErrors.fromReason(
+                      new BrowserError.EvaluationError({
+                        text: event.message,
+                        stackTrace: event.stack
+                      })
+                    )
+                )
+            })
           )
-          return yield* Effect.raceFirst(effect, watchPageError)
-        })
-      )
-  )
+        )
+        return yield* Effect.raceFirst(effect, watchPageError)
+      })
+    )) as Page.Page["failOnPageError"]
 
   const closePopupBestEffort = (popup: Page.Page): Effect.Effect<void> =>
     InternalDrivers.getPageDriverOption(popup)?.close.pipe(Effect.ignore) ?? Effect.void
 
-  const withPopup: Page.Page["withPopup"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R, B, E2, R2>(
-      trigger: Effect.Effect<A, E, R>,
-      handler: (popup: Page.Page) => Effect.Effect<B, E2, R2>,
-      options?: { readonly timeout?: Duration.Input | undefined }
-    ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2> =>
+  const withPopup: Page.Page["withPopup"] = <A, E, R, B, E2, R2>(
+    trigger: Effect.Effect<A, E, R>,
+    handler: (popup: Page.Page) => Effect.Effect<B, E2, R2>,
+    options?: { readonly timeout?: Duration.Input | undefined }
+  ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function*() {
+        const popup = yield* restore(
+          InternalChannel.awaitTriggeredQueue({
+            subscribeQueue: driver.subscribePopupQueue,
+            trigger,
+            closedDescription: "Page closed before popup opened",
+            operation: "withPopup",
+            defaultTimeout: driver.defaultTimeout,
+            timeout: options?.timeout,
+            onDiscard: closePopupBestEffort
+          })
+        )
+        return yield* restore(handler(popup)).pipe(
+          Effect.ensuring(closePopupBestEffort(popup))
+        )
+      })
+    )
+
+  const withDownload: Page.Page["withDownload"] = <A, E, R, B, E2, R2>(
+    trigger: Effect.Effect<A, E, R>,
+    handler: (download: Download.Download) => Effect.Effect<B, E2, R2>,
+    options?: {
+      readonly predicate?: Predicate.Predicate<Download.Download> | undefined
+      readonly timeout?: Duration.Input | undefined
+    }
+  ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2> =>
+    InternalStepRecorder.withRecord(
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function*() {
-          const popup = yield* restore(
+          const download = yield* restore(
             InternalChannel.awaitTriggeredQueue({
-              subscribeQueue: driver.subscribePopupQueue,
+              subscribeQueue: driver.subscribeDownloadQueue,
               trigger,
-              closedDescription: "Page closed before popup opened",
-              operation: "withPopup",
+              closedDescription: "Page closed before download began",
+              operation: "Download.withDownload",
               defaultTimeout: driver.defaultTimeout,
               timeout: options?.timeout,
-              onDiscard: closePopupBestEffort
+              predicate: options?.predicate,
+              onDiscard: cancelDownloadIfInProgress
             })
           )
-          return yield* restore(handler(popup)).pipe(
-            Effect.ensuring(closePopupBestEffort(popup))
+          return yield* restore(handler(download)).pipe(
+            Effect.ensuring(cancelDownloadIfInProgress(download))
           )
         })
-      )
-  )
+      ),
+      () => "Download.withDownload"
+    )
 
-  const withDownload: Page.Page["withDownload"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R, B, E2, R2>(
-      trigger: Effect.Effect<A, E, R>,
-      handler: (download: Download.Download) => Effect.Effect<B, E2, R2>,
-      options?: {
-        readonly predicate?: Predicate.Predicate<Download.Download> | undefined
-        readonly timeout?: Duration.Input | undefined
-      }
-    ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2> =>
-      InternalStepRecorder.withRecord(
-        Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function*() {
-            const download = yield* restore(
-              InternalChannel.awaitTriggeredQueue({
-                subscribeQueue: driver.subscribeDownloadQueue,
-                trigger,
-                closedDescription: "Page closed before download began",
-                operation: "Download.withDownload",
-                defaultTimeout: driver.defaultTimeout,
-                timeout: options?.timeout,
-                predicate: options?.predicate,
-                onDiscard: cancelDownloadIfInProgress
-              })
-            )
-            return yield* restore(handler(download)).pipe(
-              Effect.ensuring(cancelDownloadIfInProgress(download))
-            )
+  const withFileChooser = (<A, E, R, B = void, E2 = never, R2 = never>(
+    trigger: Effect.Effect<A, E, R>,
+    filesOrHandler: Locator.FileInput | ((chooser: FileChooser.FileChooser) => Effect.Effect<B, E2, R2>),
+    options?: { readonly timeout?: Duration.Input | undefined }
+  ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2> =>
+    InternalStepRecorder.withRecord(
+      Effect.scopedWith((localScope) =>
+        Effect.gen(function*() {
+          const chooser = yield* InternalChannel.awaitTriggeredStream({
+            subscribe: driver.subscribe("fileChooser"),
+            trigger,
+            closedDescription: "Page closed before file chooser opened",
+            waitTimeout: {
+              operation: "FileChooser.withFileChooser",
+              defaultTimeout: driver.defaultTimeout,
+              timeout: options?.timeout
+            },
+            scope: localScope
           })
-        ),
-        () => "Download.withDownload"
-      )
-  )
 
-  const withFileChooser: Page.Page["withFileChooser"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R, B = void, E2 = never, R2 = never>(
-      trigger: Effect.Effect<A, E, R>,
-      filesOrHandler: Locator.FileInput | ((chooser: FileChooser.FileChooser) => Effect.Effect<B, E2, R2>),
-      options?: { readonly timeout?: Duration.Input | undefined }
-    ): Effect.Effect<B, E | E2 | BrowserError.BrowserError, R | R2> =>
-      InternalStepRecorder.withRecord(
-        Effect.scopedWith((localScope) =>
-          Effect.gen(function*() {
-            const chooser = yield* InternalChannel.awaitTriggeredStream({
-              subscribe: driver.subscribe("fileChooser"),
-              trigger,
-              closedDescription: "Page closed before file chooser opened",
-              waitTimeout: {
-                operation: "FileChooser.withFileChooser",
-                defaultTimeout: driver.defaultTimeout,
-                timeout: options?.timeout
-              },
-              scope: localScope
-            })
-
-            if (typeof filesOrHandler === "function") {
-              return yield* filesOrHandler(chooser)
-            }
-            return (yield* chooser.setFiles(filesOrHandler)) as unknown as B
-          })
-        ),
-        () => "FileChooser.withFileChooser"
-      )
-  )
+          if (typeof filesOrHandler === "function") {
+            return yield* filesOrHandler(chooser)
+          }
+          return (yield* chooser.setFiles(filesOrHandler)) as unknown as B
+        })
+      ),
+      () => "FileChooser.withFileChooser"
+    )) as Page.Page["withFileChooser"]
 
   handle.id = driver.id
   handle.context = driver.context
@@ -1276,8 +1257,6 @@ export const makeBrowserPoolHandle = (driver: InternalDrivers.BrowserPoolDriver)
   handle.invalidate = driver.invalidate
   handle.newPage = driver.newPage
   handle.newContext = driver.newContext
-  handle.withPage = driver.withPage
-  handle.withContext = driver.withContext
   handle.withDefaultContext = driver.withDefaultContext
   handle.withContextSetup = driver.withContextSetup
   handle.withPageSetup = driver.withPageSetup
@@ -1358,12 +1337,28 @@ export const makeBrowserView = (options: {
     ): Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope> =>
       options.createContext(view, config, contextOptions)
 
-    const newPage = (
-      contextOptions?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope> =>
-      InternalLifecycle.isolateScope(
-        Effect.flatMap(newContext(contextOptions), (ctx) => ctx.newPage)
+    const newPage: InternalDrivers.BrowserDriver["newPage"] = ((
+      urlOrOptions?: string | BrowserContext.ContextOptions | undefined,
+      maybeOptions?: InternalDrivers.NavigatePageOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope> => {
+      const targetUrl = typeof urlOrOptions === "string" ? urlOrOptions : undefined
+      const { contextOptions, gotoOptions } = targetUrl !== undefined
+        ? InternalDrivers.splitNavigateOptions(maybeOptions)
+        : { contextOptions: urlOrOptions as BrowserContext.ContextOptions | undefined, gotoOptions: undefined }
+      return InternalLifecycle.isolateScope(
+        Effect.gen(function*() {
+          const ctx = yield* newContext(contextOptions)
+          const page = yield* ctx.newPage
+          if (targetUrl !== undefined) {
+            const pageDriver = InternalDrivers.getPageDriverOption(page)
+            yield* pageDriver !== undefined
+              ? pageDriver.goto(targetUrl, gotoOptions)
+              : page.goto(targetUrl, gotoOptions)
+          }
+          return page
+        })
       )
+    }) as InternalDrivers.BrowserDriver["newPage"]
 
     const defaultContext = isBase && config.pageSetups.length === 0
       ? options.defaultContext

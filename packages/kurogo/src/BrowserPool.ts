@@ -3,10 +3,9 @@
  * pages and contexts with bounded concurrency.
  *
  * Yield {@link BrowserPool} once (`const pool = yield* BrowserPool.BrowserPool`)
- * and acquire isolated pages via `pool.newPage(...)` / `pool.withPage(...)` or
- * isolated contexts via `pool.newContext(...)` / `pool.withContext(...)` while
- * browser processes, incognito contexts, setup hooks, and tab concurrency are
- * managed automatically.
+ * and acquire isolated scoped pages via `pool.newPage(...)` or isolated scoped
+ * contexts via `pool.newContext(...)` while browser processes, incognito
+ * contexts, setup hooks, and tab concurrency are managed automatically.
  *
  * @stability experimental
  * @since 0.1.0
@@ -23,7 +22,6 @@ import type * as Scope from "effect/Scope"
 import type * as Browser from "./Browser.ts"
 import type * as BrowserContext from "./BrowserContext.ts"
 import type * as BrowserError from "./BrowserError.ts"
-import type * as Frame from "./Frame.ts"
 import * as InternalDrivers from "./internal/drivers.ts"
 import * as InternalPool from "./internal/pool.ts"
 import * as InternalServices from "./internal/services.ts"
@@ -66,17 +64,13 @@ export interface PoolOptions {
 
 /**
  * Combined context and initial navigation options accepted by
- * {@link BrowserPool.newPage}, {@link BrowserPool.withPage}, and
- * {@link layerPage} when passing a URL.
+ * {@link BrowserPool.newPage} and {@link layerPage} when passing a URL.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface NavigatePageOptions extends BrowserContext.ContextOptions {
-  readonly waitUntil?: Frame.WaitUntil | undefined
-  readonly referer?: string | undefined
-}
+export type NavigatePageOptions = Browser.NavigatePageOptions
 
 /**
  * Managed pool of browsers providing scoped isolated pages and contexts with
@@ -93,7 +87,10 @@ export interface NavigatePageOptions extends BrowserContext.ContextOptions {
  *     const pool = yield* BrowserPool.BrowserPool
  *     return yield* Effect.forEach(
  *       urls,
- *       (url) => pool.withPage(url, (page) => page.title),
+ *       (url) =>
+ *         Effect.scoped(
+ *           Effect.flatMap(pool.newPage(url), (page) => page.title)
+ *         ),
  *       { concurrency: 4 }
  *     )
  *   })
@@ -130,32 +127,6 @@ export interface BrowserPool extends Inspectable.Inspectable {
   readonly newContext: (
     options?: BrowserContext.ContextOptions | undefined
   ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
-
-  /**
-   * Acquires an isolated {@link Page.Page} (optionally navigating to `url`),
-   * passes it to `use`, and releases the page, context, and pool slot when
-   * `use` exits.
-   */
-  readonly withPage: {
-    <A, E, R>(
-      use: (page: Page.Page) => Effect.Effect<A, E, R>,
-      options?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
-    <A, E, R>(
-      url: string,
-      use: (page: Page.Page) => Effect.Effect<A, E, R>,
-      options?: NavigatePageOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
-  }
-
-  /**
-   * Acquires an isolated {@link BrowserContext.BrowserContext}, passes it to
-   * `use`, and releases the context and pool slot when `use` exits.
-   */
-  readonly withContext: <A, E, R>(
-    use: (context: BrowserContext.BrowserContext) => Effect.Effect<A, E, R>,
-    options?: BrowserContext.ContextOptions | undefined
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, R>
 
   /** Returns a derived {@link BrowserPool} merging `defaults` into every checkout. */
   readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => BrowserPool

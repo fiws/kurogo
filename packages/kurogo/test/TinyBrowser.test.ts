@@ -364,8 +364,10 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
             assert.strictEqual(initTag.tag, "injected")
 
             yield* page.locator(Locator.css("#name-input")).fill("Effect")
-            const msg = yield* page.locator(Locator.css("#greet-btn")).click().pipe(
-              page.expectEvent("console", (entry) => entry.text.includes("greeted:Effect"))
+            const msg = yield* page.expectEvent(
+              page.locator(Locator.css("#greet-btn")).click(),
+              "console",
+              (entry) => entry.text.includes("greeted:Effect")
             )
             assert.include(msg.text, "greeted:Effect")
             assert.strictEqual(yield* page.locator(Locator.css("#output")).innerText, "Hi, Effect!")

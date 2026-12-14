@@ -113,13 +113,17 @@ describe("kurogo/testing/Expect types", () => {
     expect(Expect.attributes).type.not.toBeCallableWith(rawInput, { "data-x": "1" })
     expect(Expect.attributes).type.not.toBeCallableWith(input, { "data-x": 123 })
 
-    // Expect.url and Expect.title accept Page or Frame (FrameOps) and return R = never
+    // Expect.url and Expect.title accept Page or Frame (FrameOps) — both data-first and via page.pipe / frame.pipe
     expect(Expect.url(page, "/orders/42")).type.toBe<BrowserAssert>()
     expect(Expect.url(frame, /\/orders/)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.url("/orders/42"))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.url(/\/orders/))).type.toBe<BrowserAssert>()
     expect(Expect.url("/orders/42")(page)).type.toBe<BrowserAssert>()
     expect(Expect.url("/orders/42")).type.toBe<(target: Frame.FrameOps) => BrowserAssert>()
     expect(Expect.title(page, "Orders")).type.toBe<BrowserAssert>()
     expect(Expect.title(frame, /Orders/)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.title("Orders"))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.title(/Orders/))).type.toBe<BrowserAssert>()
     expect(Expect.title("Orders")(frame)).type.toBe<BrowserAssert>()
     expect(Expect.url).type.not.toBeCallableWith(rawInput, "/orders/42")
     expect(Expect.title).type.not.toBeCallableWith(input, "Orders")

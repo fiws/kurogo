@@ -34,27 +34,6 @@ const isUnhealthyBrowserExit = (exit: Exit.Exit<unknown, unknown>): boolean => {
 const clampInt = (value: number | undefined, fallback: number, min: number): number =>
   value !== undefined && Number.isFinite(value) ? Math.max(min, Math.trunc(value)) : Math.max(min, fallback)
 
-const splitNavigateOptions = (
-  options?: InternalDrivers.NavigatePageOptions | undefined
-): {
-  readonly contextOptions: BrowserContext.ContextOptions | undefined
-  readonly gotoOptions: {
-    readonly waitUntil?: Frame.WaitUntil | undefined
-    readonly referer?: string | undefined
-  } | undefined
-} => {
-  if (options === undefined) {
-    return { contextOptions: undefined, gotoOptions: undefined }
-  }
-  const { referer, waitUntil, ...rest } = options
-  const hasContext = Object.keys(rest).length > 0
-  const hasGoto = waitUntil !== undefined || referer !== undefined
-  return {
-    contextOptions: hasContext ? rest : undefined,
-    gotoOptions: hasGoto ? { waitUntil, referer } : undefined
-  }
-}
-
 const makeBrowserPoolFromRawPool = (options: {
   readonly rawPool: Pool.Pool<Browser.Browser, BrowserError.BrowserError>
   readonly defaultContext?: BrowserContext.ContextOptions | undefined
@@ -159,37 +138,15 @@ const makeBrowserPoolFromRawPool = (options: {
     maybeOptions?: InternalDrivers.NavigatePageOptions | undefined
   ) => {
     if (typeof urlOrOptions === "string") {
-      const { contextOptions, gotoOptions } = splitNavigateOptions(maybeOptions)
+      const { contextOptions, gotoOptions } = InternalDrivers.splitNavigateOptions(maybeOptions)
       return acquirePageInternal(urlOrOptions, contextOptions, gotoOptions)
     }
     return acquirePageInternal(undefined, urlOrOptions, undefined)
   }) as InternalDrivers.BrowserPoolDriver["newPage"]
 
-  const withPage: InternalDrivers.BrowserPoolDriver["withPage"] = ((
-    arg0: string | ((page: Page.Page) => Effect.Effect<any, any, any>),
-    arg1?: ((page: Page.Page) => Effect.Effect<any, any, any>) | BrowserContext.ContextOptions | undefined,
-    arg2?: InternalDrivers.NavigatePageOptions | undefined
-  ) => {
-    if (typeof arg0 === "string") {
-      const use = arg1 as (page: Page.Page) => Effect.Effect<any, any, any>
-      return InternalDrivers.withScopedResource(newPage(arg0, arg2), use)
-    }
-    const use = arg0
-    const contextOptions = arg1 as BrowserContext.ContextOptions | undefined
-    return InternalDrivers.withScopedResource(newPage(contextOptions), use)
-  }) as InternalDrivers.BrowserPoolDriver["withPage"]
-
-  const withContext: InternalDrivers.BrowserPoolDriver["withContext"] = <A, E, R>(
-    use: (context: BrowserContext.BrowserContext) => Effect.Effect<A, E, R>,
-    contextOptions?: BrowserContext.ContextOptions | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, R> =>
-    InternalDrivers.withScopedResource(newContext(contextOptions), use)
-
   const driver: InternalDrivers.BrowserPoolDriver = {
     newPage,
     newContext,
-    withPage,
-    withContext,
     stats: Pool.stats(rawPool),
     get: Pool.get(rawPool),
     invalidate: (browser: Browser.Browser) => Pool.invalidate(rawPool, browser),

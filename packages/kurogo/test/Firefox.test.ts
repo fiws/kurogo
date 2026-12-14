@@ -375,17 +375,21 @@ describe("Firefox / BiDi backend", () => {
           assert.isDefined(mock.sent.find((c) => c.method === "network.removeIntercept"))
 
           // Console events via page.expectEvent (eager subscribe before trigger)
-          const msg = yield* Effect.sync(() => {
-            mock.pushEvent("log.entryAdded", {
-              type: "console",
-              level: "info",
-              method: "log",
-              source: { realm: "r1", context: pageId },
-              text: "hi bidi",
-              timestamp: 300,
-              args: [{ type: "string", value: "hi bidi" }]
-            })
-          }).pipe(page.expectEvent("console", (entry) => entry.text.includes("bidi")))
+          const msg = yield* page.expectEvent(
+            Effect.sync(() => {
+              mock.pushEvent("log.entryAdded", {
+                type: "console",
+                level: "info",
+                method: "log",
+                source: { realm: "r1", context: pageId },
+                text: "hi bidi",
+                timestamp: 300,
+                args: [{ type: "string", value: "hi bidi" }]
+              })
+            }),
+            "console",
+            (entry) => entry.text.includes("bidi")
+          )
           assert.strictEqual(msg.text, "hi bidi")
         })
       ).pipe(Effect.provide(mock.layer))
@@ -403,27 +407,28 @@ describe("Firefox / BiDi backend", () => {
       // Use BrowserPool so only a Page handle is acquired (Browser is NOT in R)
       const poolLayer = BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
 
-      yield* Effect.flatMap(BrowserPool.BrowserPool, (pool) =>
-        pool.withPage((page) =>
-          Effect.gen(function*() {
-            const ctxId = yield* Firefox.bidiContext(page)
-            assert.strictEqual(ctxId, page.id)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage()
+          const ctxId = yield* Firefox.bidiContext(page)
+          assert.strictEqual(ctxId, page.id)
 
-            // Firefox.send with void-param command (no params required)
-            const status = yield* Firefox.send(page, Session.status)
-            assert.isTrue(status.ready)
+          // Firefox.send with void-param command (no params required)
+          const status = yield* Firefox.send(page, Session.status)
+          assert.isTrue(status.ready)
 
-            // Firefox.send with typed params command
-            const tree = yield* Firefox.send(page, BrowsingContext.getTree, { root: ctxId })
-            assert.strictEqual(tree.contexts[0]?.context, ctxId)
+          // Firefox.send with typed params command
+          const tree = yield* Firefox.send(page, BrowsingContext.getTree, { root: ctxId })
+          assert.strictEqual(tree.contexts[0]?.context, ctxId)
 
-            // Firefox.send maps BiDi protocol errors into BrowserError.ProtocolError
-            const protoErr = yield* Firefox.send(page, BrowsingContext.activate, { context: "missing-ctx" }).pipe(
-              expectBrowserReason("ProtocolError")
-            )
-            assert.strictEqual(protoErr.code, "no such frame")
-          })
-        )).pipe(Effect.provide(poolLayer))
+          // Firefox.send maps BiDi protocol errors into BrowserError.ProtocolError
+          const protoErr = yield* Firefox.send(page, BrowsingContext.activate, { context: "missing-ctx" }).pipe(
+            expectBrowserReason("ProtocolError")
+          )
+          assert.strictEqual(protoErr.code, "no such frame")
+        })
+      ).pipe(Effect.provide(poolLayer))
 
       // Explicit handle calls with Browser and Frame handles
       yield* Effect.scoped(
@@ -645,26 +650,26 @@ describe("Firefox / BiDi backend", () => {
           const browser = yield* Browser.Browser
           const page = yield* browser.newPage()
           const parentId = page.id
-          const popupResult = yield* Effect.sync(() => {
-            mock.pushEvent("browsingContext.contextCreated", {
-              children: [],
-              clientWindow: "win-1",
-              context: "popup-ctx-1",
-              originalOpener: parentId,
-              parent: null,
-              url: "https://popup.test/auth",
-              userContext: "uc-1",
-              hasPlannedNavigation: false
-            })
-          }).pipe(
-            page.withPopup((popup) =>
+          const popupResult = yield* page.withPopup(
+            Effect.sync(() => {
+              mock.pushEvent("browsingContext.contextCreated", {
+                children: [],
+                clientWindow: "win-1",
+                context: "popup-ctx-1",
+                originalOpener: parentId,
+                parent: null,
+                url: "https://popup.test/auth",
+                userContext: "uc-1",
+                hasPlannedNavigation: false
+              })
+            }),
+            (popup) =>
               Effect.gen(function*() {
                 return {
                   popupCtx: yield* Firefox.bidiContext(popup),
                   popupUrl: yield* popup.url
                 }
               })
-            )
           )
 
           assert.strictEqual(popupResult.popupCtx, "popup-ctx-1")
@@ -1551,23 +1556,23 @@ describe("Firefox / BiDi backend", () => {
           // Opening a popup subscribes pageRawStream (which multiplexes frame, dialog, and file chooser events)
           // on BidiClient; exiting page.withPopup calls PageDriver.close inside the still-open context scope,
           // which must immediately unsubscribe it without leaving typed subscriptions behind.
-          yield* Effect.sync(() => {
-            mock.pushEvent("browsingContext.contextCreated", {
-              children: [],
-              clientWindow: "win-1",
-              context: "popup-bidi-1",
-              originalOpener: parentId,
-              parent: null,
-              url: "https://popup.example",
-              userContext
-            })
-          }).pipe(
-            page.withPopup(() =>
+          yield* page.withPopup(
+            Effect.sync(() => {
+              mock.pushEvent("browsingContext.contextCreated", {
+                children: [],
+                clientWindow: "win-1",
+                context: "popup-bidi-1",
+                originalOpener: parentId,
+                parent: null,
+                url: "https://popup.example",
+                userContext
+              })
+            }),
+            () =>
               Effect.sync(() => {
                 assert.strictEqual(activeRawSubs, rawBefore + 1)
                 assert.strictEqual(activeTypedSubs, typedBefore)
               })
-            )
           )
 
           assert.strictEqual(activeRawSubs, rawBefore)
@@ -1625,52 +1630,55 @@ describe("Firefox / BiDi backend", () => {
           assert.deepStrictEqual(allKeyDowns, ["\uE009", "\uE008", "a", "1"])
 
           // 2. Network.addDataCollector passed to Network.getData
-          const respEv = yield* Effect.sync(() => {
-            mock.pushEvent("network.responseCompleted", {
-              context: pageId,
-              isBlocked: false,
-              navigation: null,
-              redirectCount: 0,
-              request: {
-                request: "req-col-1",
-                url: "https://app.test/api",
-                method: "GET",
-                headers: [],
-                cookies: [],
-                headersSize: 0,
-                bodySize: 0,
-                timings: {
-                  timeOrigin: 0,
-                  requestTime: 0,
-                  redirectStart: 0,
-                  redirectEnd: 0,
-                  fetchStart: 0,
-                  dnsStart: 0,
-                  dnsEnd: 0,
-                  connectStart: 0,
-                  connectEnd: 0,
-                  tlsStart: 0,
-                  requestStart: 0,
-                  responseStart: 0,
-                  responseEnd: 0
+          const respEv = yield* page.expectEvent(
+            Effect.sync(() => {
+              mock.pushEvent("network.responseCompleted", {
+                context: pageId,
+                isBlocked: false,
+                navigation: null,
+                redirectCount: 0,
+                request: {
+                  request: "req-col-1",
+                  url: "https://app.test/api",
+                  method: "GET",
+                  headers: [],
+                  cookies: [],
+                  headersSize: 0,
+                  bodySize: 0,
+                  timings: {
+                    timeOrigin: 0,
+                    requestTime: 0,
+                    redirectStart: 0,
+                    redirectEnd: 0,
+                    fetchStart: 0,
+                    dnsStart: 0,
+                    dnsEnd: 0,
+                    connectStart: 0,
+                    connectEnd: 0,
+                    tlsStart: 0,
+                    requestStart: 0,
+                    responseStart: 0,
+                    responseEnd: 0
+                  }
+                },
+                timestamp: 1,
+                response: {
+                  url: "https://app.test/api",
+                  protocol: "http/1.1",
+                  status: 200,
+                  statusText: "OK",
+                  fromCache: false,
+                  headers: [],
+                  mimeType: "text/plain",
+                  bytesReceived: 10,
+                  headersSize: 0,
+                  bodySize: 10,
+                  content: { size: 10 }
                 }
-              },
-              timestamp: 1,
-              response: {
-                url: "https://app.test/api",
-                protocol: "http/1.1",
-                status: 200,
-                statusText: "OK",
-                fromCache: false,
-                headers: [],
-                mimeType: "text/plain",
-                bytesReceived: 10,
-                headersSize: 0,
-                bodySize: 10,
-                content: { size: 10 }
-              }
-            })
-          }).pipe(page.expectEvent("response"))
+              })
+            }),
+            "response"
+          )
           assert.strictEqual(new TextDecoder().decode(yield* respEv.body), "collector=collector-1")
 
           // 3. userPromptOpened racing iframe contextCreated on pageRawStream + concurrent async dialog handler
@@ -1716,8 +1724,7 @@ describe("Firefox / BiDi backend", () => {
           // 4. Console stream terminates cleanly when Page closes so page.expectEvent fails with ClosedError
           const closePageScope = yield* Scope.make()
           const closePage = yield* ctx.newPage.pipe(Scope.provide(closePageScope))
-          const expectFiber = yield* Effect.void.pipe(
-            closePage.expectEvent("console"),
+          const expectFiber = yield* closePage.expectEvent(Effect.void, "console").pipe(
             expectBrowserReason("ClosedError"),
             Effect.forkChild
           )

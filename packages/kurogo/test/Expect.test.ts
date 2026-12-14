@@ -472,6 +472,8 @@ describe("kurogo/testing/Expect", () => {
 
             yield* page.goto("/orders/42?tab=items")
             yield* Expect.url(page, "/orders/42?tab=items")
+            yield* page.pipe(Expect.url("/orders/42?tab=items"))
+            yield* page.mainFrame.pipe(Expect.url(/\/orders\/42/))
             yield* Expect.url(page, "https://app.test/orders/42?tab=items")
             yield* Expect.url(page, /\/orders\/42/)
             yield* Expect.url(page, (u) => u.pathname === "/orders/42" && u.searchParams.get("tab") === "items")

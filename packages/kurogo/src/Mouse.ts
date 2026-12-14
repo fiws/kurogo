@@ -36,10 +36,12 @@ export type DragTarget = Locator.Point | Locator.Locator | Locator.BoundLocator
  * const program = Effect.gen(function*() {
  *   const page = yield* Page.Page
  *   yield* page.mouse.move(100, 100)
- *   yield* Effect.gen(function*() {
- *     yield* page.mouse.move(250, 100, { steps: 10 })
- *     yield* page.mouse.move(250, 220, { steps: 10 })
- *   }).pipe(page.mouse.withButtonDown())
+ *   yield* page.mouse.withButtonDown(
+ *     Effect.gen(function*() {
+ *       yield* page.mouse.move(250, 100, { steps: 10 })
+ *       yield* page.mouse.move(250, 220, { steps: 10 })
+ *     })
+ *   )
  *   yield* page.mouse.drag(card, doneColumn, { steps: 12 })
  * })
  * ```
@@ -86,19 +88,13 @@ export interface Mouse {
    * Holds a mouse button down for the duration of `effect`, guaranteeing the
    * button is released even if `effect` fails or is interrupted.
    */
-  readonly withButtonDown: {
-    (options?: {
+  readonly withButtonDown: <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    options?: {
       readonly button?: Locator.MouseButton | undefined
       readonly clickCount?: number | undefined
-    }): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | BrowserError.BrowserError, R>
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      options?: {
-        readonly button?: Locator.MouseButton | undefined
-        readonly clickCount?: number | undefined
-      }
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
-  }
+    }
+  ) => Effect.Effect<A, E | BrowserError.BrowserError, R>
 
   /**
    * Performs an interrupt-safe mouse drag from `from` to `to`, accepting

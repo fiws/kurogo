@@ -57,24 +57,23 @@ describe("BrowserPool", () => {
         assert.isTrue(BrowserPool.isBrowserPool(pool))
         assert.deepStrictEqual(pool.toJSON(), { _id: "kurogo/BrowserPool" })
 
-        const ctxId1 = yield* pool.withPage(
-          "https://example.com",
-          (page) =>
-            Effect.sync(() => {
-              const frame = page.mainFrame
-              assert.isTrue(Page.isPage(page))
-              assert.isTrue(Frame.isFrame(frame))
-              assert.strictEqual(page.id, frame.id)
-              return page.context.id
-            }),
-          {
-            userAgent: "OverrideAgent/2.0",
-            referer: "https://referrer.test"
-          }
+        const ctxId1 = yield* Effect.scoped(
+          Effect.gen(function*() {
+            const page = yield* pool.newPage("https://example.com", {
+              userAgent: "OverrideAgent/2.0",
+              referer: "https://referrer.test"
+            })
+            const frame = page.mainFrame
+            assert.isTrue(Page.isPage(page))
+            assert.isTrue(Frame.isFrame(frame))
+            assert.strictEqual(page.id, frame.id)
+            return page.context.id
+          })
         )
 
-        const ctxId2 = yield* pool.withPage((page) =>
-          Effect.sync(() => {
+        const ctxId2 = yield* Effect.scoped(
+          Effect.gen(function*() {
+            const page = yield* pool.newPage()
             assert.strictEqual(page.id, page.mainFrame.id)
             return page.context.id
           })
@@ -128,21 +127,25 @@ describe("BrowserPool", () => {
         assert.strictEqual(initialStats.min, 1)
         assert.strictEqual(initialStats.max, 1)
 
-        const f1 = yield* pool.withPage("https://example.com/1", () =>
+        const f1 = yield* Effect.scoped(
           Effect.gen(function*() {
+            yield* pool.newPage("https://example.com/1")
             yield* recordEnter
             yield* Deferred.await(releaseFirstTwo)
             yield* recordExit
             return 1
-          })).pipe(Effect.forkChild)
+          })
+        ).pipe(Effect.forkChild)
 
-        const f2 = yield* pool.withPage("https://example.com/2", () =>
+        const f2 = yield* Effect.scoped(
           Effect.gen(function*() {
+            yield* pool.newPage("https://example.com/2")
             yield* recordEnter
             yield* Deferred.await(releaseFirstTwo)
             yield* recordExit
             return 2
-          })).pipe(Effect.forkChild)
+          })
+        ).pipe(Effect.forkChild)
 
         yield* Deferred.await(firstTwoStarted)
 
@@ -150,8 +153,9 @@ describe("BrowserPool", () => {
         assert.isAtLeast(busyStats.used, 1)
 
         const thirdStarted = yield* Ref.make(false)
-        const f3 = yield* pool.withPage(() =>
+        const f3 = yield* Effect.scoped(
           Effect.gen(function*() {
+            yield* pool.newPage()
             yield* Ref.set(thirdStarted, true)
             yield* recordEnter
             yield* recordExit
@@ -169,15 +173,14 @@ describe("BrowserPool", () => {
         assert.deepStrictEqual(results, [1, 2, 3])
         assert.strictEqual(yield* Ref.get(peak), 2)
 
-        // Exercise pool.withContext and BrowserPool.layerPage / layerContext
-        yield* pool.withContext((ctx) =>
-          Effect.scoped(
-            Effect.gen(function*() {
-              assert.isTrue(BrowserContext.isBrowserContext(ctx))
-              const p1 = yield* ctx.newPage
-              assert.strictEqual(p1.context, ctx)
-            })
-          )
+        // Exercise pool.newContext and BrowserPool.layerPage / layerContext
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const ctx = yield* pool.newContext()
+            assert.isTrue(BrowserContext.isBrowserContext(ctx))
+            const p1 = yield* ctx.newPage
+            assert.strictEqual(p1.context, ctx)
+          })
         )
 
         const [layerPageId, layerFrameId] = yield* Effect.gen(function*() {
@@ -192,23 +195,21 @@ describe("BrowserPool", () => {
         )
         assert.isString(layerCtxId)
 
-        // pool.withPage and pool.withContext preserve the caller's outer Scope
+        // pool.newPage and pool.newContext attach cleanup to the caller's outer Scope in LIFO order
         const outerFinalizers: Array<string> = []
         yield* Effect.scoped(
           Effect.gen(function*() {
-            yield* pool.withPage(() =>
-              Effect.addFinalizer(() =>
-                Effect.sync(() => {
-                  outerFinalizers.push("pool-page")
-                })
-              )
+            yield* pool.newPage()
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                outerFinalizers.push("pool-page")
+              })
             )
-            yield* pool.withContext(() =>
-              Effect.addFinalizer(() =>
-                Effect.sync(() => {
-                  outerFinalizers.push("pool-ctx")
-                })
-              )
+            yield* pool.newContext()
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                outerFinalizers.push("pool-ctx")
+              })
             )
             assert.deepStrictEqual(outerFinalizers, [])
           })
@@ -259,13 +260,13 @@ describe("BrowserPool", () => {
         Layer.provide(Layer.succeed(Tag, "injected"))
       )
 
-      yield* Effect.gen(function*() {
-        const pool = yield* BrowserPool.BrowserPool
-        yield* pool.withPage("https://ordered.test/home", (page) =>
-          Effect.sync(() => {
-            trace.push(`body:${page.id}`)
-          }))
-      }).pipe(Effect.provide(configuredPool))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage("https://ordered.test/home")
+          trace.push(`body:${page.id}`)
+        })
+      ).pipe(Effect.provide(configuredPool))
 
       assert.deepStrictEqual(trace, [
         "createContext",
@@ -289,22 +290,24 @@ describe("BrowserPool", () => {
       const mock = yield* makeMockBrowser(makeNavigationHandler())
       const poolLayer = BrowserPool.layerFromBrowser({ maxPages: 1 }).pipe(Layer.provide(mock.layer))
 
-      yield* Effect.gen(function*() {
-        const pool = yield* BrowserPool.BrowserPool
-        const reason = yield* pool.withPage("https://dns-fail.test", () => Effect.void).pipe(
-          expectBrowserReason("NavigationError")
-        )
-        assert.strictEqual(reason.url, "https://dns-fail.test")
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const reason = yield* pool.newPage("https://dns-fail.test").pipe(
+            expectBrowserReason("NavigationError")
+          )
+          assert.strictEqual(reason.url, "https://dns-fail.test")
 
-        // Target & context must already be closed immediately on failure
-        const cmdsAfterFail = yield* mock.sentCommands
-        assert.strictEqual(cmdsAfterFail.filter((c) => c.method === "Target.closeTarget").length, 1)
-        assert.strictEqual(cmdsAfterFail.filter((c) => c.method === "Target.disposeBrowserContext").length, 1)
+          // Target & context must already be closed immediately on failure (even while outer scope is still open)
+          const cmdsAfterFail = yield* mock.sentCommands
+          assert.strictEqual(cmdsAfterFail.filter((c) => c.method === "Target.closeTarget").length, 1)
+          assert.strictEqual(cmdsAfterFail.filter((c) => c.method === "Target.disposeBrowserContext").length, 1)
 
-        // Because maxPages is 1, acquiring a second page proves the permit was released
-        const okPageId = yield* pool.withPage("https://ok.test", (page) => Effect.succeed(page.id))
-        assert.isString(okPageId)
-      }).pipe(Effect.provide(poolLayer))
+          // Because maxPages is 1, acquiring a second page proves the permit was released
+          const okPage = yield* pool.newPage("https://ok.test")
+          assert.isString(okPage.id)
+        })
+      ).pipe(Effect.provide(poolLayer))
     }))
 
   it.effect("invalidates unhealthy pooled browser and retries acquisition transparently", () =>
@@ -342,9 +345,12 @@ describe("BrowserPool", () => {
         maxPagesPerBrowser: 2
       })
 
-      const pageId = yield* Effect.flatMap(
-        BrowserPool.BrowserPool,
-        (pool) => pool.withPage("https://example.com", (page) => Effect.succeed(page.id))
+      const pageId = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage("https://example.com")
+          return page.id
+        })
       ).pipe(Effect.provide(poolLayer))
 
       assert.strictEqual(launchCount, 2)
@@ -401,14 +407,16 @@ describe("BrowserPool", () => {
       yield* Effect.gen(function*() {
         const pool = yield* BrowserPool.BrowserPool
         // goto TransportError must NOT retry navigation, and must invalidate the broken browser
-        yield* pool.withPage("https://example.com", () => Effect.void).pipe(
+        yield* Effect.scoped(pool.newPage("https://example.com")).pipe(
           expectBrowserReason("TransportError")
         )
         assert.strictEqual(crashedNavigateCalls, 1)
         assert.strictEqual(healthyNavigateCalls, 0)
 
         // Next checkout uses the replacement browser
-        const pageId = yield* pool.withPage("https://example.com", (page) => Effect.succeed(page.id))
+        const pageId = yield* Effect.scoped(
+          Effect.map(pool.newPage("https://example.com"), (page) => page.id)
+        )
         assert.strictEqual(launchCount, 2)
         assert.strictEqual(healthyNavigateCalls, 1)
         assert.strictEqual(pageId, "target-1")
@@ -435,7 +443,9 @@ describe("BrowserPool", () => {
         Layer.provide(noopWsLayer)
       )
 
-      yield* Effect.flatMap(BrowserPool.BrowserPool, (pool) => pool.withPage(() => Effect.void)).pipe(
+      yield* Effect.scoped(
+        Effect.flatMap(BrowserPool.BrowserPool, (pool) => pool.newPage())
+      ).pipe(
         Effect.provide(poolLayer),
         expectBrowserReason("TransportError")
       )
@@ -486,9 +496,12 @@ describe("BrowserPool", () => {
         Layer.provide(wsLayer)
       )
 
-      const wsPageId = yield* Effect.flatMap(
-        BrowserPool.BrowserPool,
-        (pool) => pool.withPage((page) => Effect.succeed(page.id))
+      const wsPageId = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage()
+          return page.id
+        })
       ).pipe(Effect.provide(remotePoolLayer))
       assert.strictEqual(discoveryCalls, 1)
       assert.strictEqual(wsPageId, "frame-ws-1")
@@ -535,9 +548,12 @@ describe("BrowserPool", () => {
         makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-pool-test")
       })
 
-      const pipePageId = yield* Effect.flatMap(
-        BrowserPool.BrowserPool,
-        (pool) => pool.withPage((page) => Effect.succeed(page.id))
+      const pipePageId = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage()
+          return page.id
+        })
       ).pipe(
         Effect.provide(
           Chromium.layerPool({
@@ -556,7 +572,7 @@ describe("BrowserPool", () => {
       assert.strictEqual(pipePageId, "frame-pipe-1")
     }))
 
-  it.effect("resolves relative URLs in pool.withPage against defaultContext baseUrl", () =>
+  it.effect("resolves relative URLs in pool.newPage against defaultContext baseUrl", () =>
     Effect.gen(function*() {
       const navigated: Array<string> = []
       const mock = yield* makeMockBrowser(
@@ -574,8 +590,8 @@ describe("BrowserPool", () => {
 
       yield* Effect.gen(function*() {
         const pool = yield* BrowserPool.BrowserPool
-        yield* pool.withPage("/alerts/create", () => Effect.void)
-        yield* pool.withPage("/settings", () => Effect.void, { baseUrl: "https://staging.example.com" })
+        yield* Effect.scoped(pool.newPage("/alerts/create"))
+        yield* Effect.scoped(pool.newPage("/settings", { baseUrl: "https://staging.example.com" }))
       }).pipe(Effect.provide(poolLayer))
 
       assert.deepStrictEqual(navigated, [
@@ -612,8 +628,8 @@ describe("BrowserPool", () => {
       // Warm up both pooled browsers concurrently
       yield* Effect.all(
         [
-          pool.withPage(() => Effect.void),
-          pool.withPage(() => Effect.void)
+          Effect.scoped(pool.newPage()),
+          Effect.scoped(pool.newPage())
         ],
         { concurrency: 2 }
       )
@@ -622,14 +638,15 @@ describe("BrowserPool", () => {
       // Kill both warm browsers while idle -> checkout must drain both and acquire #3
       deadBrowsers.add(1)
       deadBrowsers.add(2)
-      yield* pool.withPage(() => Effect.void)
+      yield* Effect.scoped(pool.newPage())
       assert.isAtLeast(launchCount, 3)
 
       // Crash the checked-out browser mid-body -> auto-invalidated so next checkout launches fresh browser
       let crashedId = 0
       const beforeCrashLaunchCount = launchCount
-      const crashErr = yield* pool.withPage((page) =>
+      const crashErr = yield* Effect.scoped(
         Effect.gen(function*() {
+          const page = yield* pool.newPage()
           crashedId = lastPageBrowserId
           deadBrowsers.add(crashedId)
           return yield* page.evaluate(() => 1)
@@ -638,7 +655,7 @@ describe("BrowserPool", () => {
       assert.include(crashErr.description ?? "", `browser-${crashedId} crashed`)
 
       // Next checkout must never hand back the crashed browser (and triggers replacement launch)
-      yield* pool.withPage(() => Effect.void)
+      yield* Effect.scoped(pool.newPage())
       assert.notStrictEqual(lastPageBrowserId, crashedId)
       assert.isAtLeast(launchCount, beforeCrashLaunchCount + 1)
 
@@ -649,7 +666,7 @@ describe("BrowserPool", () => {
       )
       const singleBrowser = yield* Chromium.fromCdp(singleCdp)
       const wrapped = yield* BrowserPool.fromBrowser(singleBrowser, { maxPages: Number.NaN })
-      const pageCount = yield* wrapped.withPage(() => Effect.succeed(42))
+      const pageCount = yield* Effect.scoped(Effect.as(wrapped.newPage(), 42))
       assert.strictEqual(pageCount, 42)
     }))
 })

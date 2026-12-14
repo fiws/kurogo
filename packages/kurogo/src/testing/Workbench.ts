@@ -5,15 +5,15 @@
  *
  * Share `Case` definitions across `HtmlPlay.fromCase`, the interactive
  * workbench, and real browser tests without coupling `effect/ui/testing` to a
- * browser protocol. Configure a shared base URL once with {@link layer} and
- * yield {@link Workbench} to call `wb.open(pool, ...)` / `wb.make(page, ...)`,
- * or pass `url` directly to the standalone {@link open} / {@link make}
- * functions.
+ * browser protocol. Configure a shared base URL once with {@link layer} (which
+ * binds {@link BrowserPool.BrowserPool}) and yield {@link Workbench} to call
+ * `wb.open(target, options?)`, build a plain handle with {@link fromPool}, or
+ * pass `url` directly to the standalone {@link open} / {@link make} functions.
  *
  * **Example** (Testing a `Case` in Chromium with a shared workbench layer)
  *
  * ```ts
- * import { BrowserPool, Chromium, Locator } from "kurogo"
+ * import { Chromium, Locator } from "kurogo"
  * import { Workbench } from "kurogo/testing"
  * import { NodeServices } from "@effect/platform-node"
  * import { layer } from "@effect/vitest"
@@ -22,17 +22,16 @@
  *
  * declare const savedTodo: Case.Case<Case.AnyComponent, never>
  *
- * const testLayer = Layer.merge(
- *   Chromium.layerPool().pipe(Layer.provide(NodeServices.layer)),
- *   Workbench.layer("http://127.0.0.1:5173")
+ * const testLayer = Workbench.layer("http://127.0.0.1:5173").pipe(
+ *   Layer.provideMerge(Chromium.layerPool()),
+ *   Layer.provide(NodeServices.layer)
  * )
  *
  * layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
  *   it.effect("renders saved state", () =>
  *     Effect.gen(function*() {
- *       const pool = yield* BrowserPool.BrowserPool
  *       const wb = yield* Workbench.Workbench
- *       const play = yield* wb.open(pool, savedTodo, { failOnPageError: true })
+ *       const play = yield* wb.open(savedTodo, { failOnPageError: true })
  *       yield* play.expect(Locator.role("button")).toHaveText("saved")
  *     }))
  * })
@@ -51,7 +50,7 @@ import * as Scope from "effect/Scope"
 import type { BrowserHost, Html } from "effect/ui/html"
 import type { Case } from "effect/ui/testing"
 import type * as BrowserContext from "../BrowserContext.ts"
-import type * as BrowserPool from "../BrowserPool.ts"
+import * as BrowserPool from "../BrowserPool.ts"
 import type * as Frame from "../Frame.ts"
 import * as Locator from "../Locator.ts"
 import type * as Page from "../Page.ts"
@@ -119,7 +118,7 @@ export type CaseInput<C extends Case.AnyComponent = Case.AnyComponent> =
 export interface CaseOptions<RRoutes = never, RDialogs = never, RFailure = never>
   extends Play.SetupOptions<RRoutes, RDialogs, RFailure>
 {
-  /** Base URL of the running workbench server. Overrides the configured {@link Workbench.url} when calling methods on a {@link Workbench} service. */
+  /** Base URL of the running workbench server. Overrides the configured {@link Workbench.url} when calling methods on a {@link Workbench} handle. */
   readonly url?: string | undefined
   /** Navigation lifecycle event passed to `page.goto`. */
   readonly waitUntil?: Frame.WaitUntil | undefined
@@ -132,9 +131,12 @@ export interface CaseOptions<RRoutes = never, RDialogs = never, RFailure = never
 }
 
 /**
- * Configured `effect/ui` workbench server handle provided by {@link layer}.
+ * Configured `effect/ui` workbench server handle bound to a
+ * {@link BrowserPool.BrowserPool}, constructed via {@link fromPool} or provided
+ * by {@link layer}.
  *
  * @see {@link layer} to construct a layer providing `Workbench`
+ * @see {@link fromPool} to construct a `Workbench` handle directly from a pool
  *
  * @stability experimental
  * @category models
@@ -159,9 +161,8 @@ export interface Workbench {
     options?: CaseOptions<RRoutes, RDialogs, RFailure> | undefined
   ) => Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
 
-  /** Acquires a fresh isolated page from `pool`, navigates to `target` using this workbench's defaults, waits for {@link readyLocator}, and returns a scoped {@link Play.Play} cursor. */
+  /** Acquires a fresh isolated page from this workbench's bound {@link BrowserPool.BrowserPool}, navigates to `target` using this workbench's defaults, waits for {@link readyLocator}, and returns a scoped {@link Play.Play} cursor. */
   readonly open: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
-    pool: BrowserPool.BrowserPool,
     target: CaseInput<C>,
     options?:
       | (CaseOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
@@ -378,24 +379,26 @@ const launchInScopedPlay = <R>(
   )
 
 /**
- * Creates a `Layer` providing a {@link Workbench} service handle configured
- * with a shared base URL and default `bare` / `waitForReady` flags.
+ * Constructs a {@link Workbench} handle bound to `pool` with a shared base URL
+ * and default `bare` / `waitForReady` flags without needing a `Layer`.
  *
  * **Details**
  *
  * Accepts either a base server URL string (such as `"http://127.0.0.1:5173"` or
  * `"http://127.0.0.1:5173/app/"`) or an options object setting default `bare`
- * and `waitForReady` flags (both default to `true`). To derive the URL from a
- * scoped dev server, wrap with `Layer.unwrap`.
+ * and `waitForReady` flags (both default to `true`). Calling `wb.open(target)`
+ * acquires an isolated page from `pool` directly.
  *
- * @see {@link open} to acquire a pooled page and mount a case without a `Workbench` layer
- * @see {@link make} to mount a case on an existing {@link Page.Page} without a `Workbench` layer
+ * @see {@link layer} to provide a {@link Workbench} service from {@link BrowserPool.BrowserPool} in context
+ * @see {@link open} for one-off case launches with an explicit `url`
+ * @see {@link make} to mount a case on an existing {@link Page.Page}
  *
  * @stability experimental
- * @category layers
+ * @category constructors
  * @since 0.1.0
  */
-export const layer = (
+export const fromPool = (
+  pool: BrowserPool.BrowserPool,
   urlOrOptions:
     | string
     | {
@@ -403,7 +406,7 @@ export const layer = (
       readonly bare?: boolean | undefined
       readonly waitForReady?: boolean | undefined
     }
-): Layer.Layer<Workbench> => {
+): Workbench => {
   const options = typeof urlOrOptions === "string" ? { url: urlOrOptions } : urlOrOptions
   const defaults: WorkbenchDefaults = {
     url: options.url,
@@ -431,7 +434,6 @@ export const layer = (
       )
     },
     open: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
-      pool: BrowserPool.BrowserPool,
       target: CaseInput<C>,
       opts?:
         | (CaseOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
@@ -447,8 +449,44 @@ export const layer = (
       )
     }
   }
-  return Layer.succeed(Workbench, service)
+  return service
 }
+
+/**
+ * Creates a `Layer` providing a {@link Workbench} service handle bound to the
+ * {@link BrowserPool.BrowserPool} in context, configured with a shared base URL
+ * and default `bare` / `waitForReady` flags.
+ *
+ * **Details**
+ *
+ * Accepts either a base server URL string (such as `"http://127.0.0.1:5173"` or
+ * `"http://127.0.0.1:5173/app/"`) or an options object setting default `bare`
+ * and `waitForReady` flags (both default to `true`). Because `BrowserPool` is
+ * captured once at layer construction time, callers only need to yield
+ * {@link Workbench} and call `wb.open(target, options?)`. To derive the URL
+ * from a scoped dev server, wrap with `Layer.unwrap`.
+ *
+ * @see {@link fromPool} to construct a {@link Workbench} handle directly from a pool
+ * @see {@link open} to acquire a pooled page and mount a case without a `Workbench` layer
+ * @see {@link make} to mount a case on an existing {@link Page.Page} without a `Workbench` layer
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.1.0
+ */
+export const layer = (
+  urlOrOptions:
+    | string
+    | {
+      readonly url: string
+      readonly bare?: boolean | undefined
+      readonly waitForReady?: boolean | undefined
+    }
+): Layer.Layer<Workbench, never, BrowserPool.BrowserPool> =>
+  Layer.effect(
+    Workbench,
+    Effect.map(BrowserPool.BrowserPool, (pool) => fromPool(pool, urlOrOptions))
+  )
 
 /**
  * Navigates `page` to the workbench page for `target`, waits for
@@ -459,9 +497,9 @@ export const layer = (
  *
  * Requires `options.url` directly without needing a {@link Workbench} service
  * in `R`. To share a base URL and default flags across a suite, provide
- * {@link layer} and call `wb.make(page, target, options)` on the yielded
- * {@link Workbench} handle instead. All {@link Play.SetupOptions} apply in the
- * same strict pre-navigation order as {@link Play.make}. If waiting for
+ * {@link layer} (or construct a handle with {@link fromPool}) and call
+ * `wb.make(page, target, options)` instead. All {@link Play.SetupOptions} apply
+ * in the same strict pre-navigation order as {@link Play.make}. If waiting for
  * {@link readyLocator} fails, the forked play scope closes immediately so held
  * network requests release, `onFailure` hooks run, and failure stacks pin to
  * this call site.
@@ -477,6 +515,7 @@ export const layer = (
  *   when launching Vite inside a Vitest process.
  *
  * @see {@link open} to acquire an isolated page from a {@link BrowserPool.BrowserPool}
+ * @see {@link fromPool} to construct a reusable {@link Workbench} handle
  * @see {@link layer} to provide a shared {@link Workbench} service handle
  * @see {@link url} to build the workbench URL without navigating
  *
@@ -510,9 +549,9 @@ export const make = <C extends Case.AnyComponent, RRoutes = never, RDialogs = ne
  * **When to use**
  *
  * Use when mounting a workbench case against a known base URL without a
- * {@link Workbench} layer, or provide {@link layer} and call
- * `wb.open(pool, target, options)` on the yielded {@link Workbench} service so
- * each test gets an isolated context, automatic readiness waiting, and full
+ * {@link Workbench} handle, or provide {@link layer} and call
+ * `wb.open(target, options)` on the yielded {@link Workbench} service so each
+ * test gets an isolated context, automatic readiness waiting, and full
  * {@link Play.Play} capabilities (`expect`, `network`, `dialogs`, `clock`,
  * transcripts, and end-of-scope checks).
  *
@@ -534,6 +573,7 @@ export const make = <C extends Case.AnyComponent, RRoutes = never, RDialogs = ne
  *   mount inside the browser workbench and is rejected at compile time.
  *
  * @see {@link make} to mount a case on an existing {@link Page.Page}
+ * @see {@link fromPool} to construct a reusable {@link Workbench} handle
  * @see {@link layer} to provide a shared {@link Workbench} service handle
  * @see {@link url} to build the workbench URL without navigating
  *

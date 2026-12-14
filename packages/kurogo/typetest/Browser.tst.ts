@@ -82,10 +82,11 @@ describe("kurogo types", () => {
     expect<Browser.Browser>().type.not.toHaveProperty("pipe")
     expect<BrowserContext.BrowserContext>().type.toHaveProperty("toJSON")
     expect<BrowserContext.BrowserContext>().type.not.toHaveProperty("pipe")
+    expect<Frame.FrameOps>().type.toHaveProperty("pipe")
     expect<Page.Page>().type.toHaveProperty("toJSON")
-    expect<Page.Page>().type.not.toHaveProperty("pipe")
+    expect<Page.Page>().type.toHaveProperty("pipe")
     expect<Frame.Frame>().type.toHaveProperty("toJSON")
-    expect<Frame.Frame>().type.not.toHaveProperty("pipe")
+    expect<Frame.Frame>().type.toHaveProperty("pipe")
     expect<BrowserPool.BrowserPool>().type.toHaveProperty("toJSON")
     expect<BrowserPool.BrowserPool>().type.not.toHaveProperty("pipe")
     expect<Page.Tabs>().type.toHaveProperty("toJSON")
@@ -112,6 +113,24 @@ describe("kurogo types", () => {
       Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
     >()
     expect(browserHandle.newPage()).type.toBe<Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>>()
+    expect(browserHandle.newPage({ viewport: { width: 1280, height: 800 } })).type.toBe<
+      Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    >()
+    expect(browserHandle.newPage("https://example.com")).type.toBe<
+      Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    >()
+    const navPageOptions: Browser.NavigatePageOptions = {
+      waitUntil: "domcontentloaded",
+      referer: "https://referrer.test",
+      viewport: { width: 1280, height: 800 },
+      locale: "en-US"
+    }
+    expect(browserHandle.newPage("https://example.com", navPageOptions)).type.toBe<
+      Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    >()
+    expect<BrowserPool.NavigatePageOptions>().type.toBe<Browser.NavigatePageOptions>()
+    expect(browserHandle.newPage).type.not.toBeCallableWith({ waitUntil: "load" })
+    expect(browserHandle.newPage).type.not.toBeCallableWith("https://example.com", { waitUntil: "invalid" })
     expect(browserHandle.withDefaultContext({ locale: "en-US" })).type.toBe<Browser.Browser>()
     expect(browserHandle.withContextSetup((c) => c.clearPermissions)).type.toBe<Browser.Browser>()
     expect(browserHandle.withPageSetup((p) => p.bringToFront)).type.toBe<Browser.Browser>()
@@ -135,6 +154,8 @@ describe("kurogo types", () => {
 
     // Page & Frame handle methods (R = never except scoped registrations)
     expect(pageHandle.id).type.toBe<Frame.FrameId>()
+    expect(pageHandle.pipe((p) => p.id)).type.toBe<Frame.FrameId>()
+    expect(frameHandle.pipe((f) => f.id)).type.toBe<Frame.FrameId>()
     expect(pageHandle.context).type.toBe<BrowserContext.BrowserContext>()
     expect(pageHandle.mainFrame).type.toBe<Frame.Frame>()
     expect(pageHandle.keyboard).type.toBe<Keyboard.Keyboard>()
@@ -187,13 +208,14 @@ describe("kurogo types", () => {
     expect(poolHandle.get).type.toBe<Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope>>()
     expect(poolHandle.invalidate(browserHandle)).type.toBe<Effect.Effect<void>>()
     expect(poolHandle.newPage()).type.toBe<Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>>()
+    expect(poolHandle.newPage("https://example.com", navPageOptions)).type.toBe<
+      Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    >()
     expect(poolHandle.newContext()).type.toBe<
       Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
     >()
-    expect(poolHandle.withPage((p) => p.url)).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
-    expect(poolHandle.withContext((c) => c.cookies())).type.toBe<
-      Effect.Effect<ReadonlyArray<BrowserContext.Cookie>, BrowserError.BrowserError>
-    >()
+    expect<BrowserPool.BrowserPool>().type.not.toHaveProperty("withPage")
+    expect<BrowserPool.BrowserPool>().type.not.toHaveProperty("withContext")
 
     expect(tabsHandle.get("main")).type.toBe<Effect.Effect<Page.Page, BrowserError.BrowserError>>()
     expect(tabsHandle.invalidate("main")).type.toBe<Effect.Effect<void>>()
@@ -376,28 +398,36 @@ describe("kurogo types", () => {
       >
     >()
 
-    // BrowserPool.withPage and withContext preserve custom R and outer Scope.Scope
+    // Scoped BrowserPool.newPage and newContext preserve custom R when wrapped in Effect.scoped
     const loggedSummary = (page: Page.Page) => Effect.flatMap(LoggerTag, () => readPageSummary(page))
-    expect(poolHandle.withPage("https://example.com", loggedSummary, { waitUntil: "domcontentloaded" })).type.toBe<
-      Effect.Effect<string, BrowserError.BrowserError, LoggerTag>
-    >()
-    expect(poolHandle.withPage("https://example.com", loggedSummary)).type.toBe<
-      Effect.Effect<string, BrowserError.BrowserError, LoggerTag>
-    >()
-    expect(poolHandle.withPage(readPageSummary, { viewport: { width: 800, height: 600 } })).type.toBe<
-      Effect.Effect<string, BrowserError.BrowserError>
-    >()
-    expect(poolHandle.withPage(readPageSummary)).type.toBe<
-      Effect.Effect<string, BrowserError.BrowserError>
-    >()
-
-    const outerScoped: Effect.Effect<string, never, Scope.Scope> = Effect.succeed("ok")
-    expect(poolHandle.withPage(() => outerScoped)).type.toBe<
-      Effect.Effect<string, BrowserError.BrowserError, Scope.Scope>
-    >()
-    expect(poolHandle.withContext(() => outerScoped)).type.toBe<
-      Effect.Effect<string, BrowserError.BrowserError, Scope.Scope>
-    >()
+    expect(
+      Effect.scoped(
+        Effect.flatMap(
+          poolHandle.newPage("https://example.com", { waitUntil: "domcontentloaded" }),
+          loggedSummary
+        )
+      )
+    ).type.toBe<Effect.Effect<string, BrowserError.BrowserError, LoggerTag>>()
+    expect(
+      Effect.scoped(
+        Effect.flatMap(poolHandle.newPage("https://example.com"), loggedSummary)
+      )
+    ).type.toBe<Effect.Effect<string, BrowserError.BrowserError, LoggerTag>>()
+    expect(
+      Effect.scoped(
+        Effect.flatMap(poolHandle.newPage({ viewport: { width: 800, height: 600 } }), readPageSummary)
+      )
+    ).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
+    expect(
+      Effect.scoped(
+        Effect.flatMap(poolHandle.newPage(), readPageSummary)
+      )
+    ).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
+    expect(
+      Effect.scoped(
+        Effect.flatMap(poolHandle.newContext({ locale: "en-US" }), (ctx) => ctx.cookies())
+      )
+    ).type.toBe<Effect.Effect<ReadonlyArray<BrowserContext.Cookie>, BrowserError.BrowserError>>()
   })
 
   it("infers Schema-aware Page/Frame/BoundLocator evaluate and evaluateAll with Types.NoInfer<Args>", () => {
@@ -544,26 +574,24 @@ describe("kurogo types", () => {
     ): m is ErrorConsoleMessage => m.type === "error"
 
     const trigger = pageHandle.locator(Locator.css("button")).click()
-    expect(trigger.pipe(pageHandle.expectEvent("console", isErrorConsole))).type.toBe<
-      Effect.Effect<ErrorConsoleMessage, BrowserError.BrowserError>
-    >()
     expect(pageHandle.expectEvent(trigger, "console", isErrorConsole)).type.toBe<
       Effect.Effect<ErrorConsoleMessage, BrowserError.BrowserError>
     >()
-    expect(trigger.pipe(pageHandle.expectEvent("response", (r) => r.ok))).type.toBe<
+    expect(pageHandle.expectEvent(trigger, "response", (r) => r.ok)).type.toBe<
       Effect.Effect<Page.NetworkResponse, BrowserError.BrowserError>
     >()
+    expect(pageHandle.expectEvent).type.not.toBeCallableWith("console", isErrorConsole)
+    expect(pageHandle.expectEvent).type.not.toBeCallableWith("response", (r: Page.NetworkResponse) => r.ok)
+    expect(pageHandle.expectEvent).type.not.toBeCallableWith("console")
 
-    // page.failOnPageError (default BrowserError vs custom E2)
-    expect(pageHandle.title.pipe(pageHandle.failOnPageError())).type.toBe<
-      Effect.Effect<string, BrowserError.BrowserError>
-    >()
+    // page.failOnPageError (data-first only; default BrowserError vs custom E2)
     expect(pageHandle.failOnPageError(pageHandle.title)).type.toBe<
       Effect.Effect<string, BrowserError.BrowserError>
     >()
     expect(
-      pageHandle.title.pipe(
-        pageHandle.failOnPageError((ev) => ({ _tag: "CustomPageCrash" as const, msg: ev.message }))
+      pageHandle.failOnPageError(
+        pageHandle.title,
+        (ev) => ({ _tag: "CustomPageCrash" as const, msg: ev.message })
       )
     ).type.toBe<
       Effect.Effect<
@@ -571,8 +599,12 @@ describe("kurogo types", () => {
         BrowserError.BrowserError | { _tag: "CustomPageCrash"; msg: string }
       >
     >()
+    expect(pageHandle.failOnPageError).type.not.toBeCallableWith()
+    expect(pageHandle.failOnPageError).type.not.toBeCallableWith(
+      (ev: Page.PageErrorEvent) => ({ _tag: "CustomPageCrash" as const, msg: ev.message })
+    )
 
-    // page.withPopup dual (preserves trigger R and handler R, zero Page/Frame leaked)
+    // page.withPopup (data-first only; preserves trigger R and handler R, zero Page/Frame leaked)
     const popupHandler = Effect.fnUntraced(function*(popup: Page.Page) {
       const log = yield* LoggerTag
       const title = yield* popup.title
@@ -580,12 +612,14 @@ describe("kurogo types", () => {
       return `${log}:${title}:${heading}`
     })
     const loggedTrigger = Effect.flatMap(AuthTag, () => trigger)
-    expect(loggedTrigger.pipe(pageHandle.withPopup(popupHandler, { timeout: "5 seconds" }))).type.toBe<
+    expect(pageHandle.withPopup(loggedTrigger, popupHandler, { timeout: "5 seconds" })).type.toBe<
       Effect.Effect<string, BrowserError.BrowserError, AuthTag | LoggerTag>
     >()
     expect(pageHandle.withPopup(loggedTrigger, popupHandler)).type.toBe<
       Effect.Effect<string, BrowserError.BrowserError, AuthTag | LoggerTag>
     >()
+    expect(pageHandle.withPopup).type.not.toBeCallableWith(popupHandler)
+    expect(pageHandle.withPopup).type.not.toBeCallableWith(popupHandler, { timeout: "5 seconds" })
     expect(pageHandle.onPopup(() => Effect.asVoid(LoggerTag))).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | LoggerTag>
     >()
@@ -698,23 +732,26 @@ describe("kurogo types", () => {
 
   it("types Keyboard/Mouse handles, Layer setup transformers, BrowserError narrowing, and CDP/BiDi escape hatches", () => {
     const loggedTitle = Effect.flatMap(LoggerTag, () => pageHandle.title)
-    expect(loggedTitle.pipe(pageHandle.keyboard.withHeld("Shift"))).type.toBe<
+    expect(pageHandle.keyboard.withHeld(loggedTitle, "Shift")).type.toBe<
       Effect.Effect<string, BrowserError.BrowserError, LoggerTag>
     >()
     expect(pageHandle.keyboard.withHeld(pageHandle.title, "Shift")).type.toBe<
       Effect.Effect<string, BrowserError.BrowserError>
     >()
+    expect(pageHandle.keyboard.withHeld).type.not.toBeCallableWith("Shift")
     expect(pageHandle.keyboard.shortcut("Control", "KeyA")).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError>
     >()
     expect(pageHandle.keyboard.shortcut).type.not.toBeCallableWith()
 
-    expect(pageHandle.mouse.move(10, 20).pipe(pageHandle.mouse.withButtonDown({ button: "left" }))).type.toBe<
+    expect(pageHandle.mouse.withButtonDown(pageHandle.mouse.move(10, 20), { button: "left" })).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError>
     >()
     expect(pageHandle.mouse.withButtonDown(loggedTitle)).type.toBe<
       Effect.Effect<string, BrowserError.BrowserError, LoggerTag>
     >()
+    expect(pageHandle.mouse.withButtonDown).type.not.toBeCallableWith()
+    expect(pageHandle.mouse.withButtonDown).type.not.toBeCallableWith({ button: "left" })
     // mouse.drag accepts Point, unbound Locator, and BoundLocator with R = never
     expect(pageHandle.mouse.drag({ x: 0, y: 0 }, { x: 100, y: 100 })).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError>
@@ -859,7 +896,7 @@ describe("kurogo types", () => {
     expect(handled).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
   })
 
-  it("types dual page.clock.withClock, Scope preservation, pool composition, and input rejections", () => {
+  it("types data-first page.clock.withClock, Scope preservation, pool composition, and input rejections", () => {
     const dt = DateTime.makeUnsafe("2026-01-01T00:00:00Z")
     const body: Effect.Effect<number, "custom-err", LoggerTag> = Effect.succeed(1)
     expect(pageHandle.clock.install()).type.toBe<Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>>()
@@ -869,16 +906,13 @@ describe("kurogo types", () => {
     expect(pageHandle.clock.withClock(body, { time: dt, mode: "paused" })).type.toBe<
       Effect.Effect<number, "custom-err" | BrowserError.BrowserError, LoggerTag>
     >()
-    expect(body.pipe(pageHandle.clock.withClock())).type.toBe<
-      Effect.Effect<number, "custom-err" | BrowserError.BrowserError, LoggerTag>
-    >()
-    expect(body.pipe(pageHandle.clock.withClock({ time: new Date(), mode: "fixed" }))).type.toBe<
+    expect(pageHandle.clock.withClock(body, { time: new Date(), mode: "fixed" })).type.toBe<
       Effect.Effect<number, "custom-err" | BrowserError.BrowserError, LoggerTag>
     >()
 
     // Preserves outer Scope.Scope on inner effect
     const outerScoped: Effect.Effect<void, never, Scope.Scope | LoggerTag> = Effect.void
-    expect(outerScoped.pipe(pageHandle.clock.withClock())).type.toBe<
+    expect(pageHandle.clock.withClock(outerScoped)).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | LoggerTag>
     >()
 
@@ -898,8 +932,10 @@ describe("kurogo types", () => {
     expect(pageHandle.clock.isInstalled).type.toBe<Effect.Effect<boolean>>()
     expect(pageHandle.clock.state).type.toBe<Effect.Effect<BrowserClock.ClockState, BrowserError.BrowserError>>()
 
-    // Rejections
+    // Rejections (including data-last rejection for withClock)
     expect(pageHandle.clock.install).type.not.toBeCallableWith({ mode: "invalid" })
+    expect(pageHandle.clock.withClock).type.not.toBeCallableWith()
+    expect(pageHandle.clock.withClock).type.not.toBeCallableWith({ time: new Date(), mode: "fixed" })
     expect(pageHandle.clock.withClock).type.not.toBeCallableWith(body, { mode: "invalid" })
     expect(pageHandle.clock.setTime).type.not.toBeCallableWith(true)
     expect(pageHandle.clock.setTime).type.not.toBeCallableWith({ bad: true })
@@ -924,36 +960,34 @@ describe("kurogo types", () => {
     expect(input.setInputFiles([])).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
     expect(input.setInputFiles).type.not.toBeCallableWith(["/tmp/a.txt", payload])
 
-    // page.expectEvent for download and fileChooser
+    // page.expectEvent for download and fileChooser (data-first only)
     const trigger: Effect.Effect<void, "trigger-err", LoggerTag> = Effect.void
-    expect(trigger.pipe(pageHandle.expectEvent("download"))).type.toBe<
-      Effect.Effect<Download.Download, "trigger-err" | BrowserError.BrowserError, LoggerTag>
-    >()
     expect(pageHandle.expectEvent(trigger, "download")).type.toBe<
       Effect.Effect<Download.Download, "trigger-err" | BrowserError.BrowserError, LoggerTag>
-    >()
-    expect(trigger.pipe(pageHandle.expectEvent("fileChooser"))).type.toBe<
-      Effect.Effect<FileChooser.FileChooser, "trigger-err" | BrowserError.BrowserError, LoggerTag>
     >()
     expect(pageHandle.expectEvent(trigger, "fileChooser")).type.toBe<
       Effect.Effect<FileChooser.FileChooser, "trigger-err" | BrowserError.BrowserError, LoggerTag>
     >()
+    expect(pageHandle.expectEvent).type.not.toBeCallableWith("download")
+    expect(pageHandle.expectEvent).type.not.toBeCallableWith("fileChooser")
 
-    // page.withDownload dual inference + E and R propagation
+    // page.withDownload data-first inference + E and R propagation
     const dlHandler = (dl: Download.Download): Effect.Effect<string, "handler-err", AuthTag> =>
       Effect.as(AuthTag, dl.suggestedFilename)
     expect(pageHandle.withDownload(trigger, dlHandler)).type.toBe<
       Effect.Effect<string, "trigger-err" | "handler-err" | BrowserError.BrowserError, LoggerTag | AuthTag>
     >()
-    expect(trigger.pipe(pageHandle.withDownload(dlHandler, { timeout: "5 seconds" }))).type.toBe<
+    expect(pageHandle.withDownload(trigger, dlHandler, { timeout: "5 seconds" })).type.toBe<
       Effect.Effect<string, "trigger-err" | "handler-err" | BrowserError.BrowserError, LoggerTag | AuthTag>
     >()
+    expect(pageHandle.withDownload).type.not.toBeCallableWith(dlHandler)
+    expect(pageHandle.withDownload).type.not.toBeCallableWith(dlHandler, { timeout: "5 seconds" })
 
-    // page.withFileChooser dual inference: FileInput shorthand -> void vs handler -> B
+    // page.withFileChooser data-first inference: FileInput shorthand -> void vs handler -> B
     expect(pageHandle.withFileChooser(trigger, payload)).type.toBe<
       Effect.Effect<void, "trigger-err" | BrowserError.BrowserError, LoggerTag>
     >()
-    expect(trigger.pipe(pageHandle.withFileChooser(["/tmp/a.txt"], { timeout: "2 seconds" }))).type.toBe<
+    expect(pageHandle.withFileChooser(trigger, ["/tmp/a.txt"], { timeout: "2 seconds" })).type.toBe<
       Effect.Effect<void, "trigger-err" | BrowserError.BrowserError, LoggerTag>
     >()
     const fcHandler = (fc: FileChooser.FileChooser): Effect.Effect<boolean, "fc-err", AuthTag> =>
@@ -961,9 +995,11 @@ describe("kurogo types", () => {
     expect(pageHandle.withFileChooser(trigger, fcHandler)).type.toBe<
       Effect.Effect<boolean, "trigger-err" | "fc-err" | BrowserError.BrowserError, LoggerTag | AuthTag>
     >()
-    expect(trigger.pipe(pageHandle.withFileChooser(fcHandler))).type.toBe<
+    expect(pageHandle.withFileChooser(trigger, fcHandler, { timeout: "2 seconds" })).type.toBe<
       Effect.Effect<boolean, "trigger-err" | "fc-err" | BrowserError.BrowserError, LoggerTag | AuthTag>
     >()
+    expect(pageHandle.withFileChooser).type.not.toBeCallableWith(["/tmp/a.txt"], { timeout: "2 seconds" })
+    expect(pageHandle.withFileChooser).type.not.toBeCallableWith(fcHandler)
     expect(pageHandle.withFileChooser).type.not.toBeCallableWith(trigger, ["/tmp/a.txt", payload])
 
     // Pure ops (R = never) vs disk-I/O ops (R = FileSystem.FileSystem)
@@ -1146,12 +1182,9 @@ describe("kurogo types", () => {
     void ctxOpts
     expect(BrowserContext.layer).type.not.toBeCallableWith({ ignoreHTTPSErrors: true })
 
-    // page.expectEvent supports { timeout }, optional options variable, and refinements
+    // page.expectEvent supports { timeout }, optional options variable, and refinements (data-first only)
     const maybeTimeoutOpts: { readonly timeout?: "1 second" | undefined } | undefined = undefined
-    expect(Effect.void.pipe(pageHandle.expectEvent("console", { timeout: "2 seconds" }))).type.toBe<
-      Effect.Effect<Page.ConsoleMessage, BrowserError.BrowserError>
-    >()
-    expect(Effect.void.pipe(pageHandle.expectEvent("console", maybeTimeoutOpts))).type.toBe<
+    expect(pageHandle.expectEvent(Effect.void, "console", { timeout: "2 seconds" })).type.toBe<
       Effect.Effect<Page.ConsoleMessage, BrowserError.BrowserError>
     >()
     expect(pageHandle.expectEvent(Effect.void, "console", maybeTimeoutOpts)).type.toBe<
@@ -1170,5 +1203,7 @@ describe("kurogo types", () => {
     ).type.toBe<
       Effect.Effect<Page.ConsoleMessage & { readonly type: "error" }, BrowserError.BrowserError>
     >()
+    expect(pageHandle.expectEvent).type.not.toBeCallableWith("console", { timeout: "2 seconds" })
+    expect(pageHandle.expectEvent).type.not.toBeCallableWith("console", maybeTimeoutOpts)
   })
 })

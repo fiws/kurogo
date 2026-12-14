@@ -728,13 +728,16 @@ describe("kurogo BrowserClock & Play clock integration", () => {
           const outerRunningBefore = yield* page.clock.currentTimeMillis
           const outerPerfBefore = yield* page.evaluate(() => performance.now())
           const innerTime = Date.parse("2030-05-05T05:05:05.000Z")
-          yield* Effect.gen(function*() {
-            assert.strictEqual(yield* page.clock.currentTimeMillis, innerTime)
-            const innerPerf = yield* page.evaluate(() => performance.now())
-            assert.isTrue(innerPerf >= outerPerfBefore)
-            yield* page.clock.adjust("10 seconds")
-            assert.strictEqual(yield* page.clock.currentTimeMillis, innerTime + 10_000)
-          }).pipe(page.clock.withClock({ time: innerTime }))
+          yield* page.clock.withClock(
+            Effect.gen(function*() {
+              assert.strictEqual(yield* page.clock.currentTimeMillis, innerTime)
+              const innerPerf = yield* page.evaluate(() => performance.now())
+              assert.isTrue(innerPerf >= outerPerfBefore)
+              yield* page.clock.adjust("10 seconds")
+              assert.strictEqual(yield* page.clock.currentTimeMillis, innerTime + 10_000)
+            }),
+            { time: innerTime }
+          )
 
           assert.isTrue(yield* page.clock.isInstalled)
           assert.strictEqual((yield* page.clock.state).mode, "running")
@@ -798,26 +801,28 @@ describe("kurogo BrowserClock & Play clock integration", () => {
       ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(cdpMock.layer))
 
       // BrowserPool.withPageSetup((page) => page.clock.install(...)) auto-installs on every checked-out page
-      yield* Effect.gen(function*() {
-        const pool = yield* BrowserPool.BrowserPool
-        yield* pool.withPage((page) =>
-          Effect.gen(function*() {
-            assert.isTrue(yield* page.clock.isInstalled)
-            assert.strictEqual(yield* page.clock.currentTimeMillis, Date.parse("2026-01-01T00:00:00Z"))
-            yield* page.clock.adjust("30 seconds")
-            assert.strictEqual(yield* page.clock.currentTimeMillis, Date.parse("2026-01-01T00:00:30Z"))
-          })
-        )
-      }).pipe(Effect.provide(poolLayer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage()
+          assert.isTrue(yield* page.clock.isInstalled)
+          assert.strictEqual(yield* page.clock.currentTimeMillis, Date.parse("2026-01-01T00:00:00Z"))
+          yield* page.clock.adjust("30 seconds")
+          assert.strictEqual(yield* page.clock.currentTimeMillis, Date.parse("2026-01-01T00:00:30Z"))
+        })
+      ).pipe(Effect.provide(poolLayer))
 
       // BiDi (Firefox) protocol checks: script.addPreloadScript & script.removePreloadScript lifecycle
       const bidiMock = yield* makeMockBidiBrowser()
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
-        yield* Effect.gen(function*() {
-          assert.isTrue(yield* page.clock.isInstalled)
-          yield* page.clock.adjust("5 seconds")
-        }).pipe(page.clock.withClock({ time: "2026-02-01T00:00:00Z" }))
+        yield* page.clock.withClock(
+          Effect.gen(function*() {
+            assert.isTrue(yield* page.clock.isInstalled)
+            yield* page.clock.adjust("5 seconds")
+          }),
+          { time: "2026-02-01T00:00:00Z" }
+        )
         assert.isFalse(yield* page.clock.isInstalled)
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(bidiMock.layer))
 

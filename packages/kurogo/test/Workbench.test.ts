@@ -182,11 +182,15 @@ describe("kurogo/testing Workbench", () => {
     })
   })
 
-  describe("layer & guard", () => {
-    it.effect("provides Workbench config with string shorthand and option overrides", () =>
+  describe("layer, fromPool & guard", () => {
+    it.effect("provides Workbench config via fromPool and layer with string shorthand and option overrides", () =>
       Effect.gen(function*() {
+        const mock = yield* makeWorkbenchMock()
+        const poolLayer = BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+
         const fromString = yield* Workbench.Workbench.pipe(
-          Effect.provide(Workbench.layer("http://127.0.0.1:5173"))
+          Effect.provide(Workbench.layer("http://127.0.0.1:5173")),
+          Effect.provide(poolLayer)
         )
         assert.isTrue(Workbench.isWorkbench(fromString))
         assert.isFalse(Workbench.isWorkbench({ url: "http://127.0.0.1:5173" }))
@@ -195,11 +199,23 @@ describe("kurogo/testing Workbench", () => {
         assert.isTrue(fromString.waitForReady)
 
         const fromOptions = yield* Workbench.Workbench.pipe(
-          Effect.provide(Workbench.layer({ url: "http://127.0.0.1:4000/app", bare: false, waitForReady: false }))
+          Effect.provide(Workbench.layer({ url: "http://127.0.0.1:4000/app", bare: false, waitForReady: false })),
+          Effect.provide(poolLayer)
         )
         assert.strictEqual(fromOptions.url, "http://127.0.0.1:4000/app")
         assert.isFalse(fromOptions.bare)
         assert.isFalse(fromOptions.waitForReady)
+
+        // Direct construction without a Layer via Workbench.fromPool
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const pool = yield* BrowserPool.BrowserPool
+            const direct = Workbench.fromPool(pool, "http://127.0.0.1:5173")
+            assert.isTrue(Workbench.isWorkbench(direct))
+            const play = yield* direct.open(TodoCases.saved)
+            assert.isTrue(Play.isPlay(play))
+          })
+        ).pipe(Effect.provide(poolLayer))
       }))
   })
 
@@ -246,9 +262,9 @@ describe("kurogo/testing Workbench", () => {
     it.effect("reads defaults from Workbench.layer and lets per-call options override them", () =>
       Effect.gen(function*() {
         const mock = yield* makeWorkbenchMock({ neverReady: true })
-        const env = Layer.merge(
-          mock.layer,
-          Workbench.layer({ url: "http://127.0.0.1:5173", bare: false, waitForReady: false })
+        const env = Workbench.layer({ url: "http://127.0.0.1:5173", bare: false, waitForReady: false }).pipe(
+          Layer.provideMerge(BrowserPool.layerFromBrowser()),
+          Layer.provideMerge(mock.layer)
         )
 
         yield* Effect.scoped(
@@ -362,11 +378,13 @@ describe("kurogo/testing Workbench", () => {
         let onFailureCalls = 0
         const mock = yield* makeWorkbenchMock({ isReady: () => shouldBeReady })
 
-        const poolLayer = BrowserPool.layerFromBrowser({ maxPages: 2 }).pipe(Layer.provide(mock.layer))
-        const env = Layer.mergeAll(mock.layer, poolLayer, Workbench.layer("http://127.0.0.1:5173"))
+        const env = Workbench.layer("http://127.0.0.1:5173").pipe(
+          Layer.provideMerge(BrowserPool.layerFromBrowser({ maxPages: 2 })),
+          Layer.provideMerge(mock.layer)
+        )
 
-        const openTimedOutCase = (wb: Workbench.Workbench, pool: BrowserPool.BrowserPool) =>
-          wb.open(pool, TodoCases.saved, {
+        const openTimedOutCase = (wb: Workbench.Workbench) =>
+          wb.open(TodoCases.saved, {
             timeout: "50 millis",
             onFailure: () =>
               Effect.sync(() => {
@@ -376,12 +394,11 @@ describe("kurogo/testing Workbench", () => {
 
         yield* Effect.scoped(
           Effect.gen(function*() {
-            const pool = yield* BrowserPool.BrowserPool
             const wb = yield* Workbench.Workbench
             // Exceed maxPages (2) to prove failed readiness closes the pooled page immediately.
             for (let i = 0; i < 4; i++) {
               const before = mock.getReadyProbes()
-              const fiber = yield* openTimedOutCase(wb, pool).pipe(Effect.flip, Effect.forkChild)
+              const fiber = yield* openTimedOutCase(wb).pipe(Effect.flip, Effect.forkChild)
               yield* mock.awaitReadyProbes(before + 1)
               yield* TestClock.adjust("50 millis")
               const err = yield* Fiber.join(fiber)
@@ -390,7 +407,7 @@ describe("kurogo/testing Workbench", () => {
             }
 
             shouldBeReady = true
-            const play = yield* wb.open(pool, TodoCases.saved, {
+            const play = yield* wb.open(TodoCases.saved, {
               context: { viewport: { width: 800, height: 600 } }
             })
             assert.isTrue(Play.isPlay(play))
@@ -416,20 +433,19 @@ describe("kurogo/testing Workbench", () => {
 
 const sharedSuiteLayer = Layer.unwrap(
   Effect.map(makeWorkbenchMock(), (mock) =>
-    Layer.merge(
-      BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer)),
-      Workbench.layer("http://127.0.0.1:5173")
+    Workbench.layer("http://127.0.0.1:5173").pipe(
+      Layer.provideMerge(BrowserPool.layerFromBrowser()),
+      Layer.provide(mock.layer)
     ))
 )
 
 layer(sharedSuiteLayer, { excludeTestServices: true })(
   "Workbench.open with @effect/vitest shared layer",
   (it) => {
-    it.effect("opens a Case using BrowserPool and Workbench layers", () =>
+    it.effect("opens a Case using the pool-bound Workbench layer", () =>
       Effect.gen(function*() {
-        const pool = yield* BrowserPool.BrowserPool
         const wb = yield* Workbench.Workbench
-        const play = yield* wb.open(pool, TodoCases.saved)
+        const play = yield* wb.open(TodoCases.saved)
         assert.isTrue(Play.isPlay(play))
         yield* play.expect(Workbench.readyLocator).toBeAttached()
       }))

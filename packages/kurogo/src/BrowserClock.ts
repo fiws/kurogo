@@ -96,11 +96,14 @@ export interface ClockState {
  *
  * const program = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   yield* Effect.gen(function*() {
- *     yield* page.goto("http://localhost:3000/dashboard")
- *     yield* page.clock.adjust("5 minutes")
- *     yield* page.locator(Locator.text("Session expired")).waitFor()
- *   }).pipe(page.clock.withClock({ time: "2026-01-01T00:00:00Z" }))
+ *   yield* page.clock.withClock(
+ *     Effect.gen(function*() {
+ *       yield* page.goto("http://localhost:3000/dashboard")
+ *       yield* page.clock.adjust("5 minutes")
+ *       yield* page.locator(Locator.text("Session expired")).waitFor()
+ *     }),
+ *     { time: "2026-01-01T00:00:00Z" }
+ *   )
  * })
  * ```
  *
@@ -126,15 +129,10 @@ export interface BrowserClock {
    * Installs a controllable fake clock for the duration of `effect`, restoring
    * native browser timers (or any outer clock installation) when `effect` exits.
    */
-  readonly withClock: {
-    (
-      options?: ClockOptions | undefined
-    ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | BrowserError.BrowserError, R>
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      options?: ClockOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, R>
-  }
+  readonly withClock: <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    options?: ClockOptions | undefined
+  ) => Effect.Effect<A, E | BrowserError.BrowserError, R>
 
   /**
    * Advances browser virtual time by `duration`, firing every due `setTimeout`,

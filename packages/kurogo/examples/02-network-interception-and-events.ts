@@ -88,8 +88,10 @@ const program = Effect.gen(function*() {
   yield* Console.log(`Rendered JSON: ${rendered}`)
 
   // Race-free `page.expectEvent` subscribes eagerly before clicking the button.
-  const answerLog = yield* page.locator(askButton).click().pipe(
-    page.expectEvent("console", (msg) => msg.text.includes("dialog answer:"))
+  const answerLog = yield* page.expectEvent(
+    page.locator(askButton).click(),
+    "console",
+    (msg) => msg.text.includes("dialog answer:")
   )
   yield* Console.log(`Observed prompt result -> ${answerLog.text}`)
 }).pipe(
