@@ -20,6 +20,12 @@ import type {
   TocEntry,
   TokenSpan
 } from "../src/domain/DocsData.ts"
+import {
+  type ParsedInterface,
+  type ParsedInterfaceMember,
+  parseInterfaceSignature,
+  resolveJsDocLinks
+} from "./interfaceParser.ts"
 
 const VIRTUAL_ID = "virtual:docs"
 const RESOLVED_VIRTUAL_ID = `\0${VIRTUAL_ID}`
@@ -215,6 +221,47 @@ const rewriteReadmeBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArr
     return true
   })
 
+const stripLeadingSpaces = (spans: Array<TokenSpan>, count: number): Array<TokenSpan> => {
+  let remaining = count
+  const out: Array<TokenSpan> = []
+  for (const span of spans) {
+    if (remaining === 0) {
+      out.push(span)
+      continue
+    }
+    const text = typeof span === "string" ? span : span[1]
+    let stripped = 0
+    while (stripped < remaining && stripped < text.length && text[stripped] === " ") {
+      stripped++
+    }
+    remaining -= stripped
+    const rest = text.slice(stripped)
+    if (rest !== "") {
+      out.push(typeof span === "string" ? rest : [span[0], rest])
+    }
+  }
+  return out
+}
+
+const stripTrailingChars = (lines: Array<Array<TokenSpan>>, count: number): Array<Array<TokenSpan>> => {
+  if (lines.length === 0 || count === 0) return lines
+  const last = [...lines[lines.length - 1]]
+  let remaining = count
+  while (remaining > 0 && last.length > 0) {
+    const span = last[last.length - 1]
+    const text = typeof span === "string" ? span : span[1]
+    if (text.length <= remaining) {
+      remaining -= text.length
+      last.pop()
+    } else {
+      const kept = text.slice(0, text.length - remaining)
+      last[last.length - 1] = typeof span === "string" ? kept : [span[0], kept]
+      remaining = 0
+    }
+  }
+  return [...lines.slice(0, -1), last]
+}
+
 const makeTokenizer = (highlighter: Highlighter) => {
   const palette: Array<string> = []
   const paletteIndex = new Map<string, number>()
@@ -228,19 +275,14 @@ const makeTokenizer = (highlighter: Highlighter) => {
     return idx
   }
 
-  const highlight = (raw: string, language: string | null): HighlightedCode => {
-    const lang = normalizeLanguage(language)
-    if (lang === "text") {
-      const lines = raw.split("\n").map((line) => (line === "" ? [] : [line]))
-      return { language, lines }
-    }
+  const tokenize = (raw: string, lang: string): Array<Array<TokenSpan>> => {
     const result = highlighter.codeToTokens(raw, {
       lang: lang as never,
       themes: { light: "github-light", dark: "github-dark" },
       colorReplacements: COLOR_REPLACEMENTS,
       defaultColor: "light-dark()"
     })
-    const lines: Array<Array<TokenSpan>> = result.tokens.map((line) => {
+    return result.tokens.map((line) => {
       const spans: Array<TokenSpan> = []
       for (const token of line) {
         const color = token.htmlStyle?.color
@@ -252,10 +294,45 @@ const makeTokenizer = (highlighter: Highlighter) => {
       }
       return spans
     })
-    return { language, lines }
   }
 
-  return { palette, highlight }
+  const highlight = (raw: string, language: string | null): HighlightedCode => {
+    const lang = normalizeLanguage(language)
+    if (lang === "text") {
+      const lines = raw.split("\n").map((line) => (line === "" ? [] : [line]))
+      return { language, lines }
+    }
+    return { language, lines: tokenize(raw, lang) }
+  }
+
+  const highlightInterfaceHeader = (header: string): HighlightedCode => {
+    const lines = stripTrailingChars(tokenize(`${header} {}`, "ts"), 3)
+    return { language: "ts", lines }
+  }
+
+  const highlightInterfaceMember = (raw: string): HighlightedCode => {
+    const indented = raw.split("\n").map((line) => (line === "" ? "" : `  ${line}`)).join("\n")
+    const lines = tokenize(`interface _ {\n${indented}\n}`, "ts")
+      .slice(1, -1)
+      .map((line) => stripLeadingSpaces(line, 2))
+    return { language: "ts", lines }
+  }
+
+  const highlightTypeExpression = (raw: string): HighlightedCode => {
+    const indented = raw.split("\n").map((line) => (line === "" ? "" : `  ${line}`)).join("\n")
+    const lines = tokenize(`type _ =\n${indented}`, "ts")
+      .slice(1)
+      .map((line) => stripLeadingSpaces(line, 2))
+    return { language: "ts", lines }
+  }
+
+  return {
+    palette,
+    highlight,
+    highlightInterfaceHeader,
+    highlightInterfaceMember,
+    highlightTypeExpression
+  }
 }
 
 const GROUP_ORDER = ["kurogo", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
@@ -288,29 +365,50 @@ interface RawCategory {
   readonly entries: Array<RawEntry>
 }
 
+const isTopLevelTsDecl = (code: string): boolean =>
+  /^(?:export|declare|type|interface|class|function|const|let|var|namespace|abstract)\b/.test(code.trimStart())
+
+const extractRawSignature = (rawBlocks: ReadonlyArray<Markdown.Block>): string | null => {
+  for (let i = 0; i < rawBlocks.length; i++) {
+    const block = rawBlocks[i]
+    if (isSingleStrongText(block, "Signature")) {
+      const next = rawBlocks[i + 1]
+      if (next && next._tag === "CodeBlock") {
+        return next.value
+      }
+    }
+  }
+  return null
+}
+
 const finalizeEntryBlocks = (
   rawBlocks: ReadonlyArray<Markdown.Block>,
   relTsPath: string,
-  highlight: (raw: string, language: string | null) => HighlightedCode
+  highlight: (raw: string, language: string | null) => HighlightedCode,
+  highlightSignature?: (raw: string, language: string | null) => HighlightedCode
 ): {
   readonly body: Markdown.DocumentEncoded
   readonly codeBlocks: ReadonlyArray<HighlightedCode>
   readonly signature: HighlightedCode | null
+  readonly rawSignatureText: string | null
   readonly sourceUrl: string | null
   readonly since: string | null
   readonly summary: string
 } => {
   const bodyBlocks: Array<Markdown.Block> = []
   let signature: HighlightedCode | null = null
+  let rawSignatureText: string | null = null
   let sourceUrl: string | null = null
   let since: string | null = null
+  const sigHighlighter = highlightSignature ?? highlight
 
   for (let i = 0; i < rawBlocks.length; i++) {
     const block = rawBlocks[i]
     if (isSingleStrongText(block, "Signature")) {
       const next = rawBlocks[i + 1]
       if (next && next._tag === "CodeBlock") {
-        signature = highlight(next.value, Option.getOrNull(next.language) ?? "ts")
+        rawSignatureText = next.value
+        signature = sigHighlighter(next.value, Option.getOrNull(next.language) ?? "ts")
         i++
         continue
       }
@@ -338,10 +436,75 @@ const finalizeEntryBlocks = (
     body: Markdown.encodeDocument(doc),
     codeBlocks,
     signature,
+    rawSignatureText,
     sourceUrl,
     since,
     summary
   }
+}
+
+const symbolKindPriority = (kind: string | null): number => {
+  switch (kind) {
+    case "interface":
+      return 5
+    case "class":
+      return 4
+    case "type alias":
+      return 3
+    case "namespace":
+      return 1
+    default:
+      return 2
+  }
+}
+
+interface ParsedInterfacePlan {
+  readonly parsed: ParsedInterface
+  readonly layout: "entries" | "properties"
+  readonly publicMembers: ReadonlyArray<{
+    readonly id: string
+    readonly member: ParsedInterfaceMember
+  }>
+}
+
+interface ModuleDraft {
+  readonly slug: string
+  readonly name: string
+  readonly group: string
+  readonly importPath: string
+  readonly relTsPath: string
+  readonly sourceUrl: string
+  readonly moduleSince: string | null
+  readonly overviewBlocks: ReadonlyArray<Markdown.Block>
+  readonly rawCategories: ReadonlyArray<RawCategory>
+  readonly interfacePlans: ReadonlyMap<string, ParsedInterfacePlan>
+  readonly entryAnchors: ReadonlyMap<string, { readonly id: string; readonly priority: number }>
+  readonly memberAnchors: ReadonlyMap<string, string>
+}
+
+const buildMemberSourceLineMap = (
+  sourceLines: ReadonlyArray<string> | null,
+  entrySourceUrl: string | null
+): { readonly baseUrl: string; readonly lineByKey: ReadonlyMap<string, number> } | null => {
+  if (sourceLines === null || entrySourceUrl === null) return null
+  const match = entrySourceUrl.match(/^(.*)#L(\d+)$/)
+  if (!match) return null
+  const baseUrl = match[1]
+  const startLine = Number.parseInt(match[2], 10)
+  if (!Number.isFinite(startLine) || startLine < 1 || startLine > sourceLines.length) return null
+
+  const slice = sourceLines.slice(startLine - 1).join("\n")
+  const parsed = parseInterfaceSignature(slice)
+  if (parsed === null) return null
+
+  const lineByKey = new Map<string, number>()
+  for (const m of parsed.members) {
+    const key = `${m.kind}:${m.name}`
+    if (!lineByKey.has(key)) {
+      lineByKey.set(key, startLine + m.lineOffset)
+    }
+  }
+  return { baseUrl, lineByKey }
 }
 
 export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData> => {
@@ -375,7 +538,13 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
   })
 
   try {
-    const { palette, highlight } = makeTokenizer(highlighter)
+    const {
+      palette,
+      highlight,
+      highlightInterfaceHeader,
+      highlightInterfaceMember,
+      highlightTypeExpression
+    } = makeTokenizer(highlighter)
 
     // 1. Parse README.md for the Home / Guide page
     const readmeRaw = fs.readFileSync(readmePath, "utf8")
@@ -421,7 +590,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       ]
     }
 
-    // 2. Discover & parse all generated docgen module markdown files
+    // 2. Discover & parse all generated docgen module markdown files (Pass 1: structure + symbol index)
     const mdFiles = Array.from(fs.globSync("**/*.ts.md", { cwd: modulesDir }))
       .map((rel) => rel.split(path.sep).join("/"))
       .sort()
@@ -458,7 +627,8 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       }
     }
 
-    const rawModules: Array<ModulePageData> = []
+    const drafts: Array<ModuleDraft> = []
+    const draftsByName = new Map<string, Array<ModuleDraft>>()
 
     for (const relMd of mdFiles) {
       const relTsPath = relMd.replace(/\.md$/, "") // e.g. "testing/Play.ts" or "Browser.ts"
@@ -573,6 +743,157 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         }
       }
 
+      const entryAnchors = new Map<string, { readonly id: string; readonly priority: number }>()
+      const memberAnchors = new Map<string, string>()
+      const interfacePlans = new Map<string, ParsedInterfacePlan>()
+
+      for (const rawCat of rawCategories) {
+        for (const rawEntry of rawCat.entries) {
+          const priority = symbolKindPriority(rawEntry.kind)
+          const existing = entryAnchors.get(rawEntry.name)
+          if (!existing || priority > existing.priority) {
+            entryAnchors.set(rawEntry.name, { id: rawEntry.id, priority })
+          }
+
+          for (const rawMember of rawEntry.members) {
+            memberAnchors.set(`${rawEntry.name}.${rawMember.name}`, rawMember.id)
+          }
+
+          if (rawEntry.kind === "interface" && rawEntry.members.length === 0) {
+            const rawSigText = extractRawSignature(rawEntry.blocks)
+            if (rawSigText !== null) {
+              const parsedIface = parseInterfaceSignature(rawSigText)
+              if (parsedIface !== null) {
+                const publicMembers = parsedIface.members.filter((m) => !m.isComputed)
+                if (publicMembers.length > 0 && (parsedIface.hasMethods || parsedIface.hasDocumentedMembers)) {
+                  const plannedMembers = publicMembers.map((member) => {
+                    const id = slugger(
+                      member.kind === "call"
+                        ? `${rawEntry.name}-call`
+                        : `${rawEntry.name}-${member.name}`
+                    )
+                    if (member.kind !== "call") {
+                      memberAnchors.set(`${rawEntry.name}.${member.name}`, id)
+                    }
+                    return { id, member }
+                  })
+                  interfacePlans.set(rawEntry.id, {
+                    parsed: parsedIface,
+                    layout: parsedIface.hasMethods ? "entries" : "properties",
+                    publicMembers: plannedMembers
+                  })
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const draft: ModuleDraft = {
+        slug,
+        name,
+        group,
+        importPath,
+        relTsPath,
+        sourceUrl,
+        moduleSince,
+        overviewBlocks,
+        rawCategories,
+        interfacePlans,
+        entryAnchors,
+        memberAnchors
+      }
+      drafts.push(draft)
+      const list = draftsByName.get(name) ?? []
+      list.push(draft)
+      draftsByName.set(name, list)
+    }
+
+    const pickModuleByName = (modName: string, currentGroup: string): ModuleDraft | null => {
+      const candidates = draftsByName.get(modName)
+      if (!candidates || candidates.length === 0) return null
+      return (
+        candidates.find((c) => c.group === currentGroup) ??
+          candidates.find((c) => c.group === pkg.name) ??
+          candidates[0]
+      )
+    }
+
+    const makeLinkResolver = (currentDraft: ModuleDraft) => (target: string, label: string): string => {
+      const renderText = label === target && !label.includes(" ") ? `\`${label}\`` : label
+      const linkTo = (targetSlug: string, hash: string | null): string => {
+        if (targetSlug === currentDraft.slug && hash !== null) {
+          return `[${renderText}](#${hash})`
+        }
+        const href = hash ? `/modules/${targetSlug}#${hash}` : `/modules/${targetSlug}`
+        return `[${renderText}](${href})`
+      }
+
+      if (!target.includes(".")) {
+        const localEntry = currentDraft.entryAnchors.get(target)
+        if (localEntry) return linkTo(currentDraft.slug, localEntry.id)
+        const targetMod = pickModuleByName(target, currentDraft.group)
+        if (targetMod) return linkTo(targetMod.slug, null)
+        return `\`${label}\``
+      }
+
+      const parts = target.split(".")
+      const targetMod = pickModuleByName(parts[0], currentDraft.group)
+      if (targetMod) {
+        if (parts.length === 2) {
+          const entry = targetMod.entryAnchors.get(parts[1])
+          if (entry) return linkTo(targetMod.slug, entry.id)
+        } else if (parts.length === 3) {
+          const memberId = targetMod.memberAnchors.get(`${parts[1]}.${parts[2]}`)
+          if (memberId) return linkTo(targetMod.slug, memberId)
+          const entry = targetMod.entryAnchors.get(parts[1])
+          if (entry) return linkTo(targetMod.slug, entry.id)
+        }
+      }
+
+      if (parts.length === 2) {
+        const localMemberId = currentDraft.memberAnchors.get(target)
+        if (localMemberId) return linkTo(currentDraft.slug, localMemberId)
+      }
+
+      return `\`${label}\``
+    }
+
+    const formatCategoryName = (rawName: string): string => {
+      const trimmed = rawName.trim()
+      if (trimmed === "") return trimmed
+      return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+    }
+
+    const highlightDocgenMemberSignature = (raw: string, language: string | null): HighlightedCode => {
+      const lang = normalizeLanguage(language)
+      if (lang === "ts" && !isTopLevelTsDecl(raw)) {
+        return highlightInterfaceMember(raw)
+      }
+      return highlight(raw, language)
+    }
+
+    // Pass 2: finalize modules with resolved member docs, source line links, TOC, and search
+    const rawModules: Array<ModulePageData> = []
+
+    for (const draft of drafts) {
+      const {
+        slug,
+        name,
+        group,
+        importPath,
+        relTsPath,
+        sourceUrl,
+        moduleSince,
+        overviewBlocks,
+        rawCategories,
+        interfacePlans
+      } = draft
+
+      const resolveLink = makeLinkResolver(draft)
+      const tsFilePath = path.join(kurogoDir, "src", relTsPath)
+      const sourceLines = fs.existsSync(tsFilePath) ? fs.readFileSync(tsFilePath, "utf8").split("\n") : null
+
       const firstOverviewPara = overviewBlocks.find((b) => b._tag === "Paragraph")
       const summary = firstOverviewPara && firstOverviewPara._tag === "Paragraph"
         ? firstSentence(inlineText(firstOverviewPara.content))
@@ -586,12 +907,6 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         highlight(cb.value, Option.getOrNull(cb.language))
       )
 
-      const formatCategoryName = (rawName: string): string => {
-        const trimmed = rawName.trim()
-        if (trimmed === "") return trimmed
-        return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
-      }
-
       const toc: Array<TocEntry> = []
       const categories: Array<ModuleCategory> = []
 
@@ -603,34 +918,117 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         for (const rawEntry of rawCat.entries) {
           toc.push({ id: rawEntry.id, text: rawEntry.name, depth: 3, mono: true })
           const finalized = finalizeEntryBlocks(rawEntry.blocks, relTsPath, highlight)
+          const plan = interfacePlans.get(rawEntry.id)
 
-          const members: Array<ExportMember> = rawEntry.members.map((rawMember) => {
-            const memberFinalized = finalizeEntryBlocks(rawMember.blocks, relTsPath, highlight)
-            return {
-              id: rawMember.id,
-              name: rawMember.name,
-              kind: rawMember.kind,
-              deprecated: rawMember.deprecated,
-              body: memberFinalized.body,
-              codeBlocks: memberFinalized.codeBlocks,
-              signature: memberFinalized.signature,
-              sourceUrl: memberFinalized.sourceUrl,
-              since: memberFinalized.since
-            }
-          })
+          if (plan !== undefined) {
+            const lineInfo = buildMemberSourceLineMap(sourceLines, finalized.sourceUrl)
+            const members: Array<ExportMember> = plan.publicMembers.map(({ id: memberId, member }) => {
+              let bodyDoc: Markdown.Document = { blocks: [] }
+              let memberCodeBlocks: ReadonlyArray<HighlightedCode> = []
+              let memberSummary = ""
 
-          exportsList.push({
-            id: rawEntry.id,
-            name: rawEntry.name,
-            kind: rawEntry.kind,
-            deprecated: rawEntry.deprecated,
-            body: finalized.body,
-            codeBlocks: finalized.codeBlocks,
-            signature: finalized.signature,
-            sourceUrl: finalized.sourceUrl,
-            since: finalized.since,
-            members
-          })
+              if (member.jsdoc !== null) {
+                const linkedMd = resolveJsDocLinks(member.jsdoc, resolveLink)
+                const parsedMd = MarkdownParser.parseMarkdownLenient(linkedMd, { islands: {} })
+                bodyDoc = parsedMd.document
+                memberCodeBlocks = collectCodeBlocks(bodyDoc.blocks).map((cb) =>
+                  highlight(cb.value, Option.getOrNull(cb.language))
+                )
+                const firstPara = bodyDoc.blocks.find((b) => b._tag === "Paragraph")
+                memberSummary = firstPara && firstPara._tag === "Paragraph"
+                  ? firstSentence(inlineText(firstPara.content))
+                  : ""
+              }
+
+              const memberSignature = plan.layout === "properties" && member.typeSignature !== null
+                ? highlightTypeExpression(member.typeSignature)
+                : highlightInterfaceMember(member.signature)
+
+              const memberLine = lineInfo?.lineByKey.get(`${member.kind}:${member.name}`)
+              const memberSourceUrl = lineInfo && memberLine !== undefined
+                ? `${lineInfo.baseUrl}#L${memberLine}`
+                : null
+
+              if (plan.layout === "entries") {
+                toc.push({ id: memberId, text: member.name, depth: 4, mono: true })
+              }
+
+              const searchTitle = member.kind === "call"
+                ? member.name
+                : `${rawEntry.name}.${member.name}`
+
+              searchIndex.push({
+                id: `member:${slug}:${memberId}`,
+                title: searchTitle,
+                subtitle: `${name} · ${member.kind}`,
+                kind: "member",
+                path: `/modules/${slug}`,
+                hash: memberId,
+                keywords: `${name} ${rawEntry.name} ${member.name} ${importPath} ${member.kind} ${memberSummary}`
+              })
+
+              return {
+                id: memberId,
+                name: member.name,
+                kind: member.kind,
+                deprecated: member.deprecated,
+                optional: member.optional,
+                body: Markdown.encodeDocument(bodyDoc),
+                codeBlocks: memberCodeBlocks,
+                signature: memberSignature,
+                sourceUrl: memberSourceUrl,
+                since: member.since
+              }
+            })
+
+            exportsList.push({
+              id: rawEntry.id,
+              name: rawEntry.name,
+              kind: rawEntry.kind,
+              deprecated: rawEntry.deprecated,
+              body: finalized.body,
+              codeBlocks: finalized.codeBlocks,
+              signature: highlightInterfaceHeader(plan.parsed.header),
+              rawSignature: finalized.signature,
+              memberLayout: plan.layout,
+              sourceUrl: finalized.sourceUrl,
+              since: finalized.since,
+              members
+            })
+          } else {
+            const members: Array<ExportMember> = rawEntry.members.map((rawMember) => {
+              const memberFinalized = finalizeEntryBlocks(
+                rawMember.blocks,
+                relTsPath,
+                highlight,
+                highlightDocgenMemberSignature
+              )
+              return {
+                id: rawMember.id,
+                name: rawMember.name,
+                kind: rawMember.kind,
+                deprecated: rawMember.deprecated,
+                body: memberFinalized.body,
+                codeBlocks: memberFinalized.codeBlocks,
+                signature: memberFinalized.signature,
+                sourceUrl: memberFinalized.sourceUrl,
+                since: memberFinalized.since
+              }
+            })
+
+            exportsList.push({
+              id: rawEntry.id,
+              name: rawEntry.name,
+              kind: rawEntry.kind,
+              deprecated: rawEntry.deprecated,
+              body: finalized.body,
+              codeBlocks: finalized.codeBlocks,
+              signature: finalized.signature,
+              sourceUrl: finalized.sourceUrl,
+              since: finalized.since,
+              members
+            })
+          }
 
           searchIndex.push({
             id: `symbol:${slug}:${rawEntry.id}`,

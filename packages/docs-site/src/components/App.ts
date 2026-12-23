@@ -70,6 +70,10 @@ class ScrollToHashCommand extends Command.Service<ScrollToHashCommand>()("docs/S
             el.scrollIntoView({ behavior: "instant", block: "start" })
             const nextUrl = `${window.location.pathname}${window.location.search}#${hash}`
             window.history.replaceState(window.history.state, "", nextUrl)
+            const tocLink = document.querySelector(`.toc-rail a[href="#${CSS.escape(hash)}"]`)
+            if (tocLink) {
+              tocLink.scrollIntoView({ block: "nearest" })
+            }
           }
         })
       })
