@@ -21,13 +21,15 @@ const addButton = Locator.role("button", { name: "Add to cart" })
 const placeOrder = Locator.role("button", { name: "Place order" })
 const cartCount = Locator.testId("cart-count")
 const statusBanner = Locator.role("status")
+const visibleCards = Locator.testId("product-card").pipe(
+  Locator.and(Locator.css(":not([hidden])"))
+)
 
-const Summary = Schema.Struct({
-  title: Schema.String,
-  visibleCards: Schema.Int,
-  cartCount: Schema.String,
-  status: Schema.String
+const Product = Schema.Struct({
+  name: Schema.String,
+  price: Schema.Int
 })
+const Catalog = Schema.Array(Product)
 
 const program = Effect.gen(function*() {
   const page = yield* Page.Page
@@ -44,14 +46,19 @@ const program = Effect.gen(function*() {
   yield* page.click(placeOrder)
   yield* Expect.text(page, statusBanner, /confirmed/)
 
-  const summary = yield* page.evaluate(Summary, () => ({
-    title: document.title,
-    visibleCards: document.querySelectorAll('[data-testid="product-card"]:not([hidden])').length,
-    cartCount: document.querySelector('[data-testid="cart-count"]')?.textContent ?? "0",
-    status: document.querySelector('[role="status"]')?.textContent?.trim() ?? ""
-  }))
+  const title = yield* page.title
+  const cardCount = yield* page.count(visibleCards)
+  const cart = yield* page.innerText(cartCount)
+  const status = yield* page.innerText(statusBanner)
 
-  yield* Console.log(summary)
+  const products = yield* page.evaluateAll(visibleCards, Catalog, (cards) =>
+    cards.map((card) => ({
+      name: card.getAttribute("data-name") ?? "",
+      price: Number((card.textContent ?? "").match(/\\$(\\d+)/)?.[1] ?? 0)
+    }))
+  )
+
+  yield* Console.log({ title, visibleCards: cardCount, cartCount: cart, status, products })
 })`
   },
   {

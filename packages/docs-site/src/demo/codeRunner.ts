@@ -280,6 +280,16 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
             return trackStep("eval", label, (target.evaluate as AnyEffectFn)(...args), false, true, line)
           }
         }
+        if (prop === "evaluateAll") {
+          return (...args: ReadonlyArray<unknown>) => {
+            const line = captureCallerLine()
+            const selector = Locator.isLocator(args[0]) ? args[0].selector : formatArg(args[0])
+            const label = typeof args[1] === "function"
+              ? `page.evaluateAll(${selector}, fn)`
+              : `page.evaluateAll(${selector}, Schema, fn)`
+            return trackStep("eval", label, (target.evaluateAll as AnyEffectFn)(...args), false, true, line)
+          }
+        }
         if (prop === "addRoute") {
           return (...args: ReadonlyArray<unknown>) => {
             const line = captureCallerLine()

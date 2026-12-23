@@ -121,6 +121,20 @@ export const program = Effect.void
         )
         assert.isTrue(events.some((e) => e._tag === "BidiFrame"), `Scenario "${scenario.id}" emitted BiDi frames`)
         assert.isTrue(events.some((e) => e._tag === "ConsoleLogged"), `Scenario "${scenario.id}" logged output`)
+        if (scenario.id === "locators") {
+          assert.isTrue(
+            events.some((e) => e._tag === "StepStarted" && e.entry.label.startsWith("page.evaluateAll(")),
+            "Locators scenario recorded page.evaluateAll step"
+          )
+          const output = events
+            .filter((e): e is Extract<DemoEvent, { readonly _tag: "ConsoleLogged" }> => e._tag === "ConsoleLogged")
+            .map((e) => e.text)
+            .join("\n")
+          assert.include(output, "\"visibleCards\": 3")
+          assert.include(output, "\"cartCount\": \"2\"")
+          assert.include(output, "\"name\": \"Effect Core Handbook\"")
+          assert.include(output, "\"price\": 28")
+        }
         if (scenario.id === "bidi") {
           assert.isTrue(
             events.some((e) => e._tag === "Screenshot" && e.dataUrl.startsWith("data:image/png;base64,")),
