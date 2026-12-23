@@ -10,32 +10,56 @@ import type { ExportMember, ModuleExport } from "../domain/DocsData.ts"
 import { moduleHref, referenceHref } from "../domain/Routes.ts"
 import { renderNotFound } from "./NotFoundPage.ts"
 
+const memberKindClass = (kind: string | null): string => {
+  switch (kind) {
+    case "method":
+    case "static method":
+    case "call":
+    case "construct":
+      return "entry-kind is-method"
+    case "property":
+      return "entry-kind is-property"
+    default:
+      return "entry-kind"
+  }
+}
+
 const renderMember = <M>(
   h: Html.H<M>,
   member: ExportMember,
-  keyPrefix: string
-) =>
-  h.div.id(member.id).class("api-member").children(
+  keyPrefix: string,
+  parentSince: string | null
+) => {
+  const showSince = member.since !== null && member.since !== parentSince
+  return h.div.id(member.id).class("api-member").children(
     h.div.class("entry-header").children(
       h.h4.class("member-heading").children(
         h.span
           .class(member.deprecated ? "entry-name is-deprecated" : "entry-name")
-          .children(member.name),
-        member.kind ? h.span.class("entry-kind").children(member.kind) : undefined,
+          .children(
+            member.name,
+            member.optional ? h.span.class("member-opt").children("?") : undefined
+          ),
+        member.kind ? h.span.class(memberKindClass(member.kind)).children(member.kind) : undefined,
         h.a
           .class("heading-anchor")
           .attrs({ href: `#${member.id}`, "aria-label": `Link to ${member.name}` })
           .children("#")
       ),
-      member.sourceUrl
-        ? h.a
-          .class("entry-source")
-          .attrs({
-            href: member.sourceUrl,
-            target: "_blank",
-            rel: "noopener noreferrer"
-          })
-          .children("Source", ArrowUpRightIcon(h, 12))
+      showSince || member.sourceUrl
+        ? h.div.class("entry-meta").children(
+          showSince ? h.span.class("entry-since").children(`v${member.since}`) : undefined,
+          member.sourceUrl
+            ? h.a
+              .class("entry-source")
+              .attrs({
+                href: member.sourceUrl,
+                target: "_blank",
+                rel: "noopener noreferrer"
+              })
+              .children("Source", ArrowUpRightIcon(h, 12))
+            : undefined
+        )
         : undefined
     ),
     member.body.blocks.length > 0
@@ -53,6 +77,62 @@ const renderMember = <M>(
       })
       : undefined
   )
+}
+
+const renderPropertyRow = <M>(
+  h: Html.H<M>,
+  member: ExportMember,
+  keyPrefix: string
+) => {
+  const isSingleLineType = member.signature !== null && member.signature.lines.length <= 1
+  return h.div.id(member.id).class("api-prop").children(
+    h.div.class("api-prop-header").children(
+      h.div.class("api-prop-sig").children(
+        h.span
+          .class(member.deprecated ? "api-prop-name is-deprecated" : "api-prop-name")
+          .children(
+            member.name,
+            member.optional ? h.span.class("api-prop-opt").children("?") : undefined
+          ),
+        isSingleLineType && member.signature
+          ? h.code.class("api-prop-type").children(
+            renderHighlightedTokens(h, member.signature.lines, docsData.palette)
+          )
+          : undefined,
+        h.a
+          .class("heading-anchor")
+          .attrs({ href: `#${member.id}`, "aria-label": `Link to ${member.name}` })
+          .children("#")
+      ),
+      member.sourceUrl
+        ? h.a
+          .class("entry-source")
+          .attrs({
+            href: member.sourceUrl,
+            target: "_blank",
+            rel: "noopener noreferrer"
+          })
+          .children("Source", ArrowUpRightIcon(h, 12))
+        : undefined
+    ),
+    !isSingleLineType && member.signature
+      ? renderHighlightedCode(h, member.signature, docsData.palette, {
+        key: `${keyPrefix}-sig`,
+        variant: "signature"
+      })
+      : undefined,
+    member.body.blocks.length > 0
+      ? h.div.class("api-prop-body").children(
+        renderMarkdown(h, member.body, {
+          keyPrefix: `${keyPrefix}-body`,
+          palette: docsData.palette,
+          codeBlocks: member.codeBlocks,
+          headingLevelOffset: 3
+        })
+      )
+      : undefined
+  )
+}
 
 const renderExport = <M>(
   h: Html.H<M>,
@@ -62,6 +142,7 @@ const renderExport = <M>(
 ) => {
   const keyPrefix = `${moduleSlug}-${entry.id}`
   const showSince = entry.since !== null && entry.since !== moduleSince
+  const effectiveSince = entry.since ?? moduleSince
   return h.article.id(entry.id).class("api-entry").children(
     h.div.class("entry-header").children(
       h.h3.class("entry-heading").children(
@@ -102,10 +183,28 @@ const renderExport = <M>(
         variant: "signature"
       })
       : undefined,
-    entry.members.length > 0
-      ? h.div.class("api-members").children(
-        entry.members.map((member) => renderMember(h, member, `${keyPrefix}-m-${member.id}`))
+    entry.rawSignature
+      ? h.details.class("interface-source-details").children(
+        h.summary.class("interface-source-summary").children(
+          ChevronRightIcon(h, 13),
+          h.span.children("Full interface definition")
+        ),
+        h.div.class("interface-source-body").children(
+          renderHighlightedCode(h, entry.rawSignature, docsData.palette, {
+            key: `${keyPrefix}-raw-sig`,
+            variant: "signature"
+          })
+        )
       )
+      : undefined,
+    entry.members.length > 0
+      ? entry.memberLayout === "properties"
+        ? h.div.class("api-properties").children(
+          entry.members.map((member) => renderPropertyRow(h, member, `${keyPrefix}-p-${member.id}`))
+        )
+        : h.div.class("api-members").children(
+          entry.members.map((member) => renderMember(h, member, `${keyPrefix}-m-${member.id}`, effectiveSince))
+        )
       : undefined
   )
 }

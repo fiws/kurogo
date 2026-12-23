@@ -18,10 +18,12 @@ export const renderTableOfContents = <M>(
       h.ul.class("toc-list").children(
         options.items.map((item) => {
           const isActive = item.id === activeId
-          const isNested = item.depth >= 3
-          const isGroup = !isNested && hasNested && item.mono === false
+          const isSubNested = item.depth >= 4
+          const isNested = item.depth === 3
+          const isGroup = !isNested && !isSubNested && hasNested && item.mono === false
           const itemClass = [
             "toc-item",
+            isSubNested ? "is-subnested" : "",
             isNested ? "is-nested" : "",
             isGroup ? "is-group" : ""
           ]

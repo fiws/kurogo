@@ -28,6 +28,7 @@ export interface ExportMember {
   readonly name: string
   readonly kind: string | null
   readonly deprecated: boolean
+  readonly optional?: boolean
   readonly body: Markdown.DocumentEncoded
   readonly codeBlocks: ReadonlyArray<HighlightedCode>
   readonly signature: HighlightedCode | null
@@ -43,6 +44,8 @@ export interface ModuleExport {
   readonly body: Markdown.DocumentEncoded
   readonly codeBlocks: ReadonlyArray<HighlightedCode>
   readonly signature: HighlightedCode | null
+  readonly rawSignature?: HighlightedCode | null
+  readonly memberLayout?: "entries" | "properties"
   readonly sourceUrl: string | null
   readonly since: string | null
   readonly members: ReadonlyArray<ExportMember>
@@ -86,7 +89,7 @@ export interface SearchItem {
   readonly id: string
   readonly title: string
   readonly subtitle: string
-  readonly kind: "guide" | "module" | "symbol"
+  readonly kind: "guide" | "module" | "symbol" | "member"
   readonly path: string
   readonly hash: string | null
   readonly keywords: string

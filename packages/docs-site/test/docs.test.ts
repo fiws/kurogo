@@ -5,6 +5,7 @@ import { createNodeModuleLoader, createNodeWasi } from "@tinybrowser/wasm/node"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as path from "node:path"
+import { codeToText } from "../src/components/CodeBlock.ts"
 import { preparePlaygroundSource, runPlaygroundProgram } from "../src/demo/codeRunner.ts"
 import { SANDBOX_APPS } from "../src/demo/sandboxApps.ts"
 import { DEMO_SCENARIOS, getScenarioById } from "../src/demo/scenarios.ts"
@@ -13,6 +14,7 @@ import { createVirtualTransport, type DemoEvent } from "../src/demo/tinyBrowserR
 import { AppRoute, homeHref, moduleHref, playgroundHref, referenceHref } from "../src/domain/Routes.ts"
 import { searchDocs } from "../src/domain/Search.ts"
 import { buildDocsSiteData } from "../vite/docsPlugin.ts"
+import { parseInterfaceSignature, resolveJsDocLinks } from "../vite/interfaceParser.ts"
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..")
 
@@ -142,6 +144,125 @@ export const program = Effect.void
   }, 60_000)
 })
 
+describe("interfaceParser", () => {
+  it("parses service interfaces with properties, arrow methods, and overloaded callable objects", () => {
+    const src = `export interface Browser extends Inspectable.Inspectable {
+  readonly [TypeId]: typeof TypeId
+  /** Retrieves version metadata from the browser backend. */
+  readonly version: Effect.Effect<BrowserVersion, BrowserError.BrowserError>
+  /** The browser's default (non-incognito) {@link BrowserContext.BrowserContext}. */
+  readonly defaultContext: BrowserContext.BrowserContext
+  /** Creates a scoped isolated incognito {@link BrowserContext.BrowserContext}. */
+  readonly newContext: (
+    options?: BrowserContext.ContextOptions | undefined
+  ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
+  /**
+   * Creates an isolated incognito context and opens a scoped {@link Page.Page}
+   * in it, optionally navigating to \`url\` after running context and page
+   * setups.
+   */
+  readonly newPage: {
+    (
+      options?: BrowserContext.ContextOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    (
+      url: string,
+      options?: NavigatePageOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  }
+}`
+    const parsed = parseInterfaceSignature(src)
+    assert.isNotNull(parsed)
+    assert.strictEqual(parsed.name, "Browser")
+    assert.strictEqual(parsed.header, "export interface Browser extends Inspectable.Inspectable")
+    assert.isTrue(parsed.hasMethods)
+    assert.isTrue(parsed.hasDocumentedMembers)
+
+    const computed = parsed.members.filter((m) => m.isComputed)
+    assert.deepStrictEqual(computed.map((m) => m.name), ["[TypeId]"])
+
+    const pub = parsed.members.filter((m) => !m.isComputed)
+    assert.deepStrictEqual(
+      pub.map((m) => [m.name, m.kind]),
+      [
+        ["version", "property"],
+        ["defaultContext", "property"],
+        ["newContext", "method"],
+        ["newPage", "method"]
+      ]
+    )
+
+    const newContext = pub.find((m) => m.name === "newContext")!
+    assert.strictEqual(
+      newContext.signature,
+      [
+        "newContext(",
+        "  options?: BrowserContext.ContextOptions | undefined",
+        "): Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>"
+      ].join("\n")
+    )
+
+    const newPage = pub.find((m) => m.name === "newPage")!
+    assert.include(newPage.jsdoc ?? "", "{@link Page.Page}")
+    assert.strictEqual(
+      newPage.signature,
+      [
+        "newPage(",
+        "  options?: BrowserContext.ContextOptions | undefined",
+        "): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>",
+        "",
+        "newPage(",
+        "  url: string,",
+        "  options?: NavigatePageOptions | undefined",
+        "): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>"
+      ].join("\n")
+    )
+  })
+
+  it("merges overloaded methods, preserves call signatures, and keeps optional callbacks as properties", () => {
+    const src = `export interface Service<T> {
+  (input: string): T
+  /** Performs an action. */
+  run(value: string): Effect.Effect<void>
+  run<A>(value: string, map: (x: string) => A): Effect.Effect<A>
+  /** @deprecated Use run instead. */
+  readonly legacy?: ((x: string) => void) | undefined
+}`
+    const parsed = parseInterfaceSignature(src)
+    assert.isNotNull(parsed)
+    assert.deepStrictEqual(
+      parsed.members.map((m) => [m.name, m.kind, m.optional, m.deprecated]),
+      [
+        ["Service(…)", "call", false, false],
+        ["run", "method", false, false],
+        ["legacy", "property", true, true]
+      ]
+    )
+    const run = parsed.members[1]
+    assert.strictEqual(
+      run.signature,
+      "run(value: string): Effect.Effect<void>\nrun<A>(value: string, map: (x: string) => A): Effect.Effect<A>"
+    )
+    assert.strictEqual(run.jsdoc, "Performs an action.")
+  })
+
+  it("rewrites {@link} tags while ignoring inline code and fenced code blocks", () => {
+    const md = [
+      "Returns a {@link Page.Page} or {@link Foo | custom label}.",
+      "Literal `{@link Ignored}` stays untouched.",
+      "```ts",
+      "// {@link AlsoIgnored}",
+      "```"
+    ].join("\n")
+
+    const rewritten = resolveJsDocLinks(md, (target, label) => `[${label}](#${target.toLowerCase()})`)
+    assert.include(rewritten, "[Page.Page](#page.page)")
+    assert.include(rewritten, "[custom label](#foo)")
+    assert.include(rewritten, "`{@link Ignored}`")
+    assert.include(rewritten, "// {@link AlsoIgnored}")
+  })
+})
+
 describe("searchDocs", () => {
   const sample = [
     {
@@ -172,6 +293,15 @@ describe("searchDocs", () => {
       keywords: "Browser kurogo combinators default context options"
     },
     {
+      id: "member:Browser:sessions-withpage",
+      title: "Sessions.withPage",
+      subtitle: "Browser · method",
+      kind: "member" as const,
+      path: "/modules/Browser",
+      hash: "sessions-withpage",
+      keywords: "Browser Sessions withPage kurogo method"
+    },
+    {
       id: "guide:installation",
       title: "Installation",
       subtitle: "Guide",
@@ -182,10 +312,16 @@ describe("searchDocs", () => {
     }
   ]
 
-  it("prioritizes exact module matches over symbols and filters multi-token queries", () => {
+  it("prioritizes exact module matches over symbols, ranks member methods, and filters multi-token queries", () => {
     const playResults = searchDocs(sample, "play")
     assert.strictEqual(playResults[0]?.id, "module:testing/Play")
     assert.strictEqual(playResults[1]?.id, "symbol:testing/Play:play-interface")
+
+    const memberExact = searchDocs(sample, "withPage")
+    assert.strictEqual(memberExact[0]?.id, "member:Browser:sessions-withpage")
+
+    const memberQualified = searchDocs(sample, "Sessions.withPage")
+    assert.strictEqual(memberQualified[0]?.id, "member:Browser:sessions-withpage")
 
     const multiToken = searchDocs(sample, "browser default context")
     assert.strictEqual(multiToken.length, 1)
@@ -223,10 +359,85 @@ describe("buildDocsSiteData", () => {
     assert.include(makeExport.sourceUrl ?? "", "/packages/kurogo/src/cdp/CdpClient.ts#L")
     assert.isNotNull(makeExport.signature)
 
+    const cdpClientInterface = cdpClient.categories
+      .flatMap((category) => category.exports)
+      .find((entry) => entry.name === "CdpClient" && entry.kind === "interface")
+    assert.isDefined(cdpClientInterface)
+    assert.strictEqual(cdpClientInterface.memberLayout, "entries")
+    assert.strictEqual(
+      codeToText(cdpClientInterface.signature!.lines),
+      "export interface CdpClient extends CdpEndpoint"
+    )
+    assert.isDefined(cdpClientInterface.rawSignature)
+    assert.deepStrictEqual(
+      cdpClientInterface.members.map((m) => [m.name, m.kind]),
+      [
+        ["sessionId", "property"],
+        ["eventsRaw", "method"],
+        ["subscribeRaw", "method"],
+        ["attach", "method"],
+        ["session", "method"]
+      ]
+    )
+    const attachMember = cdpClientInterface.members.find((m) => m.name === "attach")!
+    assert.include(attachMember.sourceUrl ?? "", "/packages/kurogo/src/cdp/CdpClient.ts#L")
+    assert.isTrue(attachMember.body.blocks.length >= 2)
+    assert.isTrue(cdpClient.toc.some((entry) => entry.id === attachMember.id && entry.depth === 4))
+
     const browser = data.modulesBySlug["Browser"]
     assert.isDefined(browser)
     assert.isTrue(browser.categories.every((cat) => /^[A-Z]/.test(cat.name)))
     assert.isTrue(browser.toc.some((entry) => entry.depth === 2 && entry.mono === false))
     assert.isTrue(browser.toc.some((entry) => entry.depth === 3 && entry.mono === true))
+
+    const sessions = browser.categories
+      .flatMap((category) => category.exports)
+      .find((entry) => entry.name === "Sessions" && entry.kind === "interface")
+    assert.isDefined(sessions)
+    assert.strictEqual(sessions.memberLayout, "entries")
+    assert.deepStrictEqual(
+      sessions.members.map((m) => m.name),
+      ["context", "page", "withContext", "withPage", "invalidate"]
+    )
+    const withPage = sessions.members.find((m) => m.name === "withPage")!
+    assert.include(codeToText(withPage.signature!.lines), "withPage(")
+    assert.include(codeToText(withPage.signature!.lines), "withPage<A, E, R>(")
+    assert.include(JSON.stringify(withPage.body), "/modules/Page#page-interface")
+
+    const browserContext = data.modulesBySlug["BrowserContext"]!
+    const contextOptions = browserContext.categories
+      .flatMap((category) => category.exports)
+      .find((entry) => entry.name === "ContextOptions" && entry.kind === "interface")
+    assert.isDefined(contextOptions)
+    assert.strictEqual(contextOptions.memberLayout, "properties")
+    assert.isTrue(contextOptions.members.length >= 15)
+    assert.isFalse(browserContext.toc.some((entry) => entry.depth === 4))
+
+    const contextInfo = browserContext.categories
+      .flatMap((category) => category.exports)
+      .find((entry) => entry.name === "ContextInfo" && entry.kind === "interface")
+    assert.isDefined(contextInfo)
+    assert.strictEqual(contextInfo.members.length, 0)
+
+    const play = data.modulesBySlug["testing/Play"]!
+    const playInterface = play.categories
+      .flatMap((category) => category.exports)
+      .find((entry) => entry.name === "Play" && entry.kind === "interface")
+    assert.isDefined(playInterface)
+    assert.strictEqual(playInterface.memberLayout, "entries")
+    const withClock = playInterface.members.find((m) => m.name === "withClock")!
+    assert.strictEqual(withClock.kind, "method")
+    assert.strictEqual(codeToText(withClock.signature!.lines).match(/withClock</g)?.length, 2)
+
+    const playExpect = play.categories
+      .flatMap((category) => category.exports)
+      .find((entry) => entry.name === "PlayExpect" && entry.kind === "interface")
+    assert.isDefined(playExpect)
+    assert.strictEqual(playExpect.members[0]?.kind, "call")
+
+    const searchSendRaw = searchDocs(data.searchIndex, "sendRaw")
+    assert.isTrue(searchSendRaw.some((item) => item.title === "BidiClient.sendRaw" && item.kind === "member"))
+    const searchFulfill = searchDocs(data.searchIndex, "fulfillJson")
+    assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
   })
 })
