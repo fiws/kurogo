@@ -411,12 +411,11 @@ describe("buildDocsSiteData", () => {
     assert.strictEqual(sessions.memberLayout, "entries")
     assert.deepStrictEqual(
       sessions.members.map((m) => m.name),
-      ["context", "page", "withContext", "withPage", "invalidate"]
+      ["context", "page", "invalidate"]
     )
-    const withPage = sessions.members.find((m) => m.name === "withPage")!
-    assert.include(codeToText(withPage.signature!.lines), "withPage(")
-    assert.include(codeToText(withPage.signature!.lines), "withPage<A, E, R>(")
-    assert.include(JSON.stringify(withPage.body), "/modules/Page#page-interface")
+    const sessionPage = sessions.members.find((m) => m.name === "page")!
+    assert.include(codeToText(sessionPage.signature!.lines), "page(name: K)")
+    assert.include(JSON.stringify(sessionPage.body), "/modules/Page#page-interface")
 
     const browserContext = data.modulesBySlug["BrowserContext"]!
     const contextOptions = browserContext.categories
@@ -425,7 +424,8 @@ describe("buildDocsSiteData", () => {
     assert.isDefined(contextOptions)
     assert.strictEqual(contextOptions.memberLayout, "properties")
     assert.isTrue(contextOptions.members.length >= 15)
-    assert.isFalse(browserContext.toc.some((entry) => entry.depth === 4))
+    const contextOptionIds = new Set(contextOptions.members.map((m) => m.id))
+    assert.isFalse(browserContext.toc.some((entry) => contextOptionIds.has(entry.id)))
 
     const contextInfo = browserContext.categories
       .flatMap((category) => category.exports)
