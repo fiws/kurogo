@@ -40,8 +40,8 @@ const program = Effect.gen(function*() {
   const page = yield* browser.newPage({ viewport: { width: 1280, height: 800 } })
 
   yield* page.goto("https://example.com")
-  yield* page.locator(searchInput).fill("effect")
-  yield* page.locator(submitButton).click()
+  yield* page.fill(searchInput, "effect")
+  yield* page.click(submitButton)
 
   const summary = yield* page.evaluate(Summary, () => ({
     title: document.title,
@@ -62,8 +62,8 @@ Executables are discovered automatically from `PATH`, standard OS locations, and
 
 ## How it works
 
-- **Explicit scoped handles, zero leaked dependencies.** Yield `Browser.Browser`, `BrowserPool.BrowserPool`, `BrowserContext.BrowserContext`, or `Page.Page` explicitly at the boundary and invoke methods directly on the handle (`page.goto(...)`, `page.locator(loc).click()`, `context.cookies()`). Operations on handles have `R = never` (or `Scope` when registering scoped resources), so browser dependencies never leak silently through helper functions. Tabs, contexts, and browsers still close automatically when the enclosing `Scope` finishes or is interrupted.
-- **Unbound, reusable locators.** `Locator` values are pure, frame-agnostic descriptors defined once at module scope. Bind them to any `Page` or child `Frame` (resolved via `page.frame(...)`) with `page.locator(loc)` / `frame.locator(loc)`.
+- **Explicit scoped handles, zero leaked dependencies.** Yield `Browser.Browser`, `BrowserPool.BrowserPool`, `BrowserContext.BrowserContext`, or `Page.Page` explicitly at the boundary and invoke methods directly on the handle (`page.goto(...)`, `page.click(loc)`, `context.cookies()`). Operations on handles have `R = never` (or `Scope` when registering scoped resources), so browser dependencies never leak silently through helper functions. Tabs, contexts, and browsers still close automatically when the enclosing `Scope` finishes or is interrupted.
+- **Pure, reusable locators.** `Locator` values are pure, frame-agnostic descriptors defined once at module scope and refined with `Locator.*` combinators (`Locator.find`, `Locator.filter`, `Locator.nth`, etc.). Pass them directly to any `Page` or child `Frame` (resolved via `page.frame(...)`) with `page.click(loc)`, `frame.fill(loc, value)`, or `Expect.text(page, loc, "1")`.
 - **Declarative scoped policies.** Attach network routes (`page.addRoute` / `context.addRoute`), JavaScript dialog handlers (`page.onDialog`), init scripts (`page.addInitScript` / `context.addInitScript`), and event listeners (`page.onEvent`) directly to handles in a `Scope`, or configure shared setup across every page/context on a browser or pool layer with `Browser.withPageSetup` / `BrowserPool.withPageSetup`. Handlers are regular Effects, so they can yield your own services directly.
 - **Typed errors.** Operations fail with `BrowserError` wrapping a discriminated `reason` (such as `TimeoutError`, `NavigationError`, `ActionabilityError`, or `StrictModeError`), which can be caught selectively with `Effect.catchReason`.
 
@@ -124,8 +124,8 @@ layer(poolLayer, { excludeTestServices: true, concurrent: true })("checkout", (i
     Effect.gen(function*() {
       const pool = yield* BrowserPool.BrowserPool
       const page = yield* pool.newPage("http://localhost:3000/items/1")
-      yield* page.locator(addToCartButton).click()
-      yield* page.locator(cartCount).pipe(Expect.text("1"))
+      yield* page.click(addToCartButton)
+      yield* page.pipe(Expect.text(cartCount, "1"))
     }))
 })
 ```

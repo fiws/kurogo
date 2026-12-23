@@ -145,7 +145,7 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
 
             // 1. Effect.withSpan: passes immediately at t=0 in 1 call even with inner 5s timeout (no slow fallback!)
-            yield* Expect.visible(page.locator(Locator.css(".hidden-now")), { timeout: "5 seconds" }).pipe(
+            yield* Expect.visible(page, Locator.css(".hidden-now"), { timeout: "5 seconds" }).pipe(
               Effect.withSpan("check-hidden"),
               Expect.not()
             )
@@ -153,20 +153,20 @@ describe("kurogo/testing/Expect", () => {
 
             // 2. Effect.suspend: passes immediately at t=0 in 1 call without waiting out inner 5s timeout
             yield* Expect.not(
-              Effect.suspend(() => Expect.visible(page.locator(Locator.css(".hidden-now")), { timeout: "5 seconds" }))
+              Effect.suspend(() => Expect.visible(page, Locator.css(".hidden-now"), { timeout: "5 seconds" }))
             )
             assert.strictEqual(hiddenCalls, 2)
 
             // 3. Effect.tap + Effect.withSpan: polls until hidden, runs tap ONCE on success,
             //    and does NOT accidentally negate an assertion inside tap!
             let tapRuns = 0
-            const tappedWrapped = Expect.visible(page.locator(Locator.css(".spinner")), { timeout: "5 seconds" }).pipe(
+            const tappedWrapped = Expect.visible(page, Locator.css(".spinner"), { timeout: "5 seconds" }).pipe(
               Effect.withSpan("wait-spinner"),
               Effect.tap(() =>
                 Effect.sync(() => {
                   tapRuns++
                 }).pipe(
-                  Effect.andThen(Expect.visible(page.locator(Locator.css(".always-vis")), { timeout: "0 millis" }))
+                  Effect.andThen(Expect.visible(page, Locator.css(".always-vis"), { timeout: "0 millis" }))
                 )
               )
             )
@@ -180,7 +180,8 @@ describe("kurogo/testing/Expect", () => {
             // 4. Failure through wrappers: tap does NOT run, inner timeout preserved, AssertionError clearly negated
             let failTapRuns = 0
             const failWrapped = Expect.visible(
-              page.locator(Locator.css(".always-vis").pipe(Locator.describe("Sticky Banner"))),
+              page,
+              Locator.css(".always-vis").pipe(Locator.describe("Sticky Banner")),
               { timeout: "100 millis" }
             ).pipe(
               Effect.withSpan("banner-check"),
@@ -202,7 +203,7 @@ describe("kurogo/testing/Expect", () => {
             assert.strictEqual(failErr.duration, "100ms")
 
             // 5. Outer Expect.not options override inner options & inner Browser.withDefaultTimeout
-            const overrideWrapped = Expect.visible(page.locator(Locator.css(".always-vis"))).pipe(
+            const overrideWrapped = Expect.visible(page, Locator.css(".always-vis")).pipe(
               Browser.withDefaultTimeout("5 seconds"),
               Effect.withSpan("override-test")
             )
@@ -216,7 +217,7 @@ describe("kurogo/testing/Expect", () => {
             assert.strictEqual(overrideErr.duration, "60ms")
 
             // 6. Inner Browser.withDefaultTimeout honored when outer Expect.not omits timeout
-            const ambientWrapped = Expect.visible(page.locator(Locator.css(".always-vis"))).pipe(
+            const ambientWrapped = Expect.visible(page, Locator.css(".always-vis")).pipe(
               Browser.withDefaultTimeout("80 millis"),
               Effect.withSpan("ambient-inner")
             )
@@ -228,7 +229,7 @@ describe("kurogo/testing/Expect", () => {
             // 7. Strict 0 / >1 Unavailable errors still fail under Expect.not through wrappers
             const missingErr = expectAssertionError(
               yield* Expect.not(
-                Expect.enabled(page.locator(Locator.css(".missing")), { timeout: "0 millis" }).pipe(
+                Expect.enabled(page, Locator.css(".missing"), { timeout: "0 millis" }).pipe(
                   Effect.withSpan("strict-0")
                 )
               ).pipe(Effect.flip)
@@ -239,7 +240,7 @@ describe("kurogo/testing/Expect", () => {
 
             const dupErr = expectAssertionError(
               yield* Expect.not(
-                Expect.css(page.locator(Locator.css(".duplicate")), "color", "rgb(0, 0, 0)", {
+                Expect.css(page, Locator.css(".duplicate"), "color", "rgb(0, 0, 0)", {
                   timeout: "0 millis"
                 }).pipe(Effect.tap(() => Effect.void))
               ).pipe(Effect.flip)
@@ -249,7 +250,7 @@ describe("kurogo/testing/Expect", () => {
 
             // 8. Reusability: executing the same negated assertion twice works cleanly
             const reusable = Expect.not(
-              Expect.visible(page.locator(Locator.css(".hidden-now")), { timeout: "5 seconds" })
+              Expect.visible(page, Locator.css(".hidden-now"), { timeout: "5 seconds" })
             )
             yield* reusable
             yield* reusable
@@ -306,7 +307,7 @@ describe("kurogo/testing/Expect", () => {
             // Double negation restores positive semantics even across Effect.withSpan wrappers
             yield* Expect.not(
               Expect.not(
-                Expect.visible(page.locator(Locator.css(".vis")), { timeout: "5 seconds" }).pipe(
+                Expect.visible(page, Locator.css(".vis"), { timeout: "5 seconds" }).pipe(
                   Effect.withSpan("inner")
                 )
               ).pipe(Effect.withSpan("outer"))
@@ -315,7 +316,7 @@ describe("kurogo/testing/Expect", () => {
             // Double negation fails with positive AssertionError message and respects outer timeout override
             const dblFailFiber = yield* Expect.not(
               Expect.not(
-                Expect.visible(page.locator(Locator.css(".hidden")), { timeout: "5 seconds" }).pipe(
+                Expect.visible(page, Locator.css(".hidden"), { timeout: "5 seconds" }).pipe(
                   Effect.withSpan("inner")
                 ),
                 { timeout: "2 seconds" }
@@ -330,11 +331,11 @@ describe("kurogo/testing/Expect", () => {
 
             // Triple negation restores negated semantics
             yield* Expect.not(
-              Expect.not(Expect.not(Expect.visible(page.locator(Locator.css(".hidden")), { timeout: "5 seconds" })))
+              Expect.not(Expect.not(Expect.visible(page, Locator.css(".hidden"), { timeout: "5 seconds" })))
             )
             const tripleFailErr = expectAssertionError(
               yield* Expect.not(
-                Expect.not(Expect.not(Expect.visible(page.locator(Locator.css(".vis")), { timeout: "0 millis" })))
+                Expect.not(Expect.not(Expect.visible(page, Locator.css(".vis"), { timeout: "0 millis" })))
               ).pipe(Effect.flip)
             )
             assert.strictEqual(tripleFailErr.assertion, "Expect.not(Expect.visible)")
@@ -420,18 +421,14 @@ describe("kurogo/testing/Expect", () => {
 
             // Regression (a): Expect.not inside Effect.tap after an already-claimed outer Expect.not stays negated
             yield* Expect.not(
-              Expect.visible(page.locator(Locator.css(".hidden")), { timeout: "5 seconds" }).pipe(
-                Effect.tap(() =>
-                  Expect.not(Expect.visible(page.locator(Locator.css(".hidden")), { timeout: "5 seconds" }))
-                )
+              Expect.visible(page, Locator.css(".hidden"), { timeout: "5 seconds" }).pipe(
+                Effect.tap(() => Expect.not(Expect.visible(page, Locator.css(".hidden"), { timeout: "5 seconds" })))
               )
             )
             const tapInnerNegFail = expectAssertionError(
               yield* Expect.not(
-                Expect.visible(page.locator(Locator.css(".hidden")), { timeout: "5 seconds" }).pipe(
-                  Effect.tap(() =>
-                    Expect.not(Expect.visible(page.locator(Locator.css(".vis")), { timeout: "0 millis" }))
-                  )
+                Expect.visible(page, Locator.css(".hidden"), { timeout: "5 seconds" }).pipe(
+                  Effect.tap(() => Expect.not(Expect.visible(page, Locator.css(".vis"), { timeout: "0 millis" })))
                 )
               ).pipe(Effect.flip)
             )
@@ -594,7 +591,7 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
 
             // Polling until CSS color updates + data-first
-            const animFiber = yield* Expect.css(page.locator(Locator.css(".animating")), "color", "rgb(255, 0, 0)")
+            const animFiber = yield* Expect.css(page, Locator.css(".animating"), "color", "rgb(255, 0, 0)")
               .pipe(Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(animFiber)
@@ -603,16 +600,17 @@ describe("kurogo/testing/Expect", () => {
             // Data-last + RegExp with /g flag preserving lastIndex
             const re = /rgb\(\d+,\s*0,\s*0\)/g
             re.lastIndex = 4
-            yield* page.locator(Locator.css(".box")).pipe(Expect.css("color", re))
+            yield* page.pipe(Expect.css(Locator.css(".box"), "color", re))
             assert.strictEqual(re.lastIndex, 4)
 
             // Custom CSS property trims whitespace
-            yield* page.locator(Locator.css(".box")).pipe(Expect.css("--theme-accent", "#00ff00"))
+            yield* page.pipe(Expect.css(Locator.css(".box"), "--theme-accent", "#00ff00"))
 
             // Mismatch error formatting
             const err = expectAssertionError(
               yield* Expect.css(
-                page.locator(Locator.css(".box").pipe(Locator.describe("Alert"))),
+                page,
+                Locator.css(".box").pipe(Locator.describe("Alert")),
                 "color",
                 "rgb(0, 0, 255)",
                 { timeout: "0 millis" }
@@ -625,19 +623,19 @@ describe("kurogo/testing/Expect", () => {
 
             // Expect.not fast negation
             yield* Expect.not(
-              Expect.css(page.locator(Locator.css(".box")), "color", "rgb(0, 0, 255)", { timeout: "5 seconds" })
+              Expect.css(page, Locator.css(".box"), "color", "rgb(0, 0, 255)", { timeout: "5 seconds" })
             )
 
             // Strictness (0 and >1) fails even under Expect.not
             const zeroErr = expectAssertionError(
               yield* Expect.not(
-                Expect.css(page.locator(Locator.css(".missing")), "color", "red", { timeout: "0 millis" })
+                Expect.css(page, Locator.css(".missing"), "color", "red", { timeout: "0 millis" })
               ).pipe(Effect.flip)
             )
             assert.include(zeroErr.actual ?? "", "0 matching elements")
 
             const dupErr = expectAssertionError(
-              yield* Expect.css(page.locator(Locator.css(".duplicate")), "color", "red", { timeout: "0 millis" }).pipe(
+              yield* Expect.css(page, Locator.css(".duplicate"), "color", "red", { timeout: "0 millis" }).pipe(
                 Effect.flip
               )
             )
@@ -733,23 +731,23 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
 
             // Polling outside -> inside viewport
-            const scrollFiber = yield* page.locator(Locator.css(".scrolling")).pipe(
-              Expect.inViewport(),
+            const scrollFiber = yield* page.pipe(
+              Expect.inViewport(Locator.css(".scrolling")),
               Effect.forkChild
             )
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(scrollFiber)
             assert.strictEqual(scrollCalls, 2)
 
-            // Bare pipe & data-first
-            yield* page.locator(Locator.css(".hero")).pipe(Expect.inViewport)
-            yield* Expect.inViewport(page.locator(Locator.css(".hero")))
+            // Data-last & data-first
+            yield* page.pipe(Expect.inViewport(Locator.css(".hero")))
+            yield* Expect.inViewport(page, Locator.css(".hero"))
 
             // Partial overlap: passes default and ratio: 0.5, fails ratio: 0.75
-            yield* Expect.inViewport(page.locator(Locator.css(".partial")))
-            yield* page.locator(Locator.css(".partial")).pipe(Expect.inViewport({ ratio: 0.5 }))
+            yield* Expect.inViewport(page, Locator.css(".partial"))
+            yield* page.pipe(Expect.inViewport(Locator.css(".partial"), { ratio: 0.5 }))
             const ratioErr = expectAssertionError(
-              yield* Expect.inViewport(page.locator(Locator.css(".partial")), {
+              yield* Expect.inViewport(page, Locator.css(".partial"), {
                 ratio: 0.75,
                 timeout: "0 millis"
               }).pipe(Effect.flip)
@@ -761,22 +759,22 @@ describe("kurogo/testing/Expect", () => {
             // Edge-touching, zero-size, display:none, disconnected are all outside viewport
             for (const sel of [".edge-touching", ".zero-size", ".display-none", ".disconnected"]) {
               const err = expectAssertionError(
-                yield* Expect.inViewport(page.locator(Locator.css(sel)), { timeout: "0 millis" }).pipe(Effect.flip)
+                yield* Expect.inViewport(page, Locator.css(sel), { timeout: "0 millis" }).pipe(Effect.flip)
               )
               assert.strictEqual(err.actual, "outside viewport")
-              yield* Expect.not(Expect.inViewport(page.locator(Locator.css(sel)), { timeout: "5 seconds" }))
+              yield* Expect.not(Expect.inViewport(page, Locator.css(sel), { timeout: "5 seconds" }))
             }
 
             // Strictness (0 and >1) fails even under Expect.not
             const zeroErr = expectAssertionError(
               yield* Expect.not(
-                Expect.inViewport(page.locator(Locator.css(".missing")), { timeout: "0 millis" })
+                Expect.inViewport(page, Locator.css(".missing"), { timeout: "0 millis" })
               ).pipe(Effect.flip)
             )
             assert.include(zeroErr.actual ?? "", "0 matching elements")
 
             const dupErr = expectAssertionError(
-              yield* Expect.inViewport(page.locator(Locator.css(".duplicate")), { timeout: "0 millis" }).pipe(
+              yield* Expect.inViewport(page, Locator.css(".duplicate"), { timeout: "0 millis" }).pipe(
                 Effect.flip
               )
             )
@@ -834,14 +832,14 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
 
             // Editable elements: input, textarea, select, contenteditable, aria role=textbox
-            yield* Expect.editable(page.locator(Locator.css(".input")))
-            yield* page.locator(Locator.css(".textarea")).pipe(Expect.editable)
-            yield* page.locator(Locator.css(".select")).pipe(Expect.editable())
-            yield* Expect.editable(page.locator(Locator.css(".ce")))
-            yield* Expect.editable(page.locator(Locator.css(".aria-box")))
+            yield* Expect.editable(page, Locator.css(".input"))
+            yield* page.pipe(Expect.editable(Locator.css(".textarea")))
+            yield* page.mainFrame.pipe(Expect.editable(Locator.css(".select")))
+            yield* Expect.editable(page, Locator.css(".ce"))
+            yield* Expect.editable(page, Locator.css(".aria-box"))
 
             // Polling readonly -> editable
-            const unlockFiber = yield* Expect.editable(page.locator(Locator.css(".unlocking"))).pipe(Effect.forkChild)
+            const unlockFiber = yield* Expect.editable(page, Locator.css(".unlocking")).pipe(Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(unlockFiber)
             assert.strictEqual(unlockingCalls, 2)
@@ -849,38 +847,38 @@ describe("kurogo/testing/Expect", () => {
             // Disabled variants fail with actual: "disabled" and pass under Expect.not
             for (const sel of [".disabled-prop", ".disabled-fieldset", ".aria-disabled"]) {
               const err = expectAssertionError(
-                yield* Expect.editable(page.locator(Locator.css(sel)), { timeout: "0 millis" }).pipe(Effect.flip)
+                yield* Expect.editable(page, Locator.css(sel), { timeout: "0 millis" }).pipe(Effect.flip)
               )
               assert.strictEqual(err.assertion, "Expect.editable")
               assert.strictEqual(err.actual, "disabled")
-              yield* Expect.not(Expect.editable(page.locator(Locator.css(sel)), { timeout: "5 seconds" }))
+              yield* Expect.not(Expect.editable(page, Locator.css(sel), { timeout: "5 seconds" }))
             }
 
             // Readonly variants fail with actual: "readonly"
             for (const sel of [".readonly-prop", ".aria-readonly"]) {
               const err = expectAssertionError(
-                yield* Expect.editable(page.locator(Locator.css(sel)), { timeout: "0 millis" }).pipe(Effect.flip)
+                yield* Expect.editable(page, Locator.css(sel), { timeout: "0 millis" }).pipe(Effect.flip)
               )
               assert.strictEqual(err.actual, "readonly")
-              yield* Expect.not(Expect.editable(page.locator(Locator.css(sel)), { timeout: "5 seconds" }))
+              yield* Expect.not(Expect.editable(page, Locator.css(sel), { timeout: "5 seconds" }))
             }
 
             // Non-editable element fails with actual: "not editable"
             const divErr = expectAssertionError(
-              yield* Expect.editable(page.locator(Locator.css(".plain-div")), { timeout: "0 millis" }).pipe(Effect.flip)
+              yield* Expect.editable(page, Locator.css(".plain-div"), { timeout: "0 millis" }).pipe(Effect.flip)
             )
             assert.strictEqual(divErr.actual, "not editable")
 
             // Strictness (0 and >1) fails even under Expect.not
             const zeroErr = expectAssertionError(
               yield* Expect.not(
-                Expect.editable(page.locator(Locator.css(".missing")), { timeout: "0 millis" })
+                Expect.editable(page, Locator.css(".missing"), { timeout: "0 millis" })
               ).pipe(Effect.flip)
             )
             assert.include(zeroErr.actual ?? "", "0 matching elements")
 
             const dupErr = expectAssertionError(
-              yield* Expect.editable(page.locator(Locator.css(".duplicate")), { timeout: "0 millis" }).pipe(Effect.flip)
+              yield* Expect.editable(page, Locator.css(".duplicate"), { timeout: "0 millis" }).pipe(Effect.flip)
             )
             assert.include(dupErr.actual ?? "", "strict mode violation")
           })
@@ -922,19 +920,19 @@ describe("kurogo/testing/Expect", () => {
             // Polling + RegExp with /g preserving lastIndex
             const re = /ready:\s*\d+/g
             re.lastIndex = 3
-            const tcFiber = yield* Expect.textContent(page.locator(Locator.css(".updating")), re).pipe(Effect.forkChild)
+            const tcFiber = yield* Expect.textContent(page, Locator.css(".updating"), re).pipe(Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(tcFiber)
             assert.strictEqual(hiddenTextCalls, 2)
             assert.strictEqual(re.lastIndex, 3)
 
             // Trimmed string match (data-last) & null textContent -> ""
-            yield* page.locator(Locator.css(".sr-only")).pipe(Expect.textContent("hidden payload"))
-            yield* Expect.textContent(page.locator(Locator.css(".null-tc")), "")
+            yield* page.pipe(Expect.textContent(Locator.css(".sr-only"), "hidden payload"))
+            yield* Expect.textContent(page, Locator.css(".null-tc"), "")
 
             // Mismatch error formatting
             const err = expectAssertionError(
-              yield* Expect.textContent(page.locator(Locator.css(".sr-only")), "other", { timeout: "0 millis" }).pipe(
+              yield* Expect.textContent(page, Locator.css(".sr-only"), "other", { timeout: "0 millis" }).pipe(
                 Effect.flip
               )
             )
@@ -944,19 +942,19 @@ describe("kurogo/testing/Expect", () => {
 
             // Fast negation via Expect.not
             yield* Expect.not(
-              Expect.textContent(page.locator(Locator.css(".sr-only")), "other", { timeout: "5 seconds" })
+              Expect.textContent(page, Locator.css(".sr-only"), "other", { timeout: "5 seconds" })
             )
 
             // Strictness (0 and >1) fails even under Expect.not
             const zeroErr = expectAssertionError(
               yield* Expect.not(
-                Expect.textContent(page.locator(Locator.css(".missing")), "x", { timeout: "0 millis" })
+                Expect.textContent(page, Locator.css(".missing"), "x", { timeout: "0 millis" })
               ).pipe(Effect.flip)
             )
             assert.include(zeroErr.actual ?? "", "0 matching elements")
 
             const dupErr = expectAssertionError(
-              yield* Expect.textContent(page.locator(Locator.css(".duplicate")), "x", { timeout: "0 millis" }).pipe(
+              yield* Expect.textContent(page, Locator.css(".duplicate"), "x", { timeout: "0 millis" }).pipe(
                 Effect.flip
               )
             )
@@ -1006,8 +1004,8 @@ describe("kurogo/testing/Expect", () => {
 
             // Concurrent polling: .a-ready passes at 50ms, .b-ready passes at 100ms -> total 100ms (not 150ms)
             const concurrentFiber = yield* Expect.all(
-              Expect.visible(page.locator(Locator.css(".a-ready"))),
-              Expect.visible(page.locator(Locator.css(".b-ready")))
+              Expect.visible(page, Locator.css(".a-ready")),
+              Expect.visible(page, Locator.css(".b-ready"))
             ).pipe(Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* TestClock.adjust("50 millis")
@@ -1017,9 +1015,9 @@ describe("kurogo/testing/Expect", () => {
 
             // Aggregates multiple failures concurrently with 1-based indices, full messages, and structured cause
             const multiFailFiber = yield* Expect.all(
-              Expect.visible(page.locator(Locator.css(".never-vis")), { timeout: "50 millis" }),
-              Expect.visible(page.locator(Locator.css(".always-vis")), { timeout: "50 millis" }),
-              Expect.text(page.locator(Locator.css(".label")), "Expected Text", { timeout: "100 millis" })
+              Expect.visible(page, Locator.css(".never-vis"), { timeout: "50 millis" }),
+              Expect.visible(page, Locator.css(".always-vis"), { timeout: "50 millis" }),
+              Expect.text(page, Locator.css(".label"), "Expected Text", { timeout: "100 millis" })
             ).pipe(Effect.flip, Effect.forkChild)
             yield* TestClock.adjust("100 millis")
             const multiErr = expectAssertionError(yield* Fiber.join(multiFailFiber))
@@ -1034,8 +1032,8 @@ describe("kurogo/testing/Expect", () => {
             // Single failure attaches that single AssertionError as cause
             const singleFailErr = expectAssertionError(
               yield* Expect.all(
-                Expect.visible(page.locator(Locator.css(".always-vis")), { timeout: "0 millis" }),
-                Expect.text(page.locator(Locator.css(".label")), "Wrong", { timeout: "0 millis" })
+                Expect.visible(page, Locator.css(".always-vis"), { timeout: "0 millis" }),
+                Expect.text(page, Locator.css(".label"), "Wrong", { timeout: "0 millis" })
               ).pipe(Effect.flip)
             )
             assert.include(singleFailErr.message, "1 of 2 failed:")
@@ -1048,22 +1046,22 @@ describe("kurogo/testing/Expect", () => {
                   reason: new BrowserError.ClosedError({ target: "page" })
                 })
               ),
-              Expect.visible(page.locator(Locator.css(".never-vis")), { timeout: "5 seconds" })
+              Expect.visible(page, Locator.css(".never-vis"), { timeout: "5 seconds" })
             ).pipe(Effect.flip)
             assert.isTrue(BrowserError.isBrowserError(fatalErr))
 
             // Expect.not(Expect.all(a, b)) follows De Morgan's law (passes when any assertion fails, fails when all pass)
             yield* Expect.not(
               Expect.all(
-                Expect.visible(page.locator(Locator.css(".always-vis")), { timeout: "0 millis" }),
-                Expect.visible(page.locator(Locator.css(".never-vis")), { timeout: "0 millis" })
+                Expect.visible(page, Locator.css(".always-vis"), { timeout: "0 millis" }),
+                Expect.visible(page, Locator.css(".never-vis"), { timeout: "0 millis" })
               )
             )
             const notAllPassErr = expectAssertionError(
               yield* Expect.not(
                 Expect.all(
-                  Expect.visible(page.locator(Locator.css(".always-vis")), { timeout: "0 millis" }),
-                  Expect.text(page.locator(Locator.css(".label")), "Actual Text", { timeout: "0 millis" })
+                  Expect.visible(page, Locator.css(".always-vis"), { timeout: "0 millis" }),
+                  Expect.text(page, Locator.css(".label"), "Actual Text", { timeout: "0 millis" })
                 ),
                 { timeout: "0 millis" }
               ).pipe(Effect.flip)
@@ -1184,15 +1182,15 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
 
             // Item 2: probeDisabled honors :disabled pseudo-class (e.g. inside <fieldset disabled>)
-            yield* Expect.disabled(page.locator(Locator.css(".fieldset-disabled")))
-            yield* Expect.not(Expect.enabled(page.locator(Locator.css(".fieldset-disabled")), { timeout: "5 seconds" }))
+            yield* Expect.disabled(page, Locator.css(".fieldset-disabled"))
+            yield* Expect.not(Expect.enabled(page, Locator.css(".fieldset-disabled"), { timeout: "5 seconds" }))
             const enabledErr = expectAssertionError(
-              yield* Expect.enabled(page.locator(Locator.css(".fieldset-disabled")), { timeout: "0 millis" }).pipe(
+              yield* Expect.enabled(page, Locator.css(".fieldset-disabled"), { timeout: "0 millis" }).pipe(
                 Effect.flip
               )
             )
             assert.strictEqual(enabledErr.actual, "disabled")
-            yield* Expect.enabled(page.locator(Locator.css(".no-matches-fn")))
+            yield* Expect.enabled(page, Locator.css(".no-matches-fn"))
 
             // Item 2: probeEditable excludes non-editable <input> types (including attribute fallback)
             for (
@@ -1209,10 +1207,10 @@ describe("kurogo/testing/Expect", () => {
               ]
             ) {
               const err = expectAssertionError(
-                yield* Expect.editable(page.locator(Locator.css(sel)), { timeout: "0 millis" }).pipe(Effect.flip)
+                yield* Expect.editable(page, Locator.css(sel), { timeout: "0 millis" }).pipe(Effect.flip)
               )
               assert.strictEqual(err.actual, "not editable", `expected ${sel} to be not editable`)
-              yield* Expect.not(Expect.editable(page.locator(Locator.css(sel)), { timeout: "5 seconds" }))
+              yield* Expect.not(Expect.editable(page, Locator.css(sel), { timeout: "5 seconds" }))
             }
 
             // Item 2: probeEditable keeps editable <input> types and missing/unknown types
@@ -1228,25 +1226,25 @@ describe("kurogo/testing/Expect", () => {
                 ".input-default"
               ]
             ) {
-              yield* Expect.editable(page.locator(Locator.css(sel)))
+              yield* Expect.editable(page, Locator.css(sel))
             }
 
             // Item 2: non-form editable role matching :disabled reports "disabled"
             const ariaDisErr = expectAssertionError(
-              yield* Expect.editable(page.locator(Locator.css(".aria-disabled-pseudo")), { timeout: "0 millis" }).pipe(
+              yield* Expect.editable(page, Locator.css(".aria-disabled-pseudo"), { timeout: "0 millis" }).pipe(
                 Effect.flip
               )
             )
             assert.strictEqual(ariaDisErr.actual, "disabled")
 
             // Item 17: probeFocused guards el.ownerDocument?.activeElement when ownerDocument is null/undefined
-            yield* Expect.focused(page.locator(Locator.css(".is-focused")))
+            yield* Expect.focused(page, Locator.css(".is-focused"))
             for (const sel of [".null-doc", ".undef-doc"]) {
               const focusErr = expectAssertionError(
-                yield* Expect.focused(page.locator(Locator.css(sel)), { timeout: "0 millis" }).pipe(Effect.flip)
+                yield* Expect.focused(page, Locator.css(sel), { timeout: "0 millis" }).pipe(Effect.flip)
               )
               assert.strictEqual(focusErr.actual, "not focused")
-              yield* Expect.not(Expect.focused(page.locator(Locator.css(sel)), { timeout: "5 seconds" }))
+              yield* Expect.not(Expect.focused(page, Locator.css(sel), { timeout: "5 seconds" }))
             }
           })
         ).pipe(Effect.provide(mock.layer))
@@ -1391,10 +1389,10 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
 
             // Same-origin iframe clipping with border + padding (visible ratio = 0.2)
-            yield* Expect.inViewport(page.locator(Locator.css(".iframe-partial")))
-            yield* Expect.inViewport(page.locator(Locator.css(".iframe-partial")), { ratio: 0.2 })
+            yield* Expect.inViewport(page, Locator.css(".iframe-partial"))
+            yield* Expect.inViewport(page, Locator.css(".iframe-partial"), { ratio: 0.2 })
             const partialErr = expectAssertionError(
-              yield* Expect.inViewport(page.locator(Locator.css(".iframe-partial")), {
+              yield* Expect.inViewport(page, Locator.css(".iframe-partial"), {
                 ratio: 0.3,
                 timeout: "0 millis"
               }).pipe(Effect.flip)
@@ -1402,9 +1400,9 @@ describe("kurogo/testing/Expect", () => {
             assert.strictEqual(partialErr.actual, "outside viewport")
 
             // Nested 2-level same-origin iframes (visible ratio = 0.5)
-            yield* Expect.inViewport(page.locator(Locator.css(".iframe-nested")), { ratio: 0.5 })
+            yield* Expect.inViewport(page, Locator.css(".iframe-nested"), { ratio: 0.5 })
             const nestedErr = expectAssertionError(
-              yield* Expect.inViewport(page.locator(Locator.css(".iframe-nested")), {
+              yield* Expect.inViewport(page, Locator.css(".iframe-nested"), {
                 ratio: 0.6,
                 timeout: "0 millis"
               }).pipe(Effect.flip)
@@ -1414,23 +1412,23 @@ describe("kurogo/testing/Expect", () => {
             // Below-fold, hidden, and disconnected ancestor iframes are outside viewport
             for (const sel of [".iframe-below-fold", ".iframe-hidden", ".iframe-disconnected"]) {
               const err = expectAssertionError(
-                yield* Expect.inViewport(page.locator(Locator.css(sel)), { timeout: "0 millis" }).pipe(Effect.flip)
+                yield* Expect.inViewport(page, Locator.css(sel), { timeout: "0 millis" }).pipe(Effect.flip)
               )
               assert.strictEqual(err.actual, "outside viewport")
             }
 
             // Cross-origin frameElement access throws SecurityError -> safely falls back to iframe's own viewport
-            yield* Expect.inViewport(page.locator(Locator.css(".iframe-cross-origin")), { ratio: 1 })
+            yield* Expect.inViewport(page, Locator.css(".iframe-cross-origin"), { ratio: 1 })
 
             // Valid boundary ratios 0 and 1 pass on fully visible element
-            yield* Expect.inViewport(page.locator(Locator.css(".ok")), { ratio: 0 })
-            yield* Expect.inViewport(page.locator(Locator.css(".ok")), { ratio: 1 })
+            yield* Expect.inViewport(page, Locator.css(".ok"), { ratio: 0 })
+            yield* Expect.inViewport(page, Locator.css(".ok"), { ratio: 1 })
 
             // Invalid ratios are validated lazily (no sync throw), fail immediately with EvaluationError
             // without invoking probes, and are NOT inverted by Expect.not
             const probesBeforeInvalid = probeInvocations
             for (const badRatio of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.1, 1.1]) {
-              const lazyAssertion = Expect.inViewport(page.locator(Locator.css(".ok")), { ratio: badRatio })
+              const lazyAssertion = Expect.inViewport(page, Locator.css(".ok"), { ratio: badRatio })
               assert.isTrue(Expect.isAssertion(lazyAssertion))
               const err = yield* lazyAssertion.pipe(expectBrowserReason("EvaluationError"))
               assert.include(err.message, "ratio")
@@ -1465,7 +1463,7 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
 
             // 1. Expect.* falls back to browser-level defaultTimeout (120ms) when no explicit or ambient timeout is set
-            const visFiber = yield* Expect.visible(page.locator(Locator.css(".never"))).pipe(
+            const visFiber = yield* Expect.visible(page, Locator.css(".never")).pipe(
               Effect.flip,
               Effect.forkChild
             )
@@ -1474,7 +1472,7 @@ describe("kurogo/testing/Expect", () => {
             assert.strictEqual(visErr.duration, "120ms")
 
             // 2. Expect.not fast probe negation honors browser-level defaultTimeout (120ms)
-            const notVisFiber = yield* Expect.not(Expect.visible(page.locator(Locator.css(".always")))).pipe(
+            const notVisFiber = yield* Expect.not(Expect.visible(page, Locator.css(".always"))).pipe(
               Effect.flip,
               Effect.forkChild
             )
@@ -1484,7 +1482,7 @@ describe("kurogo/testing/Expect", () => {
 
             // 2b. Expect.not(Expect.all(...)) propagates browser-level defaultTimeout (120ms) from inner assertions
             const notAllFiber = yield* Expect.not(
-              Expect.all(Expect.visible(page.locator(Locator.css(".always"))))
+              Expect.all(Expect.visible(page, Locator.css(".always")))
             ).pipe(Effect.flip, Effect.forkChild)
             yield* TestClock.adjust("130 millis")
             const notAllErr = expectAssertionError(yield* Fiber.join(notAllFiber))
@@ -1507,7 +1505,7 @@ describe("kurogo/testing/Expect", () => {
             assert.strictEqual(hangErr.duration, "120ms")
 
             // 4. Ambient Browser.withDefaultTimeout overrides browser-level defaultTimeout
-            const ambientFiber = yield* Expect.visible(page.locator(Locator.css(".never"))).pipe(
+            const ambientFiber = yield* Expect.visible(page, Locator.css(".never")).pipe(
               Browser.withDefaultTimeout("70 millis"),
               Effect.flip,
               Effect.forkChild
@@ -1517,7 +1515,7 @@ describe("kurogo/testing/Expect", () => {
             assert.strictEqual(ambientErr.duration, "70ms")
 
             // 5. Explicit options.timeout overrides both ambient and browser-level defaultTimeout
-            const explicitFiber = yield* Expect.visible(page.locator(Locator.css(".never")), { timeout: "40 millis" })
+            const explicitFiber = yield* Expect.visible(page, Locator.css(".never"), { timeout: "40 millis" })
               .pipe(
                 Browser.withDefaultTimeout("70 millis"),
                 Effect.flip,
@@ -1528,7 +1526,7 @@ describe("kurogo/testing/Expect", () => {
             assert.strictEqual(explicitErr.duration, "40ms")
 
             // 6. { timeout: "0 millis" } works cleanly on async probes without clobbering inner RPCs
-            yield* Expect.visible(page.locator(Locator.css(".always")), { timeout: "0 millis" })
+            yield* Expect.visible(page, Locator.css(".always"), { timeout: "0 millis" })
             yield* Expect.poll(
               Effect.yieldNow.pipe(Effect.as("ready")),
               (v) => v === "ready",
@@ -1572,12 +1570,11 @@ describe("kurogo/testing/Expect", () => {
             const browser = yield* Browser.Browser
             const page = yield* browser.newPage()
             const el = Locator.css(".panel")
-            const boundEl = page.locator(el)
             const globalRe = /^item-\d+$/g
             globalRe.lastIndex = 5
 
             // Positive matches including empty-string boolean attribute (`readonly=""`), `/g` RegExp, `__proto__` absence, and empty `{}`
-            yield* Expect.attributes(boundEl, {
+            yield* Expect.attributes(page, el, {
               "data-state": "open",
               "aria-expanded": true,
               readonly: true,
@@ -1587,25 +1584,26 @@ describe("kurogo/testing/Expect", () => {
               ...Object.defineProperty({}, "__proto__", { value: false, enumerable: true })
             })
             assert.strictEqual(globalRe.lastIndex, 5)
-            yield* Expect.attributes(boundEl, {})
-            yield* boundEl.pipe(Expect.attributes({ "data-state": "open", disabled: false }))
-            yield* Expect.not(Expect.attributes(boundEl, { "data-state": "closed" }, { timeout: "0 millis" }))
+            yield* Expect.attributes(page, el, {})
+            yield* page.pipe(Expect.attributes(el, { "data-state": "open", disabled: false }))
+            yield* Expect.not(Expect.attributes(page, el, { "data-state": "closed" }, { timeout: "0 millis" }))
 
             // Standalone Expect.attribute boolean support
-            yield* Expect.attribute(boundEl, "readonly", true)
-            yield* Expect.attribute(boundEl, "disabled", false)
-            yield* Expect.not(Expect.attribute(boundEl, "disabled", true, { timeout: "0 millis" }))
+            yield* Expect.attribute(page, el, "readonly", true)
+            yield* Expect.attribute(page, el, "disabled", false)
+            yield* Expect.not(Expect.attribute(page, el, "disabled", true, { timeout: "0 millis" }))
 
             // Empty `{}` formatting when negated fails cleanly without double space
             const emptyNegErr = expectAssertionError(
-              yield* Expect.not(Expect.attributes(boundEl, {}, { timeout: "0 millis" })).pipe(Effect.flip)
+              yield* Expect.not(Expect.attributes(page, el, {}, { timeout: "0 millis" })).pipe(Effect.flip)
             )
             assert.strictEqual(emptyNegErr.expected, "attributes not matching {}")
 
             // Strictness (0 and >1 elements fail both positive and negated)
             const noneErr = expectAssertionError(
               yield* Expect.attributes(
-                page.locator(Locator.css(".none")),
+                page,
+                Locator.css(".none"),
                 { "data-state": "open" },
                 { timeout: "0 millis" }
               ).pipe(Effect.flip)
@@ -1614,7 +1612,8 @@ describe("kurogo/testing/Expect", () => {
             const multiNegErr = expectAssertionError(
               yield* Expect.not(
                 Expect.attributes(
-                  page.locator(Locator.css(".multi")),
+                  page,
+                  Locator.css(".multi"),
                   { "data-state": "closed" },
                   { timeout: "0 millis" }
                 )
@@ -1656,7 +1655,8 @@ describe("kurogo/testing/Expect", () => {
 
             const failErr = expectAssertionError(
               yield* Expect.attributes(
-                boundEl,
+                page,
+                el,
                 {
                   "data-state": "closed",
                   "aria-expanded": false,
@@ -2060,7 +2060,7 @@ describe("kurogo/testing/Expect", () => {
             const isolatedFiber = yield* Expect.not(
               Expect.poll(
                 Effect.succeed(".banner"),
-                (sel) => Expect.visible(page.locator(Locator.css(sel)), { timeout: "0 millis" }),
+                (sel) => Expect.visible(page, Locator.css(sel), { timeout: "0 millis" }),
                 { timeout: "5 seconds", interval: "25 millis", label: "banner-visible" }
               )
             ).pipe(Effect.forkChild)
@@ -2073,7 +2073,7 @@ describe("kurogo/testing/Expect", () => {
               yield* Expect.not(
                 Expect.poll(
                   Effect.succeed(".always-hidden"),
-                  (sel) => Expect.not(Expect.visible(page.locator(Locator.css(sel)), { timeout: "0 millis" })),
+                  (sel) => Expect.not(Expect.visible(page, Locator.css(sel), { timeout: "0 millis" })),
                   { timeout: "0 millis", label: "hidden-check" }
                 )
               ).pipe(Effect.flip)
@@ -2279,13 +2279,13 @@ describe("kurogo/testing/Expect", () => {
             const page = yield* browser.newPage()
             const play = yield* Play.make(page)
 
-            // Effectful check using page.title, page.locator(...).count, and custom ExpectedThreshold service
+            // Effectful check using page.title, page.count(...), and custom ExpectedThreshold service
             const fiber = yield* play.expect.poll(
               Effect.succeed("Orders"),
               (expectedTitle) =>
                 Effect.gen(function*() {
                   const title = yield* page.title
-                  const items = yield* page.locator(Locator.css(".row")).count
+                  const items = yield* page.count(Locator.css(".row"))
                   const threshold = yield* ExpectedThreshold
                   return title === expectedTitle && items >= threshold
                 }),
@@ -2408,8 +2408,8 @@ describe("kurogo/testing/Expect", () => {
             // 1. Expect.not(Expect.all(...)) passes immediately even when outer timeout < inner timeout
             yield* Expect.not(
               Expect.all(
-                Expect.attached(page.locator(Locator.css(".present")), { timeout: "10 seconds" }),
-                Expect.attached(page.locator(Locator.css(".missing")), { timeout: "10 seconds" })
+                Expect.attached(page, Locator.css(".present"), { timeout: "10 seconds" }),
+                Expect.attached(page, Locator.css(".missing"), { timeout: "10 seconds" })
               ),
               { timeout: "200 millis" }
             )
@@ -2442,7 +2442,7 @@ describe("kurogo/testing/Expect", () => {
 
             // 3. Throwing predicates in Expect.count and Expect.url do NOT falsely pass under Expect.not
             const countErr = yield* Expect.not(
-              Expect.count(page.locator(Locator.css(".present")), () => {
+              Expect.count(page, Locator.css(".present"), () => {
                 throw new ReferenceError("count predicate bug")
               }),
               { timeout: "0 millis" }
@@ -2494,11 +2494,11 @@ describe("kurogo/testing/Expect", () => {
           Effect.gen(function*() {
             const browser = yield* Browser.Browser
             const page = yield* browser.newPage()
-            yield* Expect.disabled(page.locator(Locator.css(".upper")), { timeout: "0 millis" })
-            yield* Expect.not(Expect.editable(page.locator(Locator.css(".upper"))), { timeout: "0 millis" })
-            yield* Expect.disabled(page.locator(Locator.css(".inert")), { timeout: "0 millis" })
-            yield* Expect.not(Expect.editable(page.locator(Locator.css(".inert"))), { timeout: "0 millis" })
-            yield* Expect.enabled(page.locator(Locator.css(".throw")), { timeout: "0 millis" })
+            yield* Expect.disabled(page, Locator.css(".upper"), { timeout: "0 millis" })
+            yield* Expect.not(Expect.editable(page, Locator.css(".upper")), { timeout: "0 millis" })
+            yield* Expect.disabled(page, Locator.css(".inert"), { timeout: "0 millis" })
+            yield* Expect.not(Expect.editable(page, Locator.css(".inert")), { timeout: "0 millis" })
+            yield* Expect.enabled(page, Locator.css(".throw"), { timeout: "0 millis" })
           })
         ).pipe(Effect.provide(mock.layer))
       }))

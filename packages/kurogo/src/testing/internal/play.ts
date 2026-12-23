@@ -1051,24 +1051,22 @@ const makeCursor = (
     click(target, options) {
       const site = Runtime.callSite(cursor.click)
       const locator = typeof target === "string" ? Locator.text(target) : target
-      return runStep(frame.locator(locator).click(options), undefined, site)
+      return runStep(frame.click(locator, options), undefined, site)
     },
 
-    dblclick: step((locator, options) => frame.locator(locator).dblclick(options)),
-    hover: step((locator, options) => frame.locator(locator).hover(options)),
-    focus: step((locator) => frame.locator(locator).focus),
-    blur: step((locator) => frame.locator(locator).blur),
-    fill: step((locator, value, options) => frame.locator(locator).fill(value, options)),
-    clear: step((locator, options) => frame.locator(locator).clear(options)),
-    press: step((locator, key, options) => frame.locator(locator).press(key, options)),
-    pressSequentially: step((locator, textValue, options) =>
-      frame.locator(locator).pressSequentially(textValue, options)
-    ),
-    check: step((locator, options) => frame.locator(locator).check(options)),
-    uncheck: step((locator, options) => frame.locator(locator).uncheck(options)),
-    selectOption: step((locator, values) => frame.locator(locator).selectOption(values)),
-    setInputFiles: step((locator, files) => frame.locator(locator).setInputFiles(files)),
-    scrollIntoViewIfNeeded: step((locator) => frame.locator(locator).scrollIntoViewIfNeeded),
+    dblclick: step((locator, options) => frame.dblclick(locator, options)),
+    hover: step((locator, options) => frame.hover(locator, options)),
+    focus: step((locator) => frame.focus(locator)),
+    blur: step((locator) => frame.blur(locator)),
+    fill: step((locator, value, options) => frame.fill(locator, value, options)),
+    clear: step((locator, options) => frame.clear(locator, options)),
+    press: step((locator, key, options) => frame.press(locator, key, options)),
+    pressSequentially: step((locator, textValue, options) => frame.pressSequentially(locator, textValue, options)),
+    check: step((locator, options) => frame.check(locator, options)),
+    uncheck: step((locator, options) => frame.uncheck(locator, options)),
+    selectOption: step((locator, values) => frame.selectOption(locator, values)),
+    setInputFiles: step((locator, files) => frame.setInputFiles(locator, files)),
+    scrollIntoViewIfNeeded: step((locator) => frame.scrollIntoViewIfNeeded(locator)),
 
     withinFrame(iframe, f) {
       const site = Runtime.callSite(cursor.withinFrame)

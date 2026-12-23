@@ -128,7 +128,7 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
         play.network.expectExact(RawReq, () =>
           Effect.gen(function*() {
             yield* play.page.title
-            yield* play.frame.locator(Locator.css(".item")).count
+            yield* play.frame.count(Locator.css(".item"))
           }))
       ).type.toBe<Effect.Effect<Network.HeldRequest<Option.Option<string>>, Play.PlayError>>()
 
@@ -586,7 +586,7 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
             yield* DialogDep
             return Dialogs.accept(d.defaultValue)
           }),
-          check: () => Effect.all([play.frame.locator(Locator.css(".x")).count, CheckDep], { discard: true })
+          check: () => Effect.all([play.frame.count(Locator.css(".x")), CheckDep], { discard: true })
         })
       ).type.toBe<Effect.Effect<number, Play.PlayError, ApiToken | DialogDep | CheckDep>>()
 

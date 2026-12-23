@@ -52,7 +52,7 @@ const inspectTarget = (
 </html>`)
 
       // Selective recovery from a `TimeoutError` inside `BrowserError`.
-      const optionalBanner = yield* page.locator(missingBanner).innerText.pipe(
+      const optionalBanner = yield* page.innerText(missingBanner).pipe(
         Browser.withDefaultTimeout("250 millis"),
         Effect.catchReason(
           "BrowserError",

@@ -10,28 +10,44 @@ declare const page: Page.Page
 declare const frame: Frame.Frame
 
 describe("kurogo/testing/Expect types", () => {
-  it("types Expect.not across wrapped assertions, double negation, generic wrappers, unbound locator rejections, and non-assertion rejections", () => {
-    const rawBtn = Locator.role("button", { name: "Save" })
-    const btn = page.locator(rawBtn)
+  it("types Expect.not across wrapped assertions, double negation, generic wrappers, invalid target rejections, and non-assertion rejections", () => {
+    const btn = Locator.role("button", { name: "Save" })
     type BrowserAssert = Expect.Assertion<BrowserError.BrowserError, never>
 
-    // BoundLocator assertions have R = never (data-first & pipeable data-last)
-    expect(Expect.visible(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.visible)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.visible())).type.toBe<BrowserAssert>()
+    // Element assertions accept Page or Frame (FrameOps) with R = never (data-first & pipeable data-last)
+    expect(Expect.visible(page, btn)).type.toBe<BrowserAssert>()
+    expect(Expect.visible(frame, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.visible(btn))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.visible(btn))).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.visible(btn, { timeout: "1 second" }))).type.toBe<BrowserAssert>()
+    expect(Expect.visible(btn)).type.toBe<(target: Frame.FrameOps) => BrowserAssert>()
+    expect(Expect.visible(btn)(page)).type.toBe<BrowserAssert>()
+    expect(Expect.visible(btn)(frame)).type.toBe<BrowserAssert>()
 
-    // Passing a pure unbound Locator.Locator to Expect.visible is a compile error
-    expect(Expect.visible).type.not.toBeCallableWith(rawBtn)
-    expect(Expect.visible()).type.not.toBeCallableWith(rawBtn)
-    expect<Locator.Locator>().type.not.toBeAssignableTo<Locator.BoundLocator>()
+    expect(Expect.text(page, btn, "Save")).type.toBe<BrowserAssert>()
+    expect(Expect.text(frame, btn, "Save")).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.text(btn, "Save"))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.text(btn, "Save"))).type.toBe<BrowserAssert>()
+    expect(Expect.text(btn, "Save")).type.toBe<(target: Frame.FrameOps) => BrowserAssert>()
+
+    // Curried data-last Expect.visible(loc) is a function, not an Assertion, and invalid targets are rejected
+    expect(Expect.visible(btn)).type.not.toBeAssignableTo<BrowserAssert>()
+    expect(Expect.visible(btn)).type.not.toBeCallableWith(btn)
+    expect(Expect.visible(btn)).type.not.toBeCallableWith("not-a-target")
+    expect(Expect.visible).type.not.toBeCallableWith("not-a-target", btn)
+    expect(Expect.visible).type.not.toBeCallableWith(btn, btn)
+    expect(Expect.visible).type.not.toBeCallableWith(page, "not-a-locator")
+    expect(Expect.text).type.not.toBeCallableWith("not-a-target", btn, "hi")
+    expect(Expect.text(btn, "hi")).type.not.toBeCallableWith(btn)
+    expect(Expect.not).type.not.toBeCallableWith(Expect.visible(btn))
 
     // Wrapped with Effect.withSpan, Effect.tap, Effect.suspend, Browser.withDefaultTimeout
-    const withSpan = Expect.visible(btn).pipe(Effect.withSpan("check-vis"))
+    const withSpan = Expect.visible(page, btn).pipe(Effect.withSpan("check-vis"))
     expect(Expect.not(withSpan)).type.toBe<BrowserAssert>()
     expect(withSpan.pipe(Expect.not())).type.toBe<BrowserAssert>()
     expect(withSpan.pipe(Expect.not({ interval: "25 millis" }))).type.toBe<BrowserAssert>()
 
-    const withTap = Expect.visible(btn).pipe(
+    const withTap = Expect.visible(page, btn).pipe(
       Effect.tap(() => Effect.flatMap(ApiToken, (t) => t.length > 0 ? Effect.void : Effect.fail("bad-token" as const)))
     )
     expect(Expect.not(withTap)).type.toBe<
@@ -41,20 +57,20 @@ describe("kurogo/testing/Expect types", () => {
       Expect.Assertion<BrowserError.BrowserError | "bad-token", ApiToken>
     >()
 
-    const withSuspend = Effect.suspend(() => Expect.visible(btn))
+    const withSuspend = Effect.suspend(() => Expect.visible(page, btn))
     expect(Expect.not(withSuspend)).type.toBe<BrowserAssert>()
     expect(withSuspend.pipe(Expect.not())).type.toBe<BrowserAssert>()
 
-    const withTimeout = Expect.visible(btn).pipe(Browser.withDefaultTimeout("2 seconds"))
+    const withTimeout = Expect.visible(page, btn).pipe(Browser.withDefaultTimeout("2 seconds"))
     expect(Expect.not(withTimeout)).type.toBe<BrowserAssert>()
 
     // Double negation
-    expect(Expect.not(Expect.not(Expect.visible(btn)))).type.toBe<BrowserAssert>()
+    expect(Expect.not(Expect.not(Expect.visible(page, btn)))).type.toBe<BrowserAssert>()
     expect(Expect.not(Expect.not(withSpan))).type.toBe<BrowserAssert>()
 
     // Generic assertion wrapper preserves exact Assertion<E, R>
     const negateGeneric = <E, R>(a: Expect.Assertion<E, R>): Expect.Assertion<E, R> => Expect.not(a)
-    expect(negateGeneric(Expect.visible(btn))).type.toBe<BrowserAssert>()
+    expect(negateGeneric(Expect.visible(page, btn))).type.toBe<BrowserAssert>()
 
     // Rejections: non-assertion effects lacking AssertionError in E or non-void A are rejected
     expect(Expect.not).type.not.toBeCallableWith(Effect.void)
@@ -64,54 +80,62 @@ describe("kurogo/testing/Expect types", () => {
   })
 
   it("types Expect.css, Expect.inViewport, Expect.editable, Expect.textContent, Expect.url, and Expect.title with R = never", () => {
-    const rawInput = Locator.css("input[name=email]")
-    const input = page.locator(rawInput)
+    const input = Locator.css("input[name=email]")
     type BrowserAssert = Expect.Assertion<BrowserError.BrowserError, never>
 
     // Expect.css
-    expect(Expect.css(input, "color", "rgb(0, 0, 0)")).type.toBe<BrowserAssert>()
-    expect(Expect.css(input, "color", /^rgb\(/, { timeout: "1 second" })).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.css("display", "block"))).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.css("--accent", /^#/, { interval: "20 millis" }))).type.toBe<BrowserAssert>()
-    expect(Expect.css).type.not.toBeCallableWith(rawInput, "color", "red")
-    expect(Expect.css).type.not.toBeCallableWith(input, "color", 123)
-    expect(Expect.css).type.not.toBeCallableWith(input, 123, "red")
+    expect(Expect.css(page, input, "color", "rgb(0, 0, 0)")).type.toBe<BrowserAssert>()
+    expect(Expect.css(frame, input, "color", /^rgb\(/, { timeout: "1 second" })).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.css(input, "display", "block"))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.css(input, "--accent", /^#/, { interval: "20 millis" }))).type.toBe<BrowserAssert>()
+    expect(Expect.css(input, "color", "red")).type.toBe<(target: Frame.FrameOps) => BrowserAssert>()
+    expect(Expect.css).type.not.toBeCallableWith("not-a-frame", input, "color", "red")
+    expect(Expect.css).type.not.toBeCallableWith(page, input, "color", 123)
+    expect(Expect.css).type.not.toBeCallableWith(page, input, 123, "red")
+    expect(Expect.css(input, "color", "red")).type.not.toBeCallableWith(input)
 
     // Expect.inViewport
-    expect(Expect.inViewport(input)).type.toBe<BrowserAssert>()
-    expect(Expect.inViewport(input, { ratio: 0.5, timeout: "1 second" })).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.inViewport)).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.inViewport())).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.inViewport({ ratio: 1 }))).type.toBe<BrowserAssert>()
-    expect(Expect.inViewport).type.not.toBeCallableWith(rawInput)
-    expect(Expect.inViewport).type.not.toBeCallableWith(input, { ratio: "half" })
+    expect(Expect.inViewport(page, input)).type.toBe<BrowserAssert>()
+    expect(Expect.inViewport(frame, input, { ratio: 0.5, timeout: "1 second" })).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.inViewport(input))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.inViewport(input, { ratio: 1 }))).type.toBe<BrowserAssert>()
+    expect(Expect.inViewport(input)).type.toBe<(target: Frame.FrameOps) => BrowserAssert>()
+    expect(Expect.inViewport).type.not.toBeCallableWith("not-a-frame", input)
+    expect(Expect.inViewport).type.not.toBeCallableWith(page, input, { ratio: "half" })
+    expect(Expect.inViewport(input)).type.not.toBeCallableWith(input)
 
     // Expect.editable
-    expect(Expect.editable(input)).type.toBe<BrowserAssert>()
-    expect(Expect.editable(input, { timeout: "1 second" })).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.editable)).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.editable())).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.editable({ interval: "25 millis" }))).type.toBe<BrowserAssert>()
-    expect(Expect.editable).type.not.toBeCallableWith(rawInput)
+    expect(Expect.editable(page, input)).type.toBe<BrowserAssert>()
+    expect(Expect.editable(frame, input, { timeout: "1 second" })).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.editable(input))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.editable(input, { interval: "25 millis" }))).type.toBe<BrowserAssert>()
+    expect(Expect.editable(input)).type.toBe<(target: Frame.FrameOps) => BrowserAssert>()
+    expect(Expect.editable).type.not.toBeCallableWith("not-a-frame", input)
+    expect(Expect.editable(input)).type.not.toBeCallableWith(input)
 
     // Expect.textContent
-    expect(Expect.textContent(input, "hidden")).type.toBe<BrowserAssert>()
-    expect(Expect.textContent(input, /hidden/i, { timeout: "1 second" })).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.textContent("hidden"))).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.textContent(/hidden/, { interval: "25 millis" }))).type.toBe<BrowserAssert>()
-    expect(Expect.textContent).type.not.toBeCallableWith(rawInput, "hidden")
-    expect(Expect.textContent).type.not.toBeCallableWith(input, 42)
+    expect(Expect.textContent(page, input, "hidden")).type.toBe<BrowserAssert>()
+    expect(Expect.textContent(frame, input, /hidden/i, { timeout: "1 second" })).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.textContent(input, "hidden"))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.textContent(input, /hidden/, { interval: "25 millis" }))).type.toBe<BrowserAssert>()
+    expect(Expect.textContent(input, "hidden")).type.toBe<(target: Frame.FrameOps) => BrowserAssert>()
+    expect(Expect.textContent).type.not.toBeCallableWith("not-a-frame", input, "hidden")
+    expect(Expect.textContent).type.not.toBeCallableWith(page, input, 42)
+    expect(Expect.textContent(input, "hidden")).type.not.toBeCallableWith(input)
 
     // Expect.attribute boolean support & Expect.attributes
-    expect(Expect.attribute(input, "disabled", true)).type.toBe<BrowserAssert>()
-    expect(Expect.attribute(input, "disabled", false)).type.toBe<BrowserAssert>()
-    expect(input.pipe(Expect.attribute("disabled", true))).type.toBe<BrowserAssert>()
-    expect(Expect.attributes(input, { "data-state": "open", disabled: false, required: true, name: /email/ })).type
-      .toBe<BrowserAssert>()
-    expect(input.pipe(Expect.attributes({ "data-state": "open", "data-missing": null }, { timeout: "1 second" }))).type
-      .toBe<BrowserAssert>()
-    expect(Expect.attributes).type.not.toBeCallableWith(rawInput, { "data-x": "1" })
-    expect(Expect.attributes).type.not.toBeCallableWith(input, { "data-x": 123 })
+    expect(Expect.attribute(page, input, "disabled", true)).type.toBe<BrowserAssert>()
+    expect(Expect.attribute(frame, input, "disabled", false)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.attribute(input, "disabled", true))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.attribute(input, "disabled", null))).type.toBe<BrowserAssert>()
+    expect(Expect.attributes(page, input, { "data-state": "open", disabled: false, required: true, name: /email/ }))
+      .type.toBe<BrowserAssert>()
+    expect(
+      frame.pipe(Expect.attributes(input, { "data-state": "open", "data-missing": null }, { timeout: "1 second" }))
+    ).type.toBe<BrowserAssert>()
+    expect(Expect.attributes).type.not.toBeCallableWith("not-a-frame", input, { "data-x": "1" })
+    expect(Expect.attributes).type.not.toBeCallableWith(page, input, { "data-x": 123 })
+    expect(Expect.attributes(input, { "data-x": "1" })).type.not.toBeCallableWith(input)
 
     // Expect.url and Expect.title accept Page or Frame (FrameOps) — both data-first and via page.pipe / frame.pipe
     expect(Expect.url(page, "/orders/42")).type.toBe<BrowserAssert>()
@@ -125,13 +149,12 @@ describe("kurogo/testing/Expect types", () => {
     expect(page.pipe(Expect.title("Orders"))).type.toBe<BrowserAssert>()
     expect(frame.pipe(Expect.title(/Orders/))).type.toBe<BrowserAssert>()
     expect(Expect.title("Orders")(frame)).type.toBe<BrowserAssert>()
-    expect(Expect.url).type.not.toBeCallableWith(rawInput, "/orders/42")
+    expect(Expect.url).type.not.toBeCallableWith(input, "/orders/42")
     expect(Expect.title).type.not.toBeCallableWith(input, "Orders")
   })
 
   it("types Expect.all error/context aggregation, Play compatibility, and rejections", () => {
-    const rawEl = Locator.css(".card")
-    const el = page.locator(rawEl)
+    const el = Locator.css(".card")
 
     // Empty Expect.all()
     expect(Expect.all()).type.toBe<Expect.Assertion<never, never>>()
@@ -142,11 +165,11 @@ describe("kurogo/testing/Expect types", () => {
       (n) => n === 1
     )
     const combined = Expect.all(
-      Expect.visible(el),
-      Expect.css(el, "display", "flex"),
+      Expect.visible(page, el),
+      Expect.css(page, el, "display", "flex"),
       Expect.url(page, "/cards"),
       Expect.title(frame, "Cards"),
-      Expect.editable(el).pipe(Effect.withSpan("editable-check")),
+      Expect.editable(frame, el).pipe(Effect.withSpan("editable-check")),
       customPoll
     )
     expect(combined).type.toBe<
@@ -159,22 +182,21 @@ describe("kurogo/testing/Expect types", () => {
     >()
     const checkPlayRun = (play: Play.Play) => {
       expect(play.run(combined)).type.toBe<Effect.Effect<void, Play.PlayError, ApiToken>>()
-      expect(play.expect.all(combined, play.expect(rawEl).toBeVisible())).type.toBe<
+      expect(play.expect.all(combined, play.expect(el).toBeVisible())).type.toBe<
         Effect.Effect<void, Play.PlayError, ApiToken>
       >()
     }
     void checkPlayRun
 
-    // Rejections: non-void effects and non-effects rejected
+    // Rejections: non-void effects, curried assertions, and non-effects rejected
     expect(Expect.all).type.not.toBeCallableWith(page.title)
-    expect(Expect.all).type.not.toBeCallableWith(rawEl)
     expect(Expect.all).type.not.toBeCallableWith(el)
+    expect(Expect.all).type.not.toBeCallableWith(Expect.visible(el))
   })
 
   it("types Expect.poll for sync, effectful, union callbacks, BrowserError propagation, and Promise rejections", () => {
     const query: Effect.Effect<number, "query-err", ApiToken> = Effect.succeed(1)
-    const rawBtn = Locator.role("button", { name: "Save" })
-    const btn = page.locator(rawBtn)
+    const btn = Locator.role("button", { name: "Save" })
     const flag = true as boolean
 
     // Sync boolean & void (data-first & data-last) preserve exact E and R without pollution
@@ -231,7 +253,7 @@ describe("kurogo/testing/Expect types", () => {
       Expect.poll(query, (n) => page.title.pipe(Effect.map((t) => t.length === n)))
     ).type.toBe<Expect.Assertion<"query-err" | BrowserError.BrowserError, ApiToken>>()
     expect(
-      Expect.poll(page.title, () => Expect.visible(btn, { timeout: "0 millis" }))
+      Expect.poll(page.title, () => Expect.visible(page, btn, { timeout: "0 millis" }))
     ).type.toBe<Expect.Assertion<BrowserError.BrowserError, never>>()
 
     // Conditional sync | Effect union callbacks and union of Effects
@@ -250,7 +272,7 @@ describe("kurogo/testing/Expect types", () => {
       Expect.poll(query, (n) =>
         flag
           ? Effect.map(CheckDep, (min) => n >= min)
-          : Expect.visible(btn, { timeout: "0 millis" }))
+          : Expect.visible(page, btn, { timeout: "0 millis" }))
     ).type.toBe<Expect.Assertion<"query-err" | BrowserError.BrowserError, ApiToken | CheckDep>>()
 
     // Composes with Expect.not
@@ -309,7 +331,7 @@ describe("kurogo/testing/Expect types", () => {
         play.expect.poll(Effect.succeed("ok"), (expected) =>
           Effect.gen(function*() {
             const title = yield* play.page.title
-            const count = yield* play.frame.locator(rawBtn).count
+            const count = yield* play.frame.count(btn)
             return title === expected && count > 0
           }))
       ).type.toBe<Effect.Effect<void, Play.PlayError>>()
@@ -318,7 +340,7 @@ describe("kurogo/testing/Expect types", () => {
         play.expect.poll(query, (n) =>
           Effect.gen(function*() {
             yield* play.page.title
-            yield* play.frame.locator(rawBtn).count
+            yield* play.frame.count(btn)
             const min = yield* CheckDep
             if (n < min) return yield* Effect.fail("too-small" as const)
           }))
@@ -335,7 +357,7 @@ describe("kurogo/testing/Expect types", () => {
         play.expect.poll(
           Effect.succeed(1),
           Effect.fnUntraced(function*(n) {
-            yield* play.frame.locator(rawBtn).count
+            yield* play.frame.count(btn)
             const min = yield* CheckDep
             return n >= min
           })

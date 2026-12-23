@@ -295,10 +295,10 @@ describe("Locator & Evaluate", () => {
         assert.instanceOf(frameUser, UserCard)
         assert.strictEqual(frameUser.name, "Grace-frame")
 
-        // BoundLocator.evaluate (Schema.Class & plain)
-        const card = page.locator(Locator.css("div.card"))
-        assert.isTrue(Locator.isBoundLocator(card))
-        const locUser = yield* card.evaluate(
+        // Element evaluate (Schema.Class & plain)
+        const card = Locator.css("div.card")
+        const locUser = yield* page.evaluate(
+          card,
           UserCard,
           (_el, tag) => ({ name: `user-card-one:${tag}`, age: 0 }),
           "schema"
@@ -306,12 +306,13 @@ describe("Locator & Evaluate", () => {
         assert.instanceOf(locUser, UserCard)
         assert.strictEqual(locUser.name, "Grace-schema")
 
-        const locPlain = yield* card.evaluate((el, prefix) => `${prefix}:${el.tagName}`, "p1")
+        const locPlain = yield* page.evaluate(card, (el, prefix) => `${prefix}:${el.tagName}`, "p1")
         assert.strictEqual(locPlain, "el:p1")
 
-        // BoundLocator.evaluateAll (Schema & plain)
+        // Element evaluateAll (Schema & plain)
         const Users = Schema.Array(UserCard)
-        const allUsers = yield* card.evaluateAll(
+        const allUsers = yield* page.evaluateAll(
+          card,
           Users,
           (_els, tag) => [{ name: `user-card-all:${tag}`, age: 0 }],
           "a1"
@@ -320,7 +321,7 @@ describe("Locator & Evaluate", () => {
         assert.instanceOf(allUsers[0], UserCard)
         assert.strictEqual(allUsers[0].name, "Ada-a1")
 
-        const allPlain = yield* card.evaluateAll((els, tag) => els.map(() => `plain-all:${tag}`), "b1")
+        const allPlain = yield* page.evaluateAll(card, (els, tag) => els.map(() => `plain-all:${tag}`), "b1")
         assert.deepStrictEqual(allPlain, ["all:b1"])
 
         // Schema mismatch fails with SchemaError
@@ -374,8 +375,8 @@ describe("Locator & Evaluate", () => {
 
         // Race two locators while one hits a transient context-destroyed error before becoming visible
         const raceFiber = yield* Effect.raceFirst(
-          page.locator(Locator.css("article h1")).waitFor().pipe(Effect.as("ready" as const)),
-          page.locator(Locator.css(".paywall-banner")).waitFor().pipe(Effect.as("paywalled" as const))
+          page.waitFor(Locator.css("article h1")).pipe(Effect.as("ready" as const)),
+          page.waitFor(Locator.css(".paywall-banner")).pipe(Effect.as("paywalled" as const))
         ).pipe(Effect.forkChild)
 
         yield* TestClock.adjust("50 millis")
@@ -384,24 +385,24 @@ describe("Locator & Evaluate", () => {
         assert.strictEqual(outcome, "ready")
 
         // Strict mode failure when >1 element matches, with Locator.describe label threaded into message
-        const dup = page.locator(Locator.css(".duplicate").pipe(Locator.describe("Checkout submit button")))
-        const strictErr = yield* dup.waitFor().pipe(expectBrowserReason("StrictModeError"))
+        const dup = Locator.css(".duplicate").pipe(Locator.describe("Checkout submit button"))
+        const strictErr = yield* page.waitFor(dup).pipe(expectBrowserReason("StrictModeError"))
         assert.strictEqual(strictErr.count, 3)
         assert.strictEqual(strictErr.selector, ".duplicate")
         assert.include(strictErr.message, "Checkout submit button")
         assert.include(strictErr.message, ".duplicate")
 
-        // ActionabilityError enriched with BoundLocator.describe label
-        const readonlyDiv = page.locator(Locator.css("div#readonly")).describe("Coupon input")
-        const actErr = yield* readonlyDiv.fill("SAVE10").pipe(expectBrowserReason("ActionabilityError"))
+        // ActionabilityError enriched with Locator.describe label
+        const readonlyDiv = Locator.css("div#readonly").pipe(Locator.describe("Coupon input"))
+        const actErr = yield* page.fill(readonlyDiv, "SAVE10").pipe(expectBrowserReason("ActionabilityError"))
         assert.strictEqual(actErr.action, "fill")
         assert.strictEqual(actErr.selector, "div#readonly")
         assert.include(actErr.description, "Coupon input")
         assert.include(actErr.message, "Coupon input")
 
         // Ambient Browser.withDefaultTimeout produces BrowserError(TimeoutError) enriched with Locator.describe
-        const missing = page.locator(Locator.css(".never-appears").pipe(Locator.describe("Order confirmation banner")))
-        const timeoutFiber = yield* missing.waitFor("visible").pipe(
+        const missing = Locator.css(".never-appears").pipe(Locator.describe("Order confirmation banner"))
+        const timeoutFiber = yield* page.waitFor(missing, "visible").pipe(
           Browser.withDefaultTimeout("120 millis"),
           expectBrowserReason("TimeoutError"),
           Effect.forkChild
@@ -434,7 +435,7 @@ describe("Locator & Evaluate", () => {
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
         // Without override, 80ms timeout expires before the 4th poll (150ms)
-        const fiber = yield* page.locator(Locator.css(".slow")).waitFor().pipe(
+        const fiber = yield* page.waitFor(Locator.css(".slow")).pipe(
           Browser.withDefaultTimeout("Infinity"),
           Effect.forkChild
         )
@@ -494,27 +495,27 @@ describe("Locator & Evaluate", () => {
 
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
-        const submit = page.locator(Locator.css("button.submit"))
-        yield* submit.click()
-        yield* submit.click({})
-        yield* submit.click({ force: true })
-        yield* page.mainFrame.locator(Locator.css("button.submit")).click()
+        const submit = Locator.css("button.submit")
+        yield* page.click(submit)
+        yield* page.click(submit, {})
+        yield* page.click(submit, { force: true })
+        yield* page.mainFrame.click(submit)
 
-        yield* page.locator(Locator.css("input[name=password]")).fill(Redacted.make("s3cr3t"))
-        yield* page.locator(Locator.css("input[name=confirm]")).fill(Redacted.make("s3cr3t-2"))
+        yield* page.fill(Locator.css("input[name=password]"), Redacted.make("s3cr3t"))
+        yield* page.fill(Locator.css("input[name=confirm]"), Redacted.make("s3cr3t-2"))
         assert.deepStrictEqual(fillValues, ["s3cr3t", "s3cr3t-2"])
 
-        yield* page.locator(Locator.css("input[name=pin]")).pressSequentially(Redacted.make("42"))
+        yield* page.pressSequentially(Locator.css("input[name=pin]"), Redacted.make("42"))
         yield* page.keyboard.insertText(Redacted.make("otp"))
 
-        assert.strictEqual(yield* page.locator(Locator.css("li")).count, 2)
-        assert.strictEqual(yield* page.locator(Locator.css("h1")).innerText, "Hello")
+        assert.strictEqual(yield* page.count(Locator.css("li")), 2)
+        assert.strictEqual(yield* page.innerText(Locator.css("h1")), "Hello")
 
-        const selected = yield* page.locator(Locator.css("select#country")).selectOption("de")
+        const selected = yield* page.selectOption(Locator.css("select#country"), "de")
         assert.deepStrictEqual(selected, ["de"])
 
-        yield* page.locator(Locator.css("input[type=file]")).setInputFiles("/tmp/report.pdf")
-        const tagName = yield* page.locator(Locator.css("div.card")).evaluate((el) => el.tagName)
+        yield* page.setInputFiles(Locator.css("input[type=file]"), "/tmp/report.pdf")
+        const tagName = yield* page.evaluate(Locator.css("div.card"), (el) => el.tagName)
         assert.strictEqual(tagName, "DIV")
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
 
@@ -600,14 +601,14 @@ describe("Locator & Evaluate", () => {
 
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
-        const fillFiber = yield* page.locator(Locator.css("input#delayed")).fill("hello").pipe(Effect.forkChild)
+        const fillFiber = yield* page.fill(Locator.css("input#delayed"), "hello").pipe(Effect.forkChild)
         yield* TestClock.adjust("50 millis")
         yield* TestClock.adjust("50 millis")
         yield* TestClock.adjust("50 millis")
         yield* Fiber.join(fillFiber)
         assert.strictEqual(attempts, 4)
 
-        const err = yield* page.locator(Locator.css("div#readonly")).fill("hello").pipe(
+        const err = yield* page.fill(Locator.css("div#readonly"), "hello").pipe(
           expectBrowserReason("ActionabilityError")
         )
         assert.strictEqual(err.action, "fill")
@@ -615,7 +616,7 @@ describe("Locator & Evaluate", () => {
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
-  it.effect("element locator.screenshot honors omitBackground and injects bundler __name guard in evaluate", () =>
+  it.effect("element page.screenshot honors omitBackground and injects bundler __name guard in evaluate", () =>
     Effect.gen(function*() {
       const evalDecls: Array<string> = []
       const mock = yield* makeMockBrowser((cmd) => {
@@ -648,13 +649,13 @@ describe("Locator & Evaluate", () => {
 
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
-        const badge = page.locator(Locator.css(".badge"))
-        const bytes = yield* badge.screenshot({ omitBackground: true })
+        const badge = Locator.css(".badge")
+        const bytes = yield* page.screenshot(badge, { omitBackground: true })
         assert.isAbove(bytes.byteLength, 0)
 
         yield* page.evaluate(() => __name(() => 42, "pageHelper")())
-        yield* badge.evaluate(() => __name(() => 42, "elHelper")())
-        yield* badge.evaluateAll(() => __name(() => 42, "allHelper")())
+        yield* page.evaluate(badge, () => __name(() => 42, "elHelper")())
+        yield* page.evaluateAll(badge, () => __name(() => 42, "allHelper")())
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
@@ -739,13 +740,13 @@ describe("Locator & Evaluate", () => {
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
         // fill auto-waits while readonly
-        const fillFiber = yield* page.locator(Locator.css("input#ro")).fill("abc").pipe(Effect.forkChild)
+        const fillFiber = yield* page.fill(Locator.css("input#ro"), "abc").pipe(Effect.forkChild)
         yield* TestClock.adjust("50 millis")
         yield* TestClock.adjust("50 millis")
         yield* Fiber.join(fillFiber)
         assert.strictEqual(readonlyAttempts, 3)
 
-        yield* page.locator(Locator.css("button#ok")).click()
+        yield* page.click(Locator.css("button#ok"))
 
         // Behaviorally execute captured fill & click helpers against mock DOM elements:
         // - disabled elements fail BEFORE scrollIntoView
@@ -839,26 +840,28 @@ describe("Locator & Evaluate", () => {
         assert.deepStrictEqual(clickOk.point, { x: 30, y: 30 })
 
         // clear reports action: "clear" (not "fill")
-        const clearErr = yield* page.locator(Locator.css("div#not-input")).clear().pipe(
+        const clearErr = yield* page.clear(Locator.css("div#not-input")).pipe(
           expectBrowserReason("ActionabilityError")
         )
         assert.strictEqual(clearErr.action, "clear")
 
         // selectOption auto-waits for missing options without wiping existing selection
-        const selectFiber = yield* page.locator(Locator.css("select#async")).selectOption("us").pipe(Effect.forkChild)
+        const selectFiber = yield* page.selectOption(Locator.css("select#async"), "us").pipe(Effect.forkChild)
         yield* TestClock.adjust("50 millis")
         yield* TestClock.adjust("50 millis")
         const selected = yield* Fiber.join(selectFiber)
         assert.deepStrictEqual(selected, ["us"])
         assert.strictEqual(selectAttempts, 3)
 
-        const notSelectErr = yield* page.locator(Locator.css("div#not-select")).selectOption("x").pipe(
+        const notSelectErr = yield* page.selectOption(Locator.css("div#not-select"), "x").pipe(
           expectBrowserReason("ActionabilityError")
         )
         assert.strictEqual(notSelectErr.action, "selectOption")
 
         // Ambiguous inFrame locator enforces strict mode
-        const frameStrictErr = yield* page.locator(Locator.css("button")).inFrame(Locator.css("iframe")).click().pipe(
+        const frameStrictErr = yield* page.click(
+          Locator.css("button").pipe(Locator.inFrame(Locator.css("iframe")))
+        ).pipe(
           expectBrowserReason("StrictModeError")
         )
         assert.strictEqual(frameStrictErr.count, 2)
@@ -890,7 +893,7 @@ describe("Locator & Evaluate", () => {
         assert.strictEqual(sidebarFrame.selector, "#sidebar >> iframe.panel")
         const sidebarBtn = Locator.css("button.save").pipe(Locator.inFrame(sidebarFrame))
         assert.strictEqual(sidebarBtn.selector, "#sidebar >> iframe.panel >> button.save")
-        yield* page.locator(sidebarBtn).count
+        yield* page.count(sidebarBtn)
 
         // 2. Nested inFrame -> find -> inFrame preserves full chain
         const outerFrame = Locator.css("iframe#outer")
@@ -901,14 +904,14 @@ describe("Locator & Evaluate", () => {
         assert.strictEqual(innerFrame.selector, "iframe#outer >> div.wrap >> iframe#inner")
         const nestedBtn = Locator.css("button.go").pipe(Locator.inFrame(innerFrame))
         assert.strictEqual(nestedBtn.selector, "iframe#outer >> frame >> div.wrap >> iframe#inner >> button.go")
-        yield* page.locator(nestedBtn).count
+        yield* page.count(nestedBtn)
 
         // 3. InFrame filter({ has }), and/or lift shared frameChain properly
         const inFrameFiltered = Locator.css(".card").pipe(
           Locator.inFrame(outerFrame),
           Locator.filter({ has: Locator.css("button").pipe(Locator.inFrame(outerFrame)) })
         )
-        yield* page.locator(inFrameFiltered).count
+        yield* page.count(inFrameFiltered)
 
         const inFrameCombined = Locator.css("span").pipe(
           Locator.inFrame(
@@ -919,7 +922,7 @@ describe("Locator & Evaluate", () => {
             )
           )
         )
-        yield* page.locator(inFrameCombined).count
+        yield* page.count(inFrameCombined)
 
         // 4. Cross-frame combinations across different inFrame chains fail cleanly
         const frameA = Locator.css("iframe#a")
@@ -929,30 +932,31 @@ describe("Locator & Evaluate", () => {
           Locator.inFrame(frameA),
           Locator.and(Locator.css("button").pipe(Locator.inFrame(frameB)))
         )
-        const diffFrameLocatorsErr = yield* page.locator(diffFrameAnd).count.pipe(
+        const diffFrameLocatorsErr = yield* page.count(diffFrameAnd).pipe(
           expectBrowserReason("ActionabilityError")
         )
         assert.include(diffFrameLocatorsErr.description, "different frames")
 
-        const rhsInvalidErr = yield* page.locator(Locator.css("div")).or(diffFrameAnd).evaluate(
+        const rhsInvalidErr = yield* page.evaluate(
+          Locator.css("div").pipe(Locator.or(diffFrameAnd)),
           (el) => el.tagName
         ).pipe(expectBrowserReason("ActionabilityError"))
         assert.include(rhsInvalidErr.description, "different frames")
 
-        const diffFrameFilterErr = yield* page.locator(
+        const diffFrameFilterErr = yield* page.count(
           Locator.css(".card").pipe(
             Locator.inFrame(frameA),
             Locator.filter({ has: Locator.css("button").pipe(Locator.inFrame(frameB)) })
           )
-        ).count.pipe(expectBrowserReason("ActionabilityError"))
+        ).pipe(expectBrowserReason("ActionabilityError"))
         assert.include(diffFrameFilterErr.description, "different frames")
 
         // Propagates through further chaining and inFrame
-        const derivedErr = yield* page.locator(
+        const derivedErr = yield* page.count(
           Locator.css("span").pipe(
             Locator.inFrame(diffFrameAnd.pipe(Locator.first, Locator.find(Locator.css("iframe"))))
           )
-        ).count.pipe(expectBrowserReason("ActionabilityError"))
+        ).pipe(expectBrowserReason("ActionabilityError"))
         assert.include(derivedErr.description, "different frames")
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
 
@@ -1173,7 +1177,7 @@ describe("Locator & Evaluate", () => {
           fId: outerFrame.id,
           fUrl: yield* outerFrame.url,
           tabUrl: yield* page.url,
-          heading: yield* outerFrame.locator(Locator.css("h1")).innerText
+          heading: yield* outerFrame.innerText(Locator.css("h1"))
         }
 
         assert.deepStrictEqual(outerResult, {
@@ -1189,7 +1193,7 @@ describe("Locator & Evaluate", () => {
         assert.deepStrictEqual(
           {
             innerId: innerFrame.id,
-            innerText: yield* innerFrame.locator(Locator.css("h1")).innerText,
+            innerText: yield* innerFrame.innerText(Locator.css("h1")),
             parentId: Option.getOrThrow(innerFrame.parent).id,
             mainId: innerFrame.mainFrame.id
           },
@@ -1204,7 +1208,7 @@ describe("Locator & Evaluate", () => {
         // Nested frame.frame resolves child iframe relative to outerFrame
         const innerFromOuter = yield* outerFrame.frame(Locator.css("iframe#inner"))
         assert.strictEqual(innerFromOuter.id, "frame-inner")
-        assert.strictEqual(yield* innerFromOuter.locator(Locator.css("h1")).innerText, "inner-text")
+        assert.strictEqual(yield* innerFromOuter.innerText(Locator.css("h1")), "inner-text")
 
         // page.childFrame by index, name/URL string, RegExp (without mutating lastIndex), and predicate
         assert.strictEqual((yield* page.childFrame(1)).id, "frame-side")
@@ -1288,13 +1292,13 @@ describe("Locator & Evaluate", () => {
 
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
-        const div = page.locator(Locator.css("div"))
+        const div = Locator.css("div")
 
-        const syncResult = yield* div.evaluateAll(() => ({ __strictMode: true, count: 2 }))
+        const syncResult = yield* page.evaluateAll(div, () => ({ __strictMode: true, count: 2 }))
         assert.deepStrictEqual(syncResult, { __strictMode: true, count: 2 })
 
         // Adversarial object matching the internal envelope shape still round-trips safely
-        const spoofedEnvelope = yield* div.evaluateAll(() => ({
+        const spoofedEnvelope = yield* page.evaluateAll(div, () => ({
           __kurogo_locator_envelope__: true,
           ok: false,
           strictModeCount: 99
@@ -1306,13 +1310,13 @@ describe("Locator & Evaluate", () => {
         })
 
         // Top-level unserializable primitives pass through unwrapped so CDP unserializableValue works
-        const nanResult = yield* div.evaluateAll(() => Number.NaN)
+        const nanResult = yield* page.evaluateAll(div, () => Number.NaN)
         assert.isTrue(Number.isNaN(nanResult))
 
-        const bigintResult = yield* div.evaluateAll(() => 42n)
+        const bigintResult = yield* page.evaluateAll(div, () => 42n)
         assert.strictEqual(bigintResult, 42n)
 
-        const asyncResult = yield* div.evaluateAll(async () => ({ __strictMode: true, count: 3 }))
+        const asyncResult = yield* page.evaluateAll(div, async () => ({ __strictMode: true, count: 3 }))
         assert.deepStrictEqual(asyncResult, { __strictMode: true, count: 3 })
         assert.strictEqual(asyncEnvelopes.length, 1)
         assert.deepStrictEqual(yield* Effect.promise(() => asyncEnvelopes[0]), {
@@ -1322,12 +1326,12 @@ describe("Locator & Evaluate", () => {
         })
 
         // User-thrown { __strictMode: true } must surface as EvaluationError, not StrictModeError
-        yield* div.evaluateAll(() => {
+        yield* page.evaluateAll(div, () => {
           throw { __strictMode: true, count: 9 }
         }).pipe(expectBrowserReason("EvaluationError"))
 
         // Genuine ambiguous InFrame still fails with StrictModeError
-        const strictErr = yield* page.locator(Locator.css("button")).inFrame(Locator.css("iframe")).count.pipe(
+        const strictErr = yield* page.count(Locator.css("button").pipe(Locator.inFrame(Locator.css("iframe")))).pipe(
           expectBrowserReason("StrictModeError")
         )
         assert.strictEqual(strictErr.count, 2)
@@ -1410,8 +1414,8 @@ describe("Locator & Evaluate", () => {
         yield* Effect.yieldNow
 
         // Call 1 sends full installer helper; Call 2 in same executionContextId uses compact cached invoker
-        yield* page.locator(Locator.css(".item")).innerText
-        yield* page.locator(Locator.css(".item")).innerText
+        yield* page.innerText(Locator.css(".item"))
+        yield* page.innerText(Locator.css(".item"))
         assert.isAbove(seenDecls[0]!.length, 2000)
         assert.isBelow(seenDecls[1]!.length, seenDecls[0]!.length / 5)
 
@@ -1445,7 +1449,7 @@ describe("Locator & Evaluate", () => {
 
         // Cache miss triggers transparent fallback to full installer
         simulateCacheMiss = true
-        yield* page.locator(Locator.css(".item")).innerText
+        yield* page.innerText(Locator.css(".item"))
         assert.isBelow(seenDecls[2]!.length, seenDecls[0]!.length / 5)
         assert.isAbove(seenDecls[3]!.length, 2000)
 
@@ -1459,7 +1463,7 @@ describe("Locator & Evaluate", () => {
         )
         yield* Effect.yieldNow
         yield* Effect.yieldNow
-        yield* page.locator(Locator.css(".item")).innerText
+        yield* page.innerText(Locator.css(".item"))
         assert.isAbove(seenDecls[4]!.length, 2000)
 
         // page.waitForFunction retries transient errors + falsy slices using fast adaptive schedule
@@ -1669,32 +1673,30 @@ describe("Locator & Evaluate", () => {
         yield* Effect.yieldNow
 
         // 1. Main frame fast path
-        const mainBtnLoc = page.locator(Locator.css("#main-btn"))
-        const mainBox = yield* mainBtnLoc.boundingBox
+        const mainBtnLoc = Locator.css("#main-btn")
+        const mainBox = yield* page.boundingBox(mainBtnLoc)
         assert.deepStrictEqual(Option.getOrUndefined(mainBox), { x: 10, y: 20, width: 80, height: 30 })
-        yield* mainBtnLoc.click()
-        yield* mainBtnLoc.hover()
-        yield* mainBtnLoc.screenshot()
+        yield* page.click(mainBtnLoc)
+        yield* page.hover(mainBtnLoc)
+        yield* page.screenshot(mainBtnLoc)
 
         // 2. Nested Locator.inFrame (runs on main frame)
-        const nestedInFrame = page.locator(
-          Locator.css("#btn").pipe(
-            Locator.inFrame(Locator.css("#inner")),
-            Locator.inFrame(Locator.css("#outer"))
-          )
+        const nestedInFrame = Locator.css("#btn").pipe(
+          Locator.inFrame(Locator.css("#inner")),
+          Locator.inFrame(Locator.css("#outer"))
         )
-        assert.deepStrictEqual(Option.getOrUndefined(yield* nestedInFrame.boundingBox), expectedBox)
-        yield* nestedInFrame.click()
-        yield* nestedInFrame.hover()
-        yield* nestedInFrame.screenshot()
+        assert.deepStrictEqual(Option.getOrUndefined(yield* page.boundingBox(nestedInFrame)), expectedBox)
+        yield* page.click(nestedInFrame)
+        yield* page.hover(nestedInFrame)
+        yield* page.screenshot(nestedInFrame)
 
         // 3. Nested page.frame (runs in inner frame execution context)
         const innerFrame = yield* page.frame(Locator.css("#outer"), Locator.css("#inner"))
-        const innerBtn = innerFrame.locator(Locator.css("#btn"))
-        assert.deepStrictEqual(Option.getOrUndefined(yield* innerBtn.boundingBox), expectedBox)
-        yield* innerBtn.click()
-        yield* innerBtn.hover()
-        yield* innerBtn.screenshot()
+        const innerBtn = Locator.css("#btn")
+        assert.deepStrictEqual(Option.getOrUndefined(yield* innerFrame.boundingBox(innerBtn)), expectedBox)
+        yield* innerFrame.click(innerBtn)
+        yield* innerFrame.hover(innerBtn)
+        yield* innerFrame.screenshot(innerBtn)
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
@@ -1805,15 +1807,16 @@ describe("Locator & Evaluate", () => {
         yield* Effect.yieldNow
 
         // 1. Primitive return (count -> number) primes the helper cache for subsequent calls
-        assert.strictEqual(yield* page.locator(Locator.css(".a")).count, 3)
-        assert.strictEqual(yield* page.locator(Locator.css(".b")).count, 3)
+        assert.strictEqual(yield* page.count(Locator.css(".a")), 3)
+        assert.strictEqual(yield* page.count(Locator.css(".b")), 3)
         assert.isAbove(decls[0]!.length, 2000)
         assert.isBelow(decls[1]!.length, 600)
 
         // Empty object, array containing empty object, and non-object items fail with ActionabilityError
         for (const invalid of [{}, [{}], [null]] as ReadonlyArray<unknown>) {
           const callsBeforeEmpty = decls.length
-          const emptyErr = yield* page.locator(Locator.css("select#country")).selectOption(
+          const emptyErr = yield* page.selectOption(
+            Locator.css("select#country"),
             invalid as Locator.SelectOption
           ).pipe(
             expectBrowserReason("ActionabilityError")
@@ -1823,9 +1826,9 @@ describe("Locator & Evaluate", () => {
         }
 
         // Capture fill and selectOption declarations (executed with helper primed via runCount)
-        yield* page.locator(Locator.css("input#name")).fill("Ada")
-        yield* page.locator(Locator.css("select#country")).selectOption({ value: "de", label: "Germany" })
-        yield* page.locator(Locator.css("select#country")).selectOption([
+        yield* page.fill(Locator.css("input#name"), "Ada")
+        yield* page.selectOption(Locator.css("select#country"), { value: "de", label: "Germany" })
+        yield* page.selectOption(Locator.css("select#country"), [
           { label: "Germany" },
           { index: 0 },
           "us"
@@ -1975,7 +1978,7 @@ describe("Locator & Evaluate", () => {
         }
         return undefined
       })
-      yield* Effect.flatMap(Page.Page, (page) => page.locator(Locator.css(".seed")).count).pipe(
+      yield* Effect.flatMap(Page.Page, (page) => page.count(Locator.css(".seed"))).pipe(
         Effect.provide(Page.layerIsolated()),
         Effect.provide(helperMock.layer)
       )
@@ -2143,12 +2146,12 @@ describe("Locator & Evaluate", () => {
 
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
-        const missing = page.locator(Locator.css("#missing"))
+        const missing = Locator.css("#missing")
         const cases: ReadonlyArray<readonly [string, Effect.Effect<unknown, unknown>]> = [
-          ["press", missing.press("Enter")],
-          ["pressSequentially", missing.pressSequentially("hi")],
-          ["check", missing.check()],
-          ["screenshot", missing.screenshot()]
+          ["press", page.press(missing, "Enter")],
+          ["pressSequentially", page.pressSequentially(missing, "hi")],
+          ["check", page.check(missing)],
+          ["screenshot", page.screenshot(missing)]
         ]
         for (const [operation, action] of cases) {
           const fiber = yield* action.pipe(expectBrowserReason("TimeoutError"), Effect.forkChild)
@@ -2187,19 +2190,24 @@ describe("Locator & Evaluate", () => {
 
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
-        const loc = page.locator(Locator.css("#item"))
-        assert.isTrue(yield* loc.isVisible)
-        assert.isFalse(yield* loc.isHidden)
-        assert.isTrue(yield* loc.isEnabled)
-        assert.isFalse(yield* loc.isDisabled)
-        assert.isTrue(yield* loc.isChecked)
-        assert.strictEqual(yield* loc.innerHTML, "<b>hi</b>")
-        assert.strictEqual(yield* loc.inputValue, "typed")
-        assert.deepStrictEqual(yield* loc.allTextContents, ["one", "two"])
-        yield* loc.dblclick()
-        yield* loc.blur
-        yield* loc.uncheck()
-        yield* loc.scrollIntoViewIfNeeded
+        const loc = Locator.css("#item")
+        assert.isTrue(yield* page.isVisible(loc))
+        assert.isFalse(yield* page.isHidden(loc))
+        assert.isTrue(yield* page.isEnabled(loc))
+        assert.isFalse(yield* page.isDisabled(loc))
+        assert.isTrue(yield* page.isChecked(loc))
+        assert.strictEqual(yield* page.innerHTML(loc), "<b>hi</b>")
+        assert.strictEqual(yield* page.inputValue(loc), "typed")
+        assert.deepStrictEqual(yield* page.allTextContents(loc), ["one", "two"])
+        const allItems = yield* page.all(loc)
+        assert.strictEqual(allItems.length, 1)
+        assert.isTrue(Locator.isLocator(allItems[0]))
+        assert.isTrue(Equal.equals(allItems[0], Locator.nth(loc, 0)))
+        assert.strictEqual(yield* page.innerHTML(allItems[0]), "<b>hi</b>")
+        yield* page.dblclick(loc)
+        yield* page.blur(loc)
+        yield* page.uncheck(loc)
+        yield* page.scrollIntoViewIfNeeded(loc)
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
 
@@ -2214,7 +2222,7 @@ describe("Locator & Evaluate", () => {
         }
         return undefined
       })
-      yield* Effect.flatMap(Page.Page, (page) => page.locator(Locator.css("#seed")).count).pipe(
+      yield* Effect.flatMap(Page.Page, (page) => page.count(Locator.css("#seed"))).pipe(
         Effect.provide(Page.layerIsolated()),
         Effect.provide(mock.layer)
       )

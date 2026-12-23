@@ -415,7 +415,7 @@ describe("CDP page.frame", () => {
           // page.url still reads the main tab URL
           assert.strictEqual(yield* page.url, "https://example.com/parent")
           assert.strictEqual(yield* childFrame.title, "Child Document Title")
-          assert.strictEqual(yield* childFrame.locator(Locator.css("button.inside")).innerText, "Inside Button")
+          assert.strictEqual(yield* childFrame.innerText(Locator.css("button.inside")), "Inside Button")
 
           // Record how many globalThis evaluations happened before triggering stale context
           const globalBefore = (yield* mock.sentCommands).filter(
@@ -662,17 +662,17 @@ describe("CDP page.frame", () => {
           const browser = yield* Browser.Browser
           const page = yield* browser.newPage()
           const oopif = yield* page.frame(Locator.css("iframe#cross-origin"))
-          const btn = oopif.locator(Locator.css("#btn"))
-          const box = yield* btn.boundingBox
+          const btn = Locator.css("#btn")
+          const box = yield* oopif.boundingBox(btn)
           assert.deepStrictEqual(Option.getOrUndefined(box), { x: 97, y: 147, width: 120, height: 40 })
 
-          yield* btn.click()
-          yield* btn.hover()
-          yield* btn.screenshot()
+          yield* oopif.click(btn)
+          yield* oopif.hover(btn)
+          yield* oopif.screenshot(btn)
 
           // Graceful fallback if DOM.getBoxModel fails
           failBoxModel = true
-          const fallbackBox = yield* btn.boundingBox
+          const fallbackBox = yield* oopif.boundingBox(btn)
           assert.deepStrictEqual(Option.getOrUndefined(fallbackBox), { x: 25, y: 45, width: 120, height: 40 })
         })
       ).pipe(Effect.provide(mock.layer))

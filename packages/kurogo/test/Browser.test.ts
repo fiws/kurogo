@@ -598,7 +598,7 @@ describe("Browser & BrowserContext", () => {
         // Reusing captured page after scope exited -> target: "page"
         const pageTitleErr = yield* leakedPage.title.pipe(expectBrowserReason("ClosedError"))
         assert.strictEqual(pageTitleErr.target, "page")
-        const pageLocErr = yield* leakedPage.locator(Locator.css("a")).count.pipe(
+        const pageLocErr = yield* leakedPage.count(Locator.css("a")).pipe(
           expectBrowserReason("ClosedError")
         )
         assert.strictEqual(pageLocErr.target, "page")

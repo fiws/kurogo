@@ -23,9 +23,8 @@ import type * as Page from "./Page.ts"
  *
  * const program = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   const boundRows = page.locator(rows)
- *   yield* boundRows.nth(0).click()
- *   yield* page.keyboard.withHeld(boundRows.nth(3).click(), "Shift")
+ *   yield* page.click(Locator.nth(rows, 0))
+ *   yield* page.keyboard.withHeld(page.click(Locator.nth(rows, 3)), "Shift")
  *   yield* page.keyboard.shortcut("Control", "KeyK")
  * })
  * ```

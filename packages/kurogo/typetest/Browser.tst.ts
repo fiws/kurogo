@@ -74,7 +74,6 @@ declare const browserEffect: Effect.Effect<void, BrowserError.BrowserError>
 describe("kurogo types", () => {
   it("exposes rich method-bearing handles with zero leaked service deps and removes module service accessors", () => {
     const loc = Locator.role("button", { name: "Save" })
-    const bound = pageHandle.locator(loc)
     const route = Intercept.route("**/api/*", () => Effect.map(LoggerTag, () => Intercept.proceed()))
 
     // Inspectable & Pipeable contracts
@@ -92,12 +91,16 @@ describe("kurogo types", () => {
     expect<Page.Tabs>().type.toHaveProperty("toJSON")
     expect<Browser.Sessions>().type.toHaveProperty("toJSON")
 
-    // Value handles: Pipeable + Inspectable; unbound Locator remains pure/method-free
+    // Value handles: Pipeable + Inspectable; unbound Locator remains pure/method-free; BoundLocator is removed
     expect<Locator.Locator>().type.toHaveProperty("pipe")
     expect<Locator.Locator>().type.toHaveProperty("toJSON")
     expect<Locator.Locator>().type.not.toHaveProperty("click")
-    expect<Locator.BoundLocator>().type.toHaveProperty("pipe")
-    expect<Locator.BoundLocator>().type.toHaveProperty("toJSON")
+    expect<typeof Locator>().type.not.toHaveProperty("BoundLocator")
+    expect<typeof Locator>().type.not.toHaveProperty("BoundLocatorTypeId")
+    expect<typeof Locator>().type.not.toHaveProperty("isBoundLocator")
+    expect<Page.Page>().type.not.toHaveProperty("locator")
+    expect<Frame.Frame>().type.not.toHaveProperty("locator")
+    expect<Frame.FrameOps>().type.not.toHaveProperty("locator")
     expect<Download.Download>().type.toHaveProperty("pipe")
     expect<Download.Download>().type.toHaveProperty("toJSON")
     expect<FileChooser.FileChooser>().type.toHaveProperty("pipe")
@@ -166,8 +169,9 @@ describe("kurogo types", () => {
     expect(pageHandle.goto("https://example.com")).type.toBe<
       Effect.Effect<Option.Option<Frame.NavigationResponse>, BrowserError.BrowserError>
     >()
-    expect(pageHandle.locator(loc)).type.toBe<Locator.BoundLocator>()
-    expect(pageHandle.locator(loc).click()).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.click(loc)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.all(loc)).type.toBe<Effect.Effect<ReadonlyArray<Locator.Locator>, BrowserError.BrowserError>>()
+    expect(pageHandle.count(loc)).type.toBe<Effect.Effect<number, BrowserError.BrowserError>>()
     expect(pageHandle.addRoute(route)).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | LoggerTag>
     >()
@@ -177,7 +181,9 @@ describe("kurogo types", () => {
     expect(frameHandle.parent).type.toBe<Option.Option<Frame.Frame>>()
     expect(frameHandle.name).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
     expect(frameHandle.children).type.toBe<Effect.Effect<ReadonlyArray<Frame.FrameInfo>, BrowserError.BrowserError>>()
-    expect(frameHandle.locator(loc).innerText).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
+    expect(frameHandle.innerText(loc)).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
+    expect(frameHandle.fill(loc, "hello")).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(frameHandle.all(loc)).type.toBe<Effect.Effect<ReadonlyArray<Locator.Locator>, BrowserError.BrowserError>>()
 
     // Page and Frame are both assignable to Frame.FrameOps
     expect<Page.Page>().type.toBeAssignableTo<Frame.FrameOps>()
@@ -186,22 +192,23 @@ describe("kurogo types", () => {
     expect(readTitle(pageHandle)).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
     expect(readTitle(frameHandle)).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
 
-    // BoundLocator is pipeable and chains cleanly
-    const chained = bound
-      .filter({ hasText: "Save" })
-      .find(Locator.css("span"))
-      .inFrame(Locator.css("iframe"))
-      .and(Locator.text("Save"))
-      .or(Locator.testId("save"))
-      .nth(0)
-      .first
-      .last
-      .describe("Save label")
-    expect(chained).type.toBe<Locator.BoundLocator>()
-    expect(chained.locator).type.toBe<Locator.Locator>()
-    expect(chained.frame).type.toBe<Frame.Frame>()
-    expect(chained.all).type.toBe<Effect.Effect<ReadonlyArray<Locator.BoundLocator>, BrowserError.BrowserError>>()
-    expect(chained.pipe((b) => b.count)).type.toBe<Effect.Effect<number, BrowserError.BrowserError>>()
+    // Pure Locator is pipeable and chains cleanly via Locator.* combinators
+    const chained = loc.pipe(
+      Locator.filter({ hasText: "Save" }),
+      Locator.find(Locator.css("span")),
+      Locator.inFrame(Locator.css("iframe")),
+      Locator.and(Locator.text("Save")),
+      Locator.or(Locator.testId("save")),
+      Locator.nth(0),
+      Locator.first,
+      Locator.last,
+      Locator.describe("Save label")
+    )
+    expect(chained).type.toBe<Locator.Locator>()
+    expect(pageHandle.all(chained)).type.toBe<
+      Effect.Effect<ReadonlyArray<Locator.Locator>, BrowserError.BrowserError>
+    >()
+    expect(pageHandle.pipe((p) => p.count(chained))).type.toBe<Effect.Effect<number, BrowserError.BrowserError>>()
 
     // BrowserPool, Tabs, Sessions, Download, FileChooser handles
     expect(poolHandle.stats).type.toBe<Effect.Effect<Pool.Stats>>()
@@ -361,7 +368,7 @@ describe("kurogo types", () => {
 
     const readPageSummary = Effect.fnUntraced(function*(page: Page.Page) {
       const title = yield* page.title
-      const heading = yield* page.locator(Locator.css("h1")).innerText
+      const heading = yield* page.innerText(Locator.css("h1"))
       return `${title}:${heading}`
     })
 
@@ -430,8 +437,8 @@ describe("kurogo types", () => {
     ).type.toBe<Effect.Effect<ReadonlyArray<BrowserContext.Cookie>, BrowserError.BrowserError>>()
   })
 
-  it("infers Schema-aware Page/Frame/BoundLocator evaluate and evaluateAll with Types.NoInfer<Args>", () => {
-    const card = pageHandle.locator(Locator.css("div.card"))
+  it("infers Schema-aware Page/Frame evaluate (document & element overloads) and evaluateAll with Types.NoInfer<Args>", () => {
+    const card = Locator.css("div.card")
 
     // Page.evaluate (plain, async, Schema.Struct, Schema.Class, contextual Schema, unannotated params)
     const pageSync = pageHandle.evaluate((a, b) => ({ a, b }), "hello", 42)
@@ -455,7 +462,7 @@ describe("kurogo types", () => {
       Effect.Effect<typeof ContextualBody.Type, BrowserError.BrowserError | Schema.SchemaError, DecoderDep>
     >()
 
-    // Frame.evaluate
+    // Frame.evaluate (document overloads)
     const frameClass = frameHandle.evaluate(UserModel, (name) => ({ name, age: 1 }), "Grace")
     expect(frameClass).type.toBe<
       Effect.Effect<UserModel, BrowserError.BrowserError | Schema.SchemaError>
@@ -463,54 +470,62 @@ describe("kurogo types", () => {
     const framePlain = frameHandle.evaluate((n) => n + 1, 10)
     expect(framePlain).type.toBe<Effect.Effect<number, BrowserError.BrowserError>>()
 
-    // BoundLocator.evaluate (plain, async, Schema.Struct, Schema.Class, contextual Schema)
-    const locPlain = card.evaluate((el, prefix) => `${prefix}:${el.tagName}`, "tag")
+    // Page/Frame element evaluate overloads (plain, async, Schema.Struct, Schema.Class, contextual Schema)
+    const locPlain = pageHandle.evaluate(card, (el, prefix) => `${prefix}:${el.tagName}`, "tag")
     expect(locPlain).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
 
-    const locAsync = card.evaluate(async (el, x, y) => el.clientWidth + x + y, 1, 2)
+    const locAsync = pageHandle.evaluate(card, async (el, x, y) => el.clientWidth + x + y, 1, 2)
     expect(locAsync).type.toBe<Effect.Effect<number, BrowserError.BrowserError>>()
 
-    const locStruct = card.evaluate(Article, (el, tag) => ({ title: tag, el }), "h1")
+    const locStruct = pageHandle.evaluate(card, Article, (el, tag) => ({ title: tag, el }), "h1")
     expect(locStruct).type.toBe<
       Effect.Effect<typeof Article.Type, BrowserError.BrowserError | Schema.SchemaError>
     >()
 
-    const locClass = card.evaluate(UserModel, (el, age) => ({ name: el.tagName, age }), 30)
+    const locClass = frameHandle.evaluate(card, UserModel, (el, age) => ({ name: el.tagName, age }), 30)
     expect(locClass).type.toBe<
       Effect.Effect<UserModel, BrowserError.BrowserError | Schema.SchemaError>
     >()
 
-    const locCtxSchema = card.evaluate(ContextualBody, (el) => ({ code: el.tagName }))
+    const locCtxSchema = pageHandle.evaluate(card, ContextualBody, (el) => ({ code: el.tagName }))
     expect(locCtxSchema).type.toBe<
       Effect.Effect<typeof ContextualBody.Type, BrowserError.BrowserError | Schema.SchemaError, DecoderDep>
     >()
 
-    // BoundLocator.evaluateAll
+    // Page/Frame evaluateAll
     const Users = Schema.Array(UserModel)
-    const allClass = card.evaluateAll(Users, (els, n) => els.map((e) => ({ name: e.tagName, age: n })), 5)
+    const allClass = pageHandle.evaluateAll(card, Users, (els, n) => els.map((e) => ({ name: e.tagName, age: n })), 5)
     expect(allClass).type.toBe<
       Effect.Effect<ReadonlyArray<UserModel>, BrowserError.BrowserError | Schema.SchemaError>
     >()
 
-    const allPlain = card.evaluateAll((els, offset) => els.length + offset, 1)
+    const allPlain = frameHandle.evaluateAll(card, (els, offset) => els.length + offset, 1)
     expect(allPlain).type.toBe<Effect.Effect<number, BrowserError.BrowserError>>()
 
     // Negative arg-type & missing-arg rejections
     expect(pageHandle.evaluate).type.not.toBeCallableWith((n: number) => n, "not-a-number")
     expect(frameHandle.evaluate).type.not.toBeCallableWith((n: number) => n, "not-a-number")
-    expect(card.evaluate).type.not.toBeCallableWith((_el: Element, n: number) => n, "not-a-number")
-    expect(card.evaluate).type.not.toBeCallableWith((_el: Element, n: number) => n)
-    expect(card.evaluate).type.not.toBeCallableWith(UserModel, (_el: Element, n: number) => n, "not-a-number")
-    expect(card.evaluateAll).type.not.toBeCallableWith((_els: ReadonlyArray<Element>, n: number) => n, "bad")
+    expect(pageHandle.evaluate).type.not.toBeCallableWith(card, (_el: Element, n: number) => n, "not-a-number")
+    expect(pageHandle.evaluate).type.not.toBeCallableWith(card, (_el: Element, n: number) => n)
+    expect(pageHandle.evaluate).type.not.toBeCallableWith(
+      card,
+      UserModel,
+      (_el: Element, n: number) => n,
+      "not-a-number"
+    )
+    expect(pageHandle.evaluateAll).type.not.toBeCallableWith(
+      card,
+      (_els: ReadonlyArray<Element>, n: number) => n,
+      "bad"
+    )
   })
 
-  it("supports pure Locator combinators, BoundLocator actions (R = never), and variadic frame traversal", () => {
-    const rawBtn = Locator.role("button", { name: "Save" }).pipe(
+  it("supports pure Locator combinators, direct Page/Frame actions (R = never), and variadic frame traversal", () => {
+    const btn = Locator.role("button", { name: "Save" }).pipe(
       Locator.filter({ hasText: "Save" }),
       Locator.describe("Save button"),
       Locator.first
     )
-    const btn = pageHandle.locator(rawBtn)
 
     // Locator.AriaRole reuses Html.AriaRole while keeping open string extension
     expect<Html.AriaRole>().type.toBeAssignableTo<Locator.AriaRole>()
@@ -519,18 +534,27 @@ describe("kurogo types", () => {
     expect(Locator.role("complementary")).type.toBe<Locator.Locator>()
     expect(Locator.role("custom-role")).type.toBe<Locator.Locator>()
 
-    // BoundLocator actions have R = never
-    expect(btn.click()).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(btn.click({ force: true })).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(btn.click({ button: "right" })).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(btn.screenshot()).type.toBe<Effect.Effect<Uint8Array, BrowserError.BrowserError>>()
-    expect(btn.screenshot({ format: "webp", omitBackground: true })).type.toBe<
+    // Direct Page/Frame actions and overloaded screenshot have R = never
+    expect(pageHandle.click(btn)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.click(btn, { force: true })).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.click(btn, { button: "right" })).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(frameHandle.click(btn)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.screenshot()).type.toBe<Effect.Effect<Uint8Array, BrowserError.BrowserError>>()
+    expect(pageHandle.screenshot({ fullPage: true })).type.toBe<Effect.Effect<Uint8Array, BrowserError.BrowserError>>()
+    expect(pageHandle.screenshot(btn)).type.toBe<Effect.Effect<Uint8Array, BrowserError.BrowserError>>()
+    expect(pageHandle.screenshot(btn, { format: "webp", omitBackground: true })).type.toBe<
       Effect.Effect<Uint8Array, BrowserError.BrowserError>
     >()
+    expect(frameHandle.screenshot(btn)).type.toBe<Effect.Effect<Uint8Array, BrowserError.BrowserError>>()
+    expect(frameHandle.screenshot(btn, { format: "webp", omitBackground: true })).type.toBe<
+      Effect.Effect<Uint8Array, BrowserError.BrowserError>
+    >()
+    expect(frameHandle.screenshot).type.not.toBeCallableWith()
 
     const secret = Redacted.make("s3cr3t")
-    expect(btn.fill(secret)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(btn.pressSequentially(secret)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.fill(btn, secret)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(frameHandle.fill(btn, secret)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.pressSequentially(btn, secret)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
 
     // Variadic page.frame / frame.frame and childFrame
     const outer = Locator.css("iframe#outer")
@@ -573,7 +597,7 @@ describe("kurogo types", () => {
       m
     ): m is ErrorConsoleMessage => m.type === "error"
 
-    const trigger = pageHandle.locator(Locator.css("button")).click()
+    const trigger = pageHandle.click(Locator.css("button"))
     expect(pageHandle.expectEvent(trigger, "console", isErrorConsole)).type.toBe<
       Effect.Effect<ErrorConsoleMessage, BrowserError.BrowserError>
     >()
@@ -608,7 +632,7 @@ describe("kurogo types", () => {
     const popupHandler = Effect.fnUntraced(function*(popup: Page.Page) {
       const log = yield* LoggerTag
       const title = yield* popup.title
-      const heading = yield* popup.locator(Locator.css("h1")).innerText
+      const heading = yield* popup.innerText(Locator.css("h1"))
       return `${log}:${title}:${heading}`
     })
     const loggedTrigger = Effect.flatMap(AuthTag, () => trigger)
@@ -752,14 +776,15 @@ describe("kurogo types", () => {
     >()
     expect(pageHandle.mouse.withButtonDown).type.not.toBeCallableWith()
     expect(pageHandle.mouse.withButtonDown).type.not.toBeCallableWith({ button: "left" })
-    // mouse.drag accepts Point, unbound Locator, and BoundLocator with R = never
+    // Mouse.DragTarget is Point | Locator; mouse.drag accepts Point and Locator with R = never
+    expect<Mouse.DragTarget>().type.toBe<Locator.Point | Locator.Locator>()
     expect(pageHandle.mouse.drag({ x: 0, y: 0 }, { x: 100, y: 100 })).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError>
     >()
     expect(pageHandle.mouse.drag(Locator.css("#src"), { x: 100, y: 100 })).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError>
     >()
-    expect(pageHandle.mouse.drag(pageHandle.locator(Locator.css("#src")), Locator.css("#dst"))).type.toBe<
+    expect(pageHandle.mouse.drag(Locator.css("#src"), Locator.css("#dst"))).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError>
     >()
 
@@ -950,15 +975,15 @@ describe("kurogo types", () => {
       mimeType: "text/csv",
       buffer: new Uint8Array([1, 2, 3])
     }
-    const input = pageHandle.locator(Locator.css("input[type='file']"))
-    expect(input.setInputFiles("/tmp/a.txt")).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(input.setInputFiles(["/tmp/a.txt", "/tmp/b.txt"])).type.toBe<
+    const input = Locator.css("input[type='file']")
+    expect(pageHandle.setInputFiles(input, "/tmp/a.txt")).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.setInputFiles(input, ["/tmp/a.txt", "/tmp/b.txt"])).type.toBe<
       Effect.Effect<void, BrowserError.BrowserError>
     >()
-    expect(input.setInputFiles(payload)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(input.setInputFiles([payload])).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(input.setInputFiles([])).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
-    expect(input.setInputFiles).type.not.toBeCallableWith(["/tmp/a.txt", payload])
+    expect(pageHandle.setInputFiles(input, payload)).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.setInputFiles(input, [payload])).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.setInputFiles(input, [])).type.toBe<Effect.Effect<void, BrowserError.BrowserError>>()
+    expect(pageHandle.setInputFiles).type.not.toBeCallableWith(input, ["/tmp/a.txt", payload])
 
     // page.expectEvent for download and fileChooser (data-first only)
     const trigger: Effect.Effect<void, "trigger-err", LoggerTag> = Effect.void
@@ -1137,9 +1162,6 @@ describe("kurogo types", () => {
     if (Locator.isLocator(unknownVal)) {
       expect(unknownVal).type.toBe<Locator.Locator>()
     }
-    if (Locator.isBoundLocator(unknownVal)) {
-      expect(unknownVal).type.toBe<Locator.BoundLocator>()
-    }
     if (Download.isDownload(unknownVal)) {
       expect(unknownVal).type.toBe<Download.Download>()
     }
@@ -1147,17 +1169,17 @@ describe("kurogo types", () => {
       expect(unknownVal).type.toBe<FileChooser.FileChooser>()
     }
 
-    // BoundLocator.selectOption accepts arrays of objects/strings and rejects empty {}
-    const select = pageHandle.locator(Locator.css("select"))
-    expect(select.selectOption([{ label: "One" }, { index: 1 }, "two"])).type.toBe<
+    // page.selectOption accepts arrays of objects/strings and rejects empty {}
+    const select = Locator.css("select")
+    expect(pageHandle.selectOption(select, [{ label: "One" }, { index: 1 }, "two"])).type.toBe<
       Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError>
     >()
-    expect(select.selectOption).type.not.toBeCallableWith({})
-    expect(select.selectOption).type.not.toBeCallableWith([{}])
+    expect(pageHandle.selectOption).type.not.toBeCallableWith(select, {})
+    expect(pageHandle.selectOption).type.not.toBeCallableWith(select, [{}])
 
-    // BoundLocator.evaluate preserves Element inference when DOM lib is present
+    // page.evaluate(locator, fn) preserves Element inference when DOM lib is present
     expect(
-      select.evaluate((el) => {
+      pageHandle.evaluate(select, (el) => {
         expect(el).type.toBe<Element>()
         return el.tagName
       })

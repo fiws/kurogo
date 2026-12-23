@@ -29,55 +29,56 @@ declare const pool: BrowserPool.BrowserPool
 
 describe("kurogo/testing types", () => {
   it("types all Expect assertions (data-first & data-last), guards, variance, Expect.not, Expect.poll, and rejections", () => {
-    const rawBtn = Locator.role("button", { name: "Save" })
-    const btn = page.locator(rawBtn)
+    const btn = Locator.role("button", { name: "Save" })
     type BrowserAssert = Expect.Assertion<BrowserError.BrowserError, never>
 
     // Data-first and data-last (with & without options) have R = never
-    expect(Expect.visible(btn)).type.toBe<BrowserAssert>()
-    expect(Expect.visible(btn, { timeout: "1 second" })).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.visible)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.visible({ interval: "20 millis" }))).type.toBe<BrowserAssert>()
+    expect(Expect.visible(page, btn)).type.toBe<BrowserAssert>()
+    expect(Expect.visible(frame, btn)).type.toBe<BrowserAssert>()
+    expect(Expect.visible(page, btn, { timeout: "1 second" })).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.visible(btn))).type.toBe<BrowserAssert>()
+    expect(frame.pipe(Expect.visible(btn))).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.visible(btn, { interval: "20 millis" }))).type.toBe<BrowserAssert>()
 
-    expect(Expect.hidden(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.hidden)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.hidden({ timeout: "1 second" }))).type.toBe<BrowserAssert>()
+    expect(Expect.hidden(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.hidden(btn))).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.hidden(btn, { timeout: "1 second" }))).type.toBe<BrowserAssert>()
 
-    expect(Expect.attached(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.attached)).type.toBe<BrowserAssert>()
-    expect(Expect.detached(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.detached({ timeout: "500 millis" }))).type.toBe<BrowserAssert>()
+    expect(Expect.attached(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.attached(btn))).type.toBe<BrowserAssert>()
+    expect(Expect.detached(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.detached(btn, { timeout: "500 millis" }))).type.toBe<BrowserAssert>()
 
-    expect(Expect.count(btn, 2)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.count((n) => {
+    expect(Expect.count(page, btn, 2)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.count(btn, (n) => {
       expect(n).type.toBe<number>()
       return n > 0
     }))).type.toBe<BrowserAssert>()
 
-    expect(Expect.enabled(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.enabled)).type.toBe<BrowserAssert>()
-    expect(Expect.disabled(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.disabled)).type.toBe<BrowserAssert>()
-    expect(Expect.checked(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.checked)).type.toBe<BrowserAssert>()
-    expect(Expect.unchecked(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.unchecked)).type.toBe<BrowserAssert>()
-    expect(Expect.focused(btn)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.focused)).type.toBe<BrowserAssert>()
+    expect(Expect.enabled(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.enabled(btn))).type.toBe<BrowserAssert>()
+    expect(Expect.disabled(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.disabled(btn))).type.toBe<BrowserAssert>()
+    expect(Expect.checked(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.checked(btn))).type.toBe<BrowserAssert>()
+    expect(Expect.unchecked(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.unchecked(btn))).type.toBe<BrowserAssert>()
+    expect(Expect.focused(page, btn)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.focused(btn))).type.toBe<BrowserAssert>()
 
-    expect(Expect.text(btn, "Save")).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.text(/Save/))).type.toBe<BrowserAssert>()
-    expect(Expect.containsText(btn, "Sav")).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.containsText(/Sav/))).type.toBe<BrowserAssert>()
-    expect(Expect.texts(btn, ["A", /B/])).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.texts(["A"]))).type.toBe<BrowserAssert>()
+    expect(Expect.text(page, btn, "Save")).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.text(btn, /Save/))).type.toBe<BrowserAssert>()
+    expect(Expect.containsText(page, btn, "Sav")).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.containsText(btn, /Sav/))).type.toBe<BrowserAssert>()
+    expect(Expect.texts(page, btn, ["A", /B/])).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.texts(btn, ["A"]))).type.toBe<BrowserAssert>()
 
-    expect(Expect.value(btn, "v")).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.value(/v/))).type.toBe<BrowserAssert>()
-    expect(Expect.attribute(btn, "aria-disabled", null)).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.attribute("data-id", /^id-/))).type.toBe<BrowserAssert>()
-    expect(Expect.className(btn, "active")).type.toBe<BrowserAssert>()
-    expect(btn.pipe(Expect.className(/active/))).type.toBe<BrowserAssert>()
+    expect(Expect.value(page, btn, "v")).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.value(btn, /v/))).type.toBe<BrowserAssert>()
+    expect(Expect.attribute(page, btn, "aria-disabled", null)).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.attribute(btn, "data-id", /^id-/))).type.toBe<BrowserAssert>()
+    expect(Expect.className(page, btn, "active")).type.toBe<BrowserAssert>()
+    expect(page.pipe(Expect.className(btn, /active/))).type.toBe<BrowserAssert>()
 
     expect(Expect.url(page, "https://app.test")).type.toBe<BrowserAssert>()
     expect(Expect.url(frame, /\/orders/)).type.toBe<BrowserAssert>()
@@ -91,9 +92,9 @@ describe("kurogo/testing types", () => {
     expect(Expect.title(frame, "Shop")).type.toBe<BrowserAssert>()
 
     // Expect.not (data-first & data-last) preserves E and R
-    expect(Expect.not(Expect.visible(btn))).type.toBe<BrowserAssert>()
-    expect(Expect.visible(btn).pipe(Expect.not())).type.toBe<BrowserAssert>()
-    expect(Expect.visible(btn).pipe(Expect.not({ timeout: "2 seconds" }))).type.toBe<BrowserAssert>()
+    expect(Expect.not(Expect.visible(page, btn))).type.toBe<BrowserAssert>()
+    expect(Expect.visible(page, btn).pipe(Expect.not())).type.toBe<BrowserAssert>()
+    expect(Expect.visible(page, btn).pipe(Expect.not({ timeout: "2 seconds" }))).type.toBe<BrowserAssert>()
 
     // Expect.poll (data-first & data-last) preserves E and R
     const customQuery: Effect.Effect<number, "custom-err", ApiToken> = Effect.succeed(1)
@@ -123,10 +124,10 @@ describe("kurogo/testing types", () => {
     }
 
     // Rejections
-    expect(Expect.not).type.not.toBeCallableWith(btn.click())
-    expect(Expect.visible).type.not.toBeCallableWith(rawBtn)
-    expect(Expect.count).type.not.toBeCallableWith(btn, "not-a-number")
-    expect(Expect.attribute).type.not.toBeCallableWith(btn, "data-x", 123)
+    expect(Expect.not).type.not.toBeCallableWith(page.click(btn))
+    expect(Expect.visible).type.not.toBeCallableWith(page, "button")
+    expect(Expect.count).type.not.toBeCallableWith(page, btn, "not-a-number")
+    expect(Expect.attribute).type.not.toBeCallableWith(page, btn, "data-x", 123)
   })
 
   it("types Network.RequestDef variance/utility types and PlayNetwork methods", () => {
@@ -244,7 +245,7 @@ describe("kurogo/testing types", () => {
         url: "/app",
         routes: Intercept.route("**/me", () => Effect.map(ApiToken, (t) => Intercept.jsonUnsafe({ t }))),
         dialogs: () => Effect.map(DialogDep, (ans) => Dialogs.accept(ans)),
-        onFailure: (ctx) => Effect.all([ctx.page.title, ctx.frame.locator(btn).count, OtherService], { discard: true })
+        onFailure: (ctx) => Effect.all([ctx.page.title, ctx.frame.count(btn), OtherService], { discard: true })
       })
     ).type.toBe<Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | ApiToken | DialogDep | OtherService>>()
 
@@ -257,7 +258,7 @@ describe("kurogo/testing types", () => {
         clock: { time: 0, mode: "fixed" },
         routes: Intercept.route("**/me", () => Effect.map(ApiToken, (t) => Intercept.jsonUnsafe({ t }))),
         dialogs: () => Effect.map(DialogDep, (ans) => Dialogs.accept(ans)),
-        onFailure: (ctx) => Effect.all([ctx.page.title, ctx.frame.locator(btn).count, OtherService], { discard: true })
+        onFailure: (ctx) => Effect.all([ctx.page.title, ctx.frame.count(btn), OtherService], { discard: true })
       })
     ).type.toBe<Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | ApiToken | DialogDep | OtherService>>()
 
@@ -361,7 +362,7 @@ describe("kurogo/testing types", () => {
           expect(ctx.error).type.toBe<unknown>()
           return Effect.gen(function*() {
             yield* ctx.page.title
-            yield* ctx.frame.locator(btn).count
+            yield* ctx.frame.count(btn)
             yield* ApiToken
           })
         })

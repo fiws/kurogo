@@ -82,7 +82,7 @@ export const DefaultTimeout: Context.Reference<Duration.Duration | undefined> = 
  * const program = Effect.gen(function*() {
  *   const page = yield* Page.Page
  *   yield* page.goto("https://example.com")
- *   yield* page.locator(Locator.role("link", { name: "More information" })).click()
+ *   yield* page.click(Locator.role("link", { name: "More information" }))
  * }).pipe(Browser.withDefaultTimeout("10 seconds"))
  * ```
  *
@@ -140,10 +140,10 @@ export interface BrowserVersion {
  *     const viewer = yield* sessions.page("viewer")
  *
  *     yield* admin.goto("/publish")
- *     yield* admin.locator(Locator.role("button", { name: "Publish" })).click()
+ *     yield* admin.click(Locator.role("button", { name: "Publish" }))
  *
  *     yield* viewer.goto("/feed")
- *     yield* viewer.locator(Locator.text("Published")).waitFor()
+ *     yield* viewer.waitFor(Locator.text("Published"))
  *   })
  * )
  * ```

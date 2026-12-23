@@ -363,14 +363,14 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
             )
             assert.strictEqual(initTag.tag, "injected")
 
-            yield* page.locator(Locator.css("#name-input")).fill("Effect")
+            yield* page.fill(Locator.css("#name-input"), "Effect")
             const msg = yield* page.expectEvent(
-              page.locator(Locator.css("#greet-btn")).click(),
+              page.click(Locator.css("#greet-btn")),
               "console",
               (entry) => entry.text.includes("greeted:Effect")
             )
             assert.include(msg.text, "greeted:Effect")
-            assert.strictEqual(yield* page.locator(Locator.css("#output")).innerText, "Hi, Effect!")
+            assert.strictEqual(yield* page.innerText(Locator.css("#output")), "Hi, Effect!")
 
             const png = yield* page.screenshot()
             assert.strictEqual(png[0], 0x89)
@@ -382,7 +382,7 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
             yield* Effect.scoped(
               Effect.gen(function*() {
                 yield* page.addRoute(Intercept.mockJson("**/api/greeting", { message: "mocked-by-effect" }))
-                yield* page.locator(Locator.css("#fetch-btn")).click()
+                yield* page.click(Locator.css("#fetch-btn"))
                 const text = yield* page.waitForFunction(() => {
                   const t = document.getElementById("output")?.textContent ?? ""
                   return t === "mocked-by-effect" ? t : null
@@ -394,8 +394,8 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
             yield* Effect.scoped(
               Effect.gen(function*() {
                 yield* page.onDialog(() => Dialog.accept("Ada"))
-                yield* page.locator(Locator.css("#prompt-btn")).click()
-                assert.strictEqual(yield* page.locator(Locator.css("#output")).innerText, "prompt:Ada")
+                yield* page.click(Locator.css("#prompt-btn"))
+                assert.strictEqual(yield* page.innerText(Locator.css("#output")), "prompt:Ada")
               })
             )
 

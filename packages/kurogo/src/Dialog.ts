@@ -82,7 +82,7 @@ export type DialogAction =
  *         ? Dialog.accept()
  *         : Dialog.dismiss
  *     )
- *     yield* page.locator(Locator.role("button", { name: "Delete item" })).click()
+ *     yield* page.click(Locator.role("button", { name: "Delete item" }))
  *   })
  * )
  * ```

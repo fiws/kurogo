@@ -41,7 +41,7 @@ export const TypeId = InternalServices.FileChooserTypeId
  * const program = Effect.gen(function*() {
  *   const page = yield* Page.Page
  *   yield* page.withFileChooser(
- *     page.locator(Locator.role("button", { name: "Upload report" })).click(),
+ *     page.click(Locator.role("button", { name: "Upload report" })),
  *     (chooser) =>
  *       chooser.setFiles({
  *         name: "report.csv",

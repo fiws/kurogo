@@ -355,7 +355,7 @@ export const BrowserErrorReason: Schema.Union<[
  *
  * const banner = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   return yield* page.locator(Locator.css(".promo-banner")).textContent.pipe(
+ *   return yield* page.textContent(Locator.css(".promo-banner")).pipe(
  *     Effect.catchReason("BrowserError", "TimeoutError", () => Effect.succeed(null))
  *   )
  * })
@@ -459,7 +459,7 @@ export const isTransient = (error: unknown): boolean =>
  *
  * const safeClick = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   yield* page.locator(Locator.role("button")).click().pipe(
+ *   yield* page.click(Locator.role("button")).pipe(
  *     Effect.catchIf(
  *       BrowserError.isReason("StrictModeError"),
  *       (err) => Effect.logWarning(`Matched ${err.reason.count} buttons for ${err.reason.selector}`)

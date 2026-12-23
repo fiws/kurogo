@@ -83,13 +83,13 @@ const program = Effect.gen(function*() {
     yield* Console.log(`Document status: ${nav.value.status} (ok=${nav.value.ok})`)
   }
 
-  yield* page.locator(hydratedOutput).waitFor("visible")
-  const rendered = yield* page.locator(output).innerText
+  yield* page.waitFor(hydratedOutput, "visible")
+  const rendered = yield* page.innerText(output)
   yield* Console.log(`Rendered JSON: ${rendered}`)
 
   // Race-free `page.expectEvent` subscribes eagerly before clicking the button.
   const answerLog = yield* page.expectEvent(
-    page.locator(askButton).click(),
+    page.click(askButton),
     "console",
     (msg) => msg.text.includes("dialog answer:")
   )

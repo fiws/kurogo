@@ -111,16 +111,15 @@ const program = Effect.gen(function*() {
 
   yield* page.setContent(html)
 
-  // Drive the form by binding module-level locators to `page`.
-  yield* page.locator(titleInput).fill("Audit CDP transport cleanup")
-  yield* page.locator(prioritySelect).selectOption("high")
-  yield* page.locator(addTaskButton).click()
-  yield* page.locator(releaseNotesToggle).click()
+  // Drive the form by passing module-level locators directly to `page`.
+  yield* page.fill(titleInput, "Audit CDP transport cleanup")
+  yield* page.selectOption(prioritySelect, "high")
+  yield* page.click(addTaskButton)
+  yield* page.click(releaseNotesToggle)
 
   // Wait until the first item is visible, then read all item labels.
-  const items = page.locator(taskItems)
-  yield* items.first.waitFor("visible")
-  const labels = yield* items.allInnerTexts
+  yield* page.waitFor(Locator.first(taskItems), "visible")
+  const labels = yield* page.allInnerTexts(taskItems)
 
   // Extract and validate structured DOM state through unified Schema-aware `page.evaluate`.
   const board = yield* page.evaluate(TaskBoard, () => ({
@@ -134,7 +133,7 @@ const program = Effect.gen(function*() {
   }))
 
   const pagePng = yield* page.screenshot({ format: "png" })
-  const listPng = yield* page.locator(taskList).screenshot({ format: "png" })
+  const listPng = yield* page.screenshot(taskList, { format: "png" })
 
   yield* Console.log(`Page title: ${yield* page.title}`)
   yield* Console.log(`Labels: ${JSON.stringify(labels)}`)

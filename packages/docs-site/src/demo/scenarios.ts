@@ -31,20 +31,18 @@ const Summary = Schema.Struct({
 
 const program = Effect.gen(function*() {
   const page = yield* Page.Page
-  const search = page.locator(searchInput)
-  const add = page.locator(addButton)
 
-  yield* search.fill("Effect")
-  yield* add.click()
-  yield* Expect.text(page.locator(cartCount), "1")
+  yield* page.fill(searchInput, "Effect")
+  yield* page.click(addButton)
+  yield* Expect.text(page, cartCount, "1")
 
-  yield* search.fill("Mug")
-  yield* add.click()
-  yield* Expect.text(page.locator(cartCount), "2")
+  yield* page.fill(searchInput, "Mug")
+  yield* page.click(addButton)
+  yield* Expect.text(page, cartCount, "2")
 
-  yield* search.clear()
-  yield* page.locator(placeOrder).click()
-  yield* Expect.text(page.locator(statusBanner), /confirmed/)
+  yield* page.clear(searchInput)
+  yield* page.click(placeOrder)
+  yield* Expect.text(page, statusBanner, /confirmed/)
 
   const summary = yield* page.evaluate(Summary, () => ({
     title: document.title,
@@ -81,12 +79,12 @@ const program = Effect.scoped(
     const page = yield* Page.Page
     yield* page.addRoute(routes)
 
-    yield* page.locator(syncButton).click()
-    yield* Expect.text(page.locator(syncedItems), /alpha/)
-    yield* Expect.text(page.locator(Locator.css("#banner-status")), "banner.png: blocked")
+    yield* page.click(syncButton)
+    yield* Expect.text(page, syncedItems, /alpha/)
+    yield* Expect.text(page, Locator.css("#banner-status"), "banner.png: blocked")
 
-    yield* page.locator(placeOrder).click()
-    yield* Expect.text(page.locator(statusBanner), "Order ord_mock_99 confirmed")
+    yield* page.click(placeOrder)
+    yield* Expect.text(page, statusBanner, "Order ord_mock_99 confirmed")
     yield* Console.log({ synced: ["alpha", "beta", "gamma"], orderId: "ord_mock_99" })
   })
 )`
@@ -144,7 +142,7 @@ const remaining = Locator.testId("remaining-count")
 
 const program = Effect.gen(function*() {
   const page = yield* Page.Page
-  yield* page.locator(anyDeleteButton).click().pipe(
+  yield* page.click(anyDeleteButton).pipe(
     Effect.catchReason("BrowserError", "StrictModeError", (err) =>
       Effect.gen(function*() {
         yield* Console.log({
@@ -152,12 +150,12 @@ const program = Effect.gen(function*() {
           matches: err.count,
           action: "Narrowing with Locator.filter({ hasText })"
         })
-        yield* page.locator(targetDeleteButton).click()
+        yield* page.click(targetDeleteButton)
       })
     )
   )
 
-  yield* Expect.text(page.locator(remaining), "1")
+  yield* Expect.text(page, remaining, "1")
   yield* Console.log({ remainingTasks: 1, recovered: true })
 })`
   },

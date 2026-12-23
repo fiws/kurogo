@@ -1087,7 +1087,7 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
       ])
     }))
 
-  it.effect("mouse.down/up/wheel read coordinates lazily, mouse.withButtonDown releases on failure, and mouse.drag supports Point, Locator, and BoundLocator endpoints", () =>
+  it.effect("mouse.down/up/wheel read coordinates lazily, mouse.withButtonDown releases on failure, and mouse.drag supports Point and Locator endpoints", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
@@ -1129,8 +1129,8 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         // mouse.drag with Point -> Point
         yield* page.mouse.drag({ x: 10, y: 15 }, { x: 50, y: 55 }, { steps: 2 })
 
-        // mouse.drag with Locator -> BoundLocator (resolves element centers via Frame)
-        yield* page.mouse.drag(Locator.css("#source"), page.locator(Locator.css("#target")))
+        // mouse.drag with Locator -> Locator (resolves element centers via Frame)
+        yield* page.mouse.drag(Locator.css("#source"), Locator.css("#target"))
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
 
       const mouseEvents = (yield* mock.sentCommands)
@@ -1166,7 +1166,7 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         { type: "mouseReleased", x: 50, y: 55, button: "left" }
       ])
 
-      // 4. Locator -> BoundLocator drag from #source center (30, 30) to #target center (230, 120)
+      // 4. Locator -> Locator drag from #source center (30, 30) to #target center (230, 120)
       assert.deepStrictEqual(mouseEvents.slice(12), [
         { type: "mouseMoved", x: 30, y: 30, button: undefined },
         { type: "mousePressed", x: 30, y: 30, button: "left" },
@@ -1813,7 +1813,7 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
             yield* Effect.yieldNow
             const child = yield* page.childFrame(0)
             const grandchild = yield* child.childFrame(0)
-            yield* grandchild.locator(Locator.css("input")).press("Enter")
+            yield* grandchild.press(Locator.css("input"), "Enter")
             const oopifKeyCmd = (yield* mock.sentCommands).find(
               (c) => c.method === "Input.dispatchKeyEvent" && c.sessionId === oopifSession
             )

@@ -166,13 +166,13 @@ describe("kurogo/testing", () => {
             const browser = yield* Browser.Browser
             const page = yield* browser.newPage()
             // visible: polls until visible
-            const visFiber = yield* Expect.visible(page.locator(Locator.css(".banner"))).pipe(Effect.forkChild)
+            const visFiber = yield* Expect.visible(page, Locator.css(".banner")).pipe(Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(visFiber)
             assert.strictEqual(bannerVisCalls, 2)
 
             // visible: 0 elements fails with Mismatch
-            const vis0Fiber = yield* Expect.visible(page.locator(Locator.css(".missing")), { timeout: "50 millis" })
+            const vis0Fiber = yield* Expect.visible(page, Locator.css(".missing"), { timeout: "50 millis" })
               .pipe(
                 Effect.flip,
                 Effect.forkChild
@@ -182,7 +182,7 @@ describe("kurogo/testing", () => {
             assert.strictEqual(vis0Err.actual, "hidden or not found")
 
             // visible: >1 elements fails with strict-mode violation
-            const visDupFiber = yield* Expect.visible(page.locator(Locator.css(".duplicate-vis")), {
+            const visDupFiber = yield* Expect.visible(page, Locator.css(".duplicate-vis"), {
               timeout: "50 millis"
             }).pipe(
               Effect.flip,
@@ -193,14 +193,14 @@ describe("kurogo/testing", () => {
             assert.include(visDupErr.actual ?? "", "strict mode violation")
 
             // hidden: 0 elements passes, multiple all-hidden passes, polls visible -> hidden, timeout failure
-            yield* page.locator(Locator.css(".missing")).pipe(Expect.hidden)
-            yield* Expect.hidden(page.locator(Locator.css(".multi-hidden")))
-            const hidFiber = yield* page.locator(Locator.css(".spinner")).pipe(Expect.hidden(), Effect.forkChild)
+            yield* page.pipe(Expect.hidden(Locator.css(".missing")))
+            yield* Expect.hidden(page, Locator.css(".multi-hidden"))
+            const hidFiber = yield* page.pipe(Expect.hidden(Locator.css(".spinner")), Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(hidFiber)
             assert.strictEqual(spinnerVisCalls, 2)
 
-            const hidFailFiber = yield* Expect.hidden(page.locator(Locator.css(".always-vis")), {
+            const hidFailFiber = yield* Expect.hidden(page, Locator.css(".always-vis"), {
               timeout: "50 millis"
             }).pipe(
               Effect.flip,
@@ -211,17 +211,17 @@ describe("kurogo/testing", () => {
             assert.strictEqual(hidFailErr.actual, "visible")
 
             // attached (1 & >1) and detached (0, polling 1 -> 0, timeout failure)
-            yield* Expect.attached(page.locator(Locator.css(".single")))
-            yield* page.locator(Locator.css(".many")).pipe(Expect.attached)
-            yield* Expect.detached(page.locator(Locator.css(".none")))
+            yield* Expect.attached(page, Locator.css(".single"))
+            yield* page.pipe(Expect.attached(Locator.css(".many")))
+            yield* Expect.detached(page, Locator.css(".none"))
 
-            const detachFiber = yield* page.locator(Locator.css(".detaching")).pipe(Expect.detached(), Effect.forkChild)
+            const detachFiber = yield* page.pipe(Expect.detached(Locator.css(".detaching")), Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(detachFiber)
             assert.strictEqual(detachCountCalls, 3)
 
-            const detachFailFiber = yield* Expect.detached(page.locator(Locator.css(".single")), {
+            const detachFailFiber = yield* Expect.detached(page, Locator.css(".single"), {
               timeout: "50 millis"
             }).pipe(
               Effect.flip,
@@ -232,9 +232,9 @@ describe("kurogo/testing", () => {
             assert.strictEqual(detachFailErr.actual, "1 matching element")
 
             // count: exact number, predicate polling, predicate throw, and mismatch failure
-            yield* Expect.count(page.locator(Locator.css(".many")), 3)
-            const countFiber = yield* page.locator(Locator.css(".growing")).pipe(
-              Expect.count((n) => n >= 2),
+            yield* Expect.count(page, Locator.css(".many"), 3)
+            const countFiber = yield* page.pipe(
+              Expect.count(Locator.css(".growing"), (n) => n >= 2),
               Effect.forkChild
             )
             yield* TestClock.adjust("50 millis")
@@ -242,7 +242,8 @@ describe("kurogo/testing", () => {
             assert.strictEqual(listCountCalls, 2)
 
             const countThrowFiber = yield* Expect.count(
-              page.locator(Locator.css(".many")),
+              page,
+              Locator.css(".many"),
               () => {
                 throw new Error("bad predicate")
               },
@@ -254,26 +255,26 @@ describe("kurogo/testing", () => {
             assert.instanceOf(countThrowErr.cause, Error)
 
             // enabled / disabled / checked / unchecked / focused
-            const enFiber = yield* page.locator(Locator.css(".enabling")).pipe(Expect.enabled(), Effect.forkChild)
+            const enFiber = yield* page.pipe(Expect.enabled(Locator.css(".enabling")), Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(enFiber)
-            yield* page.locator(Locator.css(".btn-disabled")).pipe(Expect.disabled)
+            yield* page.pipe(Expect.disabled(Locator.css(".btn-disabled")))
 
-            const chkFiber = yield* Expect.checked(page.locator(Locator.css(".toggle"))).pipe(Effect.forkChild)
+            const chkFiber = yield* Expect.checked(page, Locator.css(".toggle")).pipe(Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(chkFiber)
-            yield* page.locator(Locator.css(".chk-off")).pipe(Expect.unchecked)
+            yield* page.pipe(Expect.unchecked(Locator.css(".chk-off")))
 
-            const focFiber = yield* page.locator(Locator.css(".focusing")).pipe(Expect.focused(), Effect.forkChild)
+            const focFiber = yield* page.pipe(Expect.focused(Locator.css(".focusing")), Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(focFiber)
 
             // Strict mode failures (0 & >1) on state assertions
             for (
               const assertion of [
-                Expect.enabled(page.locator(Locator.css(".missing")), { timeout: "0 millis" }),
-                Expect.checked(page.locator(Locator.css(".duplicate")), { timeout: "0 millis" }),
-                Expect.focused(page.locator(Locator.css(".missing")), { timeout: "0 millis" })
+                Expect.enabled(page, Locator.css(".missing"), { timeout: "0 millis" }),
+                Expect.checked(page, Locator.css(".duplicate"), { timeout: "0 millis" }),
+                Expect.focused(page, Locator.css(".missing"), { timeout: "0 millis" })
               ]
             ) {
               const err = yield* Effect.flip(assertion)
@@ -344,25 +345,25 @@ describe("kurogo/testing", () => {
             const browser = yield* Browser.Browser
             const page = yield* browser.newPage()
             // text: trimmed string + RegExp with /g and /y flags across retries without mutating lastIndex
-            const counter = page.locator(Locator.css(".counter").pipe(Locator.describe("Counter")))
+            const counter = Locator.css(".counter").pipe(Locator.describe("Counter"))
             const globalRe = /Count:\s*42/g
             globalRe.lastIndex = 5
-            const textFiber = yield* Expect.text(counter, globalRe).pipe(Effect.forkChild)
+            const textFiber = yield* Expect.text(page, counter, globalRe).pipe(Effect.forkChild)
             yield* TestClock.adjust("50 millis")
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(textFiber)
             assert.strictEqual(textCalls, 3)
             assert.strictEqual(globalRe.lastIndex, 5)
-            yield* counter.pipe(Expect.text("Count: 42"))
+            yield* page.pipe(Expect.text(counter, "Count: 42"))
 
             const stickyMatchRe = /Hello/y
             stickyMatchRe.lastIndex = 3
-            yield* Expect.text(page.locator(Locator.css(".msg")), stickyMatchRe)
+            yield* Expect.text(page, Locator.css(".msg"), stickyMatchRe)
             assert.strictEqual(stickyMatchRe.lastIndex, 3)
 
             const stickyNoMatchRe = /World/y
             stickyNoMatchRe.lastIndex = 6
-            const stickyErr = yield* Expect.text(page.locator(Locator.css(".msg")), stickyNoMatchRe, {
+            const stickyErr = yield* Expect.text(page, Locator.css(".msg"), stickyNoMatchRe, {
               timeout: "0 millis"
             }).pipe(
               Effect.flip
@@ -372,16 +373,16 @@ describe("kurogo/testing", () => {
 
             // text: strict mode >1 violation
             const dupErr = expectAssertionError(
-              yield* Expect.text(page.locator(Locator.css(".duplicate")), "x", { timeout: "0 millis" }).pipe(
+              yield* Expect.text(page, Locator.css(".duplicate"), "x", { timeout: "0 millis" }).pipe(
                 Effect.flip
               )
             )
             assert.include(dupErr.actual ?? "", "strict mode violation")
 
             // containsText: substring, RegExp, mismatch
-            yield* page.locator(Locator.css(".msg")).pipe(Expect.containsText("World"))
-            yield* Expect.containsText(page.locator(Locator.css(".msg")), /hello/i)
-            const containsErr = yield* Expect.containsText(page.locator(Locator.css(".msg")), "Missing", {
+            yield* page.pipe(Expect.containsText(Locator.css(".msg"), "World"))
+            yield* Expect.containsText(page, Locator.css(".msg"), /hello/i)
+            const containsErr = yield* Expect.containsText(page, Locator.css(".msg"), "Missing", {
               timeout: "0 millis"
             }).pipe(
               Effect.flip
@@ -389,24 +390,24 @@ describe("kurogo/testing", () => {
             assert.isTrue(Expect.isAssertionError(containsErr))
 
             // texts: ordered strings + RegExp, empty [], length mismatch, order mismatch
-            yield* Expect.texts(page.locator(Locator.css(".items")), ["Alpha", /^Beta \d+$/])
-            yield* page.locator(Locator.css(".empty-list")).pipe(Expect.texts([]))
-            const lenErr = yield* Expect.texts(page.locator(Locator.css(".items")), ["Alpha"], {
+            yield* Expect.texts(page, Locator.css(".items"), ["Alpha", /^Beta \d+$/])
+            yield* page.pipe(Expect.texts(Locator.css(".empty-list"), []))
+            const lenErr = yield* Expect.texts(page, Locator.css(".items"), ["Alpha"], {
               timeout: "0 millis"
             }).pipe(
               Effect.flip
             )
             assert.isTrue(Expect.isAssertionError(lenErr))
-            const orderErr = yield* Expect.texts(page.locator(Locator.css(".items")), ["Beta 2", "Alpha"], {
+            const orderErr = yield* Expect.texts(page, Locator.css(".items"), ["Beta 2", "Alpha"], {
               timeout: "0 millis"
             }).pipe(Effect.flip)
             assert.isTrue(Expect.isAssertionError(orderErr))
 
             // value: exact untrimmed equality & RegExp
-            yield* page.locator(Locator.css("input")).pipe(Expect.value("ada@example.com"))
-            yield* Expect.value(page.locator(Locator.css("input")), /@example\.com$/)
-            yield* Expect.value(page.locator(Locator.css(".padded")), " ada ")
-            const untrimmedValErr = yield* Expect.value(page.locator(Locator.css(".padded")), "ada", {
+            yield* page.pipe(Expect.value(Locator.css("input"), "ada@example.com"))
+            yield* Expect.value(page, Locator.css("input"), /@example\.com$/)
+            yield* Expect.value(page, Locator.css(".padded"), " ada ")
+            const untrimmedValErr = yield* Expect.value(page, Locator.css(".padded"), "ada", {
               timeout: "0 millis"
             }).pipe(
               Effect.flip
@@ -414,39 +415,39 @@ describe("kurogo/testing", () => {
             assert.isTrue(Expect.isAssertionError(untrimmedValErr))
 
             // attribute: string (untrimmed), RegExp, null (absent passes, present fails), missing against string
-            yield* page.locator(Locator.css(".btn")).pipe(Expect.attribute("data-id", "val-123"))
-            yield* Expect.attribute(page.locator(Locator.css(".btn")), "data-id", /^val-\d+$/)
-            yield* Expect.attribute(page.locator(Locator.css(".btn")), "data-missing", null)
-            yield* Expect.attribute(page.locator(Locator.css(".btn")), "data-padded", " spaced ")
-            const attrTrimErr = yield* Expect.attribute(page.locator(Locator.css(".btn")), "data-padded", "spaced", {
+            yield* page.pipe(Expect.attribute(Locator.css(".btn"), "data-id", "val-123"))
+            yield* Expect.attribute(page, Locator.css(".btn"), "data-id", /^val-\d+$/)
+            yield* Expect.attribute(page, Locator.css(".btn"), "data-missing", null)
+            yield* Expect.attribute(page, Locator.css(".btn"), "data-padded", " spaced ")
+            const attrTrimErr = yield* Expect.attribute(page, Locator.css(".btn"), "data-padded", "spaced", {
               timeout: "0 millis"
             }).pipe(Effect.flip)
             assert.isTrue(Expect.isAssertionError(attrTrimErr))
 
             const attrPresentErr = expectAssertionError(
-              yield* Expect.attribute(page.locator(Locator.css(".btn")), "data-id", null, {
+              yield* Expect.attribute(page, Locator.css(".btn"), "data-id", null, {
                 timeout: "0 millis"
               }).pipe(Effect.flip)
             )
             assert.strictEqual(attrPresentErr.actual, "\"val-123\"")
 
             const attrMissingErr = expectAssertionError(
-              yield* Expect.attribute(page.locator(Locator.css(".btn")), "data-missing", "yes", {
+              yield* Expect.attribute(page, Locator.css(".btn"), "data-missing", "yes", {
                 timeout: "0 millis"
               }).pipe(Effect.flip)
             )
             assert.strictEqual(attrMissingErr.actual, "null")
 
             // className: exact token, partial non-match, RegExp, missing class attr
-            yield* page.locator(Locator.css(".btn")).pipe(Expect.className("active"))
-            yield* Expect.className(page.locator(Locator.css(".btn")), /active\s+primary/)
-            const partialClassErr = yield* Expect.className(page.locator(Locator.css(".btn")), "act", {
+            yield* page.pipe(Expect.className(Locator.css(".btn"), "active"))
+            yield* Expect.className(page, Locator.css(".btn"), /active\s+primary/)
+            const partialClassErr = yield* Expect.className(page, Locator.css(".btn"), "act", {
               timeout: "0 millis"
             }).pipe(
               Effect.flip
             )
             assert.isTrue(Expect.isAssertionError(partialClassErr))
-            const noClassErr = yield* Expect.className(page.locator(Locator.css(".no-class")), "btn", {
+            const noClassErr = yield* Expect.className(page, Locator.css(".no-class"), "btn", {
               timeout: "0 millis"
             }).pipe(
               Effect.flip
@@ -584,21 +585,21 @@ describe("kurogo/testing", () => {
             const browser = yield* Browser.Browser
             const page = yield* browser.newPage()
 
-            assert.isTrue(Expect.isAssertion(Expect.visible(page.locator(Locator.css(".spinner")))))
+            assert.isTrue(Expect.isAssertion(Expect.visible(page, Locator.css(".spinner"))))
 
             // Expect.not: polls until hidden, passes on detached element, data-first & data-last
-            const notVisFiber = yield* Expect.not(Expect.visible(page.locator(Locator.css(".spinner")))).pipe(
+            const notVisFiber = yield* Expect.not(Expect.visible(page, Locator.css(".spinner"))).pipe(
               Effect.forkChild
             )
             yield* TestClock.adjust("50 millis")
             yield* Fiber.join(notVisFiber)
             assert.strictEqual(spinnerCalls, 2)
 
-            yield* Expect.visible(page.locator(Locator.css(".detached"))).pipe(Expect.not())
+            yield* Expect.visible(page, Locator.css(".detached")).pipe(Expect.not())
             assert.strictEqual(detachedCalls, 1)
 
             // Option merging: inner timeout preserved unless outer overrides
-            const innerTimeoutFiber = yield* Expect.visible(page.locator(Locator.css(".always")), {
+            const innerTimeoutFiber = yield* Expect.visible(page, Locator.css(".always"), {
               timeout: "100 millis"
             }).pipe(
               Expect.not(),
@@ -608,7 +609,7 @@ describe("kurogo/testing", () => {
             yield* TestClock.adjust("110 millis")
             assert.strictEqual(expectAssertionError(yield* Fiber.join(innerTimeoutFiber)).duration, "100ms")
 
-            const overrideTimeoutFiber = yield* Expect.visible(page.locator(Locator.css(".always")), {
+            const overrideTimeoutFiber = yield* Expect.visible(page, Locator.css(".always"), {
               timeout: "5 seconds"
             }).pipe(
               Expect.not({ timeout: "60 millis" }),
@@ -619,11 +620,12 @@ describe("kurogo/testing", () => {
             assert.strictEqual(expectAssertionError(yield* Fiber.join(overrideTimeoutFiber)).duration, "60ms")
 
             // Strict element present & mismatched passes under Expect.not; 0 or >1 still fails
-            yield* Expect.not(Expect.disabled(page.locator(Locator.css(".btn"))))
+            yield* Expect.not(Expect.disabled(page, Locator.css(".btn")))
             const missingNotErr = expectAssertionError(
               yield* Expect.not(
                 Expect.disabled(
-                  page.locator(Locator.css(".missing").pipe(Locator.describe("Missing submit"))),
+                  page,
+                  Locator.css(".missing").pipe(Locator.describe("Missing submit")),
                   { timeout: "0 millis" }
                 )
               ).pipe(Effect.flip)
@@ -632,7 +634,7 @@ describe("kurogo/testing", () => {
             assert.include(missingNotErr.actual ?? "", "0 matching elements")
 
             const dupNotErr = expectAssertionError(
-              yield* Expect.not(Expect.disabled(page.locator(Locator.css(".duplicate")), { timeout: "0 millis" })).pipe(
+              yield* Expect.not(Expect.disabled(page, Locator.css(".duplicate"), { timeout: "0 millis" })).pipe(
                 Effect.flip
               )
             )
@@ -2413,9 +2415,10 @@ describe("kurogo/testing", () => {
                   Effect.gen(function*() {
                     yield* play.page.keyboard.press("Enter")
                     yield* play.page.keyboard.press("Enter")
-                    yield* play.frame.locator(
-                      Locator.css("input[type=password]").pipe(Locator.describe("Password"))
-                    ).fill(Redacted.make("top-secret"))
+                    yield* play.frame.fill(
+                      Locator.css("input[type=password]").pipe(Locator.describe("Password")),
+                      Redacted.make("top-secret")
+                    )
                   })
                 )
                 return yield* play.run(Effect.die("unexpected-defect"), "die-step")

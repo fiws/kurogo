@@ -1,6 +1,6 @@
 /**
- * Web-first, auto-retrying browser assertions for {@link Locator.BoundLocator},
- * {@link Frame.Frame}, and `Page` state.
+ * Web-first, auto-retrying browser assertions for {@link Frame.FrameOps}
+ * (`Page` and {@link Frame.Frame}) and {@link Locator.Locator} targets.
  *
  * Every assertion in `Expect` is a standard `Effect` that polls until the
  * target condition holds or the timeout expires (honoring
@@ -31,7 +31,7 @@ import * as InternalEncoding from "../internal/encoding.ts"
 import * as InternalErrors from "../internal/errors.ts"
 import * as InternalJs from "../internal/js.ts"
 import * as InternalStepRecorder from "../internal/stepRecorder.ts"
-import * as Locator from "../Locator.ts"
+import type * as Locator from "../Locator.ts"
 import * as Runtime from "./internal/runtime.ts"
 
 /**
@@ -357,27 +357,33 @@ declare const __h: {
   readonly isDisabled: (el: Element) => boolean
 }
 
+const isFrameTarget = (u: unknown): u is Frame.FrameOps =>
+  typeof u === "object" && u !== null && !(u instanceof RegExp) && "url" in u && "title" in u
+
 const probeVisibility = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<VisibilitySnapshot, BrowserError.BrowserError> =>
-  bound.evaluateAll((els): VisibilitySnapshot => ({
+  target.evaluateAll(locator, (els): VisibilitySnapshot => ({
     count: els.length,
     anyVisible: els.some((el) => __h.isVisible(el))
   }))
 
 const probeDisabled = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<StrictProbeResult<boolean>, BrowserError.BrowserError> =>
-  bound.evaluateAll((els): StrictProbeResult<boolean> => {
+  target.evaluateAll(locator, (els): StrictProbeResult<boolean> => {
     if (els.length === 0) return { status: "none" }
     if (els.length > 1) return { status: "multiple", count: els.length }
     return { status: "ok", value: __h.isDisabled(els[0]) }
   })
 
 const probeChecked = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<StrictProbeResult<boolean>, BrowserError.BrowserError> =>
-  bound.evaluateAll((els): StrictProbeResult<boolean> => {
+  target.evaluateAll(locator, (els): StrictProbeResult<boolean> => {
     if (els.length === 0) return { status: "none" }
     if (els.length > 1) return { status: "multiple", count: els.length }
     const el = els[0] as Element & { readonly checked?: boolean }
@@ -388,9 +394,10 @@ const probeChecked = (
   })
 
 const probeFocused = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<StrictProbeResult<boolean>, BrowserError.BrowserError> =>
-  bound.evaluateAll((els): StrictProbeResult<boolean> => {
+  target.evaluateAll(locator, (els): StrictProbeResult<boolean> => {
     if (els.length === 0) return { status: "none" }
     if (els.length > 1) return { status: "multiple", count: els.length }
     const el = els[0]
@@ -398,9 +405,10 @@ const probeFocused = (
   })
 
 const probeInnerText = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<StrictProbeResult<string>, BrowserError.BrowserError> =>
-  bound.evaluateAll((els): StrictProbeResult<string> => {
+  target.evaluateAll(locator, (els): StrictProbeResult<string> => {
     if (els.length === 0) return { status: "none" }
     if (els.length > 1) return { status: "multiple", count: els.length }
     const el = els[0] as Element & { readonly innerText?: string }
@@ -408,9 +416,10 @@ const probeInnerText = (
   })
 
 const probeInputValue = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<StrictProbeResult<string>, BrowserError.BrowserError> =>
-  bound.evaluateAll((els): StrictProbeResult<string> => {
+  target.evaluateAll(locator, (els): StrictProbeResult<string> => {
     if (els.length === 0) return { status: "none" }
     if (els.length > 1) return { status: "multiple", count: els.length }
     const el = els[0] as Element & { readonly value?: unknown }
@@ -418,10 +427,12 @@ const probeInputValue = (
   })
 
 const probeAttribute = (
-  bound: Locator.BoundLocator,
+  target: Frame.FrameOps,
+  locator: Locator.Locator,
   name: string
 ): Effect.Effect<StrictProbeResult<string | null>, BrowserError.BrowserError> =>
-  bound.evaluateAll(
+  target.evaluateAll(
+    locator,
     (els, attrName: string): StrictProbeResult<string | null> => {
       if (els.length === 0) return { status: "none" }
       if (els.length > 1) return { status: "multiple", count: els.length }
@@ -431,10 +442,12 @@ const probeAttribute = (
   )
 
 const probeAttributes = (
-  bound: Locator.BoundLocator,
+  target: Frame.FrameOps,
+  locator: Locator.Locator,
   names: ReadonlyArray<string>
 ): Effect.Effect<StrictProbeResult<ReadonlyArray<string | null>>, BrowserError.BrowserError> =>
-  bound.evaluateAll(
+  target.evaluateAll(
+    locator,
     (els, attrNames: ReadonlyArray<string>): StrictProbeResult<Array<string | null>> => {
       if (els.length === 0) return { status: "none" }
       if (els.length > 1) return { status: "multiple", count: els.length }
@@ -448,10 +461,12 @@ const probeAttributes = (
   )
 
 const probeInViewport = (
-  bound: Locator.BoundLocator,
+  target: Frame.FrameOps,
+  locator: Locator.Locator,
   ratio?: number | undefined
 ): Effect.Effect<StrictProbeResult<boolean>, BrowserError.BrowserError> =>
-  bound.evaluateAll(
+  target.evaluateAll(
+    locator,
     (els, minRatio: number | null): StrictProbeResult<boolean> => {
       if (els.length === 0) return { status: "none" }
       if (els.length > 1) return { status: "multiple", count: els.length }
@@ -550,12 +565,13 @@ const probeInViewport = (
   )
 
 const probeEditable = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<
   StrictProbeResult<{ readonly editable: boolean; readonly reason: string }>,
   BrowserError.BrowserError
 > =>
-  bound.evaluateAll((els): StrictProbeResult<{ readonly editable: boolean; readonly reason: string }> => {
+  target.evaluateAll(locator, (els): StrictProbeResult<{ readonly editable: boolean; readonly reason: string }> => {
     if (els.length === 0) return { status: "none" }
     if (els.length > 1) return { status: "multiple", count: els.length }
     const el = els[0] as Element & {
@@ -599,19 +615,22 @@ const probeEditable = (
   })
 
 const probeTextContent = (
-  bound: Locator.BoundLocator
+  target: Frame.FrameOps,
+  locator: Locator.Locator
 ): Effect.Effect<StrictProbeResult<string>, BrowserError.BrowserError> =>
-  bound.evaluateAll((els): StrictProbeResult<string> => {
+  target.evaluateAll(locator, (els): StrictProbeResult<string> => {
     if (els.length === 0) return { status: "none" }
     if (els.length > 1) return { status: "multiple", count: els.length }
     return { status: "ok", value: els[0].textContent ?? "" }
   })
 
 const probeCssProperty = (
-  bound: Locator.BoundLocator,
+  target: Frame.FrameOps,
+  locator: Locator.Locator,
   property: string
 ): Effect.Effect<StrictProbeResult<string>, BrowserError.BrowserError> =>
-  bound.evaluateAll(
+  target.evaluateAll(
+    locator,
     (els, propName: string): StrictProbeResult<string> => {
       if (els.length === 0) return { status: "none" }
       if (els.length > 1) return { status: "multiple", count: els.length }
@@ -636,7 +655,8 @@ interface LocatorProbeDescriptor {
 }
 
 const pollLocator = (
-  bound: Locator.BoundLocator,
+  target: Frame.FrameOps,
+  locator: Locator.Locator,
   descriptor: LocatorProbeDescriptor,
   options?: ExpectOptions | undefined
 ): Assertion<BrowserError.BrowserError> =>
@@ -645,29 +665,37 @@ const pollLocator = (
       assertion: descriptor.assertion,
       expected: descriptor.expected,
       negatedExpected: descriptor.negatedExpected,
-      selector: bound.locator.selector,
-      description: bound.locator.description,
+      selector: locator.selector,
+      description: locator.description,
       label: descriptor.labelSuffix !== undefined
-        ? `${descriptor.assertion} ${InternalStepRecorder.formatLocator(bound.locator)} ${descriptor.labelSuffix}`
-        : `${descriptor.assertion} ${InternalStepRecorder.formatLocator(bound.locator)}`,
-      defaultTimeout: InternalDrivers.getFrameDriverOption(bound.frame)?.defaultTimeout,
+        ? `${descriptor.assertion} ${InternalStepRecorder.formatLocator(locator)} ${descriptor.labelSuffix}`
+        : `${descriptor.assertion} ${InternalStepRecorder.formatLocator(locator)}`,
+      defaultTimeout: InternalDrivers.getFrameDriverOption(target.mainFrame)?.defaultTimeout,
       probe: descriptor.probe
     },
     options
   )
 
 const dualLocator = (
-  build: (bound: Locator.BoundLocator) => LocatorProbeDescriptor
+  build: (target: Frame.FrameOps, locator: Locator.Locator) => LocatorProbeDescriptor
 ): {
-  (options?: ExpectOptions | undefined): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
-  (bound: Locator.BoundLocator, options?: ExpectOptions | undefined): Assertion<BrowserError.BrowserError>
+  (
+    locator: Locator.Locator,
+    options?: ExpectOptions | undefined
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
+  (
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
+    options?: ExpectOptions | undefined
+  ): Assertion<BrowserError.BrowserError>
 } =>
   Function.dual(
-    (args) => Locator.isBoundLocator(args[0]),
+    (args) => isFrameTarget(args[0]),
     (
-      bound: Locator.BoundLocator,
+      target: Frame.FrameOps,
+      locator: Locator.Locator,
       options?: ExpectOptions | undefined
-    ): Assertion<BrowserError.BrowserError> => pollLocator(bound, build(bound), options)
+    ): Assertion<BrowserError.BrowserError> => pollLocator(target, locator, build(target, locator), options)
   )
 
 const dualStrictState = <A>(config: {
@@ -675,18 +703,26 @@ const dualStrictState = <A>(config: {
   readonly expected: string
   readonly negatedExpected: string
   readonly probe: (
-    bound: Locator.BoundLocator
+    target: Frame.FrameOps,
+    locator: Locator.Locator
   ) => Effect.Effect<StrictProbeResult<A>, BrowserError.BrowserError>
   readonly evaluate: (value: A) => ProbeOutcome
 }): {
-  (options?: ExpectOptions | undefined): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
-  (bound: Locator.BoundLocator, options?: ExpectOptions | undefined): Assertion<BrowserError.BrowserError>
+  (
+    locator: Locator.Locator,
+    options?: ExpectOptions | undefined
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
+  (
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
+    options?: ExpectOptions | undefined
+  ): Assertion<BrowserError.BrowserError>
 } =>
-  dualLocator((bound) => ({
+  dualLocator((target, locator) => ({
     assertion: config.assertion,
     expected: config.expected,
     negatedExpected: config.negatedExpected,
-    probe: Effect.map(config.probe(bound), (result) => toStrictOutcome(result, config.evaluate))
+    probe: Effect.map(config.probe(target, locator), (result) => toStrictOutcome(result, config.evaluate))
   }))
 
 const dualStrictMatcher = <A>(config: {
@@ -694,36 +730,41 @@ const dualStrictMatcher = <A>(config: {
   readonly expected: (formatted: string) => string
   readonly negatedExpected: (formatted: string) => string
   readonly probe: (
-    bound: Locator.BoundLocator
+    target: Frame.FrameOps,
+    locator: Locator.Locator
   ) => Effect.Effect<StrictProbeResult<A>, BrowserError.BrowserError>
   readonly evaluate: (value: A, expected: string | RegExp) => ProbeOutcome
 }): {
   (
+    locator: Locator.Locator,
     expected: string | RegExp,
     options?: ExpectOptions | undefined
-  ): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     expected: string | RegExp,
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError>
 } =>
   Function.dual(
-    (args) => Locator.isBoundLocator(args[0]),
+    (args) => isFrameTarget(args[0]),
     (
-      bound: Locator.BoundLocator,
+      target: Frame.FrameOps,
+      locator: Locator.Locator,
       expected: string | RegExp,
       options?: ExpectOptions | undefined
     ): Assertion<BrowserError.BrowserError> => {
       const formatted = Runtime.formatMatcher(expected)
       return pollLocator(
-        bound,
+        target,
+        locator,
         {
           assertion: config.assertion,
           expected: config.expected(formatted),
           negatedExpected: config.negatedExpected(formatted),
           labelSuffix: formatted,
-          probe: Effect.map(config.probe(bound), (result) =>
+          probe: Effect.map(config.probe(target, locator), (result) =>
             toStrictOutcome(result, (value) => config.evaluate(value, expected)))
         },
         options
@@ -736,16 +777,16 @@ const dualStrictMatcher = <A>(config: {
 // -----------------------------------------------------------------------------
 
 /**
- * Asserts that `bound` resolves to a single visible element.
+ * Asserts that `locator` in `target` resolves to a single visible element.
  *
  * **Gotchas**
  *
- * - Enforces strict matching when more than one element matches `bound`,
+ * - Enforces strict matching when more than one element matches `locator`,
  *   failing with a strict-mode violation consistent with
- *   `bound.waitFor("visible")`.
+ *   `target.waitFor(locator, "visible")`.
  * - Matching zero elements is treated as a mismatch rather than unavailable so
- *   negating with {@link not} (`Expect.not(Expect.visible(loc))`) passes once
- *   the element is hidden or detached.
+ *   negating with {@link not} (`Expect.not(Expect.visible(page, loc))`) passes
+ *   once the element is hidden or detached.
  *
  * **Example** (Waiting for a toast notification to appear)
  *
@@ -756,7 +797,7 @@ const dualStrictMatcher = <A>(config: {
  *
  * const assertSaved = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   yield* Expect.visible(page.locator(Locator.role("status")), { timeout: "3 seconds" })
+ *   yield* Expect.visible(page, Locator.role("status"), { timeout: "3 seconds" })
  * })
  * ```
  *
@@ -767,11 +808,11 @@ const dualStrictMatcher = <A>(config: {
  * @category assertions
  * @since 0.1.0
  */
-export const visible = dualLocator((bound) => ({
+export const visible = dualLocator((target, locator) => ({
   assertion: "Expect.visible",
   expected: "element to be visible",
   negatedExpected: "element not to be visible",
-  probe: Effect.map(probeVisibility(bound), ({ anyVisible, count }): ProbeOutcome => {
+  probe: Effect.map(probeVisibility(target, locator), ({ anyVisible, count }): ProbeOutcome => {
     if (count === 0) return { _tag: "Mismatch", actual: "hidden or not found" }
     if (count > 1) return { _tag: "Unavailable", actual: `${count} matching elements (strict mode violation)` }
     return anyVisible ? { _tag: "Match", actual: "visible" } : { _tag: "Mismatch", actual: "hidden" }
@@ -779,15 +820,15 @@ export const visible = dualLocator((bound) => ({
 }))
 
 /**
- * Asserts that `bound` matches no elements or that none of its matched
- * elements are visible.
+ * Asserts that `locator` in `target` matches no elements or that none of its
+ * matched elements are visible.
  *
  * **Gotchas**
  *
  * Unlike strict single-element assertions ({@link enabled}, {@link text},
  * {@link value}, etc.), `hidden` allows 0 or multiple matching elements and
  * passes whenever none of them are visible, matching
- * `bound.waitFor("hidden")`.
+ * `target.waitFor(locator, "hidden")`.
  *
  * @see {@link visible} for asserting visibility
  * @see {@link detached} for asserting no matching elements exist in the DOM
@@ -796,18 +837,22 @@ export const visible = dualLocator((bound) => ({
  * @category assertions
  * @since 0.1.0
  */
-export const hidden = dualLocator((bound) => ({
+export const hidden = dualLocator((target, locator) => ({
   assertion: "Expect.hidden",
   expected: "element to be hidden",
   negatedExpected: "element not to be hidden",
-  probe: Effect.map(probeVisibility(bound), ({ anyVisible, count }): ProbeOutcome =>
-    count === 0 || !anyVisible
-      ? { _tag: "Match", actual: "hidden" }
-      : { _tag: "Mismatch", actual: "visible" })
+  probe: Effect.map(
+    probeVisibility(target, locator),
+    ({ anyVisible, count }): ProbeOutcome =>
+      count === 0 || !anyVisible
+        ? { _tag: "Match", actual: "hidden" }
+        : { _tag: "Mismatch", actual: "visible" }
+  )
 }))
 
 /**
- * Asserts that at least one element matching `bound` is attached to the DOM.
+ * Asserts that at least one element matching `locator` in `target` is attached
+ * to the DOM.
  *
  * @see {@link detached} for asserting no matching elements are in the DOM
  * @see {@link count} for asserting an exact or predicate-matched element count
@@ -816,18 +861,19 @@ export const hidden = dualLocator((bound) => ({
  * @category assertions
  * @since 0.1.0
  */
-export const attached = dualLocator((bound) => ({
+export const attached = dualLocator((target, locator) => ({
   assertion: "Expect.attached",
   expected: "element to be attached to DOM",
   negatedExpected: "element to be detached from DOM",
-  probe: Effect.map(bound.count, (n): ProbeOutcome =>
+  probe: Effect.map(target.count(locator), (n): ProbeOutcome =>
     n > 0
       ? { _tag: "Match", actual: `${n} matching element${n === 1 ? "" : "s"}` }
       : { _tag: "Mismatch", actual: "0 matching elements" })
 }))
 
 /**
- * Asserts that no element matching `bound` is attached to the DOM.
+ * Asserts that no element matching `locator` in `target` is attached to the
+ * DOM.
  *
  * @see {@link attached} for asserting DOM presence
  * @see {@link hidden} for allowing hidden elements to remain in the DOM
@@ -836,19 +882,19 @@ export const attached = dualLocator((bound) => ({
  * @category assertions
  * @since 0.1.0
  */
-export const detached = dualLocator((bound) => ({
+export const detached = dualLocator((target, locator) => ({
   assertion: "Expect.detached",
   expected: "element to be detached from DOM",
   negatedExpected: "element to be attached to DOM",
-  probe: Effect.map(bound.count, (n): ProbeOutcome =>
+  probe: Effect.map(target.count(locator), (n): ProbeOutcome =>
     n === 0
       ? { _tag: "Match", actual: "0 matching elements" }
       : { _tag: "Mismatch", actual: `${n} matching element${n === 1 ? "" : "s"}` })
 }))
 
 /**
- * Asserts that the number of elements matched by `bound` equals `expected`
- * or satisfies the predicate `expected`.
+ * Asserts that the number of elements matched by `locator` in `target` equals
+ * `expected` or satisfies the predicate `expected`.
  *
  * @see {@link attached} for asserting at least one matching element
  * @see {@link detached} for asserting zero matching elements
@@ -859,30 +905,34 @@ export const detached = dualLocator((bound) => ({
  */
 export const count: {
   (
+    locator: Locator.Locator,
     expected: number | ((count: number) => boolean),
     options?: ExpectOptions | undefined
-  ): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     expected: number | ((count: number) => boolean),
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError>
 } = Function.dual(
-  (args) => Locator.isBoundLocator(args[0]),
+  (args) => isFrameTarget(args[0]),
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     expected: number | ((count: number) => boolean),
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError> => {
     const desc = typeof expected === "number" ? String(expected) : "<predicate>"
     return pollLocator(
-      bound,
+      target,
+      locator,
       {
         assertion: "Expect.count",
         expected: `count ${typeof expected === "number" ? `to be ${expected}` : "to satisfy predicate"}`,
         negatedExpected: `count not ${typeof expected === "number" ? `to be ${expected}` : "to satisfy predicate"}`,
         labelSuffix: `(${desc})`,
-        probe: Effect.flatMap(bound.count, (n): Effect.Effect<ProbeOutcome> => {
+        probe: Effect.flatMap(target.count(locator), (n): Effect.Effect<ProbeOutcome> => {
           if (typeof expected === "number") {
             return Effect.succeed<ProbeOutcome>({ _tag: n === expected ? "Match" : "Mismatch", actual: String(n) })
           }
@@ -907,8 +957,8 @@ export const count: {
 )
 
 /**
- * Asserts that the strict element matched by `bound` intersects the current
- * viewport with non-zero visible area.
+ * Asserts that the strict element matched by `locator` in `target` intersects
+ * the current viewport with non-zero visible area.
  *
  * **Details**
  *
@@ -934,19 +984,22 @@ export const count: {
  */
 export const inViewport: {
   (
+    locator: Locator.Locator,
     options?: (ExpectOptions & { readonly ratio?: number | undefined }) | undefined
-  ): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     options?: (ExpectOptions & { readonly ratio?: number | undefined }) | undefined
   ): Assertion<BrowserError.BrowserError>
 } = Function.dual(
-  (args) => Locator.isBoundLocator(args[0]),
+  (args) => isFrameTarget(args[0]),
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     options?: (ExpectOptions & { readonly ratio?: number | undefined }) | undefined
   ): Assertion<BrowserError.BrowserError> => {
-    const label = `Expect.inViewport ${InternalStepRecorder.formatLocator(bound.locator)}`
+    const label = `Expect.inViewport ${InternalStepRecorder.formatLocator(locator)}`
     const ratio = options?.ratio
     if (ratio !== undefined && (!Number.isFinite(ratio) || ratio < 0 || ratio > 1)) {
       return Runtime.setStepLabel(
@@ -966,13 +1019,14 @@ export const inViewport: {
     }
     const ratioSuffix = ratio !== undefined && ratio > 0 ? ` (ratio >= ${ratio})` : ""
     return pollLocator(
-      bound,
+      target,
+      locator,
       {
         assertion: "Expect.inViewport",
         expected: `element to be in viewport${ratioSuffix}`,
         negatedExpected: `element not to be in viewport${ratioSuffix}`,
         probe: Effect.map(
-          probeInViewport(bound, ratio),
+          probeInViewport(target, locator, ratio),
           (result) =>
             toStrictOutcome(result, (inVp): ProbeOutcome => ({
               _tag: inVp ? "Match" : "Mismatch",
@@ -990,7 +1044,7 @@ export const inViewport: {
 // -----------------------------------------------------------------------------
 
 /**
- * Asserts that the strict element matched by `bound` is enabled.
+ * Asserts that the strict element matched by `locator` in `target` is enabled.
  *
  * **Gotchas**
  *
@@ -1012,7 +1066,7 @@ export const enabled = dualStrictState({
 })
 
 /**
- * Asserts that the strict element matched by `bound` is disabled.
+ * Asserts that the strict element matched by `locator` in `target` is disabled.
  *
  * **Gotchas**
  *
@@ -1034,8 +1088,8 @@ export const disabled = dualStrictState({
 })
 
 /**
- * Asserts that the strict checkbox or radio element matched by `bound` is
- * checked.
+ * Asserts that the strict checkbox or radio element matched by `locator` in
+ * `target` is checked.
  *
  * **Gotchas**
  *
@@ -1057,8 +1111,8 @@ export const checked = dualStrictState({
 })
 
 /**
- * Asserts that the strict checkbox or radio element matched by `bound` is
- * unchecked.
+ * Asserts that the strict checkbox or radio element matched by `locator` in
+ * `target` is unchecked.
  *
  * **Gotchas**
  *
@@ -1080,8 +1134,8 @@ export const unchecked = dualStrictState({
 })
 
 /**
- * Asserts that the strict element matched by `bound` currently holds DOM
- * focus (`document.activeElement`).
+ * Asserts that the strict element matched by `locator` in `target` currently
+ * holds DOM focus (`document.activeElement`).
  *
  * **Gotchas**
  *
@@ -1101,7 +1155,8 @@ export const focused = dualStrictState({
 })
 
 /**
- * Asserts that the strict element matched by `bound` is enabled and editable.
+ * Asserts that the strict element matched by `locator` in `target` is enabled
+ * and editable.
  *
  * **Details**
  *
@@ -1138,8 +1193,9 @@ export const editable = dualStrictState({
 // -----------------------------------------------------------------------------
 
 /**
- * Asserts that the strict element matched by `bound` has `innerText`
- * matching `expected` (trimmed exact equality for strings, or regex match).
+ * Asserts that the strict element matched by `locator` in `target` has
+ * `innerText` matching `expected` (trimmed exact equality for strings, or regex
+ * match).
  *
  * **Gotchas**
  *
@@ -1158,8 +1214,8 @@ export const editable = dualStrictState({
  *
  * const assertHeader = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   yield* Expect.text(page.locator(Locator.role("heading", { level: 1 })), "Dashboard")
- *   yield* page.locator(Locator.role("status")).pipe(Expect.text(/^Saved \d+ items$/))
+ *   yield* Expect.text(page, Locator.role("heading", { level: 1 }), "Dashboard")
+ *   yield* page.pipe(Expect.text(Locator.role("status"), /^Saved \d+ items$/))
  * })
  * ```
  *
@@ -1183,8 +1239,9 @@ export const text = dualStrictMatcher({
 })
 
 /**
- * Asserts that the strict element matched by `bound` has `innerText`
- * containing `expected` (substring match for strings, or regex match).
+ * Asserts that the strict element matched by `locator` in `target` has
+ * `innerText` containing `expected` (substring match for strings, or regex
+ * match).
  *
  * **Gotchas**
  *
@@ -1209,8 +1266,8 @@ export const containsText = dualStrictMatcher({
 })
 
 /**
- * Asserts that all elements matched by `bound` have `innerText` values
- * matching `expected` in order.
+ * Asserts that all elements matched by `locator` in `target` have `innerText`
+ * values matching `expected` in order.
  *
  * **Gotchas**
  *
@@ -1225,30 +1282,34 @@ export const containsText = dualStrictMatcher({
  */
 export const texts: {
   (
+    locator: Locator.Locator,
     expected: ReadonlyArray<string | RegExp>,
     options?: ExpectOptions | undefined
-  ): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     expected: ReadonlyArray<string | RegExp>,
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError>
 } = Function.dual(
-  (args) => Locator.isBoundLocator(args[0]),
+  (args) => isFrameTarget(args[0]),
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     expected: ReadonlyArray<string | RegExp>,
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError> => {
     const formatted = `[${expected.map(Runtime.formatMatcher).join(", ")}]`
     return pollLocator(
-      bound,
+      target,
+      locator,
       {
         assertion: "Expect.texts",
         expected: `texts ${formatted}`,
         negatedExpected: `texts not matching ${formatted}`,
         labelSuffix: formatted,
-        probe: Effect.map(bound.allInnerTexts, (actual): ProbeOutcome => {
+        probe: Effect.map(target.allInnerTexts(locator), (actual): ProbeOutcome => {
           const ok = actual.length === expected.length &&
             expected.every((exp, i) => Runtime.matchesText(actual[i], exp, "exact"))
           return { _tag: ok ? "Match" : "Mismatch", actual: JSON.stringify(actual) }
@@ -1260,8 +1321,9 @@ export const texts: {
 )
 
 /**
- * Asserts that the strict element matched by `bound` has DOM `textContent`
- * matching `expected` (trimmed exact equality for strings, or regex match).
+ * Asserts that the strict element matched by `locator` in `target` has DOM
+ * `textContent` matching `expected` (trimmed exact equality for strings, or
+ * regex match).
  *
  * **When to use**
  *
@@ -1295,8 +1357,8 @@ export const textContent = dualStrictMatcher({
 })
 
 /**
- * Asserts that the strict form control matched by `bound` has an input value
- * matching `expected`.
+ * Asserts that the strict form control matched by `locator` in `target` has an
+ * input value matching `expected`.
  *
  * **Gotchas**
  *
@@ -1324,10 +1386,10 @@ export const value = dualStrictMatcher({
 })
 
 /**
- * Asserts that the strict element matched by `bound` has HTML attribute
- * `name` matching `expected`: a `string` checks exact untrimmed equality, a
- * `RegExp` tests the attribute value, `true` checks attribute presence, and
- * `false` or `null` checks attribute absence.
+ * Asserts that the strict element matched by `locator` in `target` has HTML
+ * attribute `name` matching `expected`: a `string` checks exact untrimmed
+ * equality, a `RegExp` tests the attribute value, `true` checks attribute
+ * presence, and `false` or `null` checks attribute absence.
  *
  * **Gotchas**
  *
@@ -1344,20 +1406,23 @@ export const value = dualStrictMatcher({
  */
 export const attribute: {
   (
+    locator: Locator.Locator,
     name: string,
     expected: string | RegExp | boolean | null,
     options?: ExpectOptions | undefined
-  ): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     name: string,
     expected: string | RegExp | boolean | null,
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError>
 } = Function.dual(
-  (args) => Locator.isBoundLocator(args[0]),
+  (args) => isFrameTarget(args[0]),
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     name: string,
     expected: string | RegExp | boolean | null,
     options?: ExpectOptions | undefined
@@ -1368,32 +1433,36 @@ export const attribute: {
       ? "absent (null)"
       : Runtime.formatMatcher(expected)
     return pollLocator(
-      bound,
+      target,
+      locator,
       {
         assertion: "Expect.attribute",
         expected: `attribute ${JSON.stringify(name)} to be ${expStr}`,
         negatedExpected: `attribute ${JSON.stringify(name)} not to be ${expStr}`,
         labelSuffix: `${name}=${expStr}`,
-        probe: Effect.map(probeAttribute(bound, name), (result) =>
-          toStrictOutcome(result, (attr): ProbeOutcome => {
-            if (expected === true) {
-              return attr !== null
-                ? { _tag: "Match", actual: JSON.stringify(attr) }
-                : { _tag: "Mismatch", actual: "null" }
-            }
-            if (expected === false || expected === null) {
-              return attr === null
-                ? { _tag: "Match", actual: "null" }
-                : { _tag: "Mismatch", actual: JSON.stringify(attr) }
-            }
-            if (attr === null) {
-              return { _tag: "Mismatch", actual: "null" }
-            }
-            return {
-              _tag: InternalJs.matchesStringOrRegExp(expected, attr) ? "Match" : "Mismatch",
-              actual: JSON.stringify(attr)
-            }
-          }))
+        probe: Effect.map(
+          probeAttribute(target, locator, name),
+          (result) =>
+            toStrictOutcome(result, (attr): ProbeOutcome => {
+              if (expected === true) {
+                return attr !== null
+                  ? { _tag: "Match", actual: JSON.stringify(attr) }
+                  : { _tag: "Mismatch", actual: "null" }
+              }
+              if (expected === false || expected === null) {
+                return attr === null
+                  ? { _tag: "Match", actual: "null" }
+                  : { _tag: "Mismatch", actual: JSON.stringify(attr) }
+              }
+              if (attr === null) {
+                return { _tag: "Mismatch", actual: "null" }
+              }
+              return {
+                _tag: InternalJs.matchesStringOrRegExp(expected, attr) ? "Match" : "Mismatch",
+                actual: JSON.stringify(attr)
+              }
+            })
+        )
       },
       options
     )
@@ -1401,8 +1470,8 @@ export const attribute: {
 )
 
 /**
- * Asserts that the strict element matched by `bound` satisfies every
- * attribute expectation in `expected` in a single polling check.
+ * Asserts that the strict element matched by `locator` in `target` satisfies
+ * every attribute expectation in `expected` in a single polling check.
  *
  * **Details**
  *
@@ -1425,18 +1494,21 @@ export const attribute: {
  */
 export const attributes: {
   (
+    locator: Locator.Locator,
     expected: { readonly [name: string]: string | RegExp | boolean | null },
     options?: ExpectOptions | undefined
-  ): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     expected: { readonly [name: string]: string | RegExp | boolean | null },
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError>
 } = Function.dual(
-  (args) => Locator.isBoundLocator(args[0]),
+  (args) => isFrameTarget(args[0]),
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     expected: { readonly [name: string]: string | RegExp | boolean | null },
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError> => {
@@ -1451,14 +1523,15 @@ export const attributes: {
     const summary = entries.map(([name, val]) => `${name}=${formatExpectedValue(val)}`).join(", ")
     const formattedAttrs = entries.length === 0 ? "{}" : `{ ${summary} }`
     return pollLocator(
-      bound,
+      target,
+      locator,
       {
         assertion: "Expect.attributes",
         expected: `attributes ${formattedAttrs}`,
         negatedExpected: `attributes not matching ${formattedAttrs}`,
         labelSuffix: formattedAttrs,
         probe: Effect.map(
-          probeAttributes(bound, names),
+          probeAttributes(target, locator, names),
           (result) =>
             toStrictOutcome(result, (actualValues): ProbeOutcome => {
               const mismatches: Array<string> = []
@@ -1496,9 +1569,9 @@ export const attributes: {
 )
 
 /**
- * Asserts that the strict element matched by `bound` contains the CSS class
- * token `expected` (when a string) or that its `class` attribute matches
- * `expected` (when a `RegExp`).
+ * Asserts that the strict element matched by `locator` in `target` contains the
+ * CSS class token `expected` (when a string) or that its `class` attribute
+ * matches `expected` (when a `RegExp`).
  *
  * **Gotchas**
  *
@@ -1518,7 +1591,7 @@ export const className = dualStrictMatcher({
   assertion: "Expect.className",
   expected: (f) => `class ${f}`,
   negatedExpected: (f) => `class not matching ${f}`,
-  probe: (bound) => probeAttribute(bound, "class"),
+  probe: (target, locator) => probeAttribute(target, locator, "class"),
   evaluate: (attr, expected) => {
     const raw = attr ?? ""
     const ok = expected instanceof RegExp
@@ -1529,8 +1602,8 @@ export const className = dualStrictMatcher({
 })
 
 /**
- * Asserts that the strict element matched by `bound` has computed CSS
- * property `property` matching `expected` via
+ * Asserts that the strict element matched by `locator` in `target` has computed
+ * CSS property `property` matching `expected` via
  * `getComputedStyle(el).getPropertyValue(property)`.
  *
  * **Gotchas**
@@ -1551,32 +1624,36 @@ export const className = dualStrictMatcher({
  */
 export const css: {
   (
+    locator: Locator.Locator,
     property: string,
     expected: string | RegExp,
     options?: ExpectOptions | undefined
-  ): (bound: Locator.BoundLocator) => Assertion<BrowserError.BrowserError>
+  ): (target: Frame.FrameOps) => Assertion<BrowserError.BrowserError>
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     property: string,
     expected: string | RegExp,
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError>
 } = Function.dual(
-  (args) => Locator.isBoundLocator(args[0]),
+  (args) => isFrameTarget(args[0]),
   (
-    bound: Locator.BoundLocator,
+    target: Frame.FrameOps,
+    locator: Locator.Locator,
     property: string,
     expected: string | RegExp,
     options?: ExpectOptions | undefined
   ): Assertion<BrowserError.BrowserError> =>
     pollLocator(
-      bound,
+      target,
+      locator,
       {
         assertion: "Expect.css",
         expected: `CSS property ${JSON.stringify(property)} to be ${Runtime.formatMatcher(expected)}`,
         negatedExpected: `CSS property ${JSON.stringify(property)} not to be ${Runtime.formatMatcher(expected)}`,
         labelSuffix: `${property}=${Runtime.formatMatcher(expected)}`,
-        probe: Effect.map(probeCssProperty(bound, property), (result) =>
+        probe: Effect.map(probeCssProperty(target, locator, property), (result) =>
           toStrictOutcome(result, (actual): ProbeOutcome => ({
             _tag: InternalJs.matchesStringOrRegExp(expected, actual) ? "Match" : "Mismatch",
             actual: JSON.stringify(actual)
@@ -1591,9 +1668,6 @@ export const css: {
 // -----------------------------------------------------------------------------
 
 const isAbsoluteUrl = (value: string): boolean => /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(value)
-
-const isFrameTarget = (u: unknown): u is Frame.FrameOps =>
-  typeof u === "object" && u !== null && !(u instanceof RegExp) && "url" in u && "title" in u
 
 const pollUrlMatcher = (
   target: Frame.FrameOps,
@@ -1818,7 +1892,7 @@ const makeFallbackAssertionError = (
  *
  * const waitUntilSpinnerGone = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   yield* Expect.not(Expect.visible(page.locator(Locator.role("progressbar"))))
+ *   yield* Expect.not(Expect.visible(page, Locator.role("progressbar")))
  * })
  * ```
  *
@@ -1993,8 +2067,8 @@ const formatIndentedFailure = (index: number, error: AssertionError): string => 
  *   const page = yield* Page.Page
  *   yield* Expect.all(
  *     Expect.url(page, /\/checkout$/),
- *     Expect.visible(page.locator(Locator.role("heading", { name: "Checkout" }))),
- *     Expect.enabled(page.locator(Locator.role("button", { name: "Place order" })))
+ *     Expect.visible(page, Locator.role("heading", { name: "Checkout" })),
+ *     Expect.enabled(page, Locator.role("button", { name: "Place order" }))
  *   )
  * })
  * ```
@@ -2214,7 +2288,7 @@ const runPollCheck = <A>(
  * **When to use**
  *
  * Use to turn any `kurogo` query (such as `page.evaluate`, `context.cookies`,
- * or `page.locator(...).boundingBox`) into a web-first auto-retrying assertion
+ * or `page.boundingBox(...)`) into a web-first auto-retrying assertion
  * compatible with any assertion library (`assert`, Vitest `expect`, boolean
  * predicates, or Effectful checks).
  *

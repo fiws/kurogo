@@ -100,7 +100,7 @@ export interface ClockState {
  *     Effect.gen(function*() {
  *       yield* page.goto("http://localhost:3000/dashboard")
  *       yield* page.clock.adjust("5 minutes")
- *       yield* page.locator(Locator.text("Session expired")).waitFor()
+ *       yield* page.waitFor(Locator.text("Session expired"))
  *     }),
  *     { time: "2026-01-01T00:00:00Z" }
  *   )

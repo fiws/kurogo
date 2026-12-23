@@ -1465,15 +1465,15 @@ describe("Firefox / BiDi backend", () => {
           const browser = yield* Browser.Browser
           const page = yield* browser.newPage()
           const crossFrame = yield* page.frame(Locator.css("#cross"))
-          const btn = crossFrame.locator(Locator.css("#btn"))
+          const btn = Locator.css("#btn")
           // Pointer actions use child browsingContext with frame-local coordinates (no parent offset query)
           const parentQueriesBeforeClick = mock.sent.filter(
             (c) =>
               c.method === "script.callFunction" &&
               String(c.params.functionDeclaration ?? "").includes("querySelectorAll(\"iframe, frame\")")
           ).length
-          yield* btn.click()
-          yield* btn.hover()
+          yield* crossFrame.click(btn)
+          yield* crossFrame.hover(btn)
           const parentQueriesAfterClick = mock.sent.filter(
             (c) =>
               c.method === "script.callFunction" &&
@@ -1482,9 +1482,9 @@ describe("Firefox / BiDi backend", () => {
           assert.strictEqual(parentQueriesAfterClick, parentQueriesBeforeClick)
 
           // boundingBox & screenshot translate to top-level viewport coordinates
-          const box = yield* btn.boundingBox
+          const box = yield* crossFrame.boundingBox(btn)
           assert.deepStrictEqual(Option.getOrUndefined(box), { x: 97, y: 147, width: 120, height: 40 })
-          yield* btn.screenshot()
+          yield* crossFrame.screenshot(btn)
         })
       ).pipe(Effect.provide(mock.layer))
 

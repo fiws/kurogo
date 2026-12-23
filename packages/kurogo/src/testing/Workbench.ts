@@ -346,7 +346,7 @@ const launchInScopedPlay = <R>(
           Effect.gen(function*() {
             const play = yield* create(playOptions).pipe(Scope.provide(childScope))
             if (waitForReady) {
-              const readyAssertion = Expect.attached(play.page.locator(readyLocator))
+              const readyAssertion = Expect.attached(play.page, readyLocator)
               yield* play.run(
                 readyAssertion.pipe(
                   Effect.catch((cause) =>

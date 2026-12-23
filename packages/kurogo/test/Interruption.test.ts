@@ -329,21 +329,23 @@ describe("Mid-flight fiber interruption", () => {
         const page = yield* Page.Page
 
         // 1. locator.evaluate polling loop must be interruptible (not stuck in uninterruptible acquire)
-        const pollEvalFiber = yield* page.locator(Locator.css(".never-appears")).evaluate((el) => el.tagName).pipe(
+        const pollEvalFiber = yield* page.evaluate(Locator.css(".never-appears"), (el) => el.tagName).pipe(
           Effect.forkChild
         )
         yield* Deferred.await(pollEvalStarted)
         yield* interruptAndAssert(pollEvalFiber)
 
         // 2. locator.setInputFiles polling loop must also be interruptible
-        const pollFilesFiber = yield* page.locator(Locator.css(".never-appears-files")).setInputFiles(
+        const pollFilesFiber = yield* page.setInputFiles(
+          Locator.css(".never-appears-files"),
           "/tmp/file.txt"
         ).pipe(Effect.forkChild)
         yield* Deferred.await(pollFilesStarted)
         yield* interruptAndAssert(pollFilesFiber)
 
         // 3. locator.evaluate interrupted while awaiting promise releases el-handle-1
-        const elEvalFiber = yield* page.locator(Locator.css(".ready-el")).evaluate(
+        const elEvalFiber = yield* page.evaluate(
+          Locator.css(".ready-el"),
           () => new Promise<string>(() => {})
         ).pipe(Effect.forkChild)
         yield* Deferred.await(elEvalSent)
@@ -407,13 +409,14 @@ describe("Mid-flight fiber interruption", () => {
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
 
-        const pollFiber = yield* page.locator(Locator.css(".missing")).evaluate((el) => el.tagName).pipe(
+        const pollFiber = yield* page.evaluate(Locator.css(".missing"), (el) => el.tagName).pipe(
           Effect.forkChild
         )
         yield* Deferred.await(pollStarted)
         yield* interruptAndAssert(pollFiber)
 
-        const evalFiber = yield* page.locator(Locator.css(".ready-el")).evaluate(
+        const evalFiber = yield* page.evaluate(
+          Locator.css(".ready-el"),
           () => new Promise<string>(() => {})
         ).pipe(Effect.forkChild)
         yield* Deferred.await(elEvalSent)
@@ -467,7 +470,7 @@ describe("Mid-flight fiber interruption", () => {
         yield* interruptAndAssert(mouseFiber)
 
         // 3. locator.click interrupted during delay must release mouseReleased
-        const clickFiber = yield* page.locator(Locator.css("button")).click({ delay: "500 millis" }).pipe(
+        const clickFiber = yield* page.click(Locator.css("button"), { delay: "500 millis" }).pipe(
           Effect.forkChild
         )
         yield* Deferred.await(clickDownSent)
@@ -735,7 +738,7 @@ describe("Mid-flight fiber interruption", () => {
         yield* interruptAndAssert(typeFiber)
 
         // 2. locator.click with delay & modifier interrupted mid-delay releases both pointerUp and Shift keyUp
-        const clickFiber = yield* page.locator(Locator.css("button")).click({
+        const clickFiber = yield* page.click(Locator.css("button"), {
           delay: "500 millis",
           modifiers: ["Shift"]
         }).pipe(Effect.forkChild)

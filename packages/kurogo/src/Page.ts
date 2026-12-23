@@ -3,7 +3,7 @@
  * named-tab registry handle.
  *
  * Yield {@link Page} once (`const page = yield* Page.Page`) and call methods
- * directly on the handle (`page.goto(...)`, `page.locator(loc).click()`,
+ * directly on the handle (`page.goto(...)`, `page.click(loc)`,
  * `page.addRoute(...)`, `page.onDialog(...)`, `page.withPopup(...)`,
  * `page.withDownload(...)`, `page.withFileChooser(...)`) with zero leaked
  * service dependencies.
@@ -229,7 +229,7 @@ export type PageEventKind = keyof PageEventMap
  * const program = Effect.gen(function*() {
  *   const page = yield* Page.Page
  *   yield* page.goto("https://example.com")
- *   yield* page.locator(Locator.label("Email")).fill("ada@example.com")
+ *   yield* page.fill(Locator.label("Email"), "ada@example.com")
  *   return yield* page.evaluate(PageSummary, () => ({
  *     title: document.title,
  *     linkCount: document.querySelectorAll("a").length
@@ -281,19 +281,30 @@ export interface Page extends Frame.FrameOps, Inspectable.Inspectable {
   readonly setExtraHeaders: (headers: HeadersInput) => Effect.Effect<void, BrowserError.BrowserError>
 
   /**
-   * Captures a screenshot of this page.
+   * Captures a screenshot of this page or of the strict element matched by
+   * `locator`.
    *
    * `quality` applies to lossy formats (`"jpeg"` / `"webp"`) on a `0`–`100`
    * scale. `omitBackground` is backend-dependent and may fail with
    * {@link BrowserError.UnsupportedError} when unsupported.
    */
-  readonly screenshot: (options?: {
-    readonly format?: "png" | "jpeg" | "webp" | undefined
-    readonly quality?: number | undefined
-    readonly fullPage?: boolean | undefined
-    readonly clip?: Locator.BoundingBox | undefined
-    readonly omitBackground?: boolean | undefined
-  }) => Effect.Effect<Uint8Array, BrowserError.BrowserError>
+  readonly screenshot: {
+    (options?: {
+      readonly format?: "png" | "jpeg" | "webp" | undefined
+      readonly quality?: number | undefined
+      readonly fullPage?: boolean | undefined
+      readonly clip?: Locator.BoundingBox | undefined
+      readonly omitBackground?: boolean | undefined
+    }): Effect.Effect<Uint8Array, BrowserError.BrowserError>
+    (
+      locator: Locator.Locator,
+      options?: {
+        readonly format?: "png" | "jpeg" | "webp" | undefined
+        readonly quality?: number | undefined
+        readonly omitBackground?: boolean | undefined
+      }
+    ): Effect.Effect<Uint8Array, BrowserError.BrowserError>
+  }
 
   /**
    * Renders this page as a PDF document. Paper dimensions and margins are
@@ -498,9 +509,9 @@ export const isPage = (u: unknown): u is Page => Predicate.hasProperty(u, TypeId
  *
  *     yield* editor.goto("/editor")
  *     yield* preview.goto("/preview")
- *     yield* editor.locator(Locator.label("Title")).fill("Hello")
+ *     yield* editor.fill(Locator.label("Title"), "Hello")
  *     yield* preview.reload()
- *     return yield* preview.locator(Locator.role("heading")).innerText
+ *     return yield* preview.innerText(Locator.role("heading"))
  *   })
  * )
  * ```

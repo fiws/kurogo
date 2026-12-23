@@ -12,14 +12,13 @@ import type * as Page from "./Page.ts"
 
 /**
  * Endpoint target accepted by {@link Mouse.drag}: CSS-pixel viewport
- * coordinates, an unbound {@link Locator.Locator} (resolved in the page's main
- * frame), or a {@link Locator.BoundLocator} (resolved in its bound frame).
+ * coordinates or a {@link Locator.Locator} (resolved in the page's main frame).
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type DragTarget = Locator.Point | Locator.Locator | Locator.BoundLocator
+export type DragTarget = Locator.Point | Locator.Locator
 
 /**
  * Low-level mouse and wheel input controller bound to a {@link Page.Page}.
@@ -98,9 +97,8 @@ export interface Mouse {
 
   /**
    * Performs an interrupt-safe mouse drag from `from` to `to`, accepting
-   * CSS-pixel coordinates ({@link Locator.Point}), unbound
-   * {@link Locator.Locator} values (resolved in the page's main frame), or
-   * {@link Locator.BoundLocator} values (resolved in their bound frame).
+   * CSS-pixel coordinates ({@link Locator.Point}) or {@link Locator.Locator}
+   * values (resolved in the page's main frame).
    */
   readonly drag: (
     from: DragTarget,

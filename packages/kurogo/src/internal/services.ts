@@ -26,9 +26,6 @@ export const DownloadTypeId = "~kurogo/Download" as const
 export const FileChooserTypeId = "~kurogo/FileChooser" as const
 
 /** @internal */
-export const BoundLocatorTypeId = "~kurogo/Locator/Bound" as const
-
-/** @internal */
 export const SessionsTypeId = "~kurogo/Browser/Sessions" as const
 
 /** @internal */

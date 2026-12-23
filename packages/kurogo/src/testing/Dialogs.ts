@@ -210,7 +210,7 @@ const runDuring = (
  *
  * const renameStep = Effect.gen(function*() {
  *   const page = yield* Page.Page
- *   yield* page.locator(renameButton).click().pipe(
+ *   yield* page.click(renameButton).pipe(
  *     Dialogs.during(page, {
  *       match: { type: "prompt", message: "New name" },
  *       action: Dialogs.accept("Ada")

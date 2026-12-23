@@ -60,7 +60,7 @@ export type DownloadId = string
  * const program = Effect.gen(function*() {
  *   const page = yield* Page.Page
  *   return yield* page.withDownload(
- *     page.locator(Locator.role("button", { name: "Export CSV" })).click(),
+ *     page.click(Locator.role("button", { name: "Export CSV" })),
  *     (download) => download.text,
  *     { predicate: (d) => d.suggestedFilename.endsWith(".csv") }
  *   )

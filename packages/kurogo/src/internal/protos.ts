@@ -102,20 +102,6 @@ const BrowserPoolProto: object = {
   }
 }
 
-const BoundLocatorProto: object = {
-  ...Inspectable.BaseProto,
-  toJSON(this: Locator.BoundLocator): unknown {
-    return {
-      _id: "kurogo/BoundLocator",
-      locator: this.locator.toJSON(),
-      frameId: this.frame.id
-    }
-  },
-  pipe(this: unknown) {
-    return Pipeable.pipeArguments(this, arguments)
-  }
-}
-
 const DownloadProto: object = {
   ...Inspectable.BaseProto,
   toJSON(this: Download.Download): unknown {
@@ -144,192 +130,7 @@ const FileChooserProto: object = {
   }
 }
 
-const isBoundLocator = (u: unknown): u is Locator.BoundLocator =>
-  Predicate.hasProperty(u, InternalServices.BoundLocatorTypeId)
-
-const makeBoundLocator = (
-  frame: Frame.Frame,
-  driver: InternalDrivers.FrameDriver,
-  locator: Locator.Locator
-): Locator.BoundLocator => {
-  const rebind = (next: Locator.Locator): Locator.BoundLocator => makeBoundLocator(frame, driver, next)
-
-  const evaluate: Locator.BoundLocator["evaluate"] = ((...rest: ReadonlyArray<any>): any => {
-    if (Schema.isSchema(rest[0])) {
-      const [schema, fn, ...args] = rest
-      return driver.evaluateElementSchema(locator, schema, fn, ...args)
-    }
-    const [fn, ...args] = rest
-    return driver.evaluateElement(locator, fn, ...args)
-  }) as any
-
-  const evaluateAll: Locator.BoundLocator["evaluateAll"] = ((...rest: ReadonlyArray<any>): any => {
-    if (Schema.isSchema(rest[0])) {
-      const [schema, fn, ...args] = rest
-      return driver.evaluateAllSchema(locator, schema, fn, ...args)
-    }
-    const [fn, ...args] = rest
-    return driver.evaluateAll(locator, fn, ...args)
-  }) as any
-
-  const handle: Record<PropertyKey, unknown> = Object.create(BoundLocatorProto)
-  handle[InternalServices.BoundLocatorTypeId] = InternalServices.BoundLocatorTypeId
-  handle.locator = locator
-  handle.frame = frame
-
-  // Refinement
-  handle.find = (child: Locator.Locator) => rebind(InternalLocator.findLocator(locator, child))
-  handle.inFrame = (iframe: Locator.Locator) => rebind(InternalLocator.inFrameLocator(locator, iframe))
-  handle.filter = (options: {
-    readonly has?: Locator.Locator | undefined
-    readonly hasNot?: Locator.Locator | undefined
-    readonly hasText?: string | RegExp | undefined
-    readonly hasNotText?: string | RegExp | undefined
-  }) => rebind(InternalLocator.filterLocator(locator, options))
-  handle.and = (other: Locator.Locator) => rebind(InternalLocator.combineLocator("And", locator, other))
-  handle.or = (other: Locator.Locator) => rebind(InternalLocator.combineLocator("Or", locator, other))
-  handle.nth = (index: number) => rebind(InternalLocator.nthLocator(locator, index))
-  Object.defineProperty(handle, "first", {
-    get: () => rebind(InternalLocator.nthLocator(locator, 0)),
-    enumerable: true
-  })
-  Object.defineProperty(handle, "last", {
-    get: () => rebind(InternalLocator.nthLocator(locator, -1)),
-    enumerable: true
-  })
-  handle.describe = (label: string) => rebind(InternalLocator.describeLocator(locator, label))
-
-  // Queries & waiting
-  handle.waitFor = (state?: Locator.WaitState | undefined) =>
-    InternalStepRecorder.withRecord(
-      driver.waitFor(locator, state),
-      () => `Locator.waitFor ${InternalStepRecorder.formatLocator(locator)} (${state ?? "visible"})`
-    )
-  handle.count = driver.count(locator)
-  handle.all = Effect.map(driver.all(locator), (locs) => locs.map(rebind))
-  handle.isVisible = driver.isVisible(locator)
-  handle.isHidden = driver.isHidden(locator)
-  handle.isEnabled = driver.isEnabled(locator)
-  handle.isDisabled = driver.isDisabled(locator)
-  handle.isChecked = driver.isChecked(locator)
-  handle.boundingBox = driver.boundingBox(locator)
-  handle.textContent = driver.textContent(locator)
-  handle.innerText = driver.innerText(locator)
-  handle.innerHTML = driver.innerHTML(locator)
-  handle.inputValue = driver.inputValue(locator)
-  handle.getAttribute = (name: string) => driver.getAttribute(locator, name)
-  handle.allTextContents = driver.allTextContents(locator)
-  handle.allInnerTexts = driver.allInnerTexts(locator)
-
-  // Actions
-  handle.click = (options?: {
-    readonly button?: Locator.MouseButton | undefined
-    readonly clickCount?: number | undefined
-    readonly delay?: Duration.Input | undefined
-    readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
-    readonly position?: Locator.Point | undefined
-    readonly force?: boolean | undefined
-  }) =>
-    InternalStepRecorder.withRecord(
-      driver.click(locator, options),
-      () => `Locator.click ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.dblclick = (options?: {
-    readonly button?: Locator.MouseButton | undefined
-    readonly delay?: Duration.Input | undefined
-    readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
-    readonly position?: Locator.Point | undefined
-    readonly force?: boolean | undefined
-  }) =>
-    InternalStepRecorder.withRecord(
-      driver.dblclick(locator, options),
-      () => `Locator.dblclick ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.hover = (options?: {
-    readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
-    readonly position?: Locator.Point | undefined
-    readonly force?: boolean | undefined
-  }) =>
-    InternalStepRecorder.withRecord(
-      driver.hover(locator, options),
-      () => `Locator.hover ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.focus = InternalStepRecorder.withRecord(
-    driver.focus(locator),
-    () => `Locator.focus ${InternalStepRecorder.formatLocator(locator)}`
-  )
-  handle.blur = InternalStepRecorder.withRecord(
-    driver.blur(locator),
-    () => `Locator.blur ${InternalStepRecorder.formatLocator(locator)}`
-  )
-  handle.fill = (
-    value: string | Redacted.Redacted<string>,
-    options?: { readonly force?: boolean | undefined }
-  ) =>
-    InternalStepRecorder.withRecord(
-      driver.fill(locator, value, options),
-      () => `Locator.fill ${InternalStepRecorder.formatLocator(locator)} ${InternalStepRecorder.formatTextValue(value)}`
-    )
-  handle.clear = (options?: { readonly force?: boolean | undefined }) =>
-    InternalStepRecorder.withRecord(
-      driver.clear(locator, options),
-      () => `Locator.clear ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.press = (
-    key: string,
-    options?: { readonly delay?: Duration.Input | undefined }
-  ) =>
-    InternalStepRecorder.withRecord(
-      driver.press(locator, key, options),
-      () => `Locator.press ${InternalStepRecorder.formatLocator(locator)} ${JSON.stringify(key)}`
-    )
-  handle.pressSequentially = (
-    textValue: string | Redacted.Redacted<string>,
-    options?: { readonly delay?: Duration.Input | undefined }
-  ) =>
-    InternalStepRecorder.withRecord(
-      driver.pressSequentially(locator, textValue, options),
-      () =>
-        `Locator.pressSequentially ${InternalStepRecorder.formatLocator(locator)} ${
-          InternalStepRecorder.formatTextValue(textValue)
-        }`
-    )
-  handle.check = (options?: { readonly force?: boolean | undefined }) =>
-    InternalStepRecorder.withRecord(
-      driver.check(locator, options),
-      () => `Locator.check ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.uncheck = (options?: { readonly force?: boolean | undefined }) =>
-    InternalStepRecorder.withRecord(
-      driver.uncheck(locator, options),
-      () => `Locator.uncheck ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.selectOption = (values: Locator.SelectOption | ReadonlyArray<Locator.SelectOption>) =>
-    InternalStepRecorder.withRecord(
-      driver.selectOption(locator, values),
-      () => `Locator.selectOption ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.setInputFiles = (files: Locator.FileInput) =>
-    InternalStepRecorder.withRecord(
-      driver.setInputFiles(locator, files),
-      () => `Locator.setInputFiles ${InternalStepRecorder.formatLocator(locator)}`
-    )
-  handle.scrollIntoViewIfNeeded = InternalStepRecorder.withRecord(
-    driver.scrollIntoViewIfNeeded(locator),
-    () => `Locator.scrollIntoViewIfNeeded ${InternalStepRecorder.formatLocator(locator)}`
-  )
-  handle.screenshot = (options?: {
-    readonly format?: "png" | "jpeg" | "webp" | undefined
-    readonly quality?: number | undefined
-    readonly omitBackground?: boolean | undefined
-  }) => driver.screenshot(locator, options)
-
-  // Evaluation
-  handle.evaluate = evaluate
-  handle.evaluateAll = evaluateAll
-
-  return handle as unknown as Locator.BoundLocator
-}
+const isLocator = (u: unknown): u is Locator.Locator => Predicate.hasProperty(u, InternalLocator.LocatorTypeId)
 
 const resolveFrameChain = (
   startFrame: Frame.Frame,
@@ -368,8 +169,17 @@ const matchChildFrame = (
     return Option.none()
   })
 
-const makeEvaluateFn = (driver: InternalDrivers.FrameDocumentOps): Frame.FrameOps["evaluate"] =>
+const makeFrameEvaluateFn = (driver: InternalDrivers.FrameDriver): Frame.FrameOps["evaluate"] =>
   ((...args: ReadonlyArray<any>) => {
+    if (isLocator(args[0])) {
+      const [locator, ...rest] = args
+      if (Schema.isSchema(rest[0])) {
+        const [schema, fn, ...fnArgs] = rest
+        return driver.evaluateElementSchema(locator, schema, fn, ...fnArgs)
+      }
+      const [fn, ...fnArgs] = rest
+      return driver.evaluateElement(locator, fn, ...fnArgs)
+    }
     if (Schema.isSchema(args[0])) {
       const [schema, fn, ...rest] = args
       return driver.evaluateSchema(schema, fn, ...rest)
@@ -377,6 +187,184 @@ const makeEvaluateFn = (driver: InternalDrivers.FrameDocumentOps): Frame.FrameOp
     const [fn, ...rest] = args
     return driver.evaluate(fn, ...rest)
   }) as any
+
+const makeFrameEvaluateAllFn = (driver: InternalDrivers.FrameDriver): Frame.FrameOps["evaluateAll"] =>
+  ((locator: Locator.Locator, ...rest: ReadonlyArray<any>) => {
+    if (Schema.isSchema(rest[0])) {
+      const [schema, fn, ...args] = rest
+      return driver.evaluateAllSchema(locator, schema, fn, ...args)
+    }
+    const [fn, ...args] = rest
+    return driver.evaluateAll(locator, fn, ...args)
+  }) as any
+
+const makePageEvaluateFn = (
+  driver: InternalDrivers.FrameDocumentOps,
+  mainFrame: Frame.Frame
+): Frame.FrameOps["evaluate"] =>
+  ((...args: ReadonlyArray<any>) => {
+    if (isLocator(args[0])) {
+      return (mainFrame.evaluate as (...a: ReadonlyArray<any>) => any)(...args)
+    }
+    if (Schema.isSchema(args[0])) {
+      const [schema, fn, ...rest] = args
+      return driver.evaluateSchema(schema, fn, ...rest)
+    }
+    const [fn, ...rest] = args
+    return driver.evaluate(fn, ...rest)
+  }) as any
+
+const assignFrameElementOps = (
+  handle: Record<PropertyKey, unknown>,
+  driver: InternalDrivers.FrameDriver
+): void => {
+  // Element queries & waiting
+  handle.waitFor = (locator: Locator.Locator, state?: Locator.WaitState | undefined) =>
+    InternalStepRecorder.withRecord(
+      driver.waitFor(locator, state),
+      () => `Locator.waitFor ${InternalStepRecorder.formatLocator(locator)} (${state ?? "visible"})`
+    )
+  handle.count = (locator: Locator.Locator) => driver.count(locator)
+  handle.all = (locator: Locator.Locator) => driver.all(locator)
+  handle.isVisible = (locator: Locator.Locator) => driver.isVisible(locator)
+  handle.isHidden = (locator: Locator.Locator) => driver.isHidden(locator)
+  handle.isEnabled = (locator: Locator.Locator) => driver.isEnabled(locator)
+  handle.isDisabled = (locator: Locator.Locator) => driver.isDisabled(locator)
+  handle.isChecked = (locator: Locator.Locator) => driver.isChecked(locator)
+  handle.boundingBox = (locator: Locator.Locator) => driver.boundingBox(locator)
+  handle.textContent = (locator: Locator.Locator) => driver.textContent(locator)
+  handle.innerText = (locator: Locator.Locator) => driver.innerText(locator)
+  handle.innerHTML = (locator: Locator.Locator) => driver.innerHTML(locator)
+  handle.inputValue = (locator: Locator.Locator) => driver.inputValue(locator)
+  handle.getAttribute = (locator: Locator.Locator, name: string) => driver.getAttribute(locator, name)
+  handle.allTextContents = (locator: Locator.Locator) => driver.allTextContents(locator)
+  handle.allInnerTexts = (locator: Locator.Locator) => driver.allInnerTexts(locator)
+
+  // Element actions
+  handle.click = (
+    locator: Locator.Locator,
+    options?: {
+      readonly button?: Locator.MouseButton | undefined
+      readonly clickCount?: number | undefined
+      readonly delay?: Duration.Input | undefined
+      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
+      readonly position?: Locator.Point | undefined
+      readonly force?: boolean | undefined
+    }
+  ) =>
+    InternalStepRecorder.withRecord(
+      driver.click(locator, options),
+      () => `Locator.click ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.dblclick = (
+    locator: Locator.Locator,
+    options?: {
+      readonly button?: Locator.MouseButton | undefined
+      readonly delay?: Duration.Input | undefined
+      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
+      readonly position?: Locator.Point | undefined
+      readonly force?: boolean | undefined
+    }
+  ) =>
+    InternalStepRecorder.withRecord(
+      driver.dblclick(locator, options),
+      () => `Locator.dblclick ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.hover = (
+    locator: Locator.Locator,
+    options?: {
+      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
+      readonly position?: Locator.Point | undefined
+      readonly force?: boolean | undefined
+    }
+  ) =>
+    InternalStepRecorder.withRecord(
+      driver.hover(locator, options),
+      () => `Locator.hover ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.focus = (locator: Locator.Locator) =>
+    InternalStepRecorder.withRecord(
+      driver.focus(locator),
+      () => `Locator.focus ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.blur = (locator: Locator.Locator) =>
+    InternalStepRecorder.withRecord(
+      driver.blur(locator),
+      () => `Locator.blur ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.fill = (
+    locator: Locator.Locator,
+    value: string | Redacted.Redacted<string>,
+    options?: { readonly force?: boolean | undefined }
+  ) =>
+    InternalStepRecorder.withRecord(
+      driver.fill(locator, value, options),
+      () => `Locator.fill ${InternalStepRecorder.formatLocator(locator)} ${InternalStepRecorder.formatTextValue(value)}`
+    )
+  handle.clear = (locator: Locator.Locator, options?: { readonly force?: boolean | undefined }) =>
+    InternalStepRecorder.withRecord(
+      driver.clear(locator, options),
+      () => `Locator.clear ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.press = (
+    locator: Locator.Locator,
+    key: string,
+    options?: { readonly delay?: Duration.Input | undefined }
+  ) =>
+    InternalStepRecorder.withRecord(
+      driver.press(locator, key, options),
+      () => `Locator.press ${InternalStepRecorder.formatLocator(locator)} ${JSON.stringify(key)}`
+    )
+  handle.pressSequentially = (
+    locator: Locator.Locator,
+    textValue: string | Redacted.Redacted<string>,
+    options?: { readonly delay?: Duration.Input | undefined }
+  ) =>
+    InternalStepRecorder.withRecord(
+      driver.pressSequentially(locator, textValue, options),
+      () =>
+        `Locator.pressSequentially ${InternalStepRecorder.formatLocator(locator)} ${
+          InternalStepRecorder.formatTextValue(textValue)
+        }`
+    )
+  handle.check = (locator: Locator.Locator, options?: { readonly force?: boolean | undefined }) =>
+    InternalStepRecorder.withRecord(
+      driver.check(locator, options),
+      () => `Locator.check ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.uncheck = (locator: Locator.Locator, options?: { readonly force?: boolean | undefined }) =>
+    InternalStepRecorder.withRecord(
+      driver.uncheck(locator, options),
+      () => `Locator.uncheck ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.selectOption = (
+    locator: Locator.Locator,
+    values: Locator.SelectOption | ReadonlyArray<Locator.SelectOption>
+  ) =>
+    InternalStepRecorder.withRecord(
+      driver.selectOption(locator, values),
+      () => `Locator.selectOption ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.setInputFiles = (locator: Locator.Locator, files: Locator.FileInput) =>
+    InternalStepRecorder.withRecord(
+      driver.setInputFiles(locator, files),
+      () => `Locator.setInputFiles ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.scrollIntoViewIfNeeded = (locator: Locator.Locator) =>
+    InternalStepRecorder.withRecord(
+      driver.scrollIntoViewIfNeeded(locator),
+      () => `Locator.scrollIntoViewIfNeeded ${InternalStepRecorder.formatLocator(locator)}`
+    )
+  handle.screenshot = (
+    locator: Locator.Locator,
+    options?: {
+      readonly format?: "png" | "jpeg" | "webp" | undefined
+      readonly quality?: number | undefined
+      readonly omitBackground?: boolean | undefined
+    }
+  ) => driver.screenshot(locator, options)
+  handle.evaluateAll = makeFrameEvaluateAllFn(driver)
+}
 
 /** @internal */
 export const makeFrameHandle = (driver: InternalDrivers.FrameDriver): Frame.Frame => {
@@ -436,7 +424,7 @@ export const makeFrameHandle = (driver: InternalDrivers.FrameDriver): Frame.Fram
       driver.waitForUrl(matcher, options),
       () => `Frame.waitForUrl(${InternalDrivers.formatUrlMatcher(matcher)})`
     )
-  handle.evaluate = makeEvaluateFn(driver)
+  handle.evaluate = makeFrameEvaluateFn(driver)
   handle.waitForFunction = <Args extends ReadonlyArray<unknown>, R>(
     fn: (...args: Types.NoInfer<Args>) => R | Promise<R>,
     ...args: Args
@@ -445,7 +433,7 @@ export const makeFrameHandle = (driver: InternalDrivers.FrameDriver): Frame.Fram
       driver.waitForFunction(fn, ...args),
       () => "Frame.waitForFunction"
     )
-  handle.locator = (locator: Locator.Locator) => makeBoundLocator(frame, driver, locator)
+  assignFrameElementOps(handle, driver)
   handle.frame = (...iframeLocators: readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>]) =>
     resolveFrameChain(frame, iframeLocators)
   handle.childFrame = (selector: Frame.ChildFrameSelector) =>
@@ -531,13 +519,9 @@ const makeKeyboardHandle = (kb: InternalDrivers.KeyboardDriver): Keyboard.Keyboa
   }
 }
 
-const isLocator = (u: unknown): u is Locator.Locator => Predicate.hasProperty(u, InternalLocator.LocatorTypeId)
-
 const formatDragTarget = (target: Mouse.DragTarget): string =>
   isLocator(target)
     ? InternalStepRecorder.formatLocator(target)
-    : isBoundLocator(target)
-    ? InternalStepRecorder.formatLocator(target.locator)
     : `(${target.x}, ${target.y})`
 
 const makeMouseHandle = (
@@ -547,20 +531,18 @@ const makeMouseHandle = (
   const resolveDragPoint = (
     target: Mouse.DragTarget
   ): Effect.Effect<Locator.Point, BrowserError.BrowserError> => {
-    if (!isLocator(target) && !isBoundLocator(target)) {
+    if (!isLocator(target)) {
       return Effect.succeed(target)
     }
-    const frame = isBoundLocator(target) ? target.frame : mainFrame
-    const locator = isBoundLocator(target) ? target.locator : target
     return Effect.gen(function*() {
-      const driver = InternalDrivers.getFrameDriver(frame)
-      yield* driver.scrollIntoViewIfNeeded(locator)
-      const box = yield* driver.boundingBox(locator)
+      const driver = InternalDrivers.getFrameDriver(mainFrame)
+      yield* driver.scrollIntoViewIfNeeded(target)
+      const box = yield* driver.boundingBox(target)
       if (Option.isNone(box)) {
-        const prefix = locator.description !== undefined ? `[${locator.description}] ` : ""
+        const prefix = target.description !== undefined ? `[${target.description}] ` : ""
         return yield* InternalErrors.fromReason(
           new BrowserError.ActionabilityError({
-            selector: locator.selector,
+            selector: target.selector,
             action: "drag",
             description: `${prefix}element has zero bounding box`
           })
@@ -1073,7 +1055,7 @@ export const makePageHandle = (driver: InternalDrivers.PageDriver): Page.Page =>
       driver.waitForUrl(matcher, options),
       () => `Page.waitForUrl(${InternalDrivers.formatUrlMatcher(matcher)})`
     )
-  handle.evaluate = makeEvaluateFn(driver)
+  handle.evaluate = makePageEvaluateFn(driver, driver.mainFrame)
   handle.waitForFunction = <Args extends ReadonlyArray<unknown>, R>(
     fn: (...args: Types.NoInfer<Args>) => R | Promise<R>,
     ...args: Args
@@ -1082,7 +1064,37 @@ export const makePageHandle = (driver: InternalDrivers.PageDriver): Page.Page =>
       driver.waitForFunction(fn, ...args),
       () => "Page.waitForFunction"
     )
-  handle.locator = (locator: Locator.Locator) => driver.mainFrame.locator(locator)
+  handle.waitFor = driver.mainFrame.waitFor
+  handle.count = driver.mainFrame.count
+  handle.all = driver.mainFrame.all
+  handle.isVisible = driver.mainFrame.isVisible
+  handle.isHidden = driver.mainFrame.isHidden
+  handle.isEnabled = driver.mainFrame.isEnabled
+  handle.isDisabled = driver.mainFrame.isDisabled
+  handle.isChecked = driver.mainFrame.isChecked
+  handle.boundingBox = driver.mainFrame.boundingBox
+  handle.textContent = driver.mainFrame.textContent
+  handle.innerText = driver.mainFrame.innerText
+  handle.innerHTML = driver.mainFrame.innerHTML
+  handle.inputValue = driver.mainFrame.inputValue
+  handle.getAttribute = driver.mainFrame.getAttribute
+  handle.allTextContents = driver.mainFrame.allTextContents
+  handle.allInnerTexts = driver.mainFrame.allInnerTexts
+  handle.click = driver.mainFrame.click
+  handle.dblclick = driver.mainFrame.dblclick
+  handle.hover = driver.mainFrame.hover
+  handle.focus = driver.mainFrame.focus
+  handle.blur = driver.mainFrame.blur
+  handle.fill = driver.mainFrame.fill
+  handle.clear = driver.mainFrame.clear
+  handle.press = driver.mainFrame.press
+  handle.pressSequentially = driver.mainFrame.pressSequentially
+  handle.check = driver.mainFrame.check
+  handle.uncheck = driver.mainFrame.uncheck
+  handle.selectOption = driver.mainFrame.selectOption
+  handle.setInputFiles = driver.mainFrame.setInputFiles
+  handle.scrollIntoViewIfNeeded = driver.mainFrame.scrollIntoViewIfNeeded
+  handle.evaluateAll = driver.mainFrame.evaluateAll
   handle.frame = (...iframeLocators: readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>]) =>
     driver.mainFrame.frame(...iframeLocators)
   handle.childFrame = (selector: Frame.ChildFrameSelector) => driver.mainFrame.childFrame(selector)
@@ -1120,7 +1132,9 @@ export const makePageHandle = (driver: InternalDrivers.PageDriver): Page.Page =>
       driver.setExtraHeaders(headers),
       () => "Page.setExtraHeaders"
     )
-  handle.screenshot = driver.screenshot
+  handle.screenshot =
+    ((arg0?: any, arg1?: any) =>
+      isLocator(arg0) ? driver.mainFrame.screenshot(arg0, arg1) : driver.screenshot(arg0)) as Page.Page["screenshot"]
   handle.pdf = driver.pdf
   handle.bringToFront = InternalStepRecorder.withRecord(
     driver.bringToFront,
