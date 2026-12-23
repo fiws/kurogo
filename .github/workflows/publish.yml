@@ -66,6 +66,9 @@ jobs:
       - name: Test types
         run: pnpm test-types
 
+      - name: Generate API docs
+        run: pnpm docgen
+
       - name: Test
         run: pnpm test --run
 
