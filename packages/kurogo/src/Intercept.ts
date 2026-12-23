@@ -1,10 +1,12 @@
 /**
- * Declarative network interception routes, pipeable decision actions, response
- * builders, and scoped attachment APIs.
+ * Declarative network interception routes, pipeable decision actions, and
+ * response builders.
  *
- * Interceptors return an {@link Action} value instead of mutating an imperative
- * route object, ensuring every paused network request receives exactly one
- * response. Composable {@link Route} values preserve static {@link Matcher}
+ * Attach routes to a live page via {@link Page.Page.addRoute} or across a
+ * context via {@link BrowserContext.BrowserContext.addRoute}. Interceptors
+ * return an {@link Action} value instead of mutating an imperative route
+ * object, ensuring every paused network request receives exactly one response.
+ * Composable {@link Route} values preserve static {@link Matcher}
  * specifications across {@link all} and {@link middleware} so backends that
  * support native pattern pushdown do not pause non-matching traffic over IPC.
  *
@@ -19,19 +21,16 @@ import type * as Headers from "effect/http/Headers"
 import * as HttpBody from "effect/http/HttpBody"
 import type * as HttpMethod from "effect/http/HttpMethod"
 import type * as HttpServerResponse from "effect/http/HttpServerResponse"
-import * as Layer from "effect/Layer"
 import type * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import type * as Redacted from "effect/Redacted"
-import type * as Scope from "effect/Scope"
-import * as BrowserContext from "./BrowserContext.ts"
+import type * as BrowserContext from "./BrowserContext.ts"
 import type * as BrowserError from "./BrowserError.ts"
 import type * as Frame from "./Frame.ts"
-import * as InternalDrivers from "./internal/drivers.ts"
 import * as InternalEncoding from "./internal/encoding.ts"
 import * as InternalIntercept from "./internal/intercept.ts"
-import * as Page from "./Page.ts"
+import type * as Page from "./Page.ts"
 
 /**
  * Runtime type identifier for {@link Action} values.
@@ -945,7 +944,7 @@ export const setPostData: {
  * ```
  *
  * @see {@link all} to combine multiple routes in order
- * @see {@link layer} to attach a route to the ambient {@link Page.Page}
+ * @see {@link Page.Page.addRoute} to attach a route to a {@link Page.Page}
  *
  * @stability experimental
  * @category constructors
@@ -970,6 +969,7 @@ export const route = <R = never>(
  * **Example** (Composing a route table with delays, mocks, and asset blocking)
  *
  * ```ts
+ * import { Effect } from "effect"
  * import { Intercept, Page } from "kurogo"
  *
  * const routes = Intercept.all([
@@ -978,8 +978,12 @@ export const route = <R = never>(
  *   Intercept.block({ resourceType: ["image", "font"] })
  * ])
  *
- * const program = Page.goto("http://localhost:3000").pipe(
- *   Intercept.withRoute(routes)
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const page = yield* Page.Page
+ *     yield* page.addRoute(routes)
+ *     yield* page.goto("http://localhost:3000")
+ *   })
  * )
  * ```
  *
@@ -1299,114 +1303,4 @@ export const middleware: {
           )
       }))
     )
-)
-
-// -----------------------------------------------------------------------------
-// Attachment APIs (Page & BrowserContext)
-// -----------------------------------------------------------------------------
-
-const registerPageRoute = <R = never>(
-  target: Route<R>
-): Effect.Effect<void, BrowserError.BrowserError, Page.Page | Scope.Scope | R> =>
-  Effect.flatMap(Page.Page, (page) => InternalDrivers.getPageDriver(page).addRoute(target))
-
-const registerContextRoute = <R = never>(
-  target: Route<R>
-): Effect.Effect<void, BrowserError.BrowserError, BrowserContext.BrowserContext | Scope.Scope | R> =>
-  Effect.flatMap(
-    BrowserContext.BrowserContext,
-    (context) => InternalDrivers.getContextDriver(context).addRoute(target)
-  )
-
-/**
- * Layer that registers a {@link Route} on the ambient {@link Page.Page}
- * service and unregisters it when the layer scope closes.
- *
- * @see {@link withRoute} for scoping a route to a single effect
- * @see {@link layerContext} for registering a route across an entire {@link BrowserContext.BrowserContext}
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const layer = <R = never>(
-  target: Route<R>
-): Layer.Layer<never, BrowserError.BrowserError, Page.Page | R> => Layer.effectDiscard(registerPageRoute(target))
-
-/**
- * Layer that registers a {@link Route} across all existing and future pages in
- * the ambient {@link BrowserContext.BrowserContext} service and unregisters it
- * when the layer scope closes.
- *
- * @see {@link withContextRoute} for scoping a context route to a single effect
- * @see {@link layer} for page-scoped routes
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const layerContext = <R = never>(
-  target: Route<R>
-): Layer.Layer<never, BrowserError.BrowserError, BrowserContext.BrowserContext | R> =>
-  Layer.effectDiscard(registerContextRoute(target))
-
-/**
- * Registers a {@link Route} on the ambient {@link Page.Page} service for the
- * duration of `effect`, unregistering it when `effect` exits.
- *
- * @see {@link layer} for the `Layer` variant
- * @see {@link withContextRoute} for context-scoped routes
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withRoute: {
-  <R2 = never>(
-    target: Route<R2>
-  ): <A, E, R>(
-    effect: Effect.Effect<A, E, R>
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, Page.Page | R | R2>
-  <A, E, R, R2 = never>(
-    effect: Effect.Effect<A, E, R>,
-    target: Route<R2>
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Page.Page | R | R2>
-} = Function.dual(
-  2,
-  <A, E, R, R2 = never>(
-    effect: Effect.Effect<A, E, R>,
-    target: Route<R2>
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Page.Page | R | R2> =>
-    InternalDrivers.withScopedRegistration(registerPageRoute(target), effect)
-)
-
-/**
- * Registers a {@link Route} on the ambient
- * {@link BrowserContext.BrowserContext} service for the duration of `effect`,
- * unregistering it when `effect` exits.
- *
- * @see {@link layerContext} for the `Layer` variant
- * @see {@link withRoute} for page-scoped routes
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withContextRoute: {
-  <R2 = never>(
-    target: Route<R2>
-  ): <A, E, R>(
-    effect: Effect.Effect<A, E, R>
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, BrowserContext.BrowserContext | R | R2>
-  <A, E, R, R2 = never>(
-    effect: Effect.Effect<A, E, R>,
-    target: Route<R2>
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserContext.BrowserContext | R | R2>
-} = Function.dual(
-  2,
-  <A, E, R, R2 = never>(
-    effect: Effect.Effect<A, E, R>,
-    target: Route<R2>
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserContext.BrowserContext | R | R2> =>
-    InternalDrivers.withScopedRegistration(registerContextRoute(target), effect)
 )

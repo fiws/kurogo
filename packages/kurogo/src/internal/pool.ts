@@ -1,7 +1,6 @@
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
-import * as Function from "effect/Function"
 import * as Option from "effect/Option"
 import * as Pool from "effect/Pool"
 import * as Scope from "effect/Scope"
@@ -14,7 +13,6 @@ import type * as Page from "../Page.ts"
 import * as InternalDrivers from "./drivers.ts"
 import * as InternalLifecycle from "./lifecycle.ts"
 import * as InternalProtos from "./protos.ts"
-import * as InternalServices from "./services.ts"
 
 type ContextSetup = InternalDrivers.ContextSetupEffect
 type PageSetup = InternalDrivers.PageSetupEffect
@@ -36,27 +34,6 @@ const isUnhealthyBrowserExit = (exit: Exit.Exit<unknown, unknown>): boolean => {
 const clampInt = (value: number | undefined, fallback: number, min: number): number =>
   value !== undefined && Number.isFinite(value) ? Math.max(min, Math.trunc(value)) : Math.max(min, fallback)
 
-const splitNavigateOptions = (
-  options?: InternalDrivers.NavigatePageOptions | undefined
-): {
-  readonly contextOptions: BrowserContext.ContextOptions | undefined
-  readonly gotoOptions: {
-    readonly waitUntil?: Frame.WaitUntil | undefined
-    readonly referer?: string | undefined
-  } | undefined
-} => {
-  if (options === undefined) {
-    return { contextOptions: undefined, gotoOptions: undefined }
-  }
-  const { referer, waitUntil, ...rest } = options
-  const hasContext = Object.keys(rest).length > 0
-  const hasGoto = waitUntil !== undefined || referer !== undefined
-  return {
-    contextOptions: hasContext ? rest : undefined,
-    gotoOptions: hasGoto ? { waitUntil, referer } : undefined
-  }
-}
-
 const makeBrowserPoolFromRawPool = (options: {
   readonly rawPool: Pool.Pool<Browser.Browser, BrowserError.BrowserError>
   readonly defaultContext?: BrowserContext.ContextOptions | undefined
@@ -74,7 +51,7 @@ const makeBrowserPoolFromRawPool = (options: {
       ? Effect.void
       : Effect.forEach(
         contextSetups,
-        (setup) => Effect.provideService(setup, InternalServices.BrowserContext, ctx),
+        (setup) => setup(ctx),
         { concurrency: 1, discard: true }
       )
 
@@ -112,13 +89,13 @@ const makeBrowserPoolFromRawPool = (options: {
         : once
     })
 
-  const acquireContext = (
+  const newContext = (
     contextOptions?: BrowserContext.ContextOptions | undefined
   ): Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope> => {
     const mergedOptions = InternalDrivers.mergeContextOptions(defaultContext, contextOptions)
     return acquireFromPool((browser) =>
       Effect.gen(function*() {
-        const ctx = yield* InternalDrivers.getBrowserDriver(browser).newContext(mergedOptions)
+        const ctx = yield* browser.newContext(mergedOptions)
         yield* runContextSetups(ctx)
         return InternalProtos.wrapContextHandle(ctx, { pageSetups })
       })
@@ -139,65 +116,37 @@ const makeBrowserPoolFromRawPool = (options: {
     return acquireFromPool(
       (browser) =>
         Effect.gen(function*() {
-          const ctx = yield* InternalDrivers.getBrowserDriver(browser).newContext(mergedOptions)
+          const ctx = yield* browser.newContext(mergedOptions)
           yield* runContextSetups(ctx)
-          return yield* InternalDrivers.getContextDriver(ctx).newPage
+          return yield* ctx.newPage
         }),
       (_browser, page) =>
         Effect.gen(function*() {
           yield* InternalDrivers.runPageSetups(page, pageSetups)
           if (url !== undefined) {
-            yield* InternalDrivers.getPageDriver(page).goto(url, gotoOptions)
+            const pageDriver = InternalDrivers.getPageDriverOption(page)
+            yield* pageDriver !== undefined
+              ? pageDriver.goto(url, gotoOptions)
+              : page.goto(url, gotoOptions)
           }
         })
     )
   }
 
-  const acquirePage: InternalDrivers.BrowserPoolDriver["acquirePage"] = ((
+  const newPage: InternalDrivers.BrowserPoolDriver["newPage"] = ((
     urlOrOptions?: string | BrowserContext.ContextOptions | undefined,
     maybeOptions?: InternalDrivers.NavigatePageOptions | undefined
   ) => {
     if (typeof urlOrOptions === "string") {
-      const { contextOptions, gotoOptions } = splitNavigateOptions(maybeOptions)
+      const { contextOptions, gotoOptions } = InternalDrivers.splitNavigateOptions(maybeOptions)
       return acquirePageInternal(urlOrOptions, contextOptions, gotoOptions)
     }
     return acquirePageInternal(undefined, urlOrOptions, undefined)
-  }) as InternalDrivers.BrowserPoolDriver["acquirePage"]
-
-  const withPage: InternalDrivers.BrowserPoolDriver["withPage"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      urlOrOptions?: string | BrowserContext.ContextOptions | undefined,
-      maybeOptions?: InternalDrivers.NavigatePageOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, Page.Page | Frame.Frame>> => {
-      const acquire = typeof urlOrOptions === "string"
-        ? acquirePage(urlOrOptions, maybeOptions)
-        : acquirePage(urlOrOptions)
-      return InternalDrivers.withScopedResource(
-        acquire,
-        (p) => InternalDrivers.providePageAndFrame(effect, p)
-      )
-    }
-  )
-
-  const withContext: InternalDrivers.BrowserPoolDriver["withContext"] = Function.dual(
-    (args) => Effect.isEffect(args[0]),
-    <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      contextOptions?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, BrowserContext.BrowserContext>> =>
-      InternalDrivers.withScopedResource(
-        acquireContext(contextOptions),
-        (ctx) => Effect.provideService(effect, InternalServices.BrowserContext, ctx)
-      )
-  )
+  }) as InternalDrivers.BrowserPoolDriver["newPage"]
 
   const driver: InternalDrivers.BrowserPoolDriver = {
-    acquirePage,
-    acquireContext,
-    withPage,
-    withContext,
+    newPage,
+    newContext,
     stats: Pool.stats(rawPool),
     get: Pool.get(rawPool),
     invalidate: (browser: Browser.Browser) => Pool.invalidate(rawPool, browser),

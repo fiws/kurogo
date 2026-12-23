@@ -1,15 +1,15 @@
 /**
  * Demonstrates declarative `Intercept.all` / `mockHtml` / `route` / `block`
- * policies with ambient Effect services and `Redacted` secrets, `Dialog.layer`,
- * `Page.layerConsoleLogger`, race-free `Page.expectEvent`, and context-scoped
- * init scripts.
+ * policies with Effect services and `Redacted` secrets, scoped
+ * `page.onDialog`, `page.onEvent`, race-free `page.expectEvent`, and
+ * context-scoped init scripts and routes.
  *
  * Run from the repository root:
  *   pnpm exec tsx --tsconfig tsconfig.tests.json packages/kurogo/examples/02-network-interception-and-events.ts
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Console, Context, Effect, Layer, Option, Redacted } from "effect"
-import { Browser, BrowserContext, Chromium, Dialog, Intercept, Locator, Page } from "kurogo"
+import { Console, Context, Effect, Option, Redacted } from "effect"
+import { Browser, Chromium, Dialog, Intercept, Locator } from "kurogo"
 
 class ApiToken extends Context.Service<ApiToken, Redacted.Redacted<string>>()("example/ApiToken") {}
 
@@ -45,7 +45,7 @@ const appHtml = `<!doctype html>
 const appRoutes = Intercept.all([
   // Synthetically serve the HTML document so same-origin `/api/tasks` works offline.
   Intercept.mockHtml("https://app.test/", appHtml),
-  // Route handlers can yield ambient Effect services (`ApiToken` here) and pipe response modifiers.
+  // Route handlers can yield Effect services (`ApiToken` here) and pipe response modifiers.
   Intercept.route("https://app.test/api/tasks", () =>
     Effect.gen(function*() {
       const token = yield* ApiToken
@@ -55,46 +55,47 @@ const appRoutes = Intercept.all([
     }))
 ])
 
-// Static Layer composition for page-scoped policies: routes, dialogs, and console logging.
-const pagePolicies = Layer.mergeAll(
-  Intercept.layer(appRoutes),
-  Dialog.layer((dialog) =>
+const program = Effect.gen(function*() {
+  const browser = yield* Browser.Browser
+  const context = yield* browser.newContext({ colorScheme: "dark" })
+
+  // Runs before document scripts on every navigation in this context.
+  yield* context.addInitScript((env: string) => {
+    ;(globalThis as { __APP_ENV__?: string }).__APP_ENV__ = env
+  }, "production")
+
+  // Abort all image requests across the entire context.
+  yield* context.addRoute(Intercept.block({ resourceType: "image" }))
+
+  const page = yield* context.newPage
+
+  // Attach scoped page policies directly on the page handle.
+  yield* page.addRoute(appRoutes)
+  yield* page.onDialog((dialog) =>
     dialog.type === "prompt"
       ? Dialog.accept(Redacted.make("production"))
       : Dialog.dismiss
-  ),
-  Page.layerConsoleLogger
-)
+  )
+  yield* page.onEvent("console", (msg) => Console.log(`[browser:${msg.type}] ${msg.text}`))
 
-const runPage = Effect.gen(function*() {
-  const nav = yield* Page.goto("https://app.test/", { waitUntil: "load" })
+  const nav = yield* page.goto("https://app.test/", { waitUntil: "load" })
   if (Option.isSome(nav)) {
     yield* Console.log(`Document status: ${nav.value.status} (ok=${nav.value.ok})`)
   }
 
-  yield* hydratedOutput.pipe(Locator.waitFor("visible"))
-  const rendered = yield* output.pipe(Locator.innerText)
+  yield* page.waitFor(hydratedOutput, "visible")
+  const rendered = yield* page.innerText(output)
   yield* Console.log(`Rendered JSON: ${rendered}`)
 
-  // Race-free `Page.expectEvent` subscribes eagerly before clicking the button.
-  const answerLog = yield* askButton.pipe(
-    Locator.click,
-    Page.expectEvent("console", (msg) => msg.text.includes("dialog answer:"))
+  // Race-free `page.expectEvent` subscribes eagerly before clicking the button.
+  const answerLog = yield* page.expectEvent(
+    page.click(askButton),
+    "console",
+    (msg) => msg.text.includes("dialog answer:")
   )
   yield* Console.log(`Observed prompt result -> ${answerLog.text}`)
 }).pipe(
-  Effect.provide(pagePolicies)
-)
-
-const program = runPage.pipe(
-  Page.withNew,
-  // Runs before document scripts on every navigation in this context.
-  BrowserContext.withInitScript((env: string) => {
-    ;(globalThis as { __APP_ENV__?: string }).__APP_ENV__ = env
-  }, "production"),
-  // Abort all image requests across the entire context.
-  Intercept.withContextRoute(Intercept.block({ resourceType: "image" })),
-  BrowserContext.withNew({ colorScheme: "dark" }),
+  Effect.scoped,
   Browser.withDefaultTimeout("10 seconds"),
   Effect.provideService(ApiToken, Redacted.make("demo-secret-token")),
   Effect.provide(Chromium.layerLaunch()),

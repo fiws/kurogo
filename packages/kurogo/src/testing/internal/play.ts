@@ -3,25 +3,23 @@ import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
-import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import * as TxRef from "effect/TxRef"
 import * as Browser from "../../Browser.ts"
-import * as BrowserClock from "../../BrowserClock.ts"
-import * as BrowserContext from "../../BrowserContext.ts"
+import type * as BrowserContext from "../../BrowserContext.ts"
 import * as BrowserError from "../../BrowserError.ts"
-import * as BrowserPool from "../../BrowserPool.ts"
+import type * as BrowserPool from "../../BrowserPool.ts"
 import * as Dialog from "../../Dialog.ts"
-import * as Frame from "../../Frame.ts"
+import type * as Frame from "../../Frame.ts"
 import * as Intercept from "../../Intercept.ts"
 import * as InternalClock from "../../internal/clock.ts"
 import * as InternalDrivers from "../../internal/drivers.ts"
 import * as InternalErrors from "../../internal/errors.ts"
 import * as InternalStepRecorder from "../../internal/stepRecorder.ts"
 import * as Locator from "../../Locator.ts"
-import * as Page from "../../Page.ts"
+import type * as Page from "../../Page.ts"
 import * as Expect from "../Expect.ts"
 import type * as Play from "../Play.ts"
 import { makeDialogController, makePlayDialogs } from "./dialogs.ts"
@@ -221,7 +219,7 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   pageScopes.set(initialPage, resourceScope)
   const getPageScope = (page: Page.Page): Scope.Scope => pageScopes.get(page) ?? resourceScope
 
-  const network = makeNetworkController(getPageScope, InternalDrivers.getPageDriver(initialPage).defaultTimeout)
+  const network = makeNetworkController(getPageScope, InternalDrivers.getPageDriverOption(initialPage)?.defaultTimeout)
   const dialogs = makeDialogController(initialPage, getPageScope)
   const trackedPages = new WeakSet<Page.Page>()
   const closedPages = new WeakSet<Page.Page>()
@@ -231,8 +229,9 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   interface FailureHookEntry {
     readonly hook: (
       ctx: Runtime.FailureHookContext,
+      currentPage: Page.Page,
       activeTimeout: Duration.Duration | undefined
-    ) => Effect.Effect<void, unknown, Page.Page>
+    ) => Effect.Effect<void, unknown>
     onlyForError?: unknown
     hasOnlyForError?: boolean
   }
@@ -265,7 +264,6 @@ const makePlayRuntime = Effect.fnUntraced(function*(
         closedPages.delete(page)
         trackedPages.add(page)
         pageScopes.set(page, scope)
-        const pageDriver = InternalDrivers.getPageDriver(page)
         const pageSubScope = yield* Scope.fork(scope)
         const attachExit = yield* Effect.exit(
           restore(
@@ -278,13 +276,13 @@ const makePlayRuntime = Effect.fnUntraced(function*(
                   closedPages.add(page)
                 })
               )
-              const pageErrorStream = yield* pageDriver.subscribe("pageError").pipe(Scope.provide(pageSubScope))
+              const pageErrorStream = yield* page.subscribe("pageError").pipe(Scope.provide(pageSubScope))
               yield* Stream.runForEach(pageErrorStream, (event) => recordPageError(page, event)).pipe(
                 Effect.ignore,
                 Effect.forkIn(pageSubScope, { startImmediately: true })
               )
 
-              const consoleStream = yield* pageDriver.subscribe("console").pipe(Scope.provide(pageSubScope))
+              const consoleStream = yield* page.subscribe("console").pipe(Scope.provide(pageSubScope))
               yield* Stream.runForEach(
                 consoleStream,
                 (msg) => msg.type === "error" ? recordConsoleError(page, msg) : Effect.void
@@ -405,11 +403,11 @@ const makePlayRuntime = Effect.fnUntraced(function*(
             })
         )
       }),
-    runFailureHooks: (ctx, activeTimeout, matchError = ctx.error) =>
+    runFailureHooks: (ctx, currentPage, activeTimeout, matchError = ctx.error) =>
       Effect.forEach(
         failureHooks.filter((entry) => !entry.hasOnlyForError || entry.onlyForError === matchError),
         (entry) =>
-          Effect.suspend(() => entry.hook(ctx, activeTimeout)).pipe(
+          Effect.suspend(() => entry.hook(ctx, currentPage, activeTimeout)).pipe(
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
                 ? Effect.failCause(cause as Cause.Cause<never>)
@@ -438,25 +436,26 @@ const registerFailureHook = <R>(
   boundFrame: Frame.Frame,
   handler: (context: Play.FailureContext) => Effect.Effect<void, unknown, R>,
   hookScope?: Scope.Scope | undefined
-): Effect.Effect<void, never, Exclude<R, Page.Page | Frame.Frame>> =>
-  Effect.flatMap(Effect.context<Exclude<R, Page.Page | Frame.Frame>>(), (services) =>
+): Effect.Effect<void, never, R> =>
+  Effect.flatMap(Effect.context<R>(), (services) =>
     rt.addFailureHook(
-      (ctx, activeTimeout) =>
-        Effect.flatMap(Effect.context<Page.Page>(), (currentCtx) => {
-          const currentPage = Context.get(currentCtx, Page.Page)
-          const useBound = boundPage === currentPage || !rt.isPageClosed(boundPage)
-          const pageFrame = useBound
-            ? Context.make(Page.Page, boundPage).pipe(Context.add(Frame.Frame, boundFrame))
-            : InternalDrivers.makePageAndFrameContext(currentPage)
-          const baseContext = Context.merge(services, pageFrame)
-          const hookContext = activeTimeout !== undefined
-            ? Context.add(baseContext, InternalErrors.DefaultTimeout, activeTimeout)
-            : baseContext
-          return Effect.provideContext(
-            handler(ctx) as Effect.Effect<void, unknown, any>,
-            hookContext
-          )
-        }),
+      (ctx, currentPage, activeTimeout) => {
+        const useBound = boundPage === currentPage || !rt.isPageClosed(boundPage)
+        const effectivePage = useBound ? boundPage : currentPage
+        const effectiveFrame = useBound ? boundFrame : currentPage.mainFrame
+        const fullContext: Play.FailureContext = {
+          ...ctx,
+          page: effectivePage,
+          frame: effectiveFrame
+        }
+        const hookContext = activeTimeout !== undefined
+          ? Context.add(services, InternalErrors.DefaultTimeout, activeTimeout)
+          : services
+        return Effect.provideContext(
+          handler(fullContext),
+          hookContext
+        )
+      },
       hookScope ?? rt.scope
     ))
 
@@ -466,9 +465,7 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
   frame: Frame.Frame,
   timeoutCell: Runtime.TimeoutCell,
   options: Play.PlayOptions<RRoutes, RDialogs, RFailure>
-): Effect.fn.Return<void, BrowserError.BrowserError, Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>> {
-  const pageDriver = InternalDrivers.getPageDriver(page)
-
+): Effect.fn.Return<void, BrowserError.BrowserError, RRoutes | RDialogs | RFailure> {
   if (options.onFailure !== undefined) {
     yield* registerFailureHook(rt, page, frame, options.onFailure)
   }
@@ -481,26 +478,25 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
 
   const runSetupAndNav = Effect.gen(function*() {
     if (options.viewport !== undefined) {
-      yield* pageDriver.setViewport(options.viewport)
+      yield* page.setViewport(options.viewport)
     }
 
     if (options.extraHeaders !== undefined) {
-      yield* pageDriver.setExtraHeaders(options.extraHeaders)
+      yield* page.setExtraHeaders(options.extraHeaders)
     }
 
     if (options.cookies !== undefined && options.cookies.length > 0) {
-      yield* InternalDrivers.getContextDriver(pageDriver.context).setCookies(options.cookies)
+      yield* page.context.setCookies(options.cookies)
     }
 
     if (options.storageState !== undefined) {
-      yield* InternalDrivers.getContextDriver(pageDriver.context).applyStorageState(options.storageState).pipe(
+      yield* page.context.applyStorageState(options.storageState).pipe(
         Scope.provide(rt.scope)
       )
     }
 
     if (options.clock !== undefined && options.clock !== false) {
-      yield* BrowserClock.install(InternalClock.normalizeClockOption(options.clock)).pipe(
-        Effect.provideService(Page.Page, page),
+      yield* page.clock.install(InternalClock.normalizeClockOption(options.clock)).pipe(
         Scope.provide(rt.scope)
       )
     }
@@ -508,9 +504,9 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
     if (options.initScript !== undefined) {
       if (Array.isArray(options.initScript)) {
         const [fn, ...args] = options.initScript
-        yield* pageDriver.addInitScript(fn, ...args).pipe(Scope.provide(rt.scope))
+        yield* page.addInitScript(fn, ...args).pipe(Scope.provide(rt.scope))
       } else {
-        yield* pageDriver.addInitScript(options.initScript as () => void).pipe(Scope.provide(rt.scope))
+        yield* page.addInitScript(options.initScript as () => void).pipe(Scope.provide(rt.scope))
       }
     }
 
@@ -521,10 +517,7 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
         ? Intercept.all(options.routes)
         : undefined
       if (route !== undefined) {
-        yield* rt.network.mock(route).pipe(
-          Effect.provideService(Page.Page, page),
-          Effect.provideService(Frame.Frame, frame)
-        ) as Effect.Effect<void, BrowserError.BrowserError, Exclude<RRoutes, Page.Page | Frame.Frame>>
+        yield* rt.network.mock(page, route)
       }
     }
 
@@ -533,26 +526,23 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
       // (matching `routes: [Specific, Broad]` declaration order under LIFO route evaluation).
       for (let i = options.hold.length - 1; i >= 0; i--) {
         const def = options.hold[i]
-        yield* rt.network.hold(def, def.name, def.matcher).pipe(Effect.provideService(Page.Page, page))
+        yield* rt.network.hold(page, def, def.name, def.matcher)
       }
     }
 
     if (options.record !== undefined && options.record.length > 0) {
       for (const def of options.record) {
-        yield* rt.network.record(def, def.name, def.matcher).pipe(Effect.provideService(Page.Page, page))
+        yield* rt.network.record(page, def, def.name, def.matcher)
       }
     }
 
     if (options.dialogs !== undefined) {
       if (options.dialogs === "accept") {
-        yield* rt.dialogs.setFallback<never>(() => Dialog.accept()).pipe(Effect.provideService(Page.Page, page))
+        yield* rt.dialogs.setFallback<never>(page, () => Dialog.accept())
       } else if (options.dialogs === "dismiss") {
-        yield* rt.dialogs.setFallback<never>(() => Dialog.dismiss).pipe(Effect.provideService(Page.Page, page))
+        yield* rt.dialogs.setFallback<never>(page, () => Dialog.dismiss)
       } else {
-        yield* rt.dialogs.setFallback<RDialogs>(options.dialogs).pipe(
-          Effect.provideService(Page.Page, page),
-          Effect.provideService(Frame.Frame, frame)
-        ) as Effect.Effect<void, BrowserError.BrowserError, Exclude<RDialogs, Page.Page | Frame.Frame>>
+        yield* rt.dialogs.setFallback<RDialogs>(page, options.dialogs)
       }
     }
 
@@ -565,13 +555,13 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
     }
 
     if (options.url !== undefined) {
-      const nav = pageDriver.goto(options.url, {
+      const nav = page.goto(options.url, {
         waitUntil: options.waitUntil,
         referer: options.referer
       })
       yield* rt.raceFatalError(nav, page)
     } else if (options.html !== undefined) {
-      const load = pageDriver.setContent(options.html, {
+      const load = page.setContent(options.html, {
         waitUntil: options.waitUntil
       })
       yield* rt.raceFatalError(load, page)
@@ -663,56 +653,57 @@ const checkEndOfPlay = (
 
 const makePlayClock = (
   runStep: RunStep,
-  rt: Runtime.PlayRuntime
+  rt: Runtime.PlayRuntime,
+  page: Page.Page
 ): Play.PlayClock => {
   const clock: Play.PlayClock = {
     install: (options) => {
       const site = Runtime.callSite(clock.install)
-      return runStep(BrowserClock.install(options).pipe(Scope.provide(rt.scope)), undefined, site)
+      return runStep(page.clock.install(options).pipe(Scope.provide(rt.scope)), undefined, site)
     },
     adjust: (duration) => {
       const site = Runtime.callSite(clock.adjust)
-      return runStep(BrowserClock.adjust(duration), undefined, site)
+      return runStep(page.clock.adjust(duration), undefined, site)
     },
     fastForward: (duration) => {
       const site = Runtime.callSite(clock.fastForward)
-      return runStep(BrowserClock.fastForward(duration), undefined, site)
+      return runStep(page.clock.fastForward(duration), undefined, site)
     },
     setTime: (time) => {
       const site = Runtime.callSite(clock.setTime)
-      return runStep(BrowserClock.setTime(time), undefined, site)
+      return runStep(page.clock.setTime(time), undefined, site)
     },
     pause: () => {
       const site = Runtime.callSite(clock.pause)
-      return runStep(BrowserClock.pause, undefined, site)
+      return runStep(page.clock.pause, undefined, site)
     },
     pauseAt: (time) => {
       const site = Runtime.callSite(clock.pauseAt)
-      return runStep(BrowserClock.pauseAt(time), undefined, site)
+      return runStep(page.clock.pauseAt(time), undefined, site)
     },
     resume: () => {
       const site = Runtime.callSite(clock.resume)
-      return runStep(BrowserClock.resume, undefined, site)
+      return runStep(page.clock.resume, undefined, site)
     },
     setSystemTime: (time) => {
       const site = Runtime.callSite(clock.setSystemTime)
-      return runStep(BrowserClock.setSystemTime(time), undefined, site)
+      return runStep(page.clock.setSystemTime(time), undefined, site)
     },
     setFixedTime: (time) => {
       const site = Runtime.callSite(clock.setFixedTime)
-      return runStep(BrowserClock.setFixedTime(time), undefined, site)
+      return runStep(page.clock.setFixedTime(time), undefined, site)
     },
     currentTimeMillis: () => {
       const site = Runtime.callSite(clock.currentTimeMillis)
-      return runStep(BrowserClock.currentTimeMillis, "BrowserClock.currentTimeMillis", site)
+      return runStep(page.clock.currentTimeMillis, "BrowserClock.currentTimeMillis", site)
     },
     state: () => {
       const site = Runtime.callSite(clock.state)
-      return runStep(BrowserClock.state, "BrowserClock.state", site)
+      return runStep(page.clock.state, "BrowserClock.state", site)
     },
     isInstalled: () => {
       const site = Runtime.callSite(clock.isInstalled)
-      return runStep(BrowserClock.isInstalled, "BrowserClock.isInstalled", site)
+      return runStep(page.clock.isInstalled, "BrowserClock.isInstalled", site)
     }
   }
   return clock
@@ -726,13 +717,6 @@ const makeCursor = (
   prefix: string | undefined,
   errorFactory: PlayErrorFactory
 ): Play.Play => {
-  const pageFrameContext = Context.make(Page.Page, page).pipe(Context.add(Frame.Frame, frame))
-
-  const provideCursorServices = <A, E, R>(
-    eff: Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E, Exclude<R, Page.Page | Frame.Frame>> =>
-    Effect.updateContext(eff, (ctx) => Context.merge(ctx, pageFrameContext)) as any
-
   const applyTimeout = <A, E, R>(eff: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.suspend(() =>
       timeoutCell.value !== undefined
@@ -804,8 +788,8 @@ const makeCursor = (
 
   const bindAssertion = <E, R>(
     assertion: Effect.Effect<void, E, R>
-  ): Effect.Effect<void, E, Exclude<R, Page.Page | Frame.Frame>> => {
-    const bound = applyTimeout(provideCursorServices(assertion))
+  ): Effect.Effect<void, E, R> => {
+    const bound = applyTimeout(assertion)
     const label = Runtime.getStepLabel(assertion)
     return label !== undefined ? Runtime.setStepLabel(bound, label) : bound
   }
@@ -814,7 +798,7 @@ const makeCursor = (
     effect: Effect.Effect<A, E, R>,
     explicitLabel: string | undefined,
     site: Error
-  ): Effect.Effect<A, Play.PlayError, Exclude<R, Page.Page | Frame.Frame>> =>
+  ): Effect.Effect<A, Play.PlayError, R> =>
     Effect.gen(function*() {
       const knownLabel = explicitLabel ?? Runtime.getStepLabel(effect)
       const recordedLabels: Array<string> = []
@@ -833,7 +817,7 @@ const makeCursor = (
         })
 
       const [duration, exit] = yield* Effect.timed(
-        Effect.exit(applyTimeout(rt.raceFatalError(provideCursorServices(withRecorder), page)))
+        Effect.exit(applyTimeout(rt.raceFatalError(withRecorder, page)))
       )
       const durationMs = Duration.toMillis(duration)
       const baseLabel = knownLabel ?? (recordedLabels.length > 0 ? recordedLabels.join(" -> ") : "<effect>")
@@ -863,23 +847,21 @@ const makeCursor = (
       nestedPrefix: string,
       markEntered: Effect.Effect<void, BrowserError.BrowserError>
     ) => Effect.Effect<A, E, R>
-  ): Effect.Effect<A, E | Play.PlayError, Exclude<R, Page.Page | Frame.Frame>> =>
+  ): Effect.Effect<A, E | Play.PlayError, R> =>
     Effect.gen(function*() {
       const nestedPrefix = prefix !== undefined ? `${prefix} > ${blockLabel}` : blockLabel
       let entered = false
       const [duration, exit] = yield* Effect.timed(
         Effect.exit(
           applyTimeout(
-            provideCursorServices(
-              raceFatalErrorBeforeEnter(rt, page, (markRaceEntered) =>
-                enter(
-                  nestedPrefix,
-                  Effect.tap(markRaceEntered, () =>
-                    Effect.sync(() => {
-                      entered = true
-                    }))
-                ))
-            )
+            raceFatalErrorBeforeEnter(rt, page, (markRaceEntered) =>
+              enter(
+                nestedPrefix,
+                Effect.tap(markRaceEntered, () =>
+                  Effect.sync(() => {
+                    entered = true
+                  }))
+              ))
           )
         )
       )
@@ -909,8 +891,8 @@ const makeCursor = (
 
   const network = makePlayNetwork(runStep, rt, page)
   const dialogs = makePlayDialogs(runStep, rt, page)
-  const expect = makePlayExpect(runStep, bindAssertion, rt)
-  const clock = makePlayClock(runStep, rt)
+  const expect = makePlayExpect(runStep, bindAssertion, rt, page, frame)
+  const clock = makePlayClock(runStep, rt, page)
 
   const step = <Args extends ReadonlyArray<any>, A, E, R>(
     fn: (...args: Args) => Effect.Effect<A, E, R>
@@ -1036,55 +1018,55 @@ const makeCursor = (
 
     goto(url, options) {
       const site = Runtime.callSite(cursor.goto)
-      const nav = Effect.asVoid(Page.goto(url, { waitUntil: options?.waitUntil, referer: options?.referer }))
+      const nav = Effect.asVoid(page.goto(url, { waitUntil: options?.waitUntil, referer: options?.referer }))
       return runStep(withOptionalTimeout(nav, options?.timeout), undefined, site)
     },
 
     setContent(html, options) {
       const site = Runtime.callSite(cursor.setContent)
-      const load = Page.setContent(html, { waitUntil: options?.waitUntil })
+      const load = page.setContent(html, { waitUntil: options?.waitUntil })
       return runStep(withOptionalTimeout(load, options?.timeout), undefined, site)
     },
 
     reload(options) {
       const site = Runtime.callSite(cursor.reload)
       const eff = Effect.asVoid(
-        Page.reload({ ignoreCache: options?.ignoreCache, waitUntil: options?.waitUntil })
+        page.reload({ ignoreCache: options?.ignoreCache, waitUntil: options?.waitUntil })
       )
       return runStep(withOptionalTimeout(eff, options?.timeout), undefined, site)
     },
 
     goBack(options) {
       const site = Runtime.callSite(cursor.goBack)
-      const eff = Effect.asVoid(Page.goBack({ waitUntil: options?.waitUntil }))
+      const eff = Effect.asVoid(page.goBack({ waitUntil: options?.waitUntil }))
       return runStep(withOptionalTimeout(eff, options?.timeout), undefined, site)
     },
 
     goForward(options) {
       const site = Runtime.callSite(cursor.goForward)
-      const eff = Effect.asVoid(Page.goForward({ waitUntil: options?.waitUntil }))
+      const eff = Effect.asVoid(page.goForward({ waitUntil: options?.waitUntil }))
       return runStep(withOptionalTimeout(eff, options?.timeout), undefined, site)
     },
 
     click(target, options) {
       const site = Runtime.callSite(cursor.click)
       const locator = typeof target === "string" ? Locator.text(target) : target
-      return runStep(Locator.click(locator, options), undefined, site)
+      return runStep(frame.click(locator, options), undefined, site)
     },
 
-    dblclick: step((locator, options) => Locator.dblclick(locator, options)),
-    hover: step((locator, options) => Locator.hover(locator, options)),
-    focus: step((locator) => Locator.focus(locator)),
-    blur: step((locator) => Locator.blur(locator)),
-    fill: step((locator, value, options) => Locator.fill(locator, value, options)),
-    clear: step((locator, options) => Locator.clear(locator, options)),
-    press: step((locator, key, options) => Locator.press(locator, key, options)),
-    pressSequentially: step((locator, textValue, options) => Locator.pressSequentially(locator, textValue, options)),
-    check: step((locator, options) => Locator.check(locator, options)),
-    uncheck: step((locator, options) => Locator.uncheck(locator, options)),
-    selectOption: step((locator, values) => Locator.selectOption(locator, values)),
-    setInputFiles: step((locator, files) => Locator.setInputFiles(locator, files)),
-    scrollIntoViewIfNeeded: step((locator) => Locator.scrollIntoViewIfNeeded(locator)),
+    dblclick: step((locator, options) => frame.dblclick(locator, options)),
+    hover: step((locator, options) => frame.hover(locator, options)),
+    focus: step((locator) => frame.focus(locator)),
+    blur: step((locator) => frame.blur(locator)),
+    fill: step((locator, value, options) => frame.fill(locator, value, options)),
+    clear: step((locator, options) => frame.clear(locator, options)),
+    press: step((locator, key, options) => frame.press(locator, key, options)),
+    pressSequentially: step((locator, textValue, options) => frame.pressSequentially(locator, textValue, options)),
+    check: step((locator, options) => frame.check(locator, options)),
+    uncheck: step((locator, options) => frame.uncheck(locator, options)),
+    selectOption: step((locator, values) => frame.selectOption(locator, values)),
+    setInputFiles: step((locator, files) => frame.setInputFiles(locator, files)),
+    scrollIntoViewIfNeeded: step((locator) => frame.scrollIntoViewIfNeeded(locator)),
 
     withinFrame(iframe, f) {
       const site = Runtime.callSite(cursor.withinFrame)
@@ -1092,10 +1074,12 @@ const makeCursor = (
         ? (iframe as readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>])
         : ([iframe] as readonly [Locator.Locator])
       const label = `withinFrame(${locators.map(InternalStepRecorder.formatLocator).join(" >> ")})`
-      return runScopedBlock(label, site, (nestedPrefix, markEntered) =>
-        Frame.within(
-          Effect.scopedWith((frameScope) =>
-            Effect.flatMap(Frame.Frame, (childFrame) =>
+      return runScopedBlock(
+        label,
+        site,
+        (nestedPrefix, markEntered) =>
+          Effect.flatMap(frame.frame(...locators), (childFrame) =>
+            Effect.scopedWith((frameScope) =>
               Effect.andThen(
                 markEntered,
                 Effect.suspend(() => {
@@ -1108,50 +1092,49 @@ const makeCursor = (
                     nestedPrefix,
                     errorFactory
                   )
-                  return Effect.provideService(f(child), Page.Page, page)
+                  return f(child)
                 })
-              ))
-          ),
-          ...locators
-        ) as any)
+              )
+            )) as any
+      )
     },
 
     inPopup(trigger, f) {
       const site = Runtime.callSite(cursor.inPopup)
       return runScopedBlock("inPopup", site, (nestedPrefix, markEntered) =>
-        Page.withPopup(
+        page.withPopup(
           trigger,
-          Effect.scopedWith((popupScope) =>
-            Effect.gen(function*() {
-              const popupPage = yield* Page.Page
-              const popupFrame = yield* Frame.Frame
-              const scopedRt = yield* rt.enterPage(popupPage, popupScope)
-              yield* markEntered
-              const child = makeCursor(
-                scopedRt,
-                popupPage,
-                popupFrame,
-                { value: timeoutCell.value },
-                nestedPrefix,
-                errorFactory
-              )
-              const result = yield* f(child)
-              yield* checkScopedDialogs(nestedPrefix, site, "popup page", [popupPage])
-              yield* checkScopedPending(nestedPrefix, site, "popup page", (entry) => entry.page === popupPage)
-              return result
-            })
-          )
+          (popupPage) =>
+            Effect.scopedWith((popupScope) =>
+              Effect.gen(function*() {
+                const popupFrame = popupPage.mainFrame
+                const scopedRt = yield* rt.enterPage(popupPage, popupScope)
+                yield* markEntered
+                const child = makeCursor(
+                  scopedRt,
+                  popupPage,
+                  popupFrame,
+                  { value: timeoutCell.value },
+                  nestedPrefix,
+                  errorFactory
+                )
+                const result = yield* f(child)
+                yield* checkScopedDialogs(nestedPrefix, site, "popup page", [popupPage])
+                yield* checkScopedPending(nestedPrefix, site, "popup page", (entry) => entry.page === popupPage)
+                return result
+              })
+            )
         ) as any)
     },
 
     withTabs(f) {
       const site = Runtime.callSite(cursor.withTabs)
       return runScopedBlock("withTabs", site, (nestedPrefix, markEntered) =>
-        Effect.provideService(
-          Page.withTabs(
-            Effect.scopedWith((tabsScope) =>
+        Effect.scoped(
+          Effect.gen(function*() {
+            const tabs = yield* page.context.makeTabs
+            return yield* Effect.scopedWith((tabsScope) =>
               Effect.gen(function*() {
-                const tabs = yield* Page.Tabs
                 const openedTabPages = new Set<Page.Page>()
                 yield* markEntered
                 const tabbed = makeTabbedCursor(
@@ -1169,10 +1152,8 @@ const makeCursor = (
                 return result
               })
             )
-          ),
-          BrowserContext.BrowserContext,
-          InternalDrivers.getPageDriver(page).context
-        )) as any
+          })
+        ) as any)
     },
 
     withClock(optionsOrFn: any, maybeFn?: any): any {
@@ -1184,7 +1165,7 @@ const makeCursor = (
         ? `withClock(${InternalClock.formatTimeInput(clockOptions.time)})`
         : "withClock"
       return runScopedBlock(label, site, (nestedPrefix, markEntered) =>
-        BrowserClock.withClock(
+        page.clock.withClock(
           Effect.scopedWith((clockScope) =>
             Effect.andThen(
               markEntered,
@@ -1226,24 +1207,21 @@ const makeCursor = (
       const site = Runtime.callSite(cursor.asPersona)
       const label = `asPersona(${JSON.stringify(name)})`
       return runScopedBlock(label, site, (nestedPrefix, markEntered) =>
-        sessions.withPage(
-          Effect.gen(function*() {
-            const personaPage = yield* Page.Page
-            const personaFrame = yield* Frame.Frame
-            const scopedRt = yield* rt.enterPage(personaPage, undefined)
-            yield* markEntered
-            const child = makeCursor(
-              scopedRt,
-              personaPage,
-              personaFrame,
-              { value: timeoutCell.value },
-              nestedPrefix,
-              errorFactory
-            )
-            return yield* f(child)
-          }),
-          name
-        )) as any
+        Effect.gen(function*() {
+          const personaPage = yield* sessions.page(name)
+          const personaFrame = personaPage.mainFrame
+          const scopedRt = yield* rt.enterPage(personaPage, undefined)
+          yield* markEntered
+          const child = makeCursor(
+            scopedRt,
+            personaPage,
+            personaFrame,
+            { value: timeoutCell.value },
+            nestedPrefix,
+            errorFactory
+          )
+          return yield* f(child)
+        }) as any)
     }
   }
 
@@ -1292,36 +1270,32 @@ const makeTabbedCursor = (
         value: function inTab<A, E, R>(
           name: string,
           f: (tab: Play.Play) => Effect.Effect<A, E, R>
-        ): Effect.Effect<A, E | Play.PlayError, Exclude<R, Page.Page | Frame.Frame>> {
+        ): Effect.Effect<A, E | Play.PlayError, R> {
           const site = Runtime.callSite(inTab)
           const label = `inTab(${JSON.stringify(name)})`
           const nestedPrefix = prefix !== undefined ? `${prefix} > ${label}` : label
           return Effect.gen(function*() {
             let entered = false
             const raced = raceFatalErrorBeforeEnter(rt, page, (markEntered) =>
-              Page.inTab(
-                Effect.gen(function*() {
-                  const tabPage = yield* Page.Page
-                  const tabFrame = yield* Frame.Frame
-                  if (tabPage !== page) {
-                    tabsContext.openedTabPages.add(tabPage)
-                  }
-                  const scopedRt = yield* rt.enterPage(tabPage, tabsContext.scope)
-                  yield* markEntered
-                  entered = true
-                  const child = makeCursor(
-                    scopedRt,
-                    tabPage,
-                    tabFrame,
-                    { value: timeoutCell.value },
-                    nestedPrefix,
-                    errorFactory
-                  )
-                  return yield* f(child)
-                }),
-                name
-              ).pipe(
-                Effect.provideService(Page.Tabs, tabsContext.tabs),
+              Effect.gen(function*() {
+                const tabPage = yield* tabsContext.tabs.get(name)
+                const tabFrame = tabPage.mainFrame
+                if (tabPage !== page) {
+                  tabsContext.openedTabPages.add(tabPage)
+                }
+                const scopedRt = yield* rt.enterPage(tabPage, tabsContext.scope)
+                yield* markEntered
+                entered = true
+                const child = makeCursor(
+                  scopedRt,
+                  tabPage,
+                  tabFrame,
+                  { value: timeoutCell.value },
+                  nestedPrefix,
+                  errorFactory
+                )
+                return yield* f(child)
+              }).pipe(
                 (eff) =>
                   timeoutCell.value !== undefined
                     ? Effect.provideService(eff, InternalErrors.DefaultTimeout, timeoutCell.value)
@@ -1385,7 +1359,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
   site: Error,
   errorFactory: PlayErrorFactory,
   options?: Play.PlayOptions<RRoutes, RDialogs, RFailure> | undefined
-): Effect.Effect<Play.Play, Play.PlayError, Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>> =>
+): Effect.Effect<Play.Play, Play.PlayError, RRoutes | RDialogs | RFailure> =>
   Effect.gen(function*() {
     const resourceScope = yield* Scope.make()
     yield* Scope.addFinalizerExit(playScope, (exit) => Scope.close(resourceScope, exit))
@@ -1417,9 +1391,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
           const endFailure = checkEndOfPlay(errorFactory, rt, site)
           if (endFailure !== undefined) {
             yield* rt.network.releaseAll
-            yield* rt.runFailureHooks(endFailure.hookContext, rootTimeoutCell.value, endFailure.playError).pipe(
-              Effect.provideService(Page.Page, page)
-            )
+            yield* rt.runFailureHooks(endFailure.hookContext, page, rootTimeoutCell.value, endFailure.playError)
             return yield* Effect.die(endFailure.playError)
           }
           yield* rt.network.releaseAll
@@ -1446,9 +1418,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
         const hookTimeout = isLastFailure ? last.activeTimeout : rootTimeoutCell.value
 
         yield* rt.network.releaseAll
-        yield* rt.runFailureHooks(hookContext, hookTimeout, squashed).pipe(
-          Effect.provideService(Page.Page, page)
-        )
+        yield* rt.runFailureHooks(hookContext, page, hookTimeout, squashed)
       }))
 
     const cursor = makeCursor(rt, page, frame, rootTimeoutCell, undefined, errorFactory)
@@ -1464,23 +1434,20 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
 
 /** @internal */
 export const makePlay = <RRoutes, RDialogs, RFailure>(
+  page: Page.Page,
   caller: Function | Error,
   errorFactory: PlayErrorFactory,
   options?: Play.PlayOptions<RRoutes, RDialogs, RFailure> | undefined
 ): Effect.Effect<
   Play.Play,
   Play.PlayError,
-  Page.Page | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
+  Scope.Scope | RRoutes | RDialogs | RFailure
 > => {
   const site = caller instanceof Error ? caller : Runtime.callSite(caller)
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
       const playScope = yield* Scope.Scope
-      const page = yield* Page.Page
-      const maybeFrame = yield* Effect.serviceOption(Frame.Frame)
-      const frame = Option.isSome(maybeFrame)
-        ? maybeFrame.value
-        : InternalDrivers.getPageDriver(page).mainFrame
+      const frame = page.mainFrame
       const childScope = yield* Scope.fork(playScope)
       const initExit = yield* Effect.exit(
         restore(initPlayOnPage(childScope, page, frame, site, errorFactory, options))
@@ -1496,6 +1463,7 @@ export const makePlay = <RRoutes, RDialogs, RFailure>(
 
 /** @internal */
 export const openPlay = <RRoutes, RDialogs, RFailure>(
+  pool: BrowserPool.BrowserPool,
   caller: Function | Error,
   errorFactory: PlayErrorFactory,
   options?:
@@ -1504,19 +1472,17 @@ export const openPlay = <RRoutes, RDialogs, RFailure>(
 ): Effect.Effect<
   Play.Play,
   Play.PlayError,
-  BrowserPool.BrowserPool | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
+  Scope.Scope | RRoutes | RDialogs | RFailure
 > => {
   const site = caller instanceof Error ? caller : Runtime.callSite(caller)
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
       const playScope = yield* Scope.Scope
-      const pool = yield* BrowserPool.BrowserPool
-      const driver = InternalDrivers.getPoolDriver(pool)
       const childScope = yield* Scope.fork(playScope)
       const setupExit = yield* Effect.exit(
         restore(
           Effect.gen(function*() {
-            const page = yield* driver.acquirePage(options?.context).pipe(
+            const page = yield* pool.newPage(options?.context).pipe(
               Scope.provide(childScope),
               Effect.mapError((err) =>
                 Runtime.pinStack(
@@ -1533,7 +1499,7 @@ export const openPlay = <RRoutes, RDialogs, RFailure>(
                 )
               )
             )
-            const frame = InternalDrivers.getPageDriver(page).mainFrame
+            const frame = page.mainFrame
             const setupOptions: Play.PlayOptions<RRoutes, RDialogs, RFailure> | undefined = options !== undefined
               ? (({ context: _context, ...rest }) => rest as Play.PlayOptions<RRoutes, RDialogs, RFailure>)(options)
               : undefined

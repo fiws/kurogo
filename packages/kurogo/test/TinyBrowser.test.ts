@@ -6,7 +6,7 @@ import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Socket from "effect/socket/Socket"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, BrowserContext, BrowserPool, Chromium, Dialog, Intercept, Locator, Page, TinyBrowser } from "kurogo"
+import { Browser, BrowserPool, Chromium, Dialog, Intercept, Locator, TinyBrowser } from "kurogo"
 import { BidiClient } from "kurogo/bidi"
 import * as Session from "kurogo/bidi-protocol/Session"
 import { Dialogs, Network, Play } from "kurogo/testing"
@@ -129,7 +129,7 @@ describe("TinyBrowser", () => {
         makeTempDirectoryScoped: (opts) => Effect.succeed(`/tmp/${opts?.prefix ?? "tmp"}test`)
       })
 
-      const ver = yield* Browser.version.pipe(
+      const ver = yield* Effect.flatMap(Browser.Browser, (b) => b.version).pipe(
         Effect.provide(
           TinyBrowser.layerLaunch({
             executablePath: "/usr/local/bin/tinybrowser",
@@ -164,7 +164,7 @@ describe("TinyBrowser", () => {
       assert.strictEqual(urls[0], "ws://127.0.0.1:41234/session")
       assert.strictEqual(ver.product, "tinybrowser/0.0.17")
 
-      yield* Browser.version.pipe(
+      yield* Effect.flatMap(Browser.Browser, (b) => b.version).pipe(
         Effect.provide(
           TinyBrowser.layerConnect(Effect.succeed("https://127.0.0.1:41234/session/abc")).pipe(
             Layer.provide(makeTinyBidiWsLayer((u) => urls.push(u)))
@@ -226,23 +226,23 @@ describe("TinyBrowser", () => {
         }
         return undefined
       })
-      yield* Effect.gen(function*() {
-        assert.isTrue(BidiClient.isBidiClient(yield* TinyBrowser.bidi))
-        const status = yield* Page.withIsolated(
-          Effect.gen(function*() {
-            const ctxId = yield* TinyBrowser.bidiContext
-            assert.isString(ctxId)
-            return yield* TinyBrowser.send(Session.status)
-          })
-        )
-        assert.isBoolean(status.ready)
-        const pdfErr = yield* Page.withIsolated(Page.pdf()).pipe(expectBrowserReason("UnsupportedError"))
-        assert.strictEqual(pdfErr.feature, "pdf")
-        const offlineErr = yield* BrowserContext.withNew({ offline: true })(Effect.void).pipe(
-          expectBrowserReason("UnsupportedError")
-        )
-        assert.strictEqual(offlineErr.feature, "offline")
-      }).pipe(Effect.provide(bidiMock.layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          assert.isTrue(BidiClient.isBidiClient(yield* TinyBrowser.bidi(browser)))
+          const page = yield* browser.newPage()
+          const ctxId = yield* TinyBrowser.bidiContext(page)
+          assert.isString(ctxId)
+          const status = yield* TinyBrowser.send(page, Session.status)
+          assert.isBoolean(status.ready)
+          const pdfErr = yield* page.pdf().pipe(expectBrowserReason("UnsupportedError"))
+          assert.strictEqual(pdfErr.feature, "pdf")
+          const offlineErr = yield* Effect.scoped(browser.newContext({ offline: true })).pipe(
+            expectBrowserReason("UnsupportedError")
+          )
+          assert.strictEqual(offlineErr.feature, "offline")
+        })
+      ).pipe(Effect.provide(bidiMock.layer))
 
       // makeWebSocket does not upgrade HTTP schemes (unlike connect) and forwards headers/protocols
       let seenWsUrl = ""
@@ -340,60 +340,69 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
           res.end(LIVE_PAGE_HTML)
         })
 
-        yield* Effect.gen(function*() {
-          const ver = yield* Browser.version
-          assert.include(ver.product.toLowerCase(), "tinybrowser")
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const browser = yield* Browser.Browser
+            const ver = yield* browser.version
+            assert.include(ver.product.toLowerCase(), "tinybrowser")
 
-          yield* Effect.gen(function*() {
-            const nav = yield* Page.goto(`${baseUrl}/`, { waitUntil: "load" })
+            const ctx = yield* browser.newContext({ viewport: { width: 800, height: 600 } })
+            const page = yield* ctx.newPage
+            yield* page.addInitScript(() => {
+              ;(globalThis as unknown as { __initTag?: string }).__initTag = "injected"
+            })
+
+            const nav = yield* page.goto(`${baseUrl}/`, { waitUntil: "load" })
             assert.isTrue(Option.isSome(nav))
             if (Option.isSome(nav)) assert.strictEqual(nav.value.status, 200)
-            assert.strictEqual(yield* Page.title, "TinyBrowser Live Test")
+            assert.strictEqual(yield* page.title, "TinyBrowser Live Test")
 
-            const initTag = yield* Page.evaluate(
+            const initTag = yield* page.evaluate(
               Schema.Struct({ tag: Schema.String }),
               () => ({ tag: (globalThis as unknown as { __initTag?: string }).__initTag ?? "" })
             )
             assert.strictEqual(initTag.tag, "injected")
 
-            yield* Locator.fill(Locator.css("#name-input"), "Effect")
-            const msg = yield* Locator.click(Locator.css("#greet-btn")).pipe(
-              Page.expectEvent("console", (entry) => entry.text.includes("greeted:Effect"))
+            yield* page.fill(Locator.css("#name-input"), "Effect")
+            const msg = yield* page.expectEvent(
+              page.click(Locator.css("#greet-btn")),
+              "console",
+              (entry) => entry.text.includes("greeted:Effect")
             )
             assert.include(msg.text, "greeted:Effect")
-            assert.strictEqual(yield* Locator.innerText(Locator.css("#output")), "Hi, Effect!")
+            assert.strictEqual(yield* page.innerText(Locator.css("#output")), "Hi, Effect!")
 
-            const png = yield* Page.screenshot()
+            const png = yield* page.screenshot()
             assert.strictEqual(png[0], 0x89)
             assert.strictEqual(png[1], 0x50)
 
-            yield* BrowserContext.setCookies([{ name: "tb_sid", value: "xyz123", url: `${baseUrl}/` }])
-            assert.isTrue((yield* BrowserContext.cookies([`${baseUrl}/`])).some((c) => c.name === "tb_sid"))
+            yield* ctx.setCookies([{ name: "tb_sid", value: "xyz123", url: `${baseUrl}/` }])
+            assert.isTrue((yield* ctx.cookies([`${baseUrl}/`])).some((c) => c.name === "tb_sid"))
 
-            yield* Effect.gen(function*() {
-              yield* Locator.click(Locator.css("#fetch-btn"))
-              const text = yield* Page.waitForFunction(() => {
-                const t = document.getElementById("output")?.textContent ?? ""
-                return t === "mocked-by-effect" ? t : null
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                yield* page.addRoute(Intercept.mockJson("**/api/greeting", { message: "mocked-by-effect" }))
+                yield* page.click(Locator.css("#fetch-btn"))
+                const text = yield* page.waitForFunction(() => {
+                  const t = document.getElementById("output")?.textContent ?? ""
+                  return t === "mocked-by-effect" ? t : null
+                })
+                assert.strictEqual(text, "mocked-by-effect")
               })
-              assert.strictEqual(text, "mocked-by-effect")
-            }).pipe(Intercept.withRoute(Intercept.mockJson("**/api/greeting", { message: "mocked-by-effect" })))
+            )
 
-            yield* Effect.gen(function*() {
-              yield* Locator.click(Locator.css("#prompt-btn"))
-              assert.strictEqual(yield* Locator.innerText(Locator.css("#output")), "prompt:Ada")
-            }).pipe(Dialog.withHandler(() => Dialog.accept("Ada")))
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                yield* page.onDialog(() => Dialog.accept("Ada"))
+                yield* page.click(Locator.css("#prompt-btn"))
+                assert.strictEqual(yield* page.innerText(Locator.css("#output")), "prompt:Ada")
+              })
+            )
 
-            assert.isBoolean((yield* TinyBrowser.send(Session.status)).ready)
-            assert.strictEqual((yield* Page.pdf().pipe(expectBrowserReason("UnsupportedError"))).feature, "pdf")
-          }).pipe(
-            Page.withInitScript(() => {
-              ;(globalThis as unknown as { __initTag?: string }).__initTag = "injected"
-            }),
-            Page.withNew,
-            BrowserContext.withNew({ viewport: { width: 800, height: 600 } })
-          )
-        }).pipe(
+            assert.isBoolean((yield* TinyBrowser.send(page, Session.status)).ready)
+            assert.strictEqual((yield* page.pdf().pipe(expectBrowserReason("UnsupportedError"))).feature, "pdf")
+          })
+        ).pipe(
           Browser.withDefaultTimeout("10 seconds"),
           Effect.provide(TinyBrowser.layerLaunch().pipe(Layer.provide(liveBaseLayer)))
         )
@@ -425,7 +434,13 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
       )
 
       yield* Effect.gen(function*() {
-        const play = yield* Play.open({ url: "/", timeout: "10 seconds", hold: [GetGreeting], failOnPageError: true })
+        const pool = yield* BrowserPool.BrowserPool
+        const play = yield* Play.open(pool, {
+          url: "/",
+          timeout: "10 seconds",
+          hold: [GetGreeting],
+          failOnPageError: true
+        })
         yield* play.expect(Locator.testId("heading")).toHaveText("Hello TinyBrowser")
         yield* play.click(Locator.css("#fetch-btn"))
         const held = yield* play.network.expectExact(GetGreeting)
@@ -472,10 +487,12 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
         )
         const daemonUrl = (JSON.parse(Option.getOrThrow(readyLine)) as { readonly url: string }).url
 
-        const bidiTitle = yield* Page.withIsolated(
+        const bidiTitle = yield* Effect.scoped(
           Effect.gen(function*() {
-            yield* Page.setContent("<title>Connected BiDi</title><h1>Hi</h1>")
-            return yield* Page.title
+            const browser = yield* Browser.Browser
+            const page = yield* browser.newPage()
+            yield* page.setContent("<title>Connected BiDi</title><h1>Hi</h1>")
+            return yield* page.title
           })
         ).pipe(
           Effect.provide(
@@ -484,10 +501,12 @@ describe.skipIf(LIVE_TINYBROWSER_PATH === undefined)("Live TinyBrowser", () => {
         )
         assert.strictEqual(bidiTitle, "Connected BiDi")
 
-        const cdpTitle = yield* Page.withIsolated(
+        const cdpTitle = yield* Effect.scoped(
           Effect.gen(function*() {
-            yield* Page.setContent("<title>Connected CDP</title><h1>Hi</h1>")
-            return yield* Page.title
+            const browser = yield* Browser.Browser
+            const page = yield* browser.newPage()
+            yield* page.setContent("<title>Connected CDP</title><h1>Hi</h1>")
+            return yield* page.title
           })
         ).pipe(
           Effect.provide(

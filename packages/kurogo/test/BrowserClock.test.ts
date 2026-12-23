@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { type Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
-import { BrowserClock, BrowserContext, BrowserPool, Chromium, Page } from "kurogo"
+import { BrowserContext, BrowserPool, Chromium, Page } from "kurogo"
 import { CdpClient, type CdpError, CdpTransport } from "kurogo/cdp"
 import { Play } from "kurogo/testing"
 import * as vm from "node:vm"
@@ -376,20 +376,21 @@ describe("kurogo BrowserClock & Play clock integration", () => {
       const t0 = Date.parse("2026-01-15T12:00:00.000Z")
 
       yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        assert.isFalse(yield* BrowserClock.isInstalled)
+        const page = yield* Page.Page
+        const pageId = page.id
+        assert.isFalse(yield* page.clock.isInstalled)
 
         // Capture real native setTimeout before installing Clock so we can test waitForFunction under paused Clock
-        yield* Page.evaluate(() => {
+        yield* page.evaluate(() => {
           ;(globalThis as ClockTestGlobals).__realSetTimeout = setTimeout
         })
 
-        yield* BrowserClock.withClock(
+        yield* page.clock.withClock(
           Effect.gen(function*() {
-            assert.isTrue(yield* BrowserClock.isInstalled)
+            assert.isTrue(yield* page.clock.isInstalled)
 
             // Date, Date(), new Date(...), instanceof Date, subclassing, performance.now & timeOrigin
-            const initial = yield* Page.evaluate(() => {
+            const initial = yield* page.evaluate(() => {
               class CustomDate extends Date {}
               const d0 = new Date()
               const d1 = new Date(1_700_000_000_000)
@@ -430,7 +431,7 @@ describe("kurogo BrowserClock & Play clock integration", () => {
             assert.strictEqual(initial.timeOrigin, t0)
 
             // Schedule timeouts, intervals, rAF, cancelled timers, and async microtask chains
-            yield* Page.evaluate(() => {
+            yield* page.evaluate(() => {
               const log: Array<string> = []
               ;(globalThis as ClockTestGlobals).__log = log
 
@@ -467,15 +468,15 @@ describe("kurogo BrowserClock & Play clock integration", () => {
               cancelAnimationFrame(rafCancelled)
             })
 
-            const stBefore = yield* BrowserClock.state
+            const stBefore = yield* page.clock.state
             assert.strictEqual(stBefore.mode, "paused")
             assert.strictEqual(stBefore.currentTimeMillis, t0)
             assert.strictEqual(stBefore.pendingTimerCount, 5)
 
             // Advance 125ms: all timers fire in strict chronological order!
-            yield* BrowserClock.adjust("125 millis")
+            yield* page.clock.adjust("125 millis")
 
-            const logAfter = yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__log)
+            const logAfter = yield* page.evaluate(() => (globalThis as ClockTestGlobals).__log)
             assert.deepStrictEqual(logAfter, [
               "raf@16",
               "iv1@40",
@@ -488,13 +489,13 @@ describe("kurogo BrowserClock & Play clock integration", () => {
               "iv3@120"
             ])
 
-            const nowAfter = yield* BrowserClock.currentTimeMillis
+            const nowAfter = yield* page.clock.currentTimeMillis
             assert.strictEqual(nowAfter, t0 + 125)
-            const perfAfter = yield* Page.evaluate(() => performance.now())
+            const perfAfter = yield* page.evaluate(() => performance.now())
             assert.strictEqual(perfAfter, 125)
 
             // Callback errors are reported via reportError without aborting subsequent timers
-            yield* Page.evaluate(() => {
+            yield* page.evaluate(() => {
               ;(globalThis as ClockTestGlobals).__afterErr = false
               setTimeout(() => {
                 throw new Error("timer-boom")
@@ -503,15 +504,15 @@ describe("kurogo BrowserClock & Play clock integration", () => {
                 ;(globalThis as ClockTestGlobals).__afterErr = true
               }, 20)
             })
-            yield* BrowserClock.adjust("25 millis")
-            assert.isTrue(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__afterErr === true))
+            yield* page.clock.adjust("25 millis")
+            assert.isTrue(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__afterErr === true))
             const pageState = vmMock.getPageState(pageId)
             assert.strictEqual(pageState?.reportedErrors.length, 1)
             assert.include(String(pageState?.reportedErrors[0]), "timer-boom")
 
             // FIFO tie-breaking between setTimeout and requestAnimationFrame at identical dueAt (16ms)
             // plus adjust(0) flushing 0ms timeouts
-            yield* Page.evaluate(() => {
+            yield* page.evaluate(() => {
               const order: Array<string> = []
               ;(globalThis as ClockTestGlobals).__order = order
               setTimeout(() => order.push("zero"), 0)
@@ -520,10 +521,10 @@ describe("kurogo BrowserClock & Play clock integration", () => {
               requestAnimationFrame(() => order.push("raf16"))
               setTimeout(() => order.push("t16-c"), 16)
             })
-            yield* BrowserClock.adjust("0 millis")
-            assert.deepStrictEqual(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__order), ["zero"])
-            yield* BrowserClock.adjust("16 millis")
-            assert.deepStrictEqual(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__order), [
+            yield* page.clock.adjust("0 millis")
+            assert.deepStrictEqual(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__order), ["zero"])
+            yield* page.clock.adjust("16 millis")
+            assert.deepStrictEqual(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__order), [
               "zero",
               "t16-a",
               "t16-b",
@@ -531,23 +532,23 @@ describe("kurogo BrowserClock & Play clock integration", () => {
               "t16-c"
             ])
 
-            // Page.waitForFunction resolves promptly using native timers even while browser clock is paused
-            yield* Page.evaluate(() => {
+            // page.waitForFunction resolves promptly using native timers even while browser clock is paused
+            yield* page.evaluate(() => {
               const g = globalThis as ClockTestGlobals
               g.__ready = false
               g.__realSetTimeout!(() => {
                 g.__ready = true
               }, 5)
             })
-            const waitRes = yield* Page.waitForFunction(() => (globalThis as ClockTestGlobals).__ready === true)
+            const waitRes = yield* page.waitForFunction(() => (globalThis as ClockTestGlobals).__ready === true)
             assert.isTrue(waitRes)
           }),
           { time: DateTime.makeUnsafe(t0) }
         )
 
-        // After BrowserClock.withClock exits, clock is uninstalled and native Date/timers/constructor are restored
-        assert.isFalse(yield* BrowserClock.isInstalled)
-        const restoredNow = yield* Page.evaluate(() => ({
+        // After page.clock.withClock exits, clock is uninstalled and native Date/timers/constructor are restored
+        assert.isFalse(yield* page.clock.isInstalled)
+        const restoredNow = yield* page.evaluate(() => ({
           now: Date.now(),
           ctorRestored: (new Date()).constructor === Date
         }))
@@ -555,7 +556,7 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         assert.isTrue(Math.abs(restoredNow.now - Date.now()) < 10_000)
 
         // Pre-install native timer IDs do not collide with fake IDs and can still be cleared after install
-        const preId = yield* Page.evaluate(() => {
+        const preId = yield* page.evaluate(() => {
           const g = globalThis as ClockTestGlobals
           g.__preFired = false
           return Number(
@@ -565,9 +566,9 @@ describe("kurogo BrowserClock & Play clock integration", () => {
           )
         })
         assert.isTrue(vmMock.hasPendingNativeTimer(pageId, preId))
-        yield* BrowserClock.withClock(
+        yield* page.clock.withClock(
           Effect.gen(function*() {
-            yield* Page.evaluate((id: number) => {
+            yield* page.evaluate((id: number) => {
               const g = globalThis as ClockTestGlobals
               g.__fakeFired = false
               setTimeout(() => {
@@ -576,13 +577,13 @@ describe("kurogo BrowserClock & Play clock integration", () => {
               clearTimeout(id)
             }, preId)
             assert.isFalse(vmMock.hasPendingNativeTimer(pageId, preId))
-            yield* BrowserClock.adjust("10 millis")
-            assert.isTrue(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__fakeFired === true))
-            assert.isFalse(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__preFired === true))
+            yield* page.clock.adjust("10 millis")
+            assert.isTrue(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__fakeFired === true))
+            assert.isFalse(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__preFired === true))
           }),
           { time: t0 }
         )
-      }).pipe(Page.withIsolated(), Effect.provide(vmMock.layer))
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(vmMock.layer))
     }))
 
   it.effect("supports fastForward, setTime, setSystemTime, setFixedTime, pause, pauseAt, resume, navigation persistence, and nested clocks", () =>
@@ -590,171 +591,180 @@ describe("kurogo BrowserClock & Play clock integration", () => {
       const vmMock = yield* makeVmMockBrowser()
       const t0 = Date.parse("2026-06-01T00:00:00.000Z")
 
-      yield* Effect.gen(function*() {
-        yield* BrowserClock.install({ time: t0, mode: "paused" })
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const page = yield* Page.Page
+          yield* page.clock.install({ time: t0, mode: "paused" })
 
-        // fastForward fires overdue interval AT MOST ONCE and reschedules relative to new time
-        yield* Page.evaluate(() => {
-          const g = globalThis as ClockTestGlobals
-          g.__ticks = 0
-          g.__timeoutFired = 0
-          setInterval(() => {
-            g.__ticks = (g.__ticks ?? 0) + 1
-          }, 1_000)
-          setTimeout(() => {
-            g.__timeoutFired = (g.__timeoutFired ?? 0) + 1
-          }, 30_000)
-        })
-
-        yield* BrowserClock.fastForward("1 hour")
-        const ffRes = yield* Page.evaluate(() => ({
-          ticks: (globalThis as ClockTestGlobals).__ticks,
-          timeoutFired: (globalThis as ClockTestGlobals).__timeoutFired,
-          now: Date.now()
-        }))
-        assert.strictEqual(ffRes.ticks, 1)
-        assert.strictEqual(ffRes.timeoutFired, 1)
-        assert.strictEqual(ffRes.now, t0 + 3_600_000)
-
-        // One more second fires the rescheduled interval once more
-        yield* BrowserClock.adjust("1 second")
-        assert.strictEqual(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__ticks), 2)
-
-        // setSystemTime changes Date without firing timers or moving performance.now
-        const perfBeforeSys = yield* Page.evaluate(() => performance.now())
-        yield* Page.evaluate(() => {
-          const g = globalThis as ClockTestGlobals
-          g.__sysTimer = false
-          setTimeout(() => {
-            g.__sysTimer = true
-          }, 500)
-        })
-        const tFuture = t0 + 10_000_000
-        yield* BrowserClock.setSystemTime(tFuture)
-        const afterSys = yield* Page.evaluate(() => ({
-          now: Date.now(),
-          perf: performance.now(),
-          fired: (globalThis as ClockTestGlobals).__sysTimer === true
-        }))
-        assert.strictEqual(afterSys.now, tFuture)
-        assert.strictEqual(afterSys.perf, perfBeforeSys)
-        assert.isFalse(afterSys.fired)
-
-        // setTime moving forward fires due timers; moving backward does NOT fire timers or move performance.now backward
-        yield* BrowserClock.setTime(tFuture + 1_000)
-        assert.isTrue(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__sysTimer === true))
-        assert.strictEqual(yield* BrowserClock.currentTimeMillis, tFuture + 1_000)
-
-        const perfBeforeBack = yield* Page.evaluate(() => performance.now())
-        yield* BrowserClock.setTime(t0)
-        assert.strictEqual(yield* BrowserClock.currentTimeMillis, t0)
-        assert.strictEqual(yield* Page.evaluate(() => performance.now()), perfBeforeBack)
-
-        // Navigation & reload inherit the latest virtual time BEFORE document scripts run
-        yield* BrowserClock.adjust("5 minutes")
-        yield* Page.goto("https://example.test/next")
-        assert.strictEqual(yield* Page.evaluate(() => Date.now()), t0 + 300_000)
-        yield* Page.reload()
-        assert.strictEqual(yield* Page.evaluate(() => Date.now()), t0 + 300_000)
-
-        // setFixedTime freezes Date while timers run live AND adjust/fastForward/setTime keep Date fixed/consistent
-        const tFixed = Date.parse("2027-01-01T00:00:00.000Z")
-        yield* BrowserClock.setFixedTime(tFixed)
-        assert.strictEqual((yield* BrowserClock.state).mode, "fixed")
-        const perfFixedBefore = yield* Page.evaluate(() => performance.now())
-        yield* Page.evaluate(() => {
-          const g = globalThis as ClockTestGlobals
-          g.__fixedAdjFired = false
-          setTimeout(() => {
-            g.__fixedAdjFired = true
-          }, 200)
-        })
-        yield* BrowserClock.adjust("200 millis")
-        const afterFixedAdj = yield* Page.evaluate(() => ({
-          now: Date.now(),
-          perf: performance.now(),
-          fired: (globalThis as ClockTestGlobals).__fixedAdjFired === true
-        }))
-        assert.strictEqual(afterFixedAdj.now, tFixed)
-        assert.isTrue(afterFixedAdj.perf >= perfFixedBefore + 200)
-        assert.isTrue(afterFixedAdj.fired)
-
-        const fixedCheck = yield* Page.evaluate(
-          () =>
-            new Promise<{ readonly now: number; readonly liveRan: boolean }>((resolve) => {
-              setTimeout(() => resolve({ now: Date.now(), liveRan: true }), 5)
-            })
-        )
-        assert.strictEqual(fixedCheck.now, tFixed)
-        assert.isTrue(fixedCheck.liveRan)
-
-        // pauseAt from fixed mode advances timers and transitions to paused; pauseAt backward moves Date back without firing
-        yield* Page.evaluate(() => {
-          const g = globalThis as ClockTestGlobals
-          g.__pauseAtFired = false
-          setTimeout(() => {
-            g.__pauseAtFired = true
-          }, 500)
-        })
-        yield* BrowserClock.pauseAt(tFixed + 1_000)
-        assert.strictEqual((yield* BrowserClock.state).mode, "paused")
-        assert.strictEqual(yield* BrowserClock.currentTimeMillis, tFixed + 1_000)
-        assert.isTrue(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__pauseAtFired === true))
-
-        yield* BrowserClock.pauseAt(tFixed - 500)
-        assert.strictEqual(yield* BrowserClock.currentTimeMillis, tFixed - 500)
-
-        // resume switches to running mode and fires pending timers in real time; pause freezes again
-        yield* Page.evaluate(() => {
-          const g = globalThis as ClockTestGlobals
-          g.__resumedFired = false
-          g.__resumedPromise = new Promise<boolean>((resolve) => {
+          // fastForward fires overdue interval AT MOST ONCE and reschedules relative to new time
+          yield* page.evaluate(() => {
+            const g = globalThis as ClockTestGlobals
+            g.__ticks = 0
+            g.__timeoutFired = 0
+            setInterval(() => {
+              g.__ticks = (g.__ticks ?? 0) + 1
+            }, 1_000)
             setTimeout(() => {
-              g.__resumedFired = true
-              resolve(true)
-            }, 5)
+              g.__timeoutFired = (g.__timeoutFired ?? 0) + 1
+            }, 30_000)
           })
+
+          yield* page.clock.fastForward("1 hour")
+          const ffRes = yield* page.evaluate(() => ({
+            ticks: (globalThis as ClockTestGlobals).__ticks,
+            timeoutFired: (globalThis as ClockTestGlobals).__timeoutFired,
+            now: Date.now()
+          }))
+          assert.strictEqual(ffRes.ticks, 1)
+          assert.strictEqual(ffRes.timeoutFired, 1)
+          assert.strictEqual(ffRes.now, t0 + 3_600_000)
+
+          // One more second fires the rescheduled interval once more
+          yield* page.clock.adjust("1 second")
+          assert.strictEqual(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__ticks), 2)
+
+          // setSystemTime changes Date without firing timers or moving performance.now
+          const perfBeforeSys = yield* page.evaluate(() => performance.now())
+          yield* page.evaluate(() => {
+            const g = globalThis as ClockTestGlobals
+            g.__sysTimer = false
+            setTimeout(() => {
+              g.__sysTimer = true
+            }, 500)
+          })
+          const tFuture = t0 + 10_000_000
+          yield* page.clock.setSystemTime(tFuture)
+          const afterSys = yield* page.evaluate(() => ({
+            now: Date.now(),
+            perf: performance.now(),
+            fired: (globalThis as ClockTestGlobals).__sysTimer === true
+          }))
+          assert.strictEqual(afterSys.now, tFuture)
+          assert.strictEqual(afterSys.perf, perfBeforeSys)
+          assert.isFalse(afterSys.fired)
+
+          // setTime moving forward fires due timers; moving backward does NOT fire timers or move performance.now backward
+          yield* page.clock.setTime(tFuture + 1_000)
+          assert.isTrue(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__sysTimer === true))
+          assert.strictEqual(yield* page.clock.currentTimeMillis, tFuture + 1_000)
+
+          const perfBeforeBack = yield* page.evaluate(() => performance.now())
+          yield* page.clock.setTime(t0)
+          assert.strictEqual(yield* page.clock.currentTimeMillis, t0)
+          assert.strictEqual(yield* page.evaluate(() => performance.now()), perfBeforeBack)
+
+          // Navigation & reload inherit the latest virtual time BEFORE document scripts run
+          yield* page.clock.adjust("5 minutes")
+          yield* page.goto("https://example.test/next")
+          assert.strictEqual(yield* page.evaluate(() => Date.now()), t0 + 300_000)
+          yield* page.reload()
+          assert.strictEqual(yield* page.evaluate(() => Date.now()), t0 + 300_000)
+
+          // setFixedTime freezes Date while timers run live AND adjust/fastForward/setTime keep Date fixed/consistent
+          const tFixed = Date.parse("2027-01-01T00:00:00.000Z")
+          yield* page.clock.setFixedTime(tFixed)
+          assert.strictEqual((yield* page.clock.state).mode, "fixed")
+          const perfFixedBefore = yield* page.evaluate(() => performance.now())
+          yield* page.evaluate(() => {
+            const g = globalThis as ClockTestGlobals
+            g.__fixedAdjFired = false
+            setTimeout(() => {
+              g.__fixedAdjFired = true
+            }, 200)
+          })
+          yield* page.clock.adjust("200 millis")
+          const afterFixedAdj = yield* page.evaluate(() => ({
+            now: Date.now(),
+            perf: performance.now(),
+            fired: (globalThis as ClockTestGlobals).__fixedAdjFired === true
+          }))
+          assert.strictEqual(afterFixedAdj.now, tFixed)
+          assert.isTrue(afterFixedAdj.perf >= perfFixedBefore + 200)
+          assert.isTrue(afterFixedAdj.fired)
+
+          const fixedCheck = yield* page.evaluate(
+            () =>
+              new Promise<{ readonly now: number; readonly liveRan: boolean }>((resolve) => {
+                setTimeout(() => resolve({ now: Date.now(), liveRan: true }), 5)
+              })
+          )
+          assert.strictEqual(fixedCheck.now, tFixed)
+          assert.isTrue(fixedCheck.liveRan)
+
+          // pauseAt from fixed mode advances timers and transitions to paused; pauseAt backward moves Date back without firing
+          yield* page.evaluate(() => {
+            const g = globalThis as ClockTestGlobals
+            g.__pauseAtFired = false
+            setTimeout(() => {
+              g.__pauseAtFired = true
+            }, 500)
+          })
+          yield* page.clock.pauseAt(tFixed + 1_000)
+          assert.strictEqual((yield* page.clock.state).mode, "paused")
+          assert.strictEqual(yield* page.clock.currentTimeMillis, tFixed + 1_000)
+          assert.isTrue(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__pauseAtFired === true))
+
+          yield* page.clock.pauseAt(tFixed - 500)
+          assert.strictEqual(yield* page.clock.currentTimeMillis, tFixed - 500)
+
+          // resume switches to running mode and fires pending timers in real time; pause freezes again
+          yield* page.evaluate(() => {
+            const g = globalThis as ClockTestGlobals
+            g.__resumedFired = false
+            g.__resumedPromise = new Promise<boolean>((resolve) => {
+              setTimeout(() => {
+                g.__resumedFired = true
+                resolve(true)
+              }, 5)
+            })
+          })
+          yield* page.clock.resume
+          assert.strictEqual((yield* page.clock.state).mode, "running")
+          assert.isTrue(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__resumedPromise!))
+          assert.isTrue(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__resumedFired === true))
+
+          // Nested page.clock.withClock over an outer RUNNING clock preserves performance.now() monotonicity and
+          // does not rewind the outer running clock on exit
+          const outerRunningBefore = yield* page.clock.currentTimeMillis
+          const outerPerfBefore = yield* page.evaluate(() => performance.now())
+          const innerTime = Date.parse("2030-05-05T05:05:05.000Z")
+          yield* page.clock.withClock(
+            Effect.gen(function*() {
+              assert.strictEqual(yield* page.clock.currentTimeMillis, innerTime)
+              const innerPerf = yield* page.evaluate(() => performance.now())
+              assert.isTrue(innerPerf >= outerPerfBefore)
+              yield* page.clock.adjust("10 seconds")
+              assert.strictEqual(yield* page.clock.currentTimeMillis, innerTime + 10_000)
+            }),
+            { time: innerTime }
+          )
+
+          assert.isTrue(yield* page.clock.isInstalled)
+          assert.strictEqual((yield* page.clock.state).mode, "running")
+          assert.isTrue((yield* page.clock.currentTimeMillis) >= outerRunningBefore)
+          assert.isTrue((yield* page.evaluate(() => performance.now())) >= outerPerfBefore + 10_000)
+
+          yield* page.clock.pause
+          assert.strictEqual((yield* page.clock.state).mode, "paused")
         })
-        yield* BrowserClock.resume
-        assert.strictEqual((yield* BrowserClock.state).mode, "running")
-        assert.isTrue(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__resumedPromise!))
-        assert.isTrue(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__resumedFired === true))
-
-        // Nested BrowserClock.withClock over an outer RUNNING clock preserves performance.now() monotonicity and
-        // does not rewind the outer running clock on exit
-        const outerRunningBefore = yield* BrowserClock.currentTimeMillis
-        const outerPerfBefore = yield* Page.evaluate(() => performance.now())
-        const innerTime = Date.parse("2030-05-05T05:05:05.000Z")
-        yield* Effect.gen(function*() {
-          assert.strictEqual(yield* BrowserClock.currentTimeMillis, innerTime)
-          const innerPerf = yield* Page.evaluate(() => performance.now())
-          assert.isTrue(innerPerf >= outerPerfBefore)
-          yield* BrowserClock.adjust("10 seconds")
-          assert.strictEqual(yield* BrowserClock.currentTimeMillis, innerTime + 10_000)
-        }).pipe(BrowserClock.withClock({ time: innerTime }))
-
-        assert.isTrue(yield* BrowserClock.isInstalled)
-        assert.strictEqual((yield* BrowserClock.state).mode, "running")
-        assert.isTrue((yield* BrowserClock.currentTimeMillis) >= outerRunningBefore)
-        assert.isTrue((yield* Page.evaluate(() => performance.now())) >= outerPerfBefore + 10_000)
-
-        yield* BrowserClock.pause
-        assert.strictEqual((yield* BrowserClock.state).mode, "paused")
-      }).pipe(Page.withIsolated(), Effect.provide(vmMock.layer))
+      ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(vmMock.layer))
     }))
 
   it.effect("prevents infinite zero-delay timer loops from hanging adjust", () =>
     Effect.gen(function*() {
       const vmMock = yield* makeVmMockBrowser()
-      yield* Effect.gen(function*() {
-        yield* BrowserClock.install({ time: 0 })
-        yield* Page.evaluate(() => {
-          const spin = () => setTimeout(spin, 0)
-          spin()
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const page = yield* Page.Page
+          yield* page.clock.install({ time: 0 })
+          yield* page.evaluate(() => {
+            const spin = () => setTimeout(spin, 0)
+            spin()
+          })
+          const err = yield* page.clock.adjust("10 millis").pipe(expectBrowserReason("EvaluationError"))
+          assert.include(err.message, "maximum consecutive zero-delay timer executions")
         })
-        const err = yield* BrowserClock.adjust("10 millis").pipe(expectBrowserReason("EvaluationError"))
-        assert.include(err.message, "maximum consecutive zero-delay timer executions")
-      }).pipe(Page.withIsolated(), Effect.provide(vmMock.layer))
+      ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(vmMock.layer))
     }))
 
   it.effect("validates errors on uninstalled clock, invalid time/duration inputs, BiDi preload scripts, and BrowserPool.withPageSetup", () =>
@@ -762,48 +772,59 @@ describe("kurogo BrowserClock & Play clock integration", () => {
       // CDP mock checks: uninstalled errors, invalid input errors, pool setup
       const cdpMock = yield* makeMockBrowser()
       const poolLayer = BrowserPool.layerFromBrowser().pipe(
-        BrowserPool.withPageSetup(BrowserClock.layer({ time: "2026-01-01T00:00:00Z" })),
+        BrowserPool.withPageSetup((page) => page.clock.install({ time: "2026-01-01T00:00:00Z" })),
         Layer.provide(cdpMock.layer)
       )
 
       // Uninstalled page fails cleanly with EvaluationError
-      yield* Effect.gen(function*() {
-        const err1 = yield* BrowserClock.adjust("1 second").pipe(expectBrowserReason("EvaluationError"))
-        assert.include(err1.message, "not installed")
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const page = yield* Page.Page
+          const err1 = yield* page.clock.adjust("1 second").pipe(expectBrowserReason("EvaluationError"))
+          assert.include(err1.message, "not installed")
 
-        const err2 = yield* BrowserClock.state.pipe(expectBrowserReason("EvaluationError"))
-        assert.include(err2.message, "not installed")
+          const err2 = yield* page.clock.state.pipe(expectBrowserReason("EvaluationError"))
+          assert.include(err2.message, "not installed")
 
-        const err3 = yield* BrowserClock.install({ time: "not-a-valid-date" }).pipe(
-          expectBrowserReason("EvaluationError")
-        )
-        assert.include(err3.message, "Invalid browser clock time input")
+          const err3 = yield* page.clock.install({ time: "not-a-valid-date" }).pipe(
+            expectBrowserReason("EvaluationError")
+          )
+          assert.include(err3.message, "Invalid browser clock time input")
 
-        yield* BrowserClock.install({ time: 1_000 })
-        const err4 = yield* BrowserClock.adjust("Infinity").pipe(expectBrowserReason("EvaluationError"))
-        assert.include(err4.message, "finite non-negative duration")
+          yield* page.clock.install({ time: 1_000 })
+          const err4 = yield* page.clock.adjust("Infinity").pipe(expectBrowserReason("EvaluationError"))
+          assert.include(err4.message, "finite non-negative duration")
 
-        const err5 = yield* BrowserClock.fastForward(Duration.millis(-10)).pipe(expectBrowserReason("EvaluationError"))
-        assert.include(err5.message, "finite non-negative duration")
-      }).pipe(Page.withIsolated(), Effect.provide(cdpMock.layer))
+          const err5 = yield* page.clock.fastForward(Duration.millis(-10)).pipe(expectBrowserReason("EvaluationError"))
+          assert.include(err5.message, "finite non-negative duration")
+        })
+      ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(cdpMock.layer))
 
-      // BrowserPool.withPageSetup(BrowserClock.layer(...)) auto-installs on every checked-out page
-      yield* Effect.gen(function*() {
-        assert.isTrue(yield* BrowserClock.isInstalled)
-        assert.strictEqual(yield* BrowserClock.currentTimeMillis, Date.parse("2026-01-01T00:00:00Z"))
-        yield* BrowserClock.adjust("30 seconds")
-        assert.strictEqual(yield* BrowserClock.currentTimeMillis, Date.parse("2026-01-01T00:00:30Z"))
-      }).pipe(BrowserPool.withPage(), Effect.provide(poolLayer))
+      // BrowserPool.withPageSetup((page) => page.clock.install(...)) auto-installs on every checked-out page
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage()
+          assert.isTrue(yield* page.clock.isInstalled)
+          assert.strictEqual(yield* page.clock.currentTimeMillis, Date.parse("2026-01-01T00:00:00Z"))
+          yield* page.clock.adjust("30 seconds")
+          assert.strictEqual(yield* page.clock.currentTimeMillis, Date.parse("2026-01-01T00:00:30Z"))
+        })
+      ).pipe(Effect.provide(poolLayer))
 
       // BiDi (Firefox) protocol checks: script.addPreloadScript & script.removePreloadScript lifecycle
       const bidiMock = yield* makeMockBidiBrowser()
       yield* Effect.gen(function*() {
-        yield* Effect.gen(function*() {
-          assert.isTrue(yield* BrowserClock.isInstalled)
-          yield* BrowserClock.adjust("5 seconds")
-        }).pipe(BrowserClock.withClock({ time: "2026-02-01T00:00:00Z" }))
-        assert.isFalse(yield* BrowserClock.isInstalled)
-      }).pipe(Page.withIsolated(), Effect.provide(bidiMock.layer))
+        const page = yield* Page.Page
+        yield* page.clock.withClock(
+          Effect.gen(function*() {
+            assert.isTrue(yield* page.clock.isInstalled)
+            yield* page.clock.adjust("5 seconds")
+          }),
+          { time: "2026-02-01T00:00:00Z" }
+        )
+        assert.isFalse(yield* page.clock.isInstalled)
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(bidiMock.layer))
 
       const bidiAdds = bidiMock.sent.filter((c) => c.method === "script.addPreloadScript")
       const bidiRemoves = bidiMock.sent.filter((c) => c.method === "script.removePreloadScript")
@@ -812,18 +833,19 @@ describe("kurogo BrowserClock & Play clock integration", () => {
       assert.strictEqual(bidiRemoves.length, 2)
     }))
 
-  it.effect("integrates Clock, Play.make({ clock }), play.withClock, play.clock.*, strict pre-navigation ordering, transcripts, and cleanup", () =>
+  it.effect("integrates Clock, Play.make(page, { clock }), play.withClock, play.clock.*, strict pre-navigation ordering, transcripts, and cleanup", () =>
     Effect.gen(function*() {
       const vmMock = yield* makeVmMockBrowser()
       const t0 = Date.parse("2026-03-10T09:00:00.000Z")
 
       yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
+        const page = yield* Page.Page
+        const pageId = page.id
 
-        // 1. Play.make({ url, clock }) installs BEFORE initScript and BEFORE navigation, and cleans up on scope exit
+        // 1. Play.make(page, { url, clock }) installs BEFORE initScript and BEFORE navigation, and cleans up on scope exit
         yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({
+            const play = yield* Play.make(page, {
               url: "https://app.test/dashboard",
               clock: "2026-03-10T09:00:00.000Z",
               initScript: () => {
@@ -831,11 +853,11 @@ describe("kurogo BrowserClock & Play clock integration", () => {
               }
             })
 
-            const seen = yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__initSeenTime)
+            const seen = yield* page.evaluate(() => (globalThis as ClockTestGlobals).__initSeenTime)
             assert.strictEqual(seen, t0)
 
             yield* play.run(
-              Page.evaluate(() => {
+              page.evaluate(() => {
                 const g = globalThis as ClockTestGlobals
                 g.__expired = false
                 setTimeout(() => {
@@ -846,10 +868,10 @@ describe("kurogo BrowserClock & Play clock integration", () => {
             )
             yield* play.clock.adjust("5 minutes")
 
-            assert.isTrue(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__expired === true))
+            assert.isTrue(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__expired === true))
             assert.strictEqual(yield* play.clock.currentTimeMillis(), t0 + 300_000)
             yield* play.reload()
-            const reloadedInitTime = yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__initSeenTime)
+            const reloadedInitTime = yield* page.evaluate(() => (globalThis as ClockTestGlobals).__initSeenTime)
             assert.strictEqual(reloadedInitTime, t0 + 300_000)
 
             yield* play.clock.fastForward("1 hour")
@@ -862,7 +884,7 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         )
 
         // Clock is cleaned up automatically after play scope exits
-        assert.isFalse(yield* BrowserClock.isInstalled)
+        assert.isFalse(yield* page.clock.isInstalled)
         const state = vmMock.getPageState(pageId)!
         assert.strictEqual(state.initScripts.length, 0)
         // Verify clock initScript was registered before user initScript and before navigate
@@ -875,15 +897,15 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         // 2. html with clock: false leaves clock uninstalled; clock: { time, mode: "fixed" } scopes modes cleanly
         yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({ html: "<p>hello</p>", clock: false })
+            const play = yield* Play.make(page, { html: "<p>hello</p>", clock: false })
             assert.isFalse(yield* play.clock.isInstalled())
           })
         )
-        assert.isFalse(yield* BrowserClock.isInstalled)
+        assert.isFalse(yield* page.clock.isInstalled)
 
         yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({ clock: { time: t0 + 5_000, mode: "fixed" } })
+            const play = yield* Play.make(page, { clock: { time: t0 + 5_000, mode: "fixed" } })
             assert.strictEqual((yield* play.clock.state()).mode, "fixed")
             assert.strictEqual(yield* play.clock.currentTimeMillis(), t0 + 5_000)
 
@@ -902,25 +924,25 @@ describe("kurogo BrowserClock & Play clock integration", () => {
             assert.strictEqual(yield* play.clock.currentTimeMillis(), t0 + 60_000)
           })
         )
-        assert.isFalse(yield* BrowserClock.isInstalled)
+        assert.isFalse(yield* page.clock.isInstalled)
 
-        // Play.make({ clock }) accepts DateTime.Parts / Instant shorthands and keeps {} as default ClockOptions
+        // Play.make(page, { clock }) accepts DateTime.Parts / Instant shorthands and keeps {} as default ClockOptions
         yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({ clock: { year: 2026, month: 3, day: 10, hour: 9 } })
+            const play = yield* Play.make(page, { clock: { year: 2026, month: 3, day: 10, hour: 9 } })
             assert.strictEqual(yield* play.clock.currentTimeMillis(), t0)
           })
         )
         yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({ clock: { epochMilliseconds: t0 + 2_000 } })
+            const play = yield* Play.make(page, { clock: { epochMilliseconds: t0 + 2_000 } })
             assert.strictEqual(yield* play.clock.currentTimeMillis(), t0 + 2_000)
           })
         )
         yield* Effect.scoped(
           Effect.gen(function*() {
             const before = Date.now()
-            const play = yield* Play.make({ clock: {} })
+            const play = yield* Play.make(page, { clock: {} })
             const installedNow = yield* play.clock.currentTimeMillis()
             assert.isTrue(installedNow >= before - 5_000 && installedNow <= Date.now() + 5_000)
           })
@@ -930,7 +952,7 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         const innerT = Date.parse("2028-01-01T00:00:00.000Z")
         const failedPlay = yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make()
+            const play = yield* Play.make(page)
             yield* play.withClock(innerT, (clocked) =>
               Effect.gen(function*() {
                 yield* clocked.clock.adjust("1 minute")
@@ -966,57 +988,64 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         assert.strictEqual(failedPlay.transcript[6].label, "given.page")
         assert.strictEqual(failedPlay.transcript[7].label, "BrowserClock.adjust(30s)")
         // Clock cleaned up even when play fails!
-        assert.isFalse(yield* BrowserClock.isInstalled)
+        assert.isFalse(yield* page.clock.isInstalled)
 
         // Invalid time option in withClock fails with PlayError and leaves clock uninstalled
         const badWithClockErr = yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make()
+            const play = yield* Play.make(page)
             return yield* play.withClock("not-a-valid-time", (clocked) => clocked.clock.adjust("1 second"))
           })
         ).pipe(Effect.flip)
         assert.isTrue(Play.isPlayError(badWithClockErr))
-        assert.isFalse(yield* BrowserClock.isInstalled)
+        assert.isFalse(yield* page.clock.isInstalled)
 
         // 4. Clock cleaned up on fiber interruption
         const started = yield* Deferred.make<void>()
         const fiber = yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({ clock: t0 })
+            const play = yield* Play.make(page, { clock: t0 })
             return yield* play.run(Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)), "block")
           })
         ).pipe(Effect.forkChild)
         yield* Deferred.await(started)
-        assert.isTrue(yield* BrowserClock.isInstalled)
+        assert.isTrue(yield* page.clock.isInstalled)
         yield* Fiber.interrupt(fiber)
         const exit = yield* Fiber.await(fiber)
         assert.isTrue(Exit.isFailure(exit))
-        assert.isFalse(yield* BrowserClock.isInstalled)
-      }).pipe(Page.withIsolated(), Effect.provide(vmMock.layer))
+        assert.isFalse(yield* page.clock.isInstalled)
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(vmMock.layer))
     }))
 
-  it.effect("isolates clocks per tab in Page.withTabs / Page.inTab", () =>
+  it.effect("isolates clocks per tab in context.makeTabs", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser()
       const tA = Date.parse("2026-01-01T00:00:00.000Z")
       const tB = Date.parse("2026-02-01T00:00:00.000Z")
 
-      yield* Effect.gen(function*() {
-        const tabScopeA = yield* Scope.make()
-        const tabScopeB = yield* Scope.make()
-        yield* Effect.addFinalizer(() => Scope.close(tabScopeA, Exit.void))
-        yield* Effect.addFinalizer(() => Scope.close(tabScopeB, Exit.void))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const ctx = yield* BrowserContext.BrowserContext
+          const tabs = yield* ctx.makeTabs
+          const tabA = yield* tabs.get("tabA")
+          const tabB = yield* tabs.get("tabB")
 
-        yield* Page.inTab(BrowserClock.install({ time: tA }).pipe(Scope.provide(tabScopeA)), "tabA")
-        yield* Page.inTab(BrowserClock.install({ time: tB }).pipe(Scope.provide(tabScopeB)), "tabB")
+          const tabScopeA = yield* Scope.make()
+          const tabScopeB = yield* Scope.make()
+          yield* Effect.addFinalizer(() => Scope.close(tabScopeA, Exit.void))
+          yield* Effect.addFinalizer(() => Scope.close(tabScopeB, Exit.void))
 
-        yield* Page.inTab(BrowserClock.adjust("10 seconds"), "tabA")
+          yield* tabA.clock.install({ time: tA }).pipe(Scope.provide(tabScopeA))
+          yield* tabB.clock.install({ time: tB }).pipe(Scope.provide(tabScopeB))
 
-        const timeA = yield* Page.inTab(BrowserClock.currentTimeMillis, "tabA")
-        const timeB = yield* Page.inTab(BrowserClock.currentTimeMillis, "tabB")
-        assert.strictEqual(timeA, tA + 10_000)
-        assert.strictEqual(timeB, tB)
-      }).pipe(Page.withTabs, BrowserContext.withNew(), Effect.provide(mock.layer))
+          yield* tabA.clock.adjust("10 seconds")
+
+          const timeA = yield* tabA.clock.currentTimeMillis
+          const timeB = yield* tabB.clock.currentTimeMillis
+          assert.strictEqual(timeA, tA + 10_000)
+          assert.strictEqual(timeB, tB)
+        })
+      ).pipe(Effect.provide(BrowserContext.layer()), Effect.provide(mock.layer))
     }))
 
   it.effect("handles generation deduplication, out-of-range dates, fixed setTime, pauseAt rollback, pre-existing initScript rotation, out-of-order scopes, and unlabeled step recording", () =>
@@ -1025,21 +1054,24 @@ describe("kurogo BrowserClock & Play clock integration", () => {
       const t0 = Date.parse("2026-04-01T00:00:00.000Z")
 
       yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
+        const page = yield* Page.Page
+        const pageId = page.id
 
         // 1. Out-of-range finite numbers do not throw synchronously and fail cleanly with EvaluationError / PlayError
         const huge = 1e20
-        const outOfRangeErr = yield* BrowserClock.install({ time: huge }).pipe(expectBrowserReason("EvaluationError"))
+        const outOfRangeErr = yield* Effect.scoped(page.clock.install({ time: huge })).pipe(
+          expectBrowserReason("EvaluationError")
+        )
         assert.include(outOfRangeErr.message, "Invalid browser clock time input")
 
-        const negOutOfRangeErr = yield* BrowserClock.install({ time: -huge }).pipe(
+        const negOutOfRangeErr = yield* Effect.scoped(page.clock.install({ time: -huge })).pipe(
           expectBrowserReason("EvaluationError")
         )
         assert.include(negOutOfRangeErr.message, "Invalid browser clock time input")
 
         const playRangeErr = yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make()
+            const play = yield* Play.make(page)
             return yield* play.withClock(huge, (clocked) => clocked.clock.adjust("1 second"))
           })
         ).pipe(Effect.flip)
@@ -1047,7 +1079,7 @@ describe("kurogo BrowserClock & Play clock integration", () => {
 
         const playPauseAtRangeErr = yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({ clock: t0 })
+            const play = yield* Play.make(page, { clock: t0 })
             return yield* play.clock.pauseAt(huge)
           })
         ).pipe(Effect.flip)
@@ -1055,27 +1087,27 @@ describe("kurogo BrowserClock & Play clock integration", () => {
 
         // 2. Generation deduplication: if a document commits with the updated preamble init script
         //    right before the live adjust RPC runs, it must NOT double-advance time.
-        yield* BrowserClock.withClock(
+        yield* page.clock.withClock(
           Effect.gen(function*() {
             vmMock.reloadOnNextInitScript(pageId)
-            yield* BrowserClock.adjust("5 seconds")
-            assert.strictEqual(yield* Page.evaluate(() => Date.now()), t0 + 5_000)
+            yield* page.clock.adjust("5 seconds")
+            assert.strictEqual(yield* page.evaluate(() => Date.now()), t0 + 5_000)
           }),
           { time: t0 }
         )
 
         // 3. Fixed mode setTime forward & backward (including timeOrigin) + rollback on infinite timer loop
-        yield* BrowserClock.withClock(
+        yield* page.clock.withClock(
           Effect.gen(function*() {
-            yield* Page.evaluate(() => {
+            yield* page.evaluate(() => {
               const g = globalThis as ClockTestGlobals
               g.__fixedSetTimeFired = false
               setTimeout(() => {
                 g.__fixedSetTimeFired = true
               }, 500)
             })
-            yield* BrowserClock.setTime(t0 + 1_000)
-            const afterFwd = yield* Page.evaluate(() => ({
+            yield* page.clock.setTime(t0 + 1_000)
+            const afterFwd = yield* page.evaluate(() => ({
               now: Date.now(),
               origin: performance.timeOrigin,
               perf: performance.now(),
@@ -1086,46 +1118,47 @@ describe("kurogo BrowserClock & Play clock integration", () => {
             assert.isTrue(Math.abs(afterFwd.origin + afterFwd.perf - (t0 + 1_000)) < 50)
 
             // Infinite zero-delay loop during fixed setTime leaves fixedWallTime untouched
-            yield* Page.evaluate(() => {
+            yield* page.evaluate(() => {
               const spin = () => setTimeout(spin, 0)
               spin()
             })
-            yield* BrowserClock.setTime(t0 + 2_000).pipe(expectBrowserReason("EvaluationError"))
-            assert.strictEqual(yield* Page.evaluate(() => Date.now()), t0 + 1_000)
+            yield* page.clock.setTime(t0 + 2_000).pipe(expectBrowserReason("EvaluationError"))
+            assert.strictEqual(yield* page.evaluate(() => Date.now()), t0 + 1_000)
           }),
           { time: t0, mode: "fixed" }
         )
 
         // 4. pauseAt error recovery on MAX_ZERO_DELTA_STEPS from "running" mode restores "running" mode
-        yield* BrowserClock.withClock(
+        yield* page.clock.withClock(
           Effect.gen(function*() {
-            yield* Page.evaluate(() => {
+            yield* page.evaluate(() => {
               const spin = () => setTimeout(spin, 0)
               spin()
             })
-            yield* BrowserClock.pauseAt(t0 + 5_000).pipe(expectBrowserReason("EvaluationError"))
-            assert.strictEqual((yield* BrowserClock.state).mode, "running")
+            yield* page.clock.pauseAt(t0 + 5_000).pipe(expectBrowserReason("EvaluationError"))
+            assert.strictEqual((yield* page.clock.state).mode, "running")
           }),
           { time: t0, mode: "running" }
         )
 
-        // 5. Pre-existing Page.withInitScript registered BEFORE BrowserClock.install still runs AFTER clock
-        //    preamble on reload after BrowserClock.adjust, and removes its rotated remote script on scope close
-        yield* Effect.gen(function*() {
-          yield* BrowserClock.withClock(
-            Effect.gen(function*() {
-              yield* BrowserClock.adjust("2 minutes")
-              yield* Page.reload()
-              assert.strictEqual(
-                yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__preExistingSeen),
-                t0 + 120_000
-              )
-            }),
-            { time: t0 }
-          )
-        }).pipe(
-          Page.withInitScript(() => {
-            ;(globalThis as ClockTestGlobals).__preExistingSeen = Date.now()
+        // 5. Pre-existing page.addInitScript registered BEFORE page.clock.install still runs AFTER clock
+        //    preamble on reload after page.clock.adjust, and removes its rotated remote script on scope close
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            yield* page.addInitScript(() => {
+              ;(globalThis as ClockTestGlobals).__preExistingSeen = Date.now()
+            })
+            yield* page.clock.withClock(
+              Effect.gen(function*() {
+                yield* page.clock.adjust("2 minutes")
+                yield* page.reload()
+                assert.strictEqual(
+                  yield* page.evaluate(() => (globalThis as ClockTestGlobals).__preExistingSeen),
+                  t0 + 120_000
+                )
+              }),
+              { time: t0 }
+            )
           })
         )
         assert.strictEqual(vmMock.getPageState(pageId)!.initScripts.length, 0)
@@ -1135,29 +1168,29 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         const innerScope = yield* Scope.make()
         const tOuter = Date.parse("2026-01-01T00:00:00.000Z")
         const tInner = Date.parse("2027-01-01T00:00:00.000Z")
-        yield* BrowserClock.install({ time: tOuter }).pipe(Scope.provide(outerScope))
-        yield* BrowserClock.install({ time: tInner }).pipe(Scope.provide(innerScope))
+        yield* page.clock.install({ time: tOuter }).pipe(Scope.provide(outerScope))
+        yield* page.clock.install({ time: tInner }).pipe(Scope.provide(innerScope))
         yield* Scope.close(outerScope, Exit.void)
-        assert.isTrue(yield* BrowserClock.isInstalled)
-        assert.strictEqual(yield* BrowserClock.currentTimeMillis, tInner)
+        assert.isTrue(yield* page.clock.isInstalled)
+        assert.strictEqual(yield* page.clock.currentTimeMillis, tInner)
         yield* Scope.close(innerScope, Exit.void)
-        assert.isFalse(yield* BrowserClock.isInstalled)
+        assert.isFalse(yield* page.clock.isInstalled)
 
         // 7. All Clock helpers record consistent "BrowserClock.*" labels inside unlabeled Effect.gen play.run steps
         const recErr = yield* Effect.scoped(
           Effect.gen(function*() {
-            const play = yield* Play.make({ clock: t0 })
+            const play = yield* Play.make(page, { clock: t0 })
             yield* play.run(
               Effect.gen(function*() {
-                yield* BrowserClock.adjust("1 second")
-                yield* BrowserClock.fastForward("2 seconds")
-                yield* BrowserClock.setTime(t0 + 5_000)
-                yield* BrowserClock.pause
-                yield* BrowserClock.setFixedTime(t0)
-                yield* BrowserClock.setSystemTime(t0 + 1_000)
-                yield* BrowserClock.pauseAt(t0 + 2_000)
-                yield* BrowserClock.resume
-                yield* BrowserClock.adjust("3 seconds")
+                yield* page.clock.adjust("1 second")
+                yield* page.clock.fastForward("2 seconds")
+                yield* page.clock.setTime(t0 + 5_000)
+                yield* page.clock.pause
+                yield* page.clock.setFixedTime(t0)
+                yield* page.clock.setSystemTime(t0 + 1_000)
+                yield* page.clock.pauseAt(t0 + 2_000)
+                yield* page.clock.resume
+                yield* page.clock.adjust("3 seconds")
               })
             )
             return yield* play.run(Effect.fail("check-transcript"), "fail-after-unlabeled")
@@ -1178,7 +1211,7 @@ describe("kurogo BrowserClock & Play clock integration", () => {
             "BrowserClock.adjust(3s)"
           ].join(" -> ")
         )
-      }).pipe(Page.withIsolated(), Effect.provide(vmMock.layer))
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(vmMock.layer))
     }))
 
   it.effect("does not mutate host clock snapshot on failed commands, rolls back pauseAt fully, and rotates CDP context init scripts after clock preamble", () =>
@@ -1186,47 +1219,48 @@ describe("kurogo BrowserClock & Play clock integration", () => {
       const vmMock = yield* makeVmMockBrowser()
       const t0 = Date.parse("2026-07-01T00:00:00.000Z")
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        // 1. Register a context-level init script BEFORE installing Clock;
-        //    installing Clock must re-order context init scripts AFTER the clock preamble
-        //    so Date.now() inside the context script observes virtual time on next navigation.
-        yield* Effect.gen(function*() {
-          yield* BrowserClock.install({ time: t0, mode: "paused" })
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const ctx = yield* BrowserContext.BrowserContext
+          const page = yield* ctx.newPage
+          const pageId = page.id
+          // 1. Register a context-level init script BEFORE installing Clock;
+          //    installing Clock must re-order context init scripts AFTER the clock preamble
+          //    so Date.now() inside the context script observes virtual time on next navigation.
+          yield* ctx.addInitScript(() => {
+            ;(globalThis as Record<string, unknown>).__ctxInitNow = Date.now()
+          })
+          yield* page.clock.install({ time: t0, mode: "paused" })
           const scripts = vmMock.getPageState(pageId)!.initScripts
           assert.strictEqual(scripts.length, 2)
           assert.notInclude(scripts[0]!.source, "__ctxInitNow")
           assert.include(scripts[1]!.source, "__ctxInitNow")
 
-          yield* Page.goto("https://example.test/reordered")
-          assert.strictEqual(yield* Page.evaluate(() => (globalThis as ClockTestGlobals).__ctxInitNow), t0)
+          yield* page.goto("https://example.test/reordered")
+          assert.strictEqual(yield* page.evaluate(() => (globalThis as ClockTestGlobals).__ctxInitNow), t0)
 
           // 2. Real advanceOrdered failure during pauseAt (MAX_ZERO_DELTA_STEPS) must trigger
           //    browserClockInstall's catch rollback AND leave host snapshot & mode untouched
-          yield* BrowserClock.setFixedTime(t0)
-          assert.strictEqual((yield* BrowserClock.state).mode, "fixed")
-          assert.strictEqual(yield* BrowserClock.currentTimeMillis, t0)
+          yield* page.clock.setFixedTime(t0)
+          assert.strictEqual((yield* page.clock.state).mode, "fixed")
+          assert.strictEqual(yield* page.clock.currentTimeMillis, t0)
 
-          yield* Page.evaluate(() => {
+          yield* page.evaluate(() => {
             const spin = () => {
               setTimeout(spin, 0)
             }
             spin()
           })
 
-          const pauseErr = yield* BrowserClock.pauseAt(t0 + 50_000).pipe(expectBrowserReason("EvaluationError"))
+          const pauseErr = yield* page.clock.pauseAt(t0 + 50_000).pipe(expectBrowserReason("EvaluationError"))
           assert.include(pauseErr.exceptionDescription ?? "", "zero-delay")
           // Host snapshot & mode remain untouched at fixed / t0
-          assert.strictEqual((yield* BrowserClock.state).mode, "fixed")
-          assert.strictEqual(yield* BrowserClock.currentTimeMillis, t0)
+          assert.strictEqual((yield* page.clock.state).mode, "fixed")
+          assert.strictEqual(yield* page.clock.currentTimeMillis, t0)
           // In-page clock also rolled back to fixed at t0
-          assert.strictEqual(yield* Page.evaluate(() => Date.now()), t0)
-        }).pipe(
-          BrowserContext.withInitScript(() => {
-            ;(globalThis as Record<string, unknown>).__ctxInitNow = Date.now()
-          })
-        )
-      }).pipe(Page.withNew, BrowserContext.withNew(), Effect.provide(vmMock.layer))
+          assert.strictEqual(yield* page.evaluate(() => Date.now()), t0)
+        })
+      ).pipe(Effect.provide(BrowserContext.layer()), Effect.provide(vmMock.layer))
     }))
 
   it.effect("pre-updates init scripts for pause/resume/setSystemTime/setFixedTime and cancels in-flight advance on interrupt", () =>
@@ -1287,25 +1321,28 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        yield* BrowserClock.install({ time: 1000, mode: "running" })
-        for (
-          const [op, tag] of [
-            [BrowserClock.pause, "Pause"],
-            [BrowserClock.resume, "Resume"],
-            [BrowserClock.setSystemTime(2000), "SetSystemTime"],
-            [BrowserClock.setFixedTime(3000), "SetFixedTime"]
-          ] as const
-        ) {
-          order.length = 0
-          yield* op
-          const initIdx = order.indexOf("initScript")
-          const cmdIdx = order.indexOf(`cmd:${tag}`)
-          assert.isAtLeast(initIdx, 0)
-          assert.isAtLeast(cmdIdx, 0)
-          assert.isBelow(initIdx, cmdIdx)
-        }
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const page = yield* Page.Page
+          yield* page.clock.install({ time: 1000, mode: "running" })
+          for (
+            const [op, tag] of [
+              [page.clock.pause, "Pause"],
+              [page.clock.resume, "Resume"],
+              [page.clock.setSystemTime(2000), "SetSystemTime"],
+              [page.clock.setFixedTime(3000), "SetFixedTime"]
+            ] as const
+          ) {
+            order.length = 0
+            yield* op
+            const initIdx = order.indexOf("initScript")
+            const cmdIdx = order.indexOf(`cmd:${tag}`)
+            assert.isAtLeast(initIdx, 0)
+            assert.isAtLeast(cmdIdx, 0)
+            assert.isBelow(initIdx, cmdIdx)
+          }
+        })
+      ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
 
       // Verify interrupting an in-flight Adjust sends CancelAdvance to browser frames
       const cancelMock = yield* makeControllableCdpBrowser((cmd, { hold, reply }) => {
@@ -1330,12 +1367,15 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         }
         return false
       })
-      yield* Effect.gen(function*() {
-        yield* BrowserClock.install({ time: 1000, mode: "paused" })
-        const fiber = yield* BrowserClock.adjust("5 seconds").pipe(Effect.forkChild)
-        yield* Deferred.await(advanceStarted)
-        yield* Fiber.interrupt(fiber)
-        yield* Deferred.await(sawCancel)
-      }).pipe(Page.withIsolated(), Effect.provide(cancelMock.layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const page = yield* Page.Page
+          yield* page.clock.install({ time: 1000, mode: "paused" })
+          const fiber = yield* page.clock.adjust("5 seconds").pipe(Effect.forkChild)
+          yield* Deferred.await(advanceStarted)
+          yield* Fiber.interrupt(fiber)
+          yield* Deferred.await(sawCancel)
+        })
+      ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(cancelMock.layer))
     }))
 })

@@ -5,8 +5,10 @@
  *
  * Share `Case` definitions across `HtmlPlay.fromCase`, the interactive
  * workbench, and real browser tests without coupling `effect/ui/testing` to a
- * browser protocol. Configure a shared base URL once with {@link layer}, or
- * pass `url` directly to {@link open} or {@link make}.
+ * browser protocol. Configure a shared base URL once with {@link layer} (which
+ * binds {@link BrowserPool.BrowserPool}) and yield {@link Workbench} to call
+ * `wb.open(target, options?)`, build a plain handle with {@link fromPool}, or
+ * pass `url` directly to the standalone {@link open} / {@link make} functions.
  *
  * **Example** (Testing a `Case` in Chromium with a shared workbench layer)
  *
@@ -20,15 +22,16 @@
  *
  * declare const savedTodo: Case.Case<Case.AnyComponent, never>
  *
- * const testLayer = Layer.merge(
- *   Chromium.layerPool().pipe(Layer.provide(NodeServices.layer)),
- *   Workbench.layer("http://127.0.0.1:5173")
+ * const testLayer = Workbench.layer("http://127.0.0.1:5173").pipe(
+ *   Layer.provideMerge(Chromium.layerPool()),
+ *   Layer.provide(NodeServices.layer)
  * )
  *
  * layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
  *   it.effect("renders saved state", () =>
  *     Effect.gen(function*() {
- *       const play = yield* Workbench.open(savedTodo, { failOnPageError: true })
+ *       const wb = yield* Workbench.Workbench
+ *       const play = yield* wb.open(savedTodo, { failOnPageError: true })
  *       yield* play.expect(Locator.role("button")).toHaveText("saved")
  *     }))
  * })
@@ -47,9 +50,8 @@ import * as Scope from "effect/Scope"
 import type { BrowserHost, Html } from "effect/ui/html"
 import type { Case } from "effect/ui/testing"
 import type * as BrowserContext from "../BrowserContext.ts"
-import type * as BrowserPool from "../BrowserPool.ts"
+import * as BrowserPool from "../BrowserPool.ts"
 import type * as Frame from "../Frame.ts"
-import * as InternalDrivers from "../internal/drivers.ts"
 import * as Locator from "../Locator.ts"
 import type * as Page from "../Page.ts"
 import * as Expect from "./Expect.ts"
@@ -106,7 +108,8 @@ export type CaseInput<C extends Case.AnyComponent = Case.AnyComponent> =
 
 /**
  * Shared workbench navigation and {@link Play.SetupOptions} accepted by
- * {@link make} and {@link open}.
+ * {@link make}, {@link open}, {@link Workbench.make}, and
+ * {@link Workbench.open}.
  *
  * @stability experimental
  * @category models
@@ -115,23 +118,25 @@ export type CaseInput<C extends Case.AnyComponent = Case.AnyComponent> =
 export interface CaseOptions<RRoutes = never, RDialogs = never, RFailure = never>
   extends Play.SetupOptions<RRoutes, RDialogs, RFailure>
 {
-  /** Base URL of the running workbench server. Overrides any ambient {@link Workbench} service. */
+  /** Base URL of the running workbench server. Overrides the configured {@link Workbench.url} when calling methods on a {@link Workbench} handle. */
   readonly url?: string | undefined
-  /** Navigation lifecycle event passed to `Page.goto`. */
+  /** Navigation lifecycle event passed to `page.goto`. */
   readonly waitUntil?: Frame.WaitUntil | undefined
   /** Optional HTTP `Referer` header sent on initial case navigation. */
   readonly referer?: string | undefined
-  /** Appends `?bare` to omit the DevTools overlay iframe. Defaults to the ambient {@link Workbench} setting, or `true`. */
+  /** Appends `?bare` to omit the DevTools overlay iframe. Defaults to the configured {@link Workbench.bare} setting, or `true`. */
   readonly bare?: boolean | undefined
-  /** Waits for {@link readyLocator} after navigation. Defaults to the ambient {@link Workbench} setting, or `true`. */
+  /** Waits for {@link readyLocator} after navigation. Defaults to the configured {@link Workbench.waitForReady} setting, or `true`. */
   readonly waitForReady?: boolean | undefined
 }
 
 /**
- * Configuration for an ambient `effect/ui` workbench server used by
- * {@link make} and {@link open}.
+ * Configured `effect/ui` workbench server handle bound to a
+ * {@link BrowserPool.BrowserPool}, constructed via {@link fromPool} or provided
+ * by {@link layer}.
  *
  * @see {@link layer} to construct a layer providing `Workbench`
+ * @see {@link fromPool} to construct a `Workbench` handle directly from a pool
  *
  * @stability experimental
  * @category models
@@ -142,10 +147,31 @@ export interface Workbench {
   readonly url: string
   readonly bare: boolean
   readonly waitForReady: boolean
+
+  /** Builds the `/__workbench/` URL for `target` using this workbench's base URL and default `bare` setting. */
+  readonly caseUrl: <C extends Case.AnyComponent = Case.AnyComponent>(
+    target: CaseInput<C>,
+    options?: { readonly bare?: boolean | undefined } | undefined
+  ) => string
+
+  /** Navigates `page` to `target` using this workbench's defaults, waits for {@link readyLocator}, and returns a scoped {@link Play.Play} cursor. */
+  readonly make: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+    page: Page.Page,
+    target: CaseInput<C>,
+    options?: CaseOptions<RRoutes, RDialogs, RFailure> | undefined
+  ) => Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
+
+  /** Acquires a fresh isolated page from this workbench's bound {@link BrowserPool.BrowserPool}, navigates to `target` using this workbench's defaults, waits for {@link readyLocator}, and returns a scoped {@link Play.Play} cursor. */
+  readonly open: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+    target: CaseInput<C>,
+    options?:
+      | (CaseOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
+      | undefined
+  ) => Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
 }
 
 /**
- * Service tag for the active {@link Workbench} configuration.
+ * Service tag for the active {@link Workbench} handle.
  *
  * @stability experimental
  * @category services
@@ -156,49 +182,13 @@ export const Workbench: Context.Service<Workbench, Workbench> = Context.Service<
 )
 
 /**
- * Returns whether a value is a {@link Workbench} service configuration.
+ * Returns whether a value is a {@link Workbench} service handle.
  *
  * @stability experimental
  * @category guards
  * @since 0.1.0
  */
 export const isWorkbench = (u: unknown): u is Workbench => Predicate.hasProperty(u, TypeId)
-
-/**
- * Creates a `Layer` providing {@link Workbench} configuration for {@link make}
- * and {@link open}.
- *
- * **Details**
- *
- * Accepts either a base server URL string (such as `"http://127.0.0.1:5173"` or
- * `"http://127.0.0.1:5173/app/"`) or an options object setting default `bare`
- * and `waitForReady` flags (both default to `true`). To derive the URL from a
- * scoped dev server, wrap with `Layer.unwrap`.
- *
- * @see {@link open} to acquire a pooled page and mount a case
- * @see {@link make} to mount a case on an ambient {@link Page.Page}
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const layer = (
-  urlOrOptions:
-    | string
-    | {
-      readonly url: string
-      readonly bare?: boolean | undefined
-      readonly waitForReady?: boolean | undefined
-    }
-): Layer.Layer<Workbench> => {
-  const options = typeof urlOrOptions === "string" ? { url: urlOrOptions } : urlOrOptions
-  return Layer.succeed(Workbench, {
-    [TypeId]: TypeId,
-    url: options.url,
-    bare: options.bare ?? true,
-    waitForReady: options.waitForReady ?? true
-  })
-}
 
 const errorFactory: InternalPlay.PlayErrorFactory = {
   playTypeId: Play.PlayTypeId,
@@ -237,7 +227,7 @@ const buildInitError = (site: Error, cause: unknown): Play.PlayError =>
  * - Throws `TypeError` when `baseUrl` is not a valid absolute URL.
  *
  * @see {@link open} to navigate a pooled page to the built URL
- * @see {@link make} to navigate an ambient {@link Page.Page} to the built URL
+ * @see {@link make} to navigate an existing {@link Page.Page} to the built URL
  *
  * @stability experimental
  * @category constructors
@@ -272,12 +262,19 @@ export const url = <C extends Case.AnyComponent = Case.AnyComponent>(
   return parsed.toString()
 }
 
+interface WorkbenchDefaults {
+  readonly url: string
+  readonly bare: boolean
+  readonly waitForReady: boolean
+}
+
 const resolveCaseLaunch = <
   O extends CaseOptions<any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined }
 >(
   target: CaseInput<any>,
   site: Error,
-  options: O | undefined
+  options: O | undefined,
+  defaults?: WorkbenchDefaults | undefined
 ): Effect.Effect<
   {
     readonly playOptions: Play.PlayOptions<any, any, any> & {
@@ -288,15 +285,14 @@ const resolveCaseLaunch = <
   Play.PlayError
 > =>
   Effect.gen(function*() {
-    const ambient = Option.getOrUndefined(yield* Effect.serviceOption(Workbench))
-    const baseUrl = options?.url ?? ambient?.url
+    const baseUrl = options?.url ?? defaults?.url
     if (baseUrl === undefined) {
       return yield* Effect.fail(
-        buildInitError(site, new Error("Workbench URL is required: provide Workbench.layer or pass options.url"))
+        buildInitError(site, new Error("Workbench URL is required: pass options.url or use a Workbench service"))
       )
     }
-    const bare = options?.bare ?? ambient?.bare ?? true
-    const waitForReady = options?.waitForReady ?? ambient?.waitForReady ?? true
+    const bare = options?.bare ?? defaults?.bare ?? true
+    const waitForReady = options?.waitForReady ?? defaults?.waitForReady ?? true
     const caseUrl = yield* Effect.try({
       try: () => url(target, baseUrl, { bare }),
       catch: (cause) => buildInitError(site, cause)
@@ -309,7 +305,7 @@ const resolveCaseLaunch = <
   })
 
 const readWorkbenchRootDiagnostic = (page: Page.Page): Effect.Effect<string | undefined> =>
-  InternalDrivers.getFrameDriver(InternalDrivers.getPageDriver(page).mainFrame).evaluate(() => {
+  page.evaluate(() => {
     const root = document.querySelector("#root")
     if (!root) return null
     const missing = root.querySelector("main > p")
@@ -337,19 +333,20 @@ const launchInScopedPlay = <R>(
     }
   ) => Effect.Effect<Play.Play, Play.PlayError, R | Scope.Scope>,
   target: CaseInput<any>,
-  options: (CaseOptions<any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined }) | undefined
+  options: (CaseOptions<any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined }) | undefined,
+  defaults?: WorkbenchDefaults | undefined
 ): Effect.Effect<Play.Play, Play.PlayError, R | Scope.Scope> =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
       const outerScope = yield* Scope.Scope
-      const { playOptions, waitForReady } = yield* resolveCaseLaunch(target, site, options)
+      const { playOptions, waitForReady } = yield* resolveCaseLaunch(target, site, options, defaults)
       const childScope = yield* Scope.fork(outerScope)
       const launchExit = yield* Effect.exit(
         restore(
           Effect.gen(function*() {
             const play = yield* create(playOptions).pipe(Scope.provide(childScope))
             if (waitForReady) {
-              const readyAssertion = Expect.attached(readyLocator)
+              const readyAssertion = Expect.attached(play.page, readyLocator)
               yield* play.run(
                 readyAssertion.pipe(
                   Effect.catch((cause) =>
@@ -382,19 +379,130 @@ const launchInScopedPlay = <R>(
   )
 
 /**
- * Navigates the ambient {@link Page.Page} to the workbench page for `target`,
- * waits for {@link readyLocator} (unless `waitForReady: false`), and returns a
- * scoped {@link Play.Play} cursor.
+ * Constructs a {@link Workbench} handle bound to `pool` with a shared base URL
+ * and default `bare` / `waitForReady` flags without needing a `Layer`.
  *
  * **Details**
  *
- * Pass `options.url` directly to omit the {@link Workbench} service
- * requirement, or omit `options.url` to read the base URL and default
- * `bare`/`waitForReady` flags from {@link Workbench}. All
- * {@link Play.SetupOptions} apply in the same strict pre-navigation order as
- * {@link Play.make}. If waiting for {@link readyLocator} fails, the forked
- * play scope closes immediately so held network requests release, `onFailure`
- * hooks run, and failure stacks pin to this call site.
+ * Accepts either a base server URL string (such as `"http://127.0.0.1:5173"` or
+ * `"http://127.0.0.1:5173/app/"`) or an options object setting default `bare`
+ * and `waitForReady` flags (both default to `true`). Calling `wb.open(target)`
+ * acquires an isolated page from `pool` directly.
+ *
+ * @see {@link layer} to provide a {@link Workbench} service from {@link BrowserPool.BrowserPool} in context
+ * @see {@link open} for one-off case launches with an explicit `url`
+ * @see {@link make} to mount a case on an existing {@link Page.Page}
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const fromPool = (
+  pool: BrowserPool.BrowserPool,
+  urlOrOptions:
+    | string
+    | {
+      readonly url: string
+      readonly bare?: boolean | undefined
+      readonly waitForReady?: boolean | undefined
+    }
+): Workbench => {
+  const options = typeof urlOrOptions === "string" ? { url: urlOrOptions } : urlOrOptions
+  const defaults: WorkbenchDefaults = {
+    url: options.url,
+    bare: options.bare ?? true,
+    waitForReady: options.waitForReady ?? true
+  }
+  const service: Workbench = {
+    [TypeId]: TypeId,
+    url: defaults.url,
+    bare: defaults.bare,
+    waitForReady: defaults.waitForReady,
+    caseUrl: (target, opts) => url(target, defaults.url, { bare: opts?.bare ?? defaults.bare }),
+    make: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+      page: Page.Page,
+      target: CaseInput<C>,
+      opts?: CaseOptions<RRoutes, RDialogs, RFailure> | undefined
+    ) => {
+      const site = Runtime.callSite(service.make)
+      return launchInScopedPlay(
+        site,
+        (playOptions) => InternalPlay.makePlay(page, site, errorFactory, playOptions),
+        target,
+        opts,
+        defaults
+      )
+    },
+    open: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+      target: CaseInput<C>,
+      opts?:
+        | (CaseOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
+        | undefined
+    ) => {
+      const site = Runtime.callSite(service.open)
+      return launchInScopedPlay(
+        site,
+        (playOptions) => InternalPlay.openPlay(pool, site, errorFactory, playOptions),
+        target,
+        opts,
+        defaults
+      )
+    }
+  }
+  return service
+}
+
+/**
+ * Creates a `Layer` providing a {@link Workbench} service handle bound to the
+ * {@link BrowserPool.BrowserPool} in context, configured with a shared base URL
+ * and default `bare` / `waitForReady` flags.
+ *
+ * **Details**
+ *
+ * Accepts either a base server URL string (such as `"http://127.0.0.1:5173"` or
+ * `"http://127.0.0.1:5173/app/"`) or an options object setting default `bare`
+ * and `waitForReady` flags (both default to `true`). Because `BrowserPool` is
+ * captured once at layer construction time, callers only need to yield
+ * {@link Workbench} and call `wb.open(target, options?)`. To derive the URL
+ * from a scoped dev server, wrap with `Layer.unwrap`.
+ *
+ * @see {@link fromPool} to construct a {@link Workbench} handle directly from a pool
+ * @see {@link open} to acquire a pooled page and mount a case without a `Workbench` layer
+ * @see {@link make} to mount a case on an existing {@link Page.Page} without a `Workbench` layer
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.1.0
+ */
+export const layer = (
+  urlOrOptions:
+    | string
+    | {
+      readonly url: string
+      readonly bare?: boolean | undefined
+      readonly waitForReady?: boolean | undefined
+    }
+): Layer.Layer<Workbench, never, BrowserPool.BrowserPool> =>
+  Layer.effect(
+    Workbench,
+    Effect.map(BrowserPool.BrowserPool, (pool) => fromPool(pool, urlOrOptions))
+  )
+
+/**
+ * Navigates `page` to the workbench page for `target`, waits for
+ * {@link readyLocator} (unless `waitForReady: false`), and returns a scoped
+ * {@link Play.Play} cursor.
+ *
+ * **Details**
+ *
+ * Requires `options.url` directly without needing a {@link Workbench} service
+ * in `R`. To share a base URL and default flags across a suite, provide
+ * {@link layer} (or construct a handle with {@link fromPool}) and call
+ * `wb.make(page, target, options)` instead. All {@link Play.SetupOptions} apply
+ * in the same strict pre-navigation order as {@link Play.make}. If waiting for
+ * {@link readyLocator} fails, the forked play scope closes immediately so held
+ * network requests release, `onFailure` hooks run, and failure stacks pin to
+ * this call site.
  *
  * **Gotchas**
  *
@@ -406,60 +514,52 @@ const launchInScopedPlay = <R>(
  *   serve the workbench outside Vitest or override the plugin's `apply` hook
  *   when launching Vite inside a Vitest process.
  *
- * @see {@link open} to acquire an isolated page from {@link BrowserPool.BrowserPool}
- * @see {@link layer} to provide a shared workbench base URL
+ * @see {@link open} to acquire an isolated page from a {@link BrowserPool.BrowserPool}
+ * @see {@link fromPool} to construct a reusable {@link Workbench} handle
+ * @see {@link layer} to provide a shared {@link Workbench} service handle
  * @see {@link url} to build the workbench URL without navigating
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const make: {
-  <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
-    target: CaseInput<C>,
-    options: CaseOptions<RRoutes, RDialogs, RFailure> & { readonly url: string }
-  ): Effect.Effect<
-    Play.Play,
-    Play.PlayError,
-    Page.Page | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
-  >
-  <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
-    target: CaseInput<C>,
-    options?: (CaseOptions<RRoutes, RDialogs, RFailure> & { readonly url?: string | undefined }) | undefined
-  ): Effect.Effect<
-    Play.Play,
-    Play.PlayError,
-    Workbench | Page.Page | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
-  >
-} = ((target: CaseInput<any>, options?: CaseOptions<any, any, any> | undefined) => {
+export const make = <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+  page: Page.Page,
+  target: CaseInput<C>,
+  options: CaseOptions<RRoutes, RDialogs, RFailure> & { readonly url: string }
+): Effect.Effect<
+  Play.Play,
+  Play.PlayError,
+  Scope.Scope | RRoutes | RDialogs | RFailure
+> => {
   const site = Runtime.callSite(make)
   return launchInScopedPlay(
     site,
-    (playOptions) => InternalPlay.makePlay(site, errorFactory, playOptions),
+    (playOptions) => InternalPlay.makePlay(page, site, errorFactory, playOptions),
     target,
     options
   )
-}) as any
+}
 
 /**
- * Acquires a fresh isolated page from {@link BrowserPool.BrowserPool},
- * navigates to the workbench page for `target`, waits for {@link readyLocator}
- * (unless `waitForReady: false`), and returns a scoped {@link Play.Play}
- * cursor.
+ * Acquires a fresh isolated page from `pool`, navigates to the workbench page
+ * for `target`, waits for {@link readyLocator} (unless `waitForReady: false`),
+ * and returns a scoped {@link Play.Play} cursor.
  *
  * **When to use**
  *
- * Use with `@effect/vitest` `layer(...)` suites sharing a `BrowserPool` and
- * {@link layer} so each test gets an isolated context, automatic readiness
- * waiting, and full {@link Play.Play} capabilities (`expect`, `network`,
- * `dialogs`, `clock`, transcripts, and end-of-scope checks).
+ * Use when mounting a workbench case against a known base URL without a
+ * {@link Workbench} handle, or provide {@link layer} and call
+ * `wb.open(target, options)` on the yielded {@link Workbench} service so each
+ * test gets an isolated context, automatic readiness waiting, and full
+ * {@link Play.Play} capabilities (`expect`, `network`, `dialogs`, `clock`,
+ * transcripts, and end-of-scope checks).
  *
  * **Details**
  *
- * Pass `options.url` directly to omit the {@link Workbench} service
- * requirement, or omit `options.url` to read defaults from {@link Workbench}.
- * Accepts all {@link CaseOptions} plus `context`
- * (`BrowserContext.ContextOptions`) forwarded to `BrowserPool`. If waiting for
+ * Requires `options.url` directly without needing a {@link Workbench} service
+ * in `R`. Accepts all {@link CaseOptions} plus `context`
+ * (`BrowserContext.ContextOptions`) forwarded to `pool`. If waiting for
  * {@link readyLocator} fails, held requests release, `onFailure` hooks run,
  * the page is returned to the pool immediately, and failure stacks pin to this
  * call site.
@@ -472,48 +572,32 @@ export const make: {
  * - A `Case` with unprovided service requirements other than `Html.Host` cannot
  *   mount inside the browser workbench and is rejected at compile time.
  *
- * @see {@link make} to mount a case on an existing ambient {@link Page.Page}
- * @see {@link layer} to provide a shared workbench base URL
+ * @see {@link make} to mount a case on an existing {@link Page.Page}
+ * @see {@link fromPool} to construct a reusable {@link Workbench} handle
+ * @see {@link layer} to provide a shared {@link Workbench} service handle
  * @see {@link url} to build the workbench URL without navigating
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const open: {
-  <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
-    target: CaseInput<C>,
-    options: CaseOptions<RRoutes, RDialogs, RFailure> & {
-      readonly url: string
-      readonly context?: BrowserContext.ContextOptions | undefined
-    }
-  ): Effect.Effect<
-    Play.Play,
-    Play.PlayError,
-    BrowserPool.BrowserPool | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
-  >
-  <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
-    target: CaseInput<C>,
-    options?:
-      | (CaseOptions<RRoutes, RDialogs, RFailure> & {
-        readonly url?: string | undefined
-        readonly context?: BrowserContext.ContextOptions | undefined
-      })
-      | undefined
-  ): Effect.Effect<
-    Play.Play,
-    Play.PlayError,
-    Workbench | BrowserPool.BrowserPool | Scope.Scope | Exclude<RRoutes | RDialogs | RFailure, Page.Page | Frame.Frame>
-  >
-} = ((
-  target: CaseInput<any>,
-  options?: (CaseOptions<any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined }) | undefined
-) => {
+export const open = <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+  pool: BrowserPool.BrowserPool,
+  target: CaseInput<C>,
+  options: CaseOptions<RRoutes, RDialogs, RFailure> & {
+    readonly url: string
+    readonly context?: BrowserContext.ContextOptions | undefined
+  }
+): Effect.Effect<
+  Play.Play,
+  Play.PlayError,
+  Scope.Scope | RRoutes | RDialogs | RFailure
+> => {
   const site = Runtime.callSite(open)
   return launchInScopedPlay(
     site,
-    (playOptions) => InternalPlay.openPlay(site, errorFactory, playOptions),
+    (playOptions) => InternalPlay.openPlay(pool, site, errorFactory, playOptions),
     target,
     options
   )
-}) as any
+}

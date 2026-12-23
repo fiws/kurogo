@@ -2,7 +2,6 @@ import * as Context from "effect/Context"
 import type * as BrowserModule from "../Browser.ts"
 import type * as BrowserContextModule from "../BrowserContext.ts"
 import type * as BrowserPoolModule from "../BrowserPool.ts"
-import type * as FrameModule from "../Frame.ts"
 import type * as PageModule from "../Page.ts"
 
 /** @internal */
@@ -27,6 +26,12 @@ export const DownloadTypeId = "~kurogo/Download" as const
 export const FileChooserTypeId = "~kurogo/FileChooser" as const
 
 /** @internal */
+export const SessionsTypeId = "~kurogo/Browser/Sessions" as const
+
+/** @internal */
+export const TabsTypeId = "~kurogo/Page/Tabs" as const
+
+/** @internal */
 export const Browser: Context.Service<BrowserModule.Browser, BrowserModule.Browser> = Context.Service<
   BrowserModule.Browser
 >("kurogo/Browser")
@@ -40,11 +45,6 @@ export const BrowserContext: Context.Service<
 /** @internal */
 export const Page: Context.Service<PageModule.Page, PageModule.Page> = Context.Service<PageModule.Page>(
   "kurogo/Page"
-)
-
-/** @internal */
-export const Frame: Context.Service<FrameModule.Frame, FrameModule.Frame> = Context.Service<FrameModule.Frame>(
-  "kurogo/Frame"
 )
 
 /** @internal */

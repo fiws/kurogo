@@ -4,10 +4,10 @@
  *
  * Launches local `tinybrowser daemon serve` processes with isolated data and
  * runtime directories on an ephemeral loopback port and connects over W3C
- * WebDriver BiDi (`/session`), exposing ambient WebDriver BiDi escape hatches
- * via {@link bidi}, {@link bidiContext}, and {@link send}. To drive a running
- * TinyBrowser daemon over CDP instead, pass its HTTP URL to `Chromium.connect`
- * or `Chromium.layerConnect`.
+ * WebDriver BiDi (`/session`), exposing explicit-handle WebDriver BiDi escape
+ * hatches via {@link bidi}, {@link bidiContext}, and {@link send}. To drive a
+ * running TinyBrowser daemon over CDP instead, pass its HTTP URL to
+ * `Chromium.connect` or `Chromium.layerConnect`.
  *
  * @stability experimental
  * @since 0.1.0
@@ -314,17 +314,20 @@ export const connect = (
  * ```ts
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Page, TinyBrowser } from "kurogo"
+ * import { Browser, TinyBrowser } from "kurogo"
  *
  * const DaemonBrowser = TinyBrowser.layerConnect("http://127.0.0.1:41234").pipe(
  *   Layer.provide(Socket.layerWebSocketConstructorGlobal)
  * )
  *
- * const program = Page.goto("https://example.com").pipe(
- *   Effect.andThen(Page.title),
- *   Page.withIsolated(),
- *   Effect.provide(DaemonBrowser)
- * )
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const browser = yield* Browser.Browser
+ *     const page = yield* browser.newPage()
+ *     yield* page.goto("https://example.com")
+ *     return yield* page.title
+ *   })
+ * ).pipe(Effect.provide(DaemonBrowser))
  * ```
  *
  * @see {@link connect} for the scoped `Effect` variant
@@ -356,7 +359,7 @@ export const layerConnect = (
  * Provide `Socket.layerWebSocketConstructorGlobal` (or another
  * `Socket.WebSocketConstructor`) alongside `ChildProcessSpawner` and
  * `FileSystem`. Features not yet implemented by TinyBrowser (such as
- * `Page.pdf`) fail with {@link BrowserError.UnsupportedError}.
+ * `page.pdf`) fail with {@link BrowserError.UnsupportedError}.
  *
  * @see {@link layerLaunch} for the `Layer` variant
  * @see {@link layerPool} for managing a pool of TinyBrowser processes
@@ -458,16 +461,20 @@ export const launch: (
  * import { NodeServices } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Page, TinyBrowser } from "kurogo"
+ * import { Browser, TinyBrowser } from "kurogo"
  *
  * const BrowserLayer = TinyBrowser.layerLaunch().pipe(
  *   Layer.provide(Layer.mergeAll(NodeServices.layer, Socket.layerWebSocketConstructorGlobal))
  * )
  *
- * const program = Effect.gen(function*() {
- *   yield* Page.goto("https://example.com")
- *   return yield* Page.title
- * }).pipe(Page.withIsolated(), Effect.provide(BrowserLayer))
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const browser = yield* Browser.Browser
+ *     const page = yield* browser.newPage()
+ *     yield* page.goto("https://example.com")
+ *     return yield* page.title
+ *   })
+ * ).pipe(Effect.provide(BrowserLayer))
  * ```
  *
  * @see {@link launch} for the scoped `Effect` variant
@@ -510,79 +517,73 @@ export const layerPool = (
 > => InternalLauncher.layerPoolFor(launch(options), options)
 
 /**
- * Reads the underlying root {@link BidiClient.BidiClient} from the ambient
- * BiDi-backed {@link Browser.Browser} service in context.
+ * Extracts the underlying root {@link BidiClient.BidiClient} from a
+ * BiDi-backed {@link Browser.Browser}.
  *
  * **Details**
  *
- * Fails with {@link BrowserError.UnsupportedError} when the ambient browser is
- * backed by a non-BiDi protocol.
+ * Fails with {@link BrowserError.UnsupportedError} when `browser` is backed by
+ * a non-BiDi protocol.
  *
- * @see {@link bidiContext} for reading the ambient frame's BiDi browsing context ID
- * @see {@link send} for sending a typed BiDi command using the ambient frame's BiDi client
+ * @see {@link bidiContext} for reading a page or frame's BiDi browsing context ID
+ * @see {@link send} for sending a typed BiDi command using a page or frame's BiDi client
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
-export const bidi: Effect.Effect<
-  BidiClient.BidiClient,
-  BrowserError.BrowserError,
-  Browser.Browser
-> = InternalBidiBrowser.bidiClientAccessor
+export const bidi: (
+  browser: Browser.Browser
+) => Effect.Effect<BidiClient.BidiClient, BrowserError.BrowserError> = InternalBidiBrowser.getBidiClient
 
 /**
- * Reads the underlying W3C WebDriver BiDi browsing context identifier from the
- * ambient BiDi-backed {@link Frame.Frame} service in context.
+ * Extracts the underlying W3C WebDriver BiDi browsing context identifier from a
+ * BiDi-backed {@link Page.Page} or {@link Frame.Frame}.
  *
  * **Details**
  *
- * Fails with {@link BrowserError.UnsupportedError} when the ambient frame is
- * backed by a non-BiDi protocol.
+ * Fails with {@link BrowserError.UnsupportedError} when `target` is backed by
+ * a non-BiDi protocol.
  *
  * @see {@link bidi} for reading the browser's root `BidiClient`
- * @see {@link send} for sending a typed BiDi command using the ambient frame's BiDi client
+ * @see {@link send} for sending a typed BiDi command
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
-export const bidiContext: Effect.Effect<
-  BrowsingContext.BrowsingContext,
-  BrowserError.BrowserError,
-  Frame.Frame
-> = InternalBidiBrowser.bidiContextAccessor
+export const bidiContext: (
+  target: Page.Page | Frame.Frame
+) => Effect.Effect<BrowsingContext.BrowsingContext, BrowserError.BrowserError> = InternalBidiBrowser.getBidiContext
 
 /**
  * Sends a typed W3C WebDriver BiDi {@link Bidi.Command} over the underlying
- * {@link BidiClient.BidiClient} reachable from the ambient {@link Frame.Frame}
- * service in context, mapping protocol or transport failures to
+ * {@link BidiClient.BidiClient} reachable from `target` ({@link Page.Page} or
+ * {@link Frame.Frame}), mapping protocol or transport failures to
  * {@link BrowserError.BrowserError}.
  *
  * **Details**
  *
- * Requires {@link Frame.Frame} so raw BiDi commands can be sent inside
- * `BrowserPool.withPage`, `Page.withIsolated`, and `Frame.within` without
- * needing {@link Browser.Browser} in context. Preserves the exact parameter
- * requirement and result typing of {@link BidiClient.BidiClient.send}. Fails
- * with {@link BrowserError.UnsupportedError} when run against a non-BiDi
- * backend.
+ * Preserves the exact parameter requirement and result typing of
+ * {@link BidiClient.BidiClient.send}. Fails with
+ * {@link BrowserError.UnsupportedError} when run against a non-BiDi backend.
  *
  * **Gotchas**
  *
  * Unlike CDP sessions, WebDriver BiDi commands are dispatched on the root
- * `BidiClient` and are not implicitly scoped to the ambient frame; commands
- * that target a specific browsing context must pass
- * `yield* TinyBrowser.bidiContext` explicitly in their parameters.
+ * `BidiClient` and are not implicitly scoped to `target`; commands that target
+ * a specific browsing context must pass `yield* TinyBrowser.bidiContext(target)`
+ * explicitly in their parameters.
  *
- * @see {@link bidiContext} for reading the ambient frame's BiDi browsing context ID
+ * @see {@link bidiContext} for reading a page or frame's BiDi browsing context ID
  * @see {@link bidi} for reading the browser's root `BidiClient`
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
 export const send: <Method extends string, Params, Result>(
+  target: Page.Page | Frame.Frame,
   command: Bidi.Command<Method, Params, Result>,
   ...args: BidiClient.CommandArgs<Params>
-) => Effect.Effect<Result, BrowserError.BrowserError, Frame.Frame> = InternalBidiBrowser.sendBidiCommand
+) => Effect.Effect<Result, BrowserError.BrowserError> = InternalBidiBrowser.sendBidiCommand

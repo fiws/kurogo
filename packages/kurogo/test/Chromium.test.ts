@@ -21,7 +21,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Socket from "effect/socket/Socket"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, BrowserContext, Chromium, Dialog, Frame, Intercept, Locator, Mouse, Page } from "kurogo"
+import { Browser, Chromium, Dialog, Intercept, Locator } from "kurogo"
 import { CdpError } from "kurogo/cdp"
 import * as CdpPage from "kurogo/cdp-protocol/Page"
 import {
@@ -62,7 +62,7 @@ describe("Chromium launcher", () => {
       assert.strictEqual(err.executablePath, "/missing/chrome")
     }))
 
-  it.effect("launches over --remote-debugging-pipe (fd3/fd4) and communicates with Browser.version", () =>
+  it.effect("launches over --remote-debugging-pipe (fd3/fd4) and communicates with browser.version", () =>
     Effect.gen(function*() {
       let spawnedCommand = ""
       let spawnedArgs: ReadonlyArray<string> = []
@@ -108,7 +108,7 @@ describe("Chromium launcher", () => {
         makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-test-profile")
       })
 
-      const ver = yield* Browser.version.pipe(
+      const ver = yield* Effect.flatMap(Browser.Browser, (b) => b.version).pipe(
         Effect.provide(
           Chromium.layerLaunch({
             executablePath: "/usr/bin/chromium",
@@ -225,8 +225,8 @@ describe("Chromium launcher", () => {
     }))
 })
 
-describe("Chromium ambient escape hatches", () => {
-  it.effect("reads CdpClient, CdpSession, and sends typed commands ambiently and via withBrowser/withFrame", () =>
+describe("Chromium escape hatches", () => {
+  it.effect("reads CdpClient, CdpSession, and sends typed commands via Chromium.cdp/cdpSession/send", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Page.navigate") {
@@ -238,38 +238,32 @@ describe("Chromium ambient escape hatches", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const capturedBrowser = yield* Browser.Browser
-        const rootClient = yield* Chromium.cdp
-        assert.isUndefined(rootClient.sessionId)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const rootClient = yield* Chromium.cdp(browser)
+          assert.isUndefined(rootClient.sessionId)
 
-        yield* Page.withIsolated(
-          Effect.gen(function*() {
-            const capturedFrame = yield* Frame.Frame
-            const session = yield* Chromium.cdpSession
-            assert.strictEqual(session.sessionId, mock.sessionForTarget("target-1"))
+          const page = yield* browser.newPage()
+          const mainFrame = page.mainFrame
+          const session = yield* Chromium.cdpSession(page)
+          assert.strictEqual(session.sessionId, mock.sessionForTarget("target-1"))
+          assert.strictEqual((yield* Chromium.cdpSession(mainFrame)).sessionId, session.sessionId)
 
-            // No-param command via ambient Chromium.send
-            yield* Chromium.send(CdpPage.bringToFront)
+          // No-param command via Chromium.send
+          yield* Chromium.send(page, CdpPage.bringToFront)
 
-            // Required-param command via ambient Chromium.send
-            const nav = yield* Chromium.send(CdpPage.navigate, { url: "https://ambient.test" })
-            assert.strictEqual(nav.loaderId, "loader-ambient")
+          // Required-param command via Chromium.send
+          const nav = yield* Chromium.send(mainFrame, CdpPage.navigate, { url: "https://ambient.test" })
+          assert.strictEqual(nav.loaderId, "loader-ambient")
 
-            // Maps CdpError to BrowserError.ProtocolError
-            const protoErr = yield* Chromium.send(CdpPage.navigate, { url: "https://fail.test" }).pipe(
-              expectBrowserReason("ProtocolError")
-            )
-            assert.include(protoErr.description ?? "", "Cannot navigate to invalid URL")
-
-            // Explicit handle re-provision via Browser.withBrowser / Frame.withFrame
-            const reprovidedClient = yield* Chromium.cdp.pipe(Browser.withBrowser(capturedBrowser))
-            assert.strictEqual(reprovidedClient, rootClient)
-            const reprovidedSession = yield* Chromium.cdpSession.pipe(Frame.withFrame(capturedFrame))
-            assert.strictEqual(reprovidedSession.sessionId, session.sessionId)
-          })
-        )
-      }).pipe(Effect.provide(mock.layer))
+          // Maps CdpError to BrowserError.ProtocolError
+          const protoErr = yield* Chromium.send(page, CdpPage.navigate, { url: "https://fail.test" }).pipe(
+            expectBrowserReason("ProtocolError")
+          )
+          assert.include(protoErr.description ?? "", "Cannot navigate to invalid URL")
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
       assert.isDefined(cmds.find((c) => c.method === "Page.bringToFront" && c.sessionId === "session-1"))
@@ -284,24 +278,26 @@ describe("Chromium ambient escape hatches", () => {
     Effect.gen(function*() {
       const bidiMock = yield* makeMockBidiBrowser()
 
-      yield* Effect.gen(function*() {
-        const cdpErr = yield* Chromium.cdp.pipe(expectBrowserReason("UnsupportedError"))
-        assert.strictEqual(cdpErr.feature, "cdp")
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const cdpErr = yield* Chromium.cdp(browser).pipe(expectBrowserReason("UnsupportedError"))
+          assert.strictEqual(cdpErr.feature, "cdp")
 
-        yield* Page.withIsolated(
-          Effect.gen(function*() {
-            const sessionErr = yield* Chromium.cdpSession.pipe(expectBrowserReason("UnsupportedError"))
-            assert.strictEqual(sessionErr.feature, "cdpSession")
+          const page = yield* browser.newPage()
+          const sessionErr = yield* Chromium.cdpSession(page).pipe(expectBrowserReason("UnsupportedError"))
+          assert.strictEqual(sessionErr.feature, "cdpSession")
 
-            const sendErr = yield* Chromium.send(CdpPage.bringToFront).pipe(expectBrowserReason("UnsupportedError"))
-            assert.strictEqual(sendErr.feature, "cdpSession")
-          })
-        )
-      }).pipe(Effect.provide(bidiMock.layer))
+          const sendErr = yield* Chromium.send(page, CdpPage.bringToFront).pipe(
+            expectBrowserReason("UnsupportedError")
+          )
+          assert.strictEqual(sendErr.feature, "cdpSession")
+        })
+      ).pipe(Effect.provide(bidiMock.layer))
     }))
 })
 
-describe("CDP Frame.within", () => {
+describe("CDP page.frame", () => {
   it.effect("resolves same-origin child iframe via DOM.describeNode and never falls back to main-frame globalThis", () =>
     Effect.gen(function*() {
       let staleContextTriggered = false
@@ -385,9 +381,11 @@ describe("CDP Frame.within", () => {
         return undefined
       })
 
-      yield* Page.withIsolated(
+      yield* Effect.scoped(
         Effect.gen(function*() {
-          const sessionId = (yield* Chromium.cdpSession).sessionId
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const sessionId = (yield* Chromium.cdpSession(page)).sessionId
           mock.pushEvent(
             "Runtime.executionContextCreated",
             {
@@ -403,47 +401,44 @@ describe("CDP Frame.within", () => {
           yield* Effect.yieldNow
 
           // Non-iframe element fails fast with ActionabilityError
-          const notIframeErr = yield* Frame.within(Locator.css("div.not-frame"))(Frame.id).pipe(
+          const notIframeErr = yield* page.frame(Locator.css("div.not-frame")).pipe(
             expectBrowserReason("ActionabilityError")
           )
           assert.strictEqual(notIframeErr.action, "resolveChildFrame")
           assert.include(notIframeErr.description ?? "", "not an <iframe> or <frame>")
 
-          // Descend into same-origin iframe via Frame.within
-          yield* Frame.within(Locator.css("iframe#child"))(
-            Effect.gen(function*() {
-              assert.strictEqual(yield* Frame.id, "frame-child")
-              assert.strictEqual(yield* Frame.name, "embed-frame")
-              assert.strictEqual(yield* Frame.url, "https://example.com/child")
-              // Page.url still reads the main tab URL even while ambient Frame is the child iframe
-              assert.strictEqual(yield* Page.url, "https://example.com/parent")
-              assert.strictEqual(yield* Frame.title, "Child Document Title")
-              assert.strictEqual(yield* Locator.css("button.inside").pipe(Locator.innerText), "Inside Button")
+          // Descend into same-origin iframe via page.frame
+          const childFrame = yield* page.frame(Locator.css("iframe#child"))
+          assert.strictEqual(childFrame.id, "frame-child")
+          assert.strictEqual(yield* childFrame.name, "embed-frame")
+          assert.strictEqual(yield* childFrame.url, "https://example.com/child")
+          // page.url still reads the main tab URL
+          assert.strictEqual(yield* page.url, "https://example.com/parent")
+          assert.strictEqual(yield* childFrame.title, "Child Document Title")
+          assert.strictEqual(yield* childFrame.innerText(Locator.css("button.inside")), "Inside Button")
 
-              // Record how many globalThis evaluations happened before triggering stale context
-              const globalBefore = (yield* mock.sentCommands).filter(
-                (c) => c.method === "Runtime.evaluate" && c.params?.expression === "globalThis"
-              ).length
+          // Record how many globalThis evaluations happened before triggering stale context
+          const globalBefore = (yield* mock.sentCommands).filter(
+            (c) => c.method === "Runtime.evaluate" && c.params?.expression === "globalThis"
+          ).length
 
-              // Stale child execution context must NOT fall back to main frame's globalThis
-              staleContextTriggered = true
-              const staleErr = yield* Frame.evaluate(() => document.title).pipe(
-                expectBrowserReason("ProtocolError")
-              )
-              assert.include(staleErr.description ?? "", "Cannot find context with specified id")
-
-              // After eviction (executionContextId === undefined), child eval still must NOT fall back to globalThis
-              const missingErr = yield* Frame.evaluate(() => document.title).pipe(
-                expectBrowserReason("ProtocolError")
-              )
-              assert.include(missingErr.description ?? "", "Cannot find execution context")
-
-              const globalAfter = (yield* mock.sentCommands).filter(
-                (c) => c.method === "Runtime.evaluate" && c.params?.expression === "globalThis"
-              ).length
-              assert.strictEqual(globalAfter, globalBefore)
-            })
+          // Stale child execution context must NOT fall back to main frame's globalThis
+          staleContextTriggered = true
+          const staleErr = yield* childFrame.evaluate(() => document.title).pipe(
+            expectBrowserReason("ProtocolError")
           )
+          assert.include(staleErr.description ?? "", "Cannot find context with specified id")
+
+          // After eviction (executionContextId === undefined), child eval still must NOT fall back to globalThis
+          const missingErr = yield* childFrame.evaluate(() => document.title).pipe(
+            expectBrowserReason("ProtocolError")
+          )
+          assert.include(missingErr.description ?? "", "Cannot find execution context")
+
+          const globalAfter = (yield* mock.sentCommands).filter(
+            (c) => c.method === "Runtime.evaluate" && c.params?.expression === "globalThis"
+          ).length
+          assert.strictEqual(globalAfter, globalBefore)
         })
       ).pipe(Effect.provide(mock.layer))
     }))
@@ -513,27 +508,26 @@ describe("CDP Frame.within", () => {
         return undefined
       })
 
-      yield* Page.withIsolated(
+      yield* Effect.scoped(
         Effect.gen(function*() {
-          const mainSession = yield* Chromium.cdpSession
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const mainSession = yield* Chromium.cdpSession(page)
           assert.strictEqual(mainSession.sessionId, "session-1")
 
-          yield* Frame.within(Locator.css("iframe#cross-origin"))(
-            Effect.gen(function*() {
-              assert.strictEqual(yield* Frame.id, "oopif-target-1")
-              assert.strictEqual(yield* Frame.url, "https://other-origin.test/embed")
+          const oopif = yield* page.frame(Locator.css("iframe#cross-origin"))
+          assert.strictEqual(oopif.id, "oopif-target-1")
+          assert.strictEqual(yield* oopif.url, "https://other-origin.test/embed")
 
-              // OOPIF gets its own dedicated attached CdpSession
-              const oopifSession = yield* Chromium.cdpSession
-              assert.strictEqual(oopifSession.sessionId, "session-2")
-              assert.notStrictEqual(oopifSession.sessionId, mainSession.sessionId)
+          // OOPIF gets its own dedicated attached CdpSession
+          const oopifSession = yield* Chromium.cdpSession(oopif)
+          assert.strictEqual(oopifSession.sessionId, "session-2")
+          assert.notStrictEqual(oopifSession.sessionId, mainSession.sessionId)
 
-              // Ambient Chromium.send and Frame.evaluate route to the OOPIF session
-              yield* Chromium.send(CdpPage.bringToFront)
-              const origin = yield* Frame.evaluate(() => window.location.origin)
-              assert.strictEqual(origin, "https://other-origin.test")
-            })
-          )
+          // Chromium.send and oopif.evaluate route to the OOPIF session
+          yield* Chromium.send(oopif, CdpPage.bringToFront)
+          const origin = yield* oopif.evaluate(() => window.location.origin)
+          assert.strictEqual(origin, "https://other-origin.test")
         })
       ).pipe(Effect.provide(mock.layer))
 
@@ -663,22 +657,24 @@ describe("CDP Frame.within", () => {
         return undefined
       })
 
-      yield* Page.withIsolated(
-        Frame.within(Locator.css("iframe#cross-origin"))(
-          Effect.gen(function*() {
-            const box = yield* Locator.boundingBox(Locator.css("#btn"))
-            assert.deepStrictEqual(Option.getOrUndefined(box), { x: 97, y: 147, width: 120, height: 40 })
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const oopif = yield* page.frame(Locator.css("iframe#cross-origin"))
+          const btn = Locator.css("#btn")
+          const box = yield* oopif.boundingBox(btn)
+          assert.deepStrictEqual(Option.getOrUndefined(box), { x: 97, y: 147, width: 120, height: 40 })
 
-            yield* Locator.click(Locator.css("#btn"))
-            yield* Locator.hover(Locator.css("#btn"))
-            yield* Locator.screenshot(Locator.css("#btn"))
+          yield* oopif.click(btn)
+          yield* oopif.hover(btn)
+          yield* oopif.screenshot(btn)
 
-            // Graceful fallback if DOM.getBoxModel fails
-            failBoxModel = true
-            const fallbackBox = yield* Locator.boundingBox(Locator.css("#btn"))
-            assert.deepStrictEqual(Option.getOrUndefined(fallbackBox), { x: 25, y: 45, width: 120, height: 40 })
-          })
-        )
+          // Graceful fallback if DOM.getBoxModel fails
+          failBoxModel = true
+          const fallbackBox = yield* oopif.boundingBox(btn)
+          assert.deepStrictEqual(Option.getOrUndefined(fallbackBox), { x: 25, y: 45, width: 120, height: 40 })
+        })
       ).pipe(Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
@@ -915,134 +911,141 @@ describe("Chromium.connect", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const mainSession = mock.sessionForTarget(pageId)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext({ locale: "fr-FR" })
+          const page = yield* ctx.newPage
+          const pageId = page.id
+          const mainSession = mock.sessionForTarget(pageId)
 
-        // 1. locale without userAgent sets Emulation.setUserAgentOverride({ userAgent: "", acceptLanguage: "fr-FR" })
-        const cmds = yield* mock.sentCommands
-        const uaCmd = cmds.find((c) => c.method === "Emulation.setUserAgentOverride" && c.sessionId === mainSession)
-        assert.strictEqual(uaCmd?.params?.userAgent, "")
-        assert.strictEqual(uaCmd?.params?.acceptLanguage, "fr-FR")
-        assert.isTrue(cmds.some((c) => c.method === "Target.setAutoAttach" && c.sessionId === mainSession))
+          // 1. locale without userAgent sets Emulation.setUserAgentOverride({ userAgent: "", acceptLanguage: "fr-FR" })
+          const cmds = yield* mock.sentCommands
+          const uaCmd = cmds.find((c) => c.method === "Emulation.setUserAgentOverride" && c.sessionId === mainSession)
+          assert.strictEqual(uaCmd?.params?.userAgent, "")
+          assert.strictEqual(uaCmd?.params?.acceptLanguage, "fr-FR")
+          assert.isTrue(cmds.some((c) => c.method === "Target.setAutoAttach" && c.sessionId === mainSession))
 
-        // 2. Auto-attached OOPIF received context emulation overrides & forwarded setExtraHeaders
-        mock.pushEvent(
-          "Target.attachedToTarget",
-          {
-            sessionId: "oopif-auto-sess",
-            targetInfo: { targetId: "oopif-frame-1", type: "iframe", title: "", url: "https://sub.test/" },
-            waitingForDebugger: false
-          },
-          mainSession
-        )
-        yield* Deferred.await(oopifUaSeen)
-        yield* Deferred.await(oopifTreeSeen)
-        // Sending a duplicate attach for the same targetId synchronizes behind oopifSemaphore,
-        // proving the first attach completed registration AND verifying the duplicate session is detached.
-        mock.pushEvent(
-          "Target.attachedToTarget",
-          {
-            sessionId: "oopif-dup-sess",
-            targetInfo: { targetId: "oopif-frame-1", type: "iframe", title: "", url: "https://sub.test/" },
-            waitingForDebugger: false
-          },
-          mainSession
-        )
-        yield* Deferred.await(dupDetached)
-        assert.include(detachedSessions, "oopif-dup-sess")
-        yield* Page.setExtraHeaders({ "x-custom": "v2" })
-        assert.include(oopifEmulationMethods, "Emulation.setUserAgentOverride")
-        assert.include(oopifEmulationMethods, "Network.setExtraHTTPHeaders")
-
-        // 3. waitForLoadState("networkidle") returns immediately when networkIdle already fired for loaderId
-        mock.pushEvent("Page.lifecycleEvent", {
-          frameId: pageId,
-          loaderId: "loader-idle",
-          name: "networkIdle",
-          timestamp: 1
-        }, mainSession)
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-        yield* Page.waitForLoadState("networkidle")
-
-        // 4. callFunction does NOT retry mid-execution "Execution context was destroyed." (avoids double side-effect)
-        mock.pushEvent("Runtime.executionContextCreated", {
-          context: { id: 77, origin: "https://app.test", name: "", auxData: { frameId: pageId, isDefault: true } }
-        }, mainSession)
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-        yield* Page.evaluate(() => "mid-nav-side-effect").pipe(expectBrowserReason("ProtocolError"))
-        assert.strictEqual(evalCalls, 1)
-
-        // 5. Thrown exception objectId is released via Runtime.releaseObject
-        yield* Page.evaluate(() => "throw-obj-id").pipe(expectBrowserReason("EvaluationError"))
-        assert.include(releasedObjectIds, "err-obj-42")
-
-        // 6. Intercept.empty() at response stage sends body: "" (not undefined, which would keep server body)
-        yield* Effect.gen(function*() {
+          // 2. Auto-attached OOPIF received context emulation overrides & forwarded setExtraHeaders
           mock.pushEvent(
-            "Fetch.requestPaused",
+            "Target.attachedToTarget",
             {
-              requestId: "resp-empty-1",
-              request: { url: "https://app.test/empty", method: "GET", headers: {} },
-              frameId: pageId,
-              resourceType: "Fetch",
-              responseStatusCode: 200,
-              responseHeaders: []
+              sessionId: "oopif-auto-sess",
+              targetInfo: { targetId: "oopif-frame-1", type: "iframe", title: "", url: "https://sub.test/" },
+              waitingForDebugger: false
             },
             mainSession
           )
-          yield* Effect.yieldNow
-          yield* Effect.yieldNow
-        }).pipe(
-          Intercept.withRoute(
-            Intercept.route({ urlPattern: "https://app.test/empty", stage: "response" }, () => Intercept.empty())
-          )
-        )
-        assert.strictEqual(fulfillBodies[0], "")
-
-        // 7. response.body waits for Network.loadingFinished when getResponseBody initially reports no data found
-        const resp = yield* Page.expectEvent(
-          Effect.sync(() => {
-            mock.pushEvent(
-              "Network.responseReceived",
-              {
-                requestId: "slow-body-1",
-                response: { url: "https://app.test/slow", status: 200, statusText: "OK", headers: {} }
-              },
-              mainSession
-            )
-          }),
-          "response"
-        )
-        const bodyFiber = yield* resp.body.pipe(Effect.forkChild)
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-        mock.pushEvent(
-          "Network.loadingFinished",
-          { requestId: "slow-body-1", timestamp: 2, encodedDataLength: 10 },
-          mainSession
-        )
-        const bytes = yield* Fiber.join(bodyFiber)
-        assert.strictEqual(new TextDecoder().decode(bytes), "chunked-ok")
-
-        // 8. Interrupting an in-flight JS dialog handler during page teardown auto-dismisses the prompt
-        const dlgStarted = yield* Deferred.make<void>()
-        yield* Effect.gen(function*() {
-          const subSession = mock.sessionForTarget(yield* Page.id)
+          yield* Deferred.await(oopifUaSeen)
+          yield* Deferred.await(oopifTreeSeen)
+          // Sending a duplicate attach for the same targetId synchronizes behind oopifSemaphore,
+          // proving the first attach completed registration AND verifying the duplicate session is detached.
           mock.pushEvent(
-            "Page.javascriptDialogOpening",
-            { url: "https://app.test", message: "hang", type: "confirm", defaultPrompt: "" },
-            subSession
+            "Target.attachedToTarget",
+            {
+              sessionId: "oopif-dup-sess",
+              targetInfo: { targetId: "oopif-frame-1", type: "iframe", title: "", url: "https://sub.test/" },
+              waitingForDebugger: false
+            },
+            mainSession
           )
-          yield* Deferred.await(dlgStarted)
-        }).pipe(
-          Dialog.withHandler(() => Deferred.succeed(dlgStarted, undefined).pipe(Effect.andThen(Effect.never))),
-          Page.withNew
-        )
-        assert.isTrue(dialogResponses.some((r) => r.accept === false))
-      }).pipe(Page.withNew, BrowserContext.withNew({ locale: "fr-FR" }), Effect.provide(mock.layer))
+          yield* Deferred.await(dupDetached)
+          assert.include(detachedSessions, "oopif-dup-sess")
+          yield* page.setExtraHeaders({ "x-custom": "v2" })
+          assert.include(oopifEmulationMethods, "Emulation.setUserAgentOverride")
+          assert.include(oopifEmulationMethods, "Network.setExtraHTTPHeaders")
+
+          // 3. waitForLoadState("networkidle") returns immediately when networkIdle already fired for loaderId
+          mock.pushEvent("Page.lifecycleEvent", {
+            frameId: pageId,
+            loaderId: "loader-idle",
+            name: "networkIdle",
+            timestamp: 1
+          }, mainSession)
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          yield* page.waitForLoadState("networkidle")
+
+          // 4. callFunction does NOT retry mid-execution "Execution context was destroyed." (avoids double side-effect)
+          mock.pushEvent("Runtime.executionContextCreated", {
+            context: { id: 77, origin: "https://app.test", name: "", auxData: { frameId: pageId, isDefault: true } }
+          }, mainSession)
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          yield* page.evaluate(() => "mid-nav-side-effect").pipe(expectBrowserReason("ProtocolError"))
+          assert.strictEqual(evalCalls, 1)
+
+          // 5. Thrown exception objectId is released via Runtime.releaseObject
+          yield* page.evaluate(() => "throw-obj-id").pipe(expectBrowserReason("EvaluationError"))
+          assert.include(releasedObjectIds, "err-obj-42")
+
+          // 6. Intercept.empty() at response stage sends body: "" (not undefined, which would keep server body)
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* page.addRoute(
+                Intercept.route({ urlPattern: "https://app.test/empty", stage: "response" }, () => Intercept.empty())
+              )
+              mock.pushEvent(
+                "Fetch.requestPaused",
+                {
+                  requestId: "resp-empty-1",
+                  request: { url: "https://app.test/empty", method: "GET", headers: {} },
+                  frameId: pageId,
+                  resourceType: "Fetch",
+                  responseStatusCode: 200,
+                  responseHeaders: []
+                },
+                mainSession
+              )
+              yield* Effect.yieldNow
+              yield* Effect.yieldNow
+            })
+          )
+          assert.strictEqual(fulfillBodies[0], "")
+
+          // 7. response.body waits for Network.loadingFinished when getResponseBody initially reports no data found
+          const resp = yield* page.expectEvent(
+            Effect.sync(() => {
+              mock.pushEvent(
+                "Network.responseReceived",
+                {
+                  requestId: "slow-body-1",
+                  response: { url: "https://app.test/slow", status: 200, statusText: "OK", headers: {} }
+                },
+                mainSession
+              )
+            }),
+            "response"
+          )
+          const bodyFiber = yield* resp.body.pipe(Effect.forkChild)
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          mock.pushEvent(
+            "Network.loadingFinished",
+            { requestId: "slow-body-1", timestamp: 2, encodedDataLength: 10 },
+            mainSession
+          )
+          const bytes = yield* Fiber.join(bodyFiber)
+          assert.strictEqual(new TextDecoder().decode(bytes), "chunked-ok")
+
+          // 8. Interrupting an in-flight JS dialog handler during page teardown auto-dismisses the prompt
+          const dlgStarted = yield* Deferred.make<void>()
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              const subPage = yield* ctx.newPage
+              yield* subPage.onDialog(() => Deferred.succeed(dlgStarted, undefined).pipe(Effect.andThen(Effect.never)))
+              const subSession = mock.sessionForTarget(subPage.id)
+              mock.pushEvent(
+                "Page.javascriptDialogOpening",
+                { url: "https://app.test", message: "hang", type: "confirm", defaultPrompt: "" },
+                subSession
+              )
+              yield* Deferred.await(dlgStarted)
+            })
+          )
+          assert.isTrue(dialogResponses.some((r) => r.accept === false))
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("surfaces TransportError/LaunchError on layerWebSocket, launchCdp, and layerLaunchCdp", () =>
@@ -1076,22 +1079,25 @@ describe("Chromium.connect", () => {
       const mock = yield* makeMockBrowser(undefined, { downloadsPath: "/tmp/cdp-dl" })
       let receivedInB = false
 
-      yield* Effect.gen(function*() {
-        // Context A creates a target announced via targetCreated, then closes
-        mock.pushEvent("Target.targetCreated", {
-          targetInfo: {
-            targetId: "ctxA-tab",
-            type: "page",
-            title: "",
-            url: "https://a.test",
-            browserContextId: "ctx-a-closed"
-          }
-        })
-        yield* Effect.yieldNow
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          // Context A creates a target announced via targetCreated, then closes
+          mock.pushEvent("Target.targetCreated", {
+            targetInfo: {
+              targetId: "ctxA-tab",
+              type: "page",
+              title: "",
+              url: "https://a.test",
+              browserContextId: "ctx-a-closed"
+            }
+          })
+          yield* Effect.yieldNow
 
-        // Only Context B has an active page
-        yield* Effect.gen(function*() {
-          const dlFiber = yield* Page.expectEvent(
+          // Only Context B has an active page
+          const ctxB = yield* browser.newContext({ acceptDownloads: true })
+          const pageB = yield* ctxB.newPage
+          const dlFiber = yield* pageB.expectEvent(
             Effect.sync(() => {
               mock.pushEvent("Browser.downloadWillBegin", {
                 frameId: "ctxA-tab",
@@ -1113,8 +1119,8 @@ describe("Chromium.connect", () => {
           )
           yield* TestClock.adjust("50 millis")
           yield* Fiber.join(dlFiber)
-        }).pipe(Page.withNew, BrowserContext.withNew({ acceptDownloads: true }))
-      }).pipe(Effect.provide(mock.layer))
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       assert.isFalse(receivedInB)
     }))
@@ -1135,78 +1141,86 @@ describe("Chromium.connect", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const sessionId = mock.sessionForTarget(pageId)!
-        const sub = yield* Page.subscribe("response")
-        mock.pushEvent(
-          "Network.responseReceived",
-          {
-            requestId: "old-req",
-            frameId: pageId,
-            response: { url: "https://app.test/old", status: 200, statusText: "OK", headers: {} }
-          },
-          sessionId
-        )
-        mock.pushEvent(
-          "Network.loadingFinished",
-          { requestId: "old-req", timestamp: 1, encodedDataLength: 5 },
-          sessionId
-        )
-        for (let i = 0; i < 520; i++) {
-          const reqId = `later-${i}`
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const pageId = page.id
+          const sessionId = mock.sessionForTarget(pageId)!
+          const sub = yield* page.subscribe("response")
           mock.pushEvent(
             "Network.responseReceived",
             {
-              requestId: reqId,
+              requestId: "old-req",
               frameId: pageId,
-              response: { url: `https://app.test/${i}`, status: 200, statusText: "OK", headers: {} }
+              response: { url: "https://app.test/old", status: 200, statusText: "OK", headers: {} }
             },
             sessionId
           )
           mock.pushEvent(
             "Network.loadingFinished",
-            { requestId: reqId, timestamp: i + 2, encodedDataLength: 1 },
+            { requestId: "old-req", timestamp: 1, encodedDataLength: 5 },
             sessionId
           )
-        }
-        // Drain all 521 responses so old-req's loadingFinished and the 520 subsequent events have been processed
-        const collected = yield* Stream.runCollect(Stream.take(sub, 521))
-        const first = collected[0]!
-        assert.strictEqual(first.requestId, "old-req")
-        const reason = yield* first.body.pipe(expectBrowserReason("ProtocolError"))
-        assert.include(reason.description ?? "", "No data found for resource with given identifier")
-        assert.strictEqual(bodyCalls, 1)
+          for (let i = 0; i < 520; i++) {
+            const reqId = `later-${i}`
+            mock.pushEvent(
+              "Network.responseReceived",
+              {
+                requestId: reqId,
+                frameId: pageId,
+                response: { url: `https://app.test/${i}`, status: 200, statusText: "OK", headers: {} }
+              },
+              sessionId
+            )
+            mock.pushEvent(
+              "Network.loadingFinished",
+              { requestId: reqId, timestamp: i + 2, encodedDataLength: 1 },
+              sessionId
+            )
+          }
+          // Drain all 521 responses so old-req's loadingFinished and the 520 subsequent events have been processed
+          const collected = yield* Stream.runCollect(Stream.take(sub, 521))
+          const first = collected[0]!
+          assert.strictEqual(first.requestId, "old-req")
+          const reason = yield* first.body.pipe(expectBrowserReason("ProtocolError"))
+          assert.include(reason.description ?? "", "No data found for resource with given identifier")
+          assert.strictEqual(bodyCalls, 1)
 
-        // RequestId reuse after settle does not cross-talk with an earlier response handle
-        mock.pushEvent(
-          "Network.responseReceived",
-          {
-            requestId: "old-req",
-            frameId: pageId,
-            response: { url: "https://app.test/reused", status: 200, statusText: "OK", headers: {} }
-          },
-          sessionId
-        )
-        yield* Stream.runCollect(Stream.take(sub, 1))
-        yield* first.body.pipe(expectBrowserReason("ProtocolError"))
-        assert.strictEqual(bodyCalls, 2)
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+          // RequestId reuse after settle does not cross-talk with an earlier response handle
+          mock.pushEvent(
+            "Network.responseReceived",
+            {
+              requestId: "old-req",
+              frameId: pageId,
+              response: { url: "https://app.test/reused", status: 200, statusText: "OK", headers: {} }
+            },
+            sessionId
+          )
+          yield* Stream.runCollect(Stream.take(sub, 1))
+          yield* first.body.pipe(expectBrowserReason("ProtocolError"))
+          assert.strictEqual(bodyCalls, 2)
+        })
+      ).pipe(Effect.provide(mock.layer))
 
-      // Transport errors propagate through Page.subscribe("response") instead of completing as Done
+      // Transport errors propagate through page.subscribe("response") instead of completing as Done
       const ctrl = yield* makeControllableCdpBrowser(() => false)
-      yield* Effect.gen(function*() {
-        const sub = yield* Page.subscribe("response")
-        const collectFiber = yield* Effect.forkChild(
-          Stream.runCollect(sub).pipe(expectBrowserReason("TransportError"))
-        )
-        yield* Effect.yieldNow
-        ctrl.failTransport(
-          new CdpError.CdpError({ reason: new CdpError.TransportError({ description: "socket dropped" }) })
-        )
-        const err = yield* Fiber.join(collectFiber)
-        assert.include(err.description ?? "", "socket dropped")
-      }).pipe(Page.withIsolated(), Effect.provide(ctrl.layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const sub = yield* page.subscribe("response")
+          const collectFiber = yield* Effect.forkChild(
+            Stream.runCollect(sub).pipe(expectBrowserReason("TransportError"))
+          )
+          yield* Effect.yieldNow
+          ctrl.failTransport(
+            new CdpError.CdpError({ reason: new CdpError.TransportError({ description: "socket dropped" }) })
+          )
+          const err = yield* Fiber.join(collectFiber)
+          assert.include(err.description ?? "", "socket dropped")
+        })
+      ).pipe(Effect.provide(ctrl.layer))
     }))
 
   it.effect("falls back to globalThis on missing execution context CDP protocol errors but not -32602 invalid params", () =>
@@ -1239,15 +1253,37 @@ describe("Chromium.connect", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const sessionId = mock.sessionForTarget(pageId)!
-        for (let i = 0; i < messages.length; i++) {
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const pageId = page.id
+          const sessionId = mock.sessionForTarget(pageId)!
+          for (let i = 0; i < messages.length; i++) {
+            mock.pushEvent(
+              "Runtime.executionContextCreated",
+              {
+                context: {
+                  id: 100 + i,
+                  origin: "https://app.test",
+                  name: "",
+                  auxData: { frameId: pageId, isDefault: true }
+                }
+              },
+              sessionId
+            )
+            yield* Effect.yieldNow
+            yield* Effect.yieldNow
+            assert.strictEqual(yield* page.evaluate(() => 1), i + 1)
+          }
+
+          // Permanent -32602 referencing uniqueContextId must fail without globalThis fallback
+          invalidParamsMode = true
           mock.pushEvent(
             "Runtime.executionContextCreated",
             {
               context: {
-                id: 100 + i,
+                id: 200,
                 origin: "https://app.test",
                 name: "",
                 auxData: { frameId: pageId, isDefault: true }
@@ -1257,31 +1293,13 @@ describe("Chromium.connect", () => {
           )
           yield* Effect.yieldNow
           yield* Effect.yieldNow
-          assert.strictEqual(yield* Page.evaluate(() => 1), i + 1)
-        }
-
-        // Permanent -32602 referencing uniqueContextId must fail without globalThis fallback
-        invalidParamsMode = true
-        mock.pushEvent(
-          "Runtime.executionContextCreated",
-          {
-            context: {
-              id: 200,
-              origin: "https://app.test",
-              name: "",
-              auxData: { frameId: pageId, isDefault: true }
-            }
-          },
-          sessionId
-        )
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-        const err = yield* Page.evaluate(() => 1).pipe(expectBrowserReason("ProtocolError"))
-        assert.strictEqual(err.code, -32602)
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+          const err = yield* page.evaluate(() => 1).pipe(expectBrowserReason("ProtocolError"))
+          assert.strictEqual(err.code, -32602)
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
-  it.effect("clears held mouse button on no-delay Mouse.click, preserves other held buttons, handles clickCount 0, and interrupts pipelined clicks", () =>
+  it.effect("clears held mouse button on no-delay mouse.click, preserves other held buttons, handles clickCount 0, and interrupts pipelined clicks", () =>
     Effect.gen(function*() {
       const mouseEvents: Array<Record<string, unknown>> = []
       const threeHeld = Deferred.makeUnsafe<void>()
@@ -1301,43 +1319,47 @@ describe("Chromium.connect", () => {
         return false
       })
 
-      yield* Effect.gen(function*() {
-        yield* Mouse.down({ button: "left" })
-        // clickCount: 0 moves without releasing held left button
-        mouseEvents.length = 0
-        yield* Mouse.click(5, 6, { button: "left", clickCount: 0 })
-        assert.strictEqual(mouseEvents.length, 1)
-        assert.strictEqual(mouseEvents[0]?.buttons, 1)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          yield* page.mouse.down({ button: "left" })
+          // clickCount: 0 moves without releasing held left button
+          mouseEvents.length = 0
+          yield* page.mouse.click(5, 6, { button: "left", clickCount: 0 })
+          assert.strictEqual(mouseEvents.length, 1)
+          assert.strictEqual(mouseEvents[0]?.buttons, 1)
 
-        // Re-clicking already-held left button sends released buttons: 0 and clears pressed state
-        mouseEvents.length = 0
-        yield* Mouse.click(10, 20, { button: "left" })
-        assert.deepStrictEqual(
-          mouseEvents.map((e) => [e.type, e.buttons]),
-          [["mouseMoved", 1], ["mousePressed", 1], ["mouseReleased", 0]]
-        )
-        mouseEvents.length = 0
-        yield* Mouse.move(30, 40)
-        assert.strictEqual(mouseEvents[0]?.buttons, 0)
+          // Re-clicking already-held left button sends released buttons: 0 and clears pressed state
+          mouseEvents.length = 0
+          yield* page.mouse.click(10, 20, { button: "left" })
+          assert.deepStrictEqual(
+            mouseEvents.map((e) => [e.type, e.buttons]),
+            [["mouseMoved", 1], ["mousePressed", 1], ["mouseReleased", 0]]
+          )
+          mouseEvents.length = 0
+          yield* page.mouse.move(30, 40)
+          assert.strictEqual(mouseEvents[0]?.buttons, 0)
 
-        // Left-clicking while right button (bit 2) is held preserves right bit across release
-        yield* Mouse.down({ button: "right" })
-        mouseEvents.length = 0
-        yield* Mouse.click(15, 25, { button: "left" })
-        assert.deepStrictEqual(
-          mouseEvents.map((e) => [e.type, e.buttons]),
-          [["mouseMoved", 2], ["mousePressed", 3], ["mouseReleased", 2]]
-        )
-        yield* Mouse.up({ button: "right" })
+          // Left-clicking while right button (bit 2) is held preserves right bit across release
+          yield* page.mouse.down({ button: "right" })
+          mouseEvents.length = 0
+          yield* page.mouse.click(15, 25, { button: "left" })
+          assert.deepStrictEqual(
+            mouseEvents.map((e) => [e.type, e.buttons]),
+            [["mouseMoved", 2], ["mousePressed", 3], ["mouseReleased", 2]]
+          )
+          yield* page.mouse.up({ button: "right" })
 
-        // Pipelined click waiting on a stalled reply (e.g. blocking dialog) is interruptible
-        holdClick = true
-        const clickFiber = yield* Effect.forkChild(Mouse.click(50, 60))
-        yield* Deferred.await(threeHeld)
-        yield* Fiber.interrupt(clickFiber)
-        const exit = yield* Fiber.await(clickFiber)
-        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
-      }).pipe(Page.withIsolated(), Effect.provide(ctrl.layer))
+          // Pipelined click waiting on a stalled reply (e.g. blocking dialog) is interruptible
+          holdClick = true
+          const clickFiber = yield* Effect.forkChild(page.mouse.click(50, 60))
+          yield* Deferred.await(threeHeld)
+          yield* Fiber.interrupt(clickFiber)
+          const exit = yield* Fiber.await(clickFiber)
+          assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+        })
+      ).pipe(Effect.provide(ctrl.layer))
     }))
 
   it.effect("dismisses CDP dialog when interrupted while handleJavaScriptDialog accept RPC is in flight", () =>
@@ -1359,21 +1381,21 @@ describe("Chromium.connect", () => {
         return false
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const sessionId = ctrl.sessionForTarget(pageId)!
-        ctrl.pushEvent(
-          "Page.javascriptDialogOpening",
-          { type: "confirm", message: "mid-rpc", url: "https://app.test/" },
-          sessionId
-        )
-        yield* Deferred.await(acceptInFlight)
-      }).pipe(
-        Dialog.withHandler(() => Dialog.accept()),
-        Page.withNew,
-        BrowserContext.withNew(),
-        Effect.provide(ctrl.layer)
-      )
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const page = yield* ctx.newPage
+          yield* page.onDialog(() => Dialog.accept())
+          const sessionId = ctrl.sessionForTarget(page.id)!
+          ctrl.pushEvent(
+            "Page.javascriptDialogOpening",
+            { type: "confirm", message: "mid-rpc", url: "https://app.test/" },
+            sessionId
+          )
+          yield* Deferred.await(acceptInFlight)
+        })
+      ).pipe(Effect.provide(ctrl.layer))
 
       assert.deepStrictEqual(dialogReplies, [true, false])
     }))
@@ -1429,36 +1451,39 @@ describe("Chromium.connect", () => {
         return false
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const mainSession = ctrl.sessionForTarget(pageId)!
-        const scope1 = yield* Scope.make()
-        const scope2 = yield* Scope.make()
-        yield* Layer.buildWithScope(Page.layerInitScript(() => {}), scope1)
-        yield* Layer.buildWithScope(Page.layerInitScript(() => {}), scope2)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const mainSession = ctrl.sessionForTarget(page.id)!
+          const scope1 = yield* Scope.make()
+          const scope2 = yield* Scope.make()
+          yield* page.addInitScript(() => {}).pipe(Scope.provide(scope1))
+          yield* page.addInitScript(() => {}).pipe(Scope.provide(scope2))
 
-        ctrl.pushEvent(
-          "Target.attachedToTarget",
-          {
-            sessionId: "oopif-sess-1",
-            targetInfo: {
-              targetId: "oopif-frame-1",
-              type: "iframe",
-              title: "",
-              url: "https://sub.test/",
-              attached: true
+          ctrl.pushEvent(
+            "Target.attachedToTarget",
+            {
+              sessionId: "oopif-sess-1",
+              targetInfo: {
+                targetId: "oopif-frame-1",
+                type: "iframe",
+                title: "",
+                url: "https://sub.test/",
+                attached: true
+              },
+              waitingForDebugger: true
             },
-            waitingForDebugger: true
-          },
-          mainSession
-        )
-        const held2 = yield* Deferred.await(secondOopifAddHeld)
-        // Script 1 finished before oopifSessions.set; script 2 is still in flight
-        yield* Scope.close(scope1, Exit.void)
-        yield* Scope.close(scope2, Exit.void)
-        held2.respond({ identifier: "oopif-script-2" })
-        yield* Deferred.await(oopifAttached)
-      }).pipe(Page.withIsolated(), Effect.provide(ctrl.layer))
+            mainSession
+          )
+          const held2 = yield* Deferred.await(secondOopifAddHeld)
+          // Script 1 finished before oopifSessions.set; script 2 is still in flight
+          yield* Scope.close(scope1, Exit.void)
+          yield* Scope.close(scope2, Exit.void)
+          held2.respond({ identifier: "oopif-script-2" })
+          yield* Deferred.await(oopifAttached)
+        })
+      ).pipe(Effect.provide(ctrl.layer))
 
       assert.deepStrictEqual(removedOnOopif, ["oopif-script-1", "oopif-script-2"])
     }))
@@ -1494,10 +1519,19 @@ describe("Chromium.connect", () => {
         return false
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        mainSession = ctrl.sessionForTarget(pageId)!
-        yield* Effect.gen(function*() {
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          mainSession = ctrl.sessionForTarget(page.id)!
+          yield* page.addRoute(
+            Intercept.route("https://sub.test/**", () =>
+              Effect.gen(function*() {
+                Deferred.doneUnsafe(handlerEntered, Exit.void)
+                yield* Deferred.await(releaseHandler)
+                return Intercept.abort()
+              }))
+          )
           ctrl.pushEvent(
             "Target.attachedToTarget",
             {
@@ -1525,17 +1559,8 @@ describe("Chromium.connect", () => {
           Deferred.doneUnsafe(releaseHandler, Exit.void)
           yield* Effect.yieldNow
           yield* Effect.yieldNow
-        }).pipe(
-          Intercept.withRoute(
-            Intercept.route("https://sub.test/**", () =>
-              Effect.gen(function*() {
-                Deferred.doneUnsafe(handlerEntered, Exit.void)
-                yield* Deferred.await(releaseHandler)
-                return Intercept.abort()
-              }))
-          )
-        )
-      }).pipe(Page.withIsolated(), Effect.provide(ctrl.layer))
+        })
+      ).pipe(Effect.provide(ctrl.layer))
 
       assert.deepStrictEqual(mainFetchCommands, [])
     }))

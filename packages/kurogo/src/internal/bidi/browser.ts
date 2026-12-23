@@ -27,7 +27,6 @@ import * as InternalErrors from "../errors.ts"
 import * as InternalJs from "../js.ts"
 import * as InternalLifecycle from "../lifecycle.ts"
 import * as InternalProtos from "../protos.ts"
-import * as InternalServices from "../services.ts"
 import * as BidiContext from "./context.ts"
 import * as BidiErrors from "./errors.ts"
 import type * as BidiPage from "./page.ts"
@@ -398,7 +397,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
           })
           activeContexts.set(userContext, handle)
           for (const setup of config.contextSetups) {
-            yield* Effect.provideService(setup, InternalServices.BrowserContext, handle.context)
+            yield* setup(handle.context)
           }
           return handle.context
         })
@@ -787,13 +786,14 @@ export const connectBidiWebSocket = (
     }).pipe(Effect.provideService(BidiClient.BidiClient, client))
   })
 
+const resolveBidiFrame = (target: Page.Page | Frame.Frame): Frame.Frame =>
+  "mainFrame" in target && "context" in target ? target.mainFrame : (target as Frame.Frame)
+
 /** @internal */
-export const bidiClientAccessor: Effect.Effect<
-  BidiClient.BidiClient,
-  BrowserError.BrowserError,
-  Browser.Browser
-> = Effect.flatMap(InternalServices.Browser, (browser) => {
-  const client = InternalDrivers.getBrowserDriver(browser).bidiClient
+export const getBidiClient = (
+  browser: Browser.Browser
+): Effect.Effect<BidiClient.BidiClient, BrowserError.BrowserError> => {
+  const client = InternalDrivers.getBrowserDriverOption(browser)?.bidiClient
   return client !== undefined
     ? Effect.succeed(client)
     : Effect.fail(
@@ -804,15 +804,13 @@ export const bidiClientAccessor: Effect.Effect<
         })
       )
     )
-})
+}
 
 /** @internal */
-export const bidiContextAccessor: Effect.Effect<
-  BrowsingContext.BrowsingContext,
-  BrowserError.BrowserError,
-  Frame.Frame
-> = Effect.flatMap(InternalServices.Frame, (frame) => {
-  const ctx = InternalDrivers.getFrameDriver(frame).bidiContext
+export const getBidiContext = (
+  target: Page.Page | Frame.Frame
+): Effect.Effect<BrowsingContext.BrowsingContext, BrowserError.BrowserError> => {
+  const ctx = InternalDrivers.getFrameDriverOption(resolveBidiFrame(target))?.bidiContext
   return ctx !== undefined
     ? Effect.succeed(ctx)
     : Effect.fail(
@@ -823,23 +821,23 @@ export const bidiContextAccessor: Effect.Effect<
         })
       )
     )
-})
+}
 
 /** @internal */
 export const sendBidiCommand = <Method extends string, Params, Result>(
+  target: Page.Page | Frame.Frame,
   command: Bidi.Command<Method, Params, Result>,
   ...args: BidiClient.CommandArgs<Params>
-): Effect.Effect<Result, BrowserError.BrowserError, Frame.Frame> =>
-  Effect.flatMap(InternalServices.Frame, (frame) => {
-    const client = InternalDrivers.getFrameDriver(frame).bidiClient
-    return client !== undefined
-      ? client.send(command, ...args).pipe(BidiErrors.mapBidiError)
-      : Effect.fail(
-        InternalErrors.fromReason(
-          new BrowserError.UnsupportedError({
-            feature: "bidi",
-            description: "BiDi client is not available on this frame backend"
-          })
-        )
+): Effect.Effect<Result, BrowserError.BrowserError> => {
+  const client = InternalDrivers.getFrameDriverOption(resolveBidiFrame(target))?.bidiClient
+  return client !== undefined
+    ? client.send(command, ...args).pipe(BidiErrors.mapBidiError)
+    : Effect.fail(
+      InternalErrors.fromReason(
+        new BrowserError.UnsupportedError({
+          feature: "bidi",
+          description: "BiDi client is not available on this frame backend"
+        })
       )
-  })
+    )
+}

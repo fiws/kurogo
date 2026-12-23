@@ -1,6 +1,6 @@
 /**
  * Demonstrates managed `BrowserPool` configuration (`withDefaultContext`,
- * `withPageSetup`, `withPage`), purely ambient CDP escape hatches
+ * `withPageSetup`, `pool.newPage`), explicit-handle CDP escape hatches
  * (`Chromium.send` with `kurogo/cdp-protocol`), concurrent isolated pages,
  * PDF rendering, and selective `BrowserError` recovery with `Effect.catchReason`.
  *
@@ -9,7 +9,7 @@
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Schema } from "effect"
-import { Browser, BrowserPool, Chromium, Locator, Page } from "kurogo"
+import { Browser, BrowserPool, Chromium, Locator } from "kurogo"
 import * as Emulation from "kurogo/cdp-protocol/Emulation"
 import * as Performance from "kurogo/cdp-protocol/Performance"
 
@@ -27,14 +27,20 @@ const targets = [
   { label: "london", timezoneId: "Europe/London", heading: "London Dashboard" }
 ] as const
 
-const inspectTarget = Effect.fnUntraced(
-  function*(target: (typeof targets)[number]) {
-    // Purely ambient CDP escape hatch (`R = Frame.Frame`) — works inside `BrowserPool.withPage`.
-    yield* Chromium.send(Emulation.setTimezoneOverride, {
-      timezoneId: target.timezoneId
-    })
+const inspectTarget = (
+  pool: BrowserPool.BrowserPool,
+  target: (typeof targets)[number]
+) =>
+  Effect.scoped(
+    Effect.gen(function*() {
+      const page = yield* pool.newPage()
 
-    yield* Page.setContent(`<!doctype html>
+      // Explicit-handle CDP escape hatch (`R = never`).
+      yield* Chromium.send(page, Emulation.setTimezoneOverride, {
+        timezoneId: target.timezoneId
+      })
+
+      yield* page.setContent(`<!doctype html>
 <html>
   <head><meta charset="utf-8"><title>${target.heading}</title></head>
   <body>
@@ -45,49 +51,48 @@ const inspectTarget = Effect.fnUntraced(
   </body>
 </html>`)
 
-    // Selective recovery from a `TimeoutError` inside `BrowserError`.
-    const optionalBanner = yield* missingBanner.pipe(
-      Locator.innerText,
-      Browser.withDefaultTimeout("250 millis"),
-      Effect.catchReason(
-        "BrowserError",
-        "TimeoutError",
-        (err) => Effect.succeed(`skipped (${err.operation} timed out)`)
+      // Selective recovery from a `TimeoutError` inside `BrowserError`.
+      const optionalBanner = yield* page.innerText(missingBanner).pipe(
+        Browser.withDefaultTimeout("250 millis"),
+        Effect.catchReason(
+          "BrowserError",
+          "TimeoutError",
+          (err) => Effect.succeed(`skipped (${err.operation} timed out)`)
+        )
       )
-    )
 
-    const summary = yield* Page.evaluate(
-      PageSummary,
-      (label: string) => ({
-        label,
-        title: document.title,
-        timezoneOffset: new Date("2026-06-01T12:00:00Z").getTimezoneOffset(),
-        domNodeCount: document.querySelectorAll("*").length
-      }),
-      target.label
-    )
+      const summary = yield* page.evaluate(
+        PageSummary,
+        (label: string) => ({
+          label,
+          title: document.title,
+          timezoneOffset: new Date("2026-06-01T12:00:00Z").getTimezoneOffset(),
+          domNodeCount: document.querySelectorAll("*").length
+        }),
+        target.label
+      )
 
-    const metrics = yield* Chromium.send(Performance.getMetrics)
-    const pdfBytes = yield* Page.pdf({ printBackground: true })
+      const metrics = yield* Chromium.send(page, Performance.getMetrics)
+      const pdfBytes = yield* page.pdf({ printBackground: true })
 
-    return {
-      summary,
-      optionalBanner,
-      metricCount: metrics.metrics.length,
-      pdfBytes: pdfBytes.byteLength
-    }
-  },
-  BrowserPool.withPage()
-)
+      return {
+        summary,
+        optionalBanner,
+        metricCount: metrics.metrics.length,
+        pdfBytes: pdfBytes.byteLength
+      }
+    })
+  )
 
 // Configure shared pool defaults and per-page setup declaratively at the Layer level.
 const poolLayer = Chromium.layerPool({ min: 1, max: 1, maxPagesPerBrowser: 4 }).pipe(
   BrowserPool.withDefaultContext({ viewport: { width: 1024, height: 768 } }),
-  BrowserPool.withPageSetup(Chromium.send(Performance.enable))
+  BrowserPool.withPageSetup((page) => Chromium.send(page, Performance.enable))
 )
 
 const program = Effect.gen(function*() {
-  const results = yield* Effect.forEach(targets, inspectTarget, {
+  const pool = yield* BrowserPool.BrowserPool
+  const results = yield* Effect.forEach(targets, (target) => inspectTarget(pool, target), {
     concurrency: 2
   })
 

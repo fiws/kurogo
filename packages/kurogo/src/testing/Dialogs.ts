@@ -11,10 +11,10 @@
  * @since 0.1.0
  */
 import * as Effect from "effect/Effect"
-import * as Function from "effect/Function"
 import type * as Types from "effect/Types"
 import type * as BrowserError from "../BrowserError.ts"
-import * as Dialog from "../Dialog.ts"
+import type * as Dialog from "../Dialog.ts"
+import * as InternalDrivers from "../internal/drivers.ts"
 import type * as Page from "../Page.ts"
 import * as Expect from "./Expect.ts"
 import * as Runtime from "./internal/runtime.ts"
@@ -108,18 +108,82 @@ interface DialogExpectationOptions<RAction = never, Ret = void> {
   readonly check?: ((dialog: Dialog.Dialog) => Ret & CheckReturn<Types.NoInfer<Ret>>) | undefined
 }
 
+const runDuring = (
+  page: Page.Page,
+  trigger: Effect.Effect<any, any, any>,
+  actionOrOptions: DialogExpectationOptions<any, any> | Dialog.DialogAction | Dialog.Handler<any>
+): Effect.Effect<any, any, any> => {
+  const { action, check, matcher } = Runtime.parseDialogExpectation(actionOrOptions)
+  const label = `Dialogs.during(${Runtime.formatDialogMatcher(matcher)})`
+
+  return Runtime.setStepLabel(
+    Effect.suspend(() => {
+      let seen: Dialog.Dialog | undefined = undefined
+      let mismatch: Runtime.DialogMismatch | undefined = undefined
+
+      return InternalDrivers.withScopedRegistration(
+        page.onDialog((dialog) =>
+          Effect.gen(function*() {
+            if (seen === undefined) {
+              seen = dialog
+              const matcherMismatch = Runtime.validateDialog(dialog, matcher)
+              if (matcherMismatch !== undefined) {
+                mismatch = matcherMismatch
+              } else if (check !== undefined) {
+                mismatch = yield* Runtime.runDialogCheck(dialog, check)
+              }
+            }
+
+            const result = yield* Runtime.runDialogAction(dialog, action)
+            if (result.mismatch !== undefined && mismatch === undefined) {
+              mismatch = result.mismatch
+            }
+            return result.action
+          })
+        ),
+        trigger
+      ).pipe(
+        Effect.flatMap((result) => {
+          if (seen === undefined) {
+            return Effect.fail(
+              new Expect.AssertionError({
+                assertion: "Dialogs.during",
+                expected: Runtime.formatDialogMatcher(matcher),
+                actual: "no dialog was opened"
+              })
+            )
+          }
+          if (mismatch !== undefined) {
+            return Effect.fail(
+              new Expect.AssertionError({
+                assertion: "Dialogs.during",
+                expected: Runtime.formatDialogMatcher(matcher),
+                actual: mismatch.message,
+                ...(mismatch.cause !== undefined ? { cause: mismatch.cause } : {})
+              })
+            )
+          }
+          return Effect.succeed(result)
+        })
+      )
+    }),
+    label
+  )
+}
+
 /**
- * Runs `trigger` while expecting a single JavaScript {@link Dialog.Dialog},
- * validating it against `match` and `check`, and responding with `action`.
+ * Runs `trigger` while expecting a single JavaScript {@link Dialog.Dialog} on
+ * `page`, validating it against `match` and `check`, and responding with
+ * `action`.
  *
  * **Details**
  *
- * Supports both data-first (`Dialogs.during(trigger, ...)`) and pipeable
- * data-last (`trigger.pipe(Dialogs.during(...))`) forms, accepting either a
- * shorthand `action` (`Dialog.DialogAction` or `Dialog.Handler`) or an options
- * object `{ match?, action, check? }`.
+ * Supports both data-first (`Dialogs.during(page, trigger, ...)`) and pipeable
+ * data-last (`trigger.pipe(Dialogs.during(page, ...))`) forms, accepting either
+ * a shorthand `action` (`Dialog.DialogAction` or `Dialog.Handler`) or an
+ * options object `{ match?, action, check? }`.
  *
- * Registers a scoped {@link Dialog.withHandler} around `trigger` so the modal
+ * Registers a scoped `page.onDialog` handler around `trigger` so the modal
  * dialog never deadlocks the triggering action. Fails with
  * {@link Expect.AssertionError} if `trigger` completes without opening a dialog
  * or if validation or `action` fails. Works standalone or via
@@ -138,17 +202,21 @@ interface DialogExpectationOptions<RAction = never, Ret = void> {
  * **Example** (Answering a prompt inline around a click)
  *
  * ```ts
- * import { Locator } from "kurogo"
+ * import { Effect } from "effect"
+ * import { Locator, Page } from "kurogo"
  * import { Dialogs } from "kurogo/testing"
  *
  * const renameButton = Locator.role("button", { name: "Rename" })
  *
- * const renameStep = Locator.click(renameButton).pipe(
- *   Dialogs.during({
- *     match: { type: "prompt", message: "New name" },
- *     action: Dialogs.accept("Ada")
- *   })
- * )
+ * const renameStep = Effect.gen(function*() {
+ *   const page = yield* Page.Page
+ *   yield* page.click(renameButton).pipe(
+ *     Dialogs.during(page, {
+ *       match: { type: "prompt", message: "New name" },
+ *       action: Dialogs.accept("Ada")
+ *     })
+ *   )
+ * })
  * ```
  *
  * @see {@link Play.PlayDialogs} to enqueue expected dialogs ahead of later steps on a {@link Play.Play} cursor
@@ -159,11 +227,13 @@ interface DialogExpectationOptions<RAction = never, Ret = void> {
  */
 export const during: {
   <RAction = never>(
+    page: Page.Page,
     action: Dialog.DialogAction | Dialog.Handler<RAction>
   ): <A, E, R>(
     trigger: Effect.Effect<A, E, R>
-  ) => Effect.Effect<A, E | BrowserError.BrowserError | Expect.AssertionError, Page.Page | R | RAction>
+  ) => Effect.Effect<A, E | BrowserError.BrowserError | Expect.AssertionError, R | RAction>
   <RAction = never, Ret = void>(
+    page: Page.Page,
     options: {
       readonly match?: DialogMatcher | undefined
       readonly action: Dialog.DialogAction | Dialog.Handler<RAction>
@@ -174,13 +244,15 @@ export const during: {
   ) => Effect.Effect<
     A,
     E | BrowserError.BrowserError | Expect.AssertionError,
-    Page.Page | R | RAction | CheckContext<Ret>
+    R | RAction | CheckContext<Ret>
   >
   <A, E, R, RAction = never>(
+    page: Page.Page,
     trigger: Effect.Effect<A, E, R>,
     action: Dialog.DialogAction | Dialog.Handler<RAction>
-  ): Effect.Effect<A, E | BrowserError.BrowserError | Expect.AssertionError, Page.Page | R | RAction>
+  ): Effect.Effect<A, E | BrowserError.BrowserError | Expect.AssertionError, R | RAction>
   <A, E, R, RAction = never, Ret = void>(
+    page: Page.Page,
     trigger: Effect.Effect<A, E, R>,
     options: {
       readonly match?: DialogMatcher | undefined
@@ -190,67 +262,12 @@ export const during: {
   ): Effect.Effect<
     A,
     E | BrowserError.BrowserError | Expect.AssertionError,
-    Page.Page | R | RAction | CheckContext<Ret>
+    R | RAction | CheckContext<Ret>
   >
-} = Function.dual(
-  2,
-  (
-    trigger: Effect.Effect<any, any, any>,
-    actionOrOptions: DialogExpectationOptions<any, any> | Dialog.DialogAction | Dialog.Handler<any>
-  ): Effect.Effect<any, any, any> => {
-    const { action, check, matcher } = Runtime.parseDialogExpectation(actionOrOptions)
-    const label = `Dialogs.during(${Runtime.formatDialogMatcher(matcher)})`
-
-    return Runtime.setStepLabel(
-      Effect.suspend(() => {
-        let seen: Dialog.Dialog | undefined = undefined
-        let mismatch: Runtime.DialogMismatch | undefined = undefined
-
-        return trigger.pipe(
-          Dialog.withHandler((dialog) =>
-            Effect.gen(function*() {
-              if (seen === undefined) {
-                seen = dialog
-                const matcherMismatch = Runtime.validateDialog(dialog, matcher)
-                if (matcherMismatch !== undefined) {
-                  mismatch = matcherMismatch
-                } else if (check !== undefined) {
-                  mismatch = yield* Runtime.runDialogCheck(dialog, check)
-                }
-              }
-
-              const result = yield* Runtime.runDialogAction(dialog, action)
-              if (result.mismatch !== undefined && mismatch === undefined) {
-                mismatch = result.mismatch
-              }
-              return result.action
-            })
-          ),
-          Effect.flatMap((result) => {
-            if (seen === undefined) {
-              return Effect.fail(
-                new Expect.AssertionError({
-                  assertion: "Dialogs.during",
-                  expected: Runtime.formatDialogMatcher(matcher),
-                  actual: "no dialog was opened"
-                })
-              )
-            }
-            if (mismatch !== undefined) {
-              return Effect.fail(
-                new Expect.AssertionError({
-                  assertion: "Dialogs.during",
-                  expected: Runtime.formatDialogMatcher(matcher),
-                  actual: mismatch.message,
-                  ...(mismatch.cause !== undefined ? { cause: mismatch.cause } : {})
-                })
-              )
-            }
-            return Effect.succeed(result)
-          })
-        )
-      }),
-      label
-    )
+} = ((...args: ReadonlyArray<any>): any => {
+  if (args.length >= 3 || Effect.isEffect(args[1])) {
+    return runDuring(args[0], args[1], args[2])
   }
-)
+  const [page, actionOrOptions] = args
+  return (trigger: Effect.Effect<any, any, any>) => runDuring(page, trigger, actionOrOptions)
+}) as any

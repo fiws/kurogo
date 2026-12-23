@@ -1,5 +1,4 @@
 import * as Cause from "effect/Cause"
-import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
@@ -10,12 +9,11 @@ import * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
 import * as TxRef from "effect/TxRef"
 import * as BrowserError from "../../BrowserError.ts"
-import type * as Frame from "../../Frame.ts"
 import * as Intercept from "../../Intercept.ts"
 import * as InternalDrivers from "../../internal/drivers.ts"
 import * as InternalErrors from "../../internal/errors.ts"
 import * as InternalJs from "../../internal/js.ts"
-import * as Page from "../../Page.ts"
+import type * as Page from "../../Page.ts"
 import * as Expect from "../Expect.ts"
 import * as Network from "../Network.ts"
 import type * as Play from "../Play.ts"
@@ -63,7 +61,7 @@ const resolveMatcherForPage = (
     defKey as { readonly [Runtime.MatcherResolverSymbol]?: ((baseUrl: string) => Intercept.Matcher) | undefined }
   )[Runtime.MatcherResolverSymbol]
   if (resolver === undefined) return fallback
-  const baseUrl = InternalDrivers.getContextDriver(InternalDrivers.getPageDriver(page).context).baseUrl
+  const baseUrl = InternalDrivers.getFrameDriverOption(page.mainFrame)?.baseUrl
   return baseUrl !== undefined ? resolver(baseUrl) : fallback
 }
 
@@ -80,7 +78,6 @@ export const makeNetworkController = (
   >()
   let releasedAll = false
   let preKeptCountsByPage = new WeakMap<Page.Page, Map<object, number>>()
-  const recordedDefCounts = new Map<object, number>()
   const recordedDefsByPage = new WeakMap<Page.Page, Set<object>>()
   const recordedInFlightByPage = new WeakMap<
     Page.Page,
@@ -203,14 +200,13 @@ export const makeNetworkController = (
     check: () => Option.Option<A>,
     timeoutInput: Duration.Input | undefined,
     onTimeout: (duration: Duration.Duration) => Effect.Effect<A, E>,
-    restore?: Runtime.Restore | undefined
+    restore?: Runtime.Restore | undefined,
+    page?: Page.Page | undefined
   ): Effect.Effect<A, E> =>
-    Effect.flatMap(Effect.context<never>(), (ctx) => {
-      const ambient = Context.get(ctx, InternalErrors.DefaultTimeout)
-      const browserTimeout = Option.match(Context.getOption(ctx, Page.Page), {
-        onNone: () => fallbackTimeout,
-        onSome: (page) => InternalDrivers.getPageDriver(page).defaultTimeout
-      })
+    Effect.flatMap(InternalErrors.DefaultTimeout, (ambient) => {
+      const browserTimeout = (page !== undefined
+        ? InternalDrivers.getPageDriverOption(page)?.defaultTimeout
+        : undefined) ?? fallbackTimeout
       const timeout = timeoutInput !== undefined
         ? Duration.fromInputUnsafe(timeoutInput)
         : ambient ?? browserTimeout ?? DEFAULT_NETWORK_TIMEOUT
@@ -243,134 +239,112 @@ export const makeNetworkController = (
     })
 
   return {
-    hold: (defKey, defName, matcher) =>
-      Effect.flatMap(
-        Page.Page,
-        (page) =>
-          deduplicateRegistration(page, defKey, heldDefsByPage, heldInFlightByPage, (pageDefs) =>
-            Effect.gen(function*() {
-              const scope = getPageScope(page)
-              const resolvedMatcher = resolveMatcherForPage(defKey, matcher, page)
-              const cleanupHeld = () => {
-                if (pageDefs.delete(defKey)) {
-                  clearPreKept(page, defKey)
+    hold: (page, defKey, defName, matcher) =>
+      deduplicateRegistration(page, defKey, heldDefsByPage, heldInFlightByPage, (pageDefs) =>
+        Effect.gen(function*() {
+          const scope = getPageScope(page)
+          const resolvedMatcher = resolveMatcherForPage(defKey, matcher, page)
+          const cleanupHeld = () => {
+            if (pageDefs.delete(defKey)) {
+              clearPreKept(page, defKey)
+            }
+          }
+          yield* page.addRoute(
+            Intercept.route(resolvedMatcher, (request) =>
+              Effect.gen(function*() {
+                if (releasedAll) {
+                  return Intercept.fallback()
                 }
-              }
-              yield* InternalDrivers.getPageDriver(page).addRoute(
-                Intercept.route(resolvedMatcher, (request) =>
-                  Effect.gen(function*() {
-                    if (releasedAll) {
-                      return Intercept.fallback()
+                const decision = yield* Deferred.make<Intercept.Action>()
+                const released = yield* Deferred.make<void>()
+                const pageCounts = preKeptCountsByPage.get(page)
+                const preKept = pageCounts?.get(defKey) ?? 0
+                let kept = false
+                if (preKept > 0 && pageCounts !== undefined) {
+                  kept = true
+                  if (preKept === 1) {
+                    pageCounts.delete(defKey)
+                    if (pageCounts.size === 0) {
+                      preKeptCountsByPage.delete(page)
                     }
-                    const decision = yield* Deferred.make<Intercept.Action>()
-                    const released = yield* Deferred.make<void>()
-                    const pageCounts = preKeptCountsByPage.get(page)
-                    const preKept = pageCounts?.get(defKey) ?? 0
-                    let kept = false
-                    if (preKept > 0 && pageCounts !== undefined) {
-                      kept = true
-                      if (preKept === 1) {
-                        pageCounts.delete(defKey)
-                        if (pageCounts.size === 0) {
-                          preKeptCountsByPage.delete(page)
-                        }
-                      } else {
-                        pageCounts.set(defKey, preKept - 1)
-                      }
-                    }
-                    const entry: Runtime.HeldRequestEntry = {
-                      defName,
-                      defKey,
-                      page,
-                      request,
-                      decision,
-                      released,
-                      handlerFiber: Fiber.getCurrent(),
-                      inspected: false,
-                      inspecting: false,
-                      resolving: false,
-                      kept
-                    }
-                    return yield* Effect.suspend(() => {
-                      pending.push(entry)
-                      return notifyWaiters().pipe(
-                        Effect.andThen(Deferred.await(decision))
-                      )
-                    }).pipe(
-                      Effect.onInterrupt(() =>
-                        Effect.suspend(() => {
-                          const idx = pending.indexOf(entry)
-                          if (idx !== -1) {
-                            pending.splice(idx, 1)
-                            return notifyWaiters()
-                          }
-                          return Effect.void
-                        })
-                      ),
-                      Effect.ensuring(Deferred.succeed(released, undefined))
-                    )
-                  }))
-              ).pipe(
-                Scope.provide(scope),
-                Effect.tap(() =>
-                  Scope.addFinalizer(
-                    scope,
-                    Effect.suspend(() => {
-                      cleanupHeld()
-                      return releaseMatching((entry) => entry.page === page && entry.defKey === defKey)
-                    })
-                  )
-                ),
-                Effect.onError(() => Effect.sync(cleanupHeld))
-              )
-            }))
-      ),
-
-    mock: (route) =>
-      Effect.flatMap(
-        Page.Page,
-        (page) => InternalDrivers.getPageDriver(page).addRoute(route).pipe(Scope.provide(getPageScope(page)))
-      ),
-
-    record: (defKey, defName, matcher) =>
-      Effect.flatMap(
-        Page.Page,
-        (page) =>
-          deduplicateRegistration(page, defKey, recordedDefsByPage, recordedInFlightByPage, (pageDefs) =>
-            Effect.gen(function*() {
-              const scope = getPageScope(page)
-              const resolvedMatcher = resolveMatcherForPage(defKey, matcher, page)
-              let counted = false
-              const cleanup = () => {
-                pageDefs.delete(defKey)
-                if (counted) {
-                  counted = false
-                  const next = (recordedDefCounts.get(defKey) ?? 1) - 1
-                  if (next <= 0) {
-                    recordedDefCounts.delete(defKey)
                   } else {
-                    recordedDefCounts.set(defKey, next)
+                    pageCounts.set(defKey, preKept - 1)
                   }
                 }
-              }
-              yield* InternalDrivers.getPageDriver(page).addRoute(
-                Intercept.route(resolvedMatcher, (request) =>
-                  Effect.suspend(() => {
-                    recorded.push({ defKey, defName, page, request, inspected: false, inspecting: false })
-                    return notifyWaiters().pipe(Effect.as(Intercept.fallback()))
-                  }))
-              ).pipe(
-                Scope.provide(scope),
-                Effect.tap(() => {
-                  counted = true
-                  recordedDefCounts.set(defKey, (recordedDefCounts.get(defKey) ?? 0) + 1)
-                  return Scope.addFinalizer(scope, Effect.sync(cleanup))
-                }),
-                Effect.onError(() =>
-                  Effect.sync(cleanup)
+                const entry: Runtime.HeldRequestEntry = {
+                  defName,
+                  defKey,
+                  page,
+                  request,
+                  decision,
+                  released,
+                  handlerFiber: Fiber.getCurrent(),
+                  inspected: false,
+                  inspecting: false,
+                  resolving: false,
+                  kept
+                }
+                return yield* Effect.suspend(() => {
+                  pending.push(entry)
+                  return notifyWaiters().pipe(
+                    Effect.andThen(Deferred.await(decision))
+                  )
+                }).pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.suspend(() => {
+                      const idx = pending.indexOf(entry)
+                      if (idx !== -1) {
+                        pending.splice(idx, 1)
+                        return notifyWaiters()
+                      }
+                      return Effect.void
+                    })
+                  ),
+                  Effect.ensuring(Deferred.succeed(released, undefined))
                 )
+              }))
+          ).pipe(
+            Scope.provide(scope),
+            Effect.tap(() =>
+              Scope.addFinalizer(
+                scope,
+                Effect.suspend(() => {
+                  cleanupHeld()
+                  return releaseMatching((entry) => entry.page === page && entry.defKey === defKey)
+                })
               )
-            }))
+            ),
+            Effect.onError(() => Effect.sync(cleanupHeld))
+          )
+        })),
+
+    mock: (page, route) => page.addRoute(route).pipe(Scope.provide(getPageScope(page))),
+
+    record: (page, defKey, defName, matcher) =>
+      deduplicateRegistration(
+        page,
+        defKey,
+        recordedDefsByPage,
+        recordedInFlightByPage,
+        (pageDefs) =>
+          Effect.gen(function*() {
+            const scope = getPageScope(page)
+            const resolvedMatcher = resolveMatcherForPage(defKey, matcher, page)
+            const cleanup = () => {
+              pageDefs.delete(defKey)
+            }
+            yield* page.addRoute(
+              Intercept.route(resolvedMatcher, (request) =>
+                Effect.suspend(() => {
+                  recorded.push({ defKey, defName, page, request, inspected: false, inspecting: false })
+                  return notifyWaiters().pipe(Effect.as(Intercept.fallback()))
+                }))
+            ).pipe(
+              Scope.provide(scope),
+              Effect.tap(() => Scope.addFinalizer(scope, Effect.sync(cleanup))),
+              Effect.onError(() => Effect.sync(cleanup))
+            )
+          })
       ),
 
     keepPending: (targets, currentPage) => {
@@ -458,42 +432,38 @@ export const makeNetworkController = (
               })
             )
           ),
-        options?.restore
+        options?.restore,
+        options?.page
       ),
 
-    waitForNextRecorded: (defKey, timeout, restore) =>
-      Effect.flatMap(Effect.context<never>(), (ctx) => {
-        const currentPage = Option.getOrUndefined(Context.getOption(ctx, Page.Page))
-        const isRecorded = currentPage !== undefined
-          ? recordedDefsByPage.get(currentPage)?.has(defKey) === true
-          : (recordedDefCounts.get(defKey) ?? 0) > 0
-        if (!isRecorded) {
-          return Effect.succeed<Runtime.RecordedWaitResult>({ _tag: "NotRecorded" })
-        }
-        return waitWithTimeout(
-          () => {
-            const match = recorded.find((entry) =>
-              entry.defKey === defKey &&
-              !entry.inspected &&
-              !entry.inspecting &&
-              (currentPage === undefined || entry.page === currentPage)
-            )
-            if (match === undefined) return Option.none()
-            match.inspecting = true
-            return Option.some<Runtime.RecordedWaitResult>({ _tag: "Found", entry: match })
-          },
-          timeout,
-          (duration) =>
-            Effect.succeed<Runtime.RecordedWaitResult>({
-              _tag: "TimedOut",
-              duration,
-              recorded: currentPage === undefined
-                ? recorded.slice()
-                : recorded.filter((entry) => entry.page === currentPage)
-            }),
-          restore
-        )
-      }),
+    waitForNextRecorded: (defKey, currentPage, timeout, restore) => {
+      const isRecorded = recordedDefsByPage.get(currentPage)?.has(defKey) === true
+      if (!isRecorded) {
+        return Effect.succeed<Runtime.RecordedWaitResult>({ _tag: "NotRecorded" })
+      }
+      return waitWithTimeout(
+        () => {
+          const match = recorded.find((entry) =>
+            entry.defKey === defKey &&
+            !entry.inspected &&
+            !entry.inspecting &&
+            entry.page === currentPage
+          )
+          if (match === undefined) return Option.none()
+          match.inspecting = true
+          return Option.some<Runtime.RecordedWaitResult>({ _tag: "Found", entry: match })
+        },
+        timeout,
+        (duration) =>
+          Effect.succeed<Runtime.RecordedWaitResult>({
+            _tag: "TimedOut",
+            duration,
+            recorded: recorded.filter((entry) => entry.page === currentPage)
+          }),
+        restore,
+        currentPage
+      )
+    },
 
     getRecorded: (defKey, page) =>
       recorded.filter((entry) =>
@@ -518,7 +488,8 @@ export const makeNetworkController = (
             pending: snapshotPending(page),
             timedOut: Option.some(timeout)
           }),
-        restore
+        restore,
+        page
       ),
 
     getPending: snapshotPending,
@@ -766,7 +737,7 @@ export type RunStep = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
   label: string | undefined,
   site: Error
-) => Effect.Effect<A, Play.PlayError, Exclude<R, Page.Page | Frame.Frame>>
+) => Effect.Effect<A, Play.PlayError, R>
 
 const targetLabel = (target: Network.RequestDef<any, any, any, any> | Network.HeldRequest<any, any, any>): string =>
   Network.isHeldRequest(target) ? heldRequestMeta.get(target)?.def.name ?? "HeldRequest" : target.name
@@ -905,7 +876,7 @@ export const makePlayNetwork = (
       // (matching `routes: [Specific, Broad]` declaration order under LIFO route evaluation).
       const ordered = defs.length > 1 ? [...defs].reverse() : defs
       return runStep(
-        Effect.forEach(ordered, (def) => rt.network.hold(def, def.name, def.matcher), { discard: true }),
+        Effect.forEach(ordered, (def) => rt.network.hold(page, def, def.name, def.matcher), { discard: true }),
         `Network.hold(${defs.map((d) => d.name).join(", ")})`,
         site
       )
@@ -914,7 +885,7 @@ export const makePlayNetwork = (
     record(...defs) {
       const site = Runtime.callSite(network.record)
       return runStep(
-        Effect.forEach(defs, (def) => rt.network.record(def, def.name, def.matcher), { discard: true }),
+        Effect.forEach(defs, (def) => rt.network.record(page, def, def.name, def.matcher), { discard: true }),
         `Network.record(${defs.map((d) => d.name).join(", ")})`,
         site
       )
@@ -922,7 +893,7 @@ export const makePlayNetwork = (
 
     mock(route) {
       const site = Runtime.callSite(network.mock)
-      return runStep(rt.network.mock(route), "Network.mock", site)
+      return runStep(rt.network.mock(page, route), "Network.mock", site)
     },
 
     keepPending(...targets) {
@@ -1140,7 +1111,7 @@ export const makePlayNetwork = (
       return runStep(
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function*() {
-            const waitResult = yield* rt.network.waitForNextRecorded(def, timeout, restore)
+            const waitResult = yield* rt.network.waitForNextRecorded(def, page, timeout, restore)
             if (waitResult._tag === "NotRecorded") {
               return yield* Effect.fail(
                 new Expect.AssertionError({

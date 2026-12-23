@@ -1,5 +1,5 @@
 import { Effect, type Option, Schema, type Scope } from "effect"
-import { type BrowserError, type Dialog, Frame, Intercept, Locator, Page } from "kurogo"
+import { type BrowserError, type Dialog, Intercept, Locator, type Page } from "kurogo"
 import { Dialogs, type Expect, Network, Play } from "kurogo/testing"
 import { describe, expect, it } from "tstyche"
 import {
@@ -21,6 +21,8 @@ const OrderResponse = Schema.Struct({
   orderId: Schema.String,
   status: Schema.Literals(["created", "queued"])
 })
+
+declare const page: Page.Page
 
 describe("kurogo/testing Network & Dialogs ergonomic types", () => {
   it("types Network.define with response schema and RequestDef utility types", () => {
@@ -61,15 +63,15 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
     expect<Network.RequestDef.ResponseContext<typeof CtxBoth>>().type.toBe<EncoderDep>()
 
     // Contravariance of Response & covariance of REnc ensures RequestDef with response schema (including REnc !== never)
-    // works in Play.make({ hold, record }) & play.network.hold without propagating DecoderDep or EncoderDep
-    expect(Play.make({ url: "/checkout", hold: [TypedOrder, ResponseOnly, CtxBoth] })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Page.Page | Scope.Scope>
+    // works in Play.make(page, { hold, record }) & play.network.hold without propagating DecoderDep, EncoderDep, or Page
+    expect(Play.make(page, { url: "/checkout", hold: [TypedOrder, ResponseOnly, CtxBoth] })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
-    expect(Play.make({ hold: [CtxBoth], record: [TypedOrder] })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Page.Page | Scope.Scope>
+    expect(Play.make(page, { hold: [CtxBoth], record: [TypedOrder] })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
-    expect(Play.make({ html: "<p/>", hold: [CtxBoth] })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Page.Page | Scope.Scope>
+    expect(Play.make(page, { html: "<p/>", hold: [CtxBoth] })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
 
     const checkHold = (play: Play.Play) => {
@@ -121,12 +123,12 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
         Effect.Effect<Network.HeldRequest<{ readonly code: string }>, Play.PlayError, DecoderDep | CheckDep>
       >()
 
-      // Callbacks reading Page.Page | Frame.Frame eliminate Page | Frame from R
+      // Callbacks using play.page / play.frame handles leak zero Page/Frame requirements while preserving custom R
       expect(
         play.network.expectExact(RawReq, () =>
           Effect.gen(function*() {
-            yield* Page.title
-            yield* Locator.count(Locator.css(".item"))
+            yield* play.page.title
+            yield* play.frame.count(Locator.css(".item"))
           }))
       ).type.toBe<Effect.Effect<Network.HeldRequest<Option.Option<string>>, Play.PlayError>>()
 
@@ -135,13 +137,14 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
           Intercept.route(
             "**/page-info",
             Effect.fnUntraced(function*() {
-              const pid = yield* Page.id
-              const fid = yield* Frame.id
-              return Intercept.jsonUnsafe({ pid, fid })
+              const pid = play.page.id
+              const fid = play.frame.id
+              const token = yield* ApiToken
+              return Intercept.jsonUnsafe({ pid, fid, token })
             })
           )
         )
-      ).type.toBe<Effect.Effect<void, Play.PlayError>>()
+      ).type.toBe<Effect.Effect<void, Play.PlayError, ApiToken>>()
 
       expect(play.network.expectExact(RawReq, { includeKept: true })).type.toBe<
         Effect.Effect<Network.HeldRequest<Option.Option<string>>, Play.PlayError>
@@ -339,10 +342,10 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
       expect(
         play.network.resolve(ctxHeld, (req) =>
           Effect.gen(function*() {
-            yield* Page.id
-            yield* Frame.id
+            const pid = play.page.id
+            const fid = play.frame.id
             const tok = yield* ApiToken
-            return Intercept.text(`${tok}:${req.body.code}`)
+            return Intercept.text(`${pid}:${fid}:${tok}:${req.body.code}`)
           }))
       ).type.toBe<Effect.Effect<void, Play.PlayError, ApiToken>>()
 
@@ -485,12 +488,12 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
   })
 
   it("types play.dialogs.expect, standalone & play Dialogs.during, and play.dialogs.expectAllConsumed", () => {
-    // Dual standalone Dialogs.during (data-last pipeable & data-first: 1-arg action & options object)
+    // Dual standalone Dialogs.during requires page: Page.Page and preserves R cleanly with zero Page.Page in R
     const trigger: Effect.Effect<number, "trig-err", ApiToken> = Effect.succeed(1)
 
     expect(
       trigger.pipe(
-        Dialogs.during({
+        Dialogs.during(page, {
           match: { type: "prompt" },
           action: (d) => Effect.map(DialogDep, () => Dialogs.accept(d.defaultValue)),
           check: () => Effect.asVoid(CheckDep)
@@ -500,22 +503,22 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
       Effect.Effect<
         number,
         "trig-err" | BrowserError.BrowserError | Expect.AssertionError,
-        Page.Page | ApiToken | DialogDep | CheckDep
+        ApiToken | DialogDep | CheckDep
       >
     >()
 
     expect(
-      trigger.pipe(Dialogs.during(Dialogs.accept()))
+      trigger.pipe(Dialogs.during(page, Dialogs.accept()))
     ).type.toBe<
       Effect.Effect<
         number,
         "trig-err" | BrowserError.BrowserError | Expect.AssertionError,
-        Page.Page | ApiToken
+        ApiToken
       >
     >()
 
     expect(
-      Dialogs.during(trigger, {
+      Dialogs.during(page, trigger, {
         match: { type: "confirm" },
         action: Dialogs.accept()
       })
@@ -523,14 +526,32 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
       Effect.Effect<
         number,
         "trig-err" | BrowserError.BrowserError | Expect.AssertionError,
-        Page.Page | ApiToken
+        ApiToken
       >
     >()
 
-    expect(Dialogs.during).type.not.toBeCallableWith({ match: { type: "modal" }, action: Dialogs.dismiss })
-    expect(Dialogs.during).type.not.toBeCallableWith({ type: "confirm" }, Dialogs.dismiss)
-    expect(Dialogs.during).type.not.toBeCallableWith(trigger, { match: { type: "modal" }, action: Dialogs.dismiss })
-    expect(Dialogs.during).type.not.toBeCallableWith(trigger, { type: "confirm" }, Dialogs.dismiss)
+    expect(
+      Dialogs.during(page, trigger, Dialogs.dismiss)
+    ).type.toBe<
+      Effect.Effect<
+        number,
+        "trig-err" | BrowserError.BrowserError | Expect.AssertionError,
+        ApiToken
+      >
+    >()
+
+    // Rejects omitting page and invalid options/legacy forms
+    expect(Dialogs.during).type.not.toBeCallableWith(Dialogs.accept())
+    expect(Dialogs.during).type.not.toBeCallableWith({ action: Dialogs.dismiss })
+    expect(Dialogs.during).type.not.toBeCallableWith(trigger, Dialogs.accept())
+    expect(Dialogs.during).type.not.toBeCallableWith(trigger, { match: { type: "confirm" }, action: Dialogs.accept() })
+    expect(Dialogs.during).type.not.toBeCallableWith(page, { match: { type: "modal" }, action: Dialogs.dismiss })
+    expect(Dialogs.during).type.not.toBeCallableWith(page, { type: "confirm" }, Dialogs.dismiss)
+    expect(Dialogs.during).type.not.toBeCallableWith(page, trigger, {
+      match: { type: "modal" },
+      action: Dialogs.dismiss
+    })
+    expect(Dialogs.during).type.not.toBeCallableWith(page, trigger, { type: "confirm" }, Dialogs.dismiss)
 
     const checkPlay = (play: Play.Play) => {
       expect(
@@ -538,15 +559,15 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
           match: { type: "prompt", message: /name/i },
           action: Effect.fnUntraced(function*(d) {
             expect(d).type.toBe<Dialog.Dialog>()
-            yield* Page.id
-            yield* Frame.id
+            const pid = play.page.id
+            const fid = play.frame.id
             const ans = yield* DialogDep
-            return Dialogs.accept(ans)
+            return Dialogs.accept(`${pid}:${fid}:${ans}`)
           }),
           check: (d) => {
             expect(d).type.toBe<Dialog.Dialog>()
             return Effect.gen(function*() {
-              yield* Page.title
+              yield* play.page.title
               yield* CheckDep
             })
           }
@@ -560,12 +581,12 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
         play.dialogs.during(trigger, {
           match: { type: "prompt" },
           action: Effect.fnUntraced(function*(d) {
-            yield* Page.id
-            yield* Frame.id
+            void play.page.id
+            void play.frame.id
             yield* DialogDep
             return Dialogs.accept(d.defaultValue)
           }),
-          check: () => Effect.all([Locator.count(Locator.css(".x")), CheckDep], { discard: true })
+          check: () => Effect.all([play.frame.count(Locator.css(".x")), CheckDep], { discard: true })
         })
       ).type.toBe<Effect.Effect<number, Play.PlayError, ApiToken | DialogDep | CheckDep>>()
 
@@ -595,11 +616,11 @@ describe("kurogo/testing Network & Dialogs ergonomic types", () => {
         action: Dialogs.dismiss,
         check: async () => {}
       })
-      expect(Dialogs.during).type.not.toBeCallableWith(trigger, {
+      expect(Dialogs.during).type.not.toBeCallableWith(page, trigger, {
         action: Dialogs.dismiss,
         check: async () => {}
       })
-      expect(Dialogs.during).type.not.toBeCallableWith({
+      expect(Dialogs.during).type.not.toBeCallableWith(page, {
         action: Dialogs.dismiss,
         check: async () => {}
       })

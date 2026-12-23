@@ -801,6 +801,8 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
     evaluateSchema,
     waitForFunction,
     ...locatorOps,
+    defaultTimeout: state.defaultTimeout,
+    baseUrl: state.baseUrl,
     bidiClient: state.bidi,
     bidiContext: state.id
   }

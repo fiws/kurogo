@@ -370,7 +370,7 @@ const resolveUrlPattern = (pattern: string, baseUrl: string): string => {
  * **Example** (Defining, holding, asserting, and fulfilling an API call)
  *
  * ```ts
- * import { Locator } from "kurogo"
+ * import { Locator, Page } from "kurogo"
  * import { Network, Play } from "kurogo/testing"
  * import { Effect, Schema } from "effect"
  *
@@ -384,7 +384,8 @@ const resolveUrlPattern = (pattern: string, baseUrl: string): string => {
  * const submitButton = Locator.role("button", { name: "Submit" })
  *
  * const checkoutTest = Effect.gen(function*() {
- *   const play = yield* Play.make({ url: "/checkout", hold: [CreateOrder] })
+ *   const page = yield* Page.Page
+ *   const play = yield* Play.make(page, { url: "/checkout", hold: [CreateOrder] })
  *   yield* play.click(submitButton)
  *   yield* play.expect(submitButton).toBeDisabled()
  *   yield* play.network.expectExact(CreateOrder, (req) => {

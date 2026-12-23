@@ -1098,7 +1098,7 @@ const notInstalledError = (): BrowserError.BrowserError =>
   InternalErrors.fromReason(
     new BrowserError.EvaluationError({
       text:
-        "Browser clock is not installed on this page. Install it first with BrowserClock.install, BrowserClock.layer, or BrowserClock.withClock."
+        "Browser clock is not installed on this page. Install it first with page.clock.install or page.clock.withClock."
     })
   )
 

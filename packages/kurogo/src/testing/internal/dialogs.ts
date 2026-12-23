@@ -2,8 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Scope from "effect/Scope"
 import type * as BrowserError from "../../BrowserError.ts"
 import * as Dialog from "../../Dialog.ts"
-import * as InternalDrivers from "../../internal/drivers.ts"
-import * as Page from "../../Page.ts"
+import type * as Page from "../../Page.ts"
 import * as Dialogs from "../Dialogs.ts"
 import * as Expect from "../Expect.ts"
 import type * as Play from "../Play.ts"
@@ -46,7 +45,7 @@ export const makeDialogController = (
     Effect.suspend(() => {
       if (installedPages.has(page)) return Effect.void
       const state = getOrCreateState(page)
-      return InternalDrivers.getPageDriver(page).onDialog((dialog) =>
+      return page.onDialog((dialog) =>
         Effect.gen(function*() {
           const next = state.queue.shift()
           if (next !== undefined) {
@@ -97,8 +96,7 @@ export const makeDialogController = (
   return {
     isActive: () => active,
     ensureInstalledOn,
-    setFallback: Effect.fnUntraced(function*<R>(handler: Dialog.Handler<R>) {
-      const page = yield* Page.Page
+    setFallback: Effect.fnUntraced(function*<R>(page: Page.Page, handler: Dialog.Handler<R>) {
       const services = yield* Effect.context<R>()
       const nextFallback = (dialog: Dialog.Dialog) =>
         Effect.provideContext(Runtime.runDialogAction(dialog, handler), services)
@@ -109,13 +107,15 @@ export const makeDialogController = (
       getOrCreateState(page).fallbackHandler = nextFallback
       active = true
     }),
-    enqueue: Effect.fnUntraced(function*<RAction = never, RCheck = never>(expectation: {
-      readonly label: string
-      readonly matcher?: Runtime.DialogMatcherLike | undefined
-      readonly action: Dialog.DialogAction | Dialog.Handler<RAction>
-      readonly check?: ((dialog: Dialog.Dialog) => void | Effect.Effect<void, unknown, RCheck>) | undefined
-    }) {
-      const page = yield* Page.Page
+    enqueue: Effect.fnUntraced(function*<RAction = never, RCheck = never>(
+      page: Page.Page,
+      expectation: {
+        readonly label: string
+        readonly matcher?: Runtime.DialogMatcherLike | undefined
+        readonly action: Dialog.DialogAction | Dialog.Handler<RAction>
+        readonly check?: ((dialog: Dialog.Dialog) => void | Effect.Effect<void, unknown, RCheck>) | undefined
+      }
+    ) {
       const services = yield* Effect.context<RAction | RCheck>()
       yield* ensureInstalledOn(page, getPageScope(page))
       active = true
@@ -163,7 +163,7 @@ export const makePlayDialogs = (
       const { action, check, matcher } = Runtime.parseDialogExpectation(actionOrOptions)
       const label = `Dialogs.expect(${Runtime.formatDialogMatcher(matcher)})`
       return runStep(
-        rt.dialogs.enqueue({ label, matcher, action, check }),
+        rt.dialogs.enqueue(page, { label, matcher, action, check }),
         label,
         site
       )
@@ -174,7 +174,7 @@ export const makePlayDialogs = (
       const { matcher } = Runtime.parseDialogExpectation(actionOrOptions)
       const label = `Dialogs.during(${Runtime.formatDialogMatcher(matcher)})`
       return runStep(
-        Dialogs.during(trigger, actionOrOptions),
+        Dialogs.during(page, trigger, actionOrOptions),
         label,
         site
       )

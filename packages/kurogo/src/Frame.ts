@@ -1,34 +1,30 @@
 /**
- * Browser frame service, document navigation, JavaScript evaluation, and
- * nested iframe traversal.
+ * Browser document frame handles, shared {@link FrameOps} interface, and
+ * navigation / evaluation models.
  *
- * `Frame` is an opaque handle representing a top-level document frame or an
- * embedded `<iframe>`. Every page-providing API co-provides `Page.Page | Frame`
- * with `Frame` initially bound to the page's main frame; use {@link within},
- * {@link layerWithin}, {@link inChild}, {@link inParent}, and {@link inMain} to
- * shift the ambient `Frame` across iframe boundaries while reusing the exact
- * same `Locator.*` and `Frame.*` workflows.
+ * `Frame` represents a top-level document frame or an embedded `<iframe>`.
+ * Obtain child frames from a {@link Page.Page} or parent {@link Frame} via
+ * `page.frame(...)` / `frame.frame(...)` or `page.childFrame(...)` /
+ * `frame.childFrame(...)`. Reusable helpers that operate on either a `Page` or
+ * an iframe can accept {@link FrameOps}.
  *
  * @stability experimental
  * @since 0.1.0
  */
-import type * as Context from "effect/Context"
-import * as Effect from "effect/Effect"
-import * as Function from "effect/Function"
+import type * as Duration from "effect/Duration"
+import type * as Effect from "effect/Effect"
 import type * as Headers from "effect/http/Headers"
 import type * as Inspectable from "effect/Inspectable"
-import * as Layer from "effect/Layer"
-import * as Option from "effect/Option"
+import type * as Option from "effect/Option"
+import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
-import * as Schema from "effect/Schema"
+import type * as Redacted from "effect/Redacted"
+import type * as Schema from "effect/Schema"
 import type * as Types from "effect/Types"
-import * as BrowserError from "./BrowserError.ts"
-import * as InternalDrivers from "./internal/drivers.ts"
-import * as InternalErrors from "./internal/errors.ts"
-import * as InternalJs from "./internal/js.ts"
+import type * as BrowserError from "./BrowserError.ts"
 import * as InternalServices from "./internal/services.ts"
-import * as InternalStepRecorder from "./internal/stepRecorder.ts"
 import type * as Locator from "./Locator.ts"
+import type * as Page from "./Page.ts"
 
 /**
  * Runtime type identifier for {@link Frame} instances.
@@ -58,8 +54,8 @@ export type FrameId = string
 export type WaitUntil = "commit" | "domcontentloaded" | "load" | "networkidle"
 
 /**
- * Document response metadata returned by {@link goto} and history navigation
- * operations.
+ * Document response metadata returned by {@link FrameOps.goto} and history
+ * navigation operations.
  *
  * @stability experimental
  * @category models
@@ -89,8 +85,9 @@ export interface FrameInfo {
 }
 
 /**
- * Selector accepted by {@link inChild} to pick a direct child frame by index,
- * name/URL substring, regular expression, or predicate on {@link FrameInfo}.
+ * Selector accepted by {@link FrameOps.childFrame} to pick a direct child frame
+ * by index, name/URL substring, regular expression, or predicate on
+ * {@link FrameInfo}.
  *
  * @stability experimental
  * @category models
@@ -103,30 +100,316 @@ export type ChildFrameSelector =
   | ((info: FrameInfo) => boolean)
 
 /**
- * Opaque handle for a browser document frame.
+ * Common document, navigation, element interaction, query, evaluation, and
+ * nested-frame operations shared by both {@link Frame} and {@link Page.Page}.
  *
- * **Details**
+ * **When to use**
  *
- * Interact with frames through module-level accessors in `Frame` and `Locator`
- * rather than calling methods on the handle. Capture the ambient handle with
- * `yield* Frame.Frame` and re-provide it later with {@link withFrame}.
+ * Accept `Frame.FrameOps` in reusable automation helpers so callers can pass
+ * either a top-level `Page` or an embedded `Frame`.
+ *
+ * **Example** (Reusable helper that works on both a `Page` and an iframe)
+ *
+ * ```ts
+ * import { Effect, Redacted } from "effect"
+ * import { type Frame, Locator, Page } from "kurogo"
+ *
+ * const cardInput = Locator.label("Card number")
+ * const payButton = Locator.role("button", { name: "Pay" })
+ *
+ * const enterCard = (target: Frame.FrameOps) =>
+ *   Effect.gen(function*() {
+ *     yield* target.fill(cardInput, Redacted.make("4242424242424242"))
+ *     yield* target.click(payButton)
+ *   })
+ *
+ * const program = Effect.gen(function*() {
+ *   const page = yield* Page.Page
+ *   const paymentFrame = yield* page.frame(Locator.css("iframe[title='Card input']"))
+ *   yield* enterCard(paymentFrame)
+ * })
+ * ```
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface Frame extends Inspectable.Inspectable {
-  readonly [TypeId]: typeof TypeId
+export interface FrameOps extends Pipeable.Pipeable {
+  /** Backend identifier of this frame (or the page's main frame). */
+  readonly id: FrameId
+  /** Top-level main {@link Frame} owning this frame or page. */
+  readonly mainFrame: Frame
+  /** Retrieves the current URL of this frame. */
+  readonly url: Effect.Effect<string, BrowserError.BrowserError>
+  /** Retrieves the document title of this frame. */
+  readonly title: Effect.Effect<string, BrowserError.BrowserError>
+  /** Retrieves the serialized HTML document content of this frame. */
+  readonly content: Effect.Effect<string, BrowserError.BrowserError>
+
+  // --- Navigation ---
+
+  /**
+   * Navigates this frame to `url`.
+   *
+   * Succeeds with `Option.some(response)` for HTTP document responses
+   * (including 4xx/5xx) or `Option.none()` when no HTTP document response
+   * occurred (such as `about:blank`, `data:`, or same-document hash
+   * navigations).
+   */
+  readonly goto: (
+    url: string,
+    options?: {
+      readonly waitUntil?: WaitUntil | undefined
+      readonly referer?: string | undefined
+    }
+  ) => Effect.Effect<Option.Option<NavigationResponse>, BrowserError.BrowserError>
+
+  /** Replaces the HTML document content of this frame. */
+  readonly setContent: (
+    html: string,
+    options?: {
+      readonly waitUntil?: WaitUntil | undefined
+    }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+
+  /** Waits until this frame reaches the given load state. */
+  readonly waitForLoadState: (state?: WaitUntil | undefined) => Effect.Effect<void, BrowserError.BrowserError>
+
+  /** Waits until the URL of this frame matches `matcher`. */
+  readonly waitForUrl: (
+    matcher: string | RegExp | ((url: URL) => boolean),
+    options?: {
+      readonly waitUntil?: WaitUntil | undefined
+    }
+  ) => Effect.Effect<string, BrowserError.BrowserError>
+
+  // --- Element queries & waiting ---
+
+  /** Waits until the element matched by `locator` reaches `state` (defaults to `"visible"`). */
+  readonly waitFor: (
+    locator: Locator.Locator,
+    state?: Locator.WaitState | undefined
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Counts currently matched elements without auto-waiting or strict-mode checks. */
+  readonly count: (locator: Locator.Locator) => Effect.Effect<number, BrowserError.BrowserError>
+  /** Resolves individual `nth`-narrowed {@link Locator.Locator} values for each current match. */
+  readonly all: (locator: Locator.Locator) => Effect.Effect<ReadonlyArray<Locator.Locator>, BrowserError.BrowserError>
+  /** Checks immediately whether the first matched element is visible. */
+  readonly isVisible: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
+  /** Checks immediately whether no elements match or the first match is hidden. */
+  readonly isHidden: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and checks whether it is enabled. */
+  readonly isEnabled: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and checks whether it is disabled. */
+  readonly isDisabled: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and checks whether it is checked. */
+  readonly isChecked: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and reads its viewport bounding box. */
+  readonly boundingBox: (
+    locator: Locator.Locator
+  ) => Effect.Effect<Option.Option<Locator.BoundingBox>, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and reads its `textContent`. */
+  readonly textContent: (locator: Locator.Locator) => Effect.Effect<Option.Option<string>, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and reads its `innerText`. */
+  readonly innerText: (locator: Locator.Locator) => Effect.Effect<string, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and reads its `innerHTML`. */
+  readonly innerHTML: (locator: Locator.Locator) => Effect.Effect<string, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and reads its input value. */
+  readonly inputValue: (locator: Locator.Locator) => Effect.Effect<string, BrowserError.BrowserError>
+  /** Auto-waits for a strict match and reads the named HTML attribute. */
+  readonly getAttribute: (
+    locator: Locator.Locator,
+    name: string
+  ) => Effect.Effect<Option.Option<string>, BrowserError.BrowserError>
+  /** Reads `textContent` immediately for every matched element. */
+  readonly allTextContents: (
+    locator: Locator.Locator
+  ) => Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError>
+  /** Reads `innerText` immediately for every matched element. */
+  readonly allInnerTexts: (locator: Locator.Locator) => Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError>
+
+  // --- Element actions ---
+
+  /** Clicks the strict element matched by `locator` after auto-waiting for visibility and enabledness. */
+  readonly click: (
+    locator: Locator.Locator,
+    options?: {
+      readonly button?: Locator.MouseButton | undefined
+      readonly clickCount?: number | undefined
+      readonly delay?: Duration.Input | undefined
+      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
+      readonly position?: Locator.Point | undefined
+      readonly force?: boolean | undefined
+    }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Double-clicks the strict element matched by `locator` after auto-waiting for visibility and enabledness. */
+  readonly dblclick: (
+    locator: Locator.Locator,
+    options?: {
+      readonly button?: Locator.MouseButton | undefined
+      readonly delay?: Duration.Input | undefined
+      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
+      readonly position?: Locator.Point | undefined
+      readonly force?: boolean | undefined
+    }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Hovers the pointer over the strict element matched by `locator`. */
+  readonly hover: (
+    locator: Locator.Locator,
+    options?: {
+      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
+      readonly position?: Locator.Point | undefined
+      readonly force?: boolean | undefined
+    }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Focuses the strict element matched by `locator`. */
+  readonly focus: (locator: Locator.Locator) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Blurs the strict element matched by `locator`. */
+  readonly blur: (locator: Locator.Locator) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Fills the strict editable element matched by `locator` with `value`. */
+  readonly fill: (
+    locator: Locator.Locator,
+    value: string | Redacted.Redacted<string>,
+    options?: { readonly force?: boolean | undefined }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Clears the strict editable element matched by `locator`. */
+  readonly clear: (
+    locator: Locator.Locator,
+    options?: { readonly force?: boolean | undefined }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Focuses the strict element matched by `locator` and presses `key`. */
+  readonly press: (
+    locator: Locator.Locator,
+    key: string,
+    options?: { readonly delay?: Duration.Input | undefined }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Focuses the strict element matched by `locator` and types `textValue` sequentially. */
+  readonly pressSequentially: (
+    locator: Locator.Locator,
+    textValue: string | Redacted.Redacted<string>,
+    options?: { readonly delay?: Duration.Input | undefined }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Ensures the checkbox or radio matched by `locator` is checked. */
+  readonly check: (
+    locator: Locator.Locator,
+    options?: { readonly force?: boolean | undefined }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Ensures the checkbox matched by `locator` is unchecked. */
+  readonly uncheck: (
+    locator: Locator.Locator,
+    options?: { readonly force?: boolean | undefined }
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Selects one or more options on a `<select>` matched by `locator`. */
+  readonly selectOption: (
+    locator: Locator.Locator,
+    values: Locator.SelectOption | ReadonlyArray<Locator.SelectOption>
+  ) => Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError>
+  /** Sets the selected files on a file `<input>` matched by `locator`. */
+  readonly setInputFiles: (
+    locator: Locator.Locator,
+    files: Locator.FileInput
+  ) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Scrolls the strict element matched by `locator` into view if needed. */
+  readonly scrollIntoViewIfNeeded: (locator: Locator.Locator) => Effect.Effect<void, BrowserError.BrowserError>
+  /** Captures a screenshot of the strict element matched by `locator`. */
+  readonly screenshot: (
+    locator: Locator.Locator,
+    options?: {
+      readonly format?: "png" | "jpeg" | "webp" | undefined
+      readonly quality?: number | undefined
+      readonly omitBackground?: boolean | undefined
+    }
+  ) => Effect.Effect<Uint8Array, BrowserError.BrowserError>
+
+  // --- Evaluation ---
+
+  /**
+   * Evaluates a JavaScript function inside this frame or against the strict
+   * element matched by `locator`, optionally decoding the JSON result with
+   * `Schema.toCodecJson(schema)`.
+   */
+  readonly evaluate: {
+    <S extends Schema.Constraint, Args extends ReadonlyArray<unknown>>(
+      schema: S,
+      fn: (...args: Types.NoInfer<Args>) => unknown,
+      ...args: Args
+    ): Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, S["DecodingServices"]>
+    <Args extends ReadonlyArray<unknown>, R>(
+      fn: (...args: Types.NoInfer<Args>) => R | Promise<R>,
+      ...args: Args
+    ): Effect.Effect<Awaited<R>, BrowserError.BrowserError>
+    <S extends Schema.Constraint, Args extends ReadonlyArray<unknown>>(
+      locator: Locator.Locator,
+      schema: S,
+      fn: (element: Locator.DomElement, ...args: Types.NoInfer<Args>) => unknown,
+      ...args: Args
+    ): Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, S["DecodingServices"]>
+    <Args extends ReadonlyArray<unknown>, R>(
+      locator: Locator.Locator,
+      fn: (element: Locator.DomElement, ...args: Types.NoInfer<Args>) => R | Promise<R>,
+      ...args: Args
+    ): Effect.Effect<Awaited<R>, BrowserError.BrowserError>
+  }
+
+  /**
+   * Evaluates a JavaScript function against all elements matched by `locator`,
+   * optionally decoding the JSON result with `Schema.toCodecJson(schema)`.
+   */
+  readonly evaluateAll: {
+    <S extends Schema.Constraint, Args extends ReadonlyArray<unknown>>(
+      locator: Locator.Locator,
+      schema: S,
+      fn: (elements: ReadonlyArray<Locator.DomElement>, ...args: Types.NoInfer<Args>) => unknown,
+      ...args: Args
+    ): Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, S["DecodingServices"]>
+    <Args extends ReadonlyArray<unknown>, R>(
+      locator: Locator.Locator,
+      fn: (elements: ReadonlyArray<Locator.DomElement>, ...args: Types.NoInfer<Args>) => R | Promise<R>,
+      ...args: Args
+    ): Effect.Effect<Awaited<R>, BrowserError.BrowserError>
+  }
+
+  /** Polls until `fn` returns a truthy value inside this frame and resolves with that value. */
+  readonly waitForFunction: <Args extends ReadonlyArray<unknown>, R>(
+    fn: (...args: Types.NoInfer<Args>) => R | Promise<R>,
+    ...args: Args
+    // oxlint-disable-next-line effect/no-bigint-literals -- type-level literal only
+  ) => Effect.Effect<NonNullable<Exclude<Awaited<R>, false | 0 | 0n | "">>, BrowserError.BrowserError>
+
+  // --- Nested frames ---
+
+  /**
+   * Resolves one or more nested `<iframe>` elements from outer to inner
+   * starting from this frame and returns the innermost child {@link Frame}.
+   */
+  readonly frame: (
+    ...iframeLocators: readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>]
+  ) => Effect.Effect<Frame, BrowserError.BrowserError>
+
+  /**
+   * Selects a direct child frame matching `selector`, failing with
+   * {@link BrowserError.ActionabilityError} when no direct child matches.
+   */
+  readonly childFrame: (selector: ChildFrameSelector) => Effect.Effect<Frame, BrowserError.BrowserError>
 }
 
 /**
- * Service tag for the active {@link Frame}.
+ * Handle for a browser document frame (top-level main frame or embedded
+ * `<iframe>`).
  *
  * @stability experimental
- * @category services
+ * @category models
  * @since 0.1.0
  */
-export const Frame: Context.Service<Frame, Frame> = InternalServices.Frame
+export interface Frame extends FrameOps, Inspectable.Inspectable {
+  readonly [TypeId]: typeof TypeId
+  /** Parent frame, or `Option.none()` when this frame is the main frame. */
+  readonly parent: Option.Option<Frame>
+  /** Retrieves the `name` attribute of this frame. */
+  readonly name: Effect.Effect<string, BrowserError.BrowserError>
+  /** Lists immutable {@link FrameInfo} snapshots for direct child frames. */
+  readonly children: Effect.Effect<ReadonlyArray<FrameInfo>, BrowserError.BrowserError>
+}
 
 /**
  * Returns whether a value is a {@link Frame}.
@@ -136,473 +419,3 @@ export const Frame: Context.Service<Frame, Frame> = InternalServices.Frame
  * @since 0.1.0
  */
 export const isFrame = (u: unknown): u is Frame => Predicate.hasProperty(u, TypeId)
-
-/**
- * Provides a specific {@link Frame} handle to an effect requiring the
- * {@link Frame} service.
- *
- * @see {@link within} for descending into an iframe matched by a locator
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withFrame: {
-  (frame: Frame): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, Exclude<R, Frame>>
-  <A, E, R>(effect: Effect.Effect<A, E, R>, frame: Frame): Effect.Effect<A, E, Exclude<R, Frame>>
-} = Function.dual(
-  2,
-  <A, E, R>(effect: Effect.Effect<A, E, R>, frame: Frame): Effect.Effect<A, E, Exclude<R, Frame>> =>
-    Effect.provideService(effect, Frame, frame)
-)
-
-const resolveFrameChain = (
-  startFrame: Frame,
-  iframeLocators: ReadonlyArray<Locator.Locator>
-): Effect.Effect<Frame, BrowserError.BrowserError> =>
-  Effect.gen(function*() {
-    let current = startFrame
-    for (const locator of iframeLocators) {
-      current = yield* InternalDrivers.getFrameDriver(current).resolveChildFrame(locator)
-    }
-    return current
-  })
-
-/**
- * Retrieves the backend identifier of the {@link Frame} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const id: Effect.Effect<FrameId, never, Frame> = Effect.map(
-  Frame,
-  (frame) => InternalDrivers.getFrameDriver(frame).id
-)
-
-/**
- * Lists immutable {@link FrameInfo} snapshots for the direct child frames of
- * the {@link Frame} service in context.
- *
- * @see {@link inChild} for running an effect inside a matching child frame
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const children: Effect.Effect<ReadonlyArray<FrameInfo>, BrowserError.BrowserError, Frame> = Effect.flatMap(
-  Frame,
-  (frame) =>
-    Effect.flatMap(
-      InternalDrivers.getFrameDriver(frame).childFrames,
-      (frames) => Effect.forEach(frames, InternalDrivers.frameToInfo)
-    )
-)
-
-/**
- * Retrieves the current URL of the {@link Frame} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const url: Effect.Effect<string, BrowserError.BrowserError, Frame> = Effect.flatMap(
-  Frame,
-  (frame) => InternalDrivers.getFrameDriver(frame).url
-)
-
-/**
- * Retrieves the `name` attribute of the {@link Frame} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const name: Effect.Effect<string, BrowserError.BrowserError, Frame> = Effect.flatMap(
-  Frame,
-  (frame) => InternalDrivers.getFrameDriver(frame).name
-)
-
-/**
- * Retrieves the document title of the {@link Frame} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const title: Effect.Effect<string, BrowserError.BrowserError, Frame> = Effect.flatMap(
-  Frame,
-  (frame) => InternalDrivers.getFrameDriver(frame).title
-)
-
-/**
- * Retrieves the serialized HTML content of the {@link Frame} service in
- * context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const content: Effect.Effect<string, BrowserError.BrowserError, Frame> = Effect.flatMap(
-  Frame,
-  (frame) => InternalDrivers.getFrameDriver(frame).content
-)
-
-/**
- * Navigates the {@link Frame} service in context to `targetUrl`.
- *
- * **Details**
- *
- * Succeeds with `Option.some(response)` for HTTP document responses (including
- * 4xx/5xx) or `Option.none()` when no HTTP document response occurred (such as
- * `about:blank`, `data:`, or same-document hash navigations). Fails with
- * {@link BrowserError.NavigationError} on network or navigation abort errors.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const goto = (
-  targetUrl: string,
-  options?: {
-    readonly waitUntil?: WaitUntil | undefined
-    readonly referer?: string | undefined
-  }
-): Effect.Effect<Option.Option<NavigationResponse>, BrowserError.BrowserError, Frame> =>
-  InternalStepRecorder.withRecord(
-    Effect.flatMap(Frame, (frame) => InternalDrivers.getFrameDriver(frame).goto(targetUrl, options)),
-    () => `Frame.goto ${JSON.stringify(targetUrl)}`
-  )
-
-/**
- * Replaces the HTML document content of the {@link Frame} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const setContent = (
-  html: string,
-  options?: {
-    readonly waitUntil?: WaitUntil | undefined
-  }
-): Effect.Effect<void, BrowserError.BrowserError, Frame> =>
-  InternalStepRecorder.withRecord(
-    Effect.flatMap(Frame, (frame) => InternalDrivers.getFrameDriver(frame).setContent(html, options)),
-    () => "Frame.setContent"
-  )
-
-/**
- * Waits until the {@link Frame} service in context reaches the given load
- * state.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const waitForLoadState = (
-  state?: WaitUntil | undefined
-): Effect.Effect<void, BrowserError.BrowserError, Frame> =>
-  InternalStepRecorder.withRecord(
-    Effect.flatMap(Frame, (frame) => InternalDrivers.getFrameDriver(frame).waitForLoadState(state)),
-    () => `Frame.waitForLoadState(${state ?? "load"})`
-  )
-
-/**
- * Waits until the URL of the {@link Frame} service in context matches
- * `matcher`.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const waitForUrl = (
-  matcher: string | RegExp | ((url: URL) => boolean),
-  options?: {
-    readonly waitUntil?: WaitUntil | undefined
-  }
-): Effect.Effect<string, BrowserError.BrowserError, Frame> =>
-  InternalStepRecorder.withRecord(
-    Effect.flatMap(Frame, (frame) => InternalDrivers.getFrameDriver(frame).waitForUrl(matcher, options)),
-    () => `Frame.waitForUrl(${InternalDrivers.formatUrlMatcher(matcher)})`
-  )
-
-/**
- * Evaluates a JavaScript function inside the {@link Frame} service in context,
- * optionally decoding the JSON result with a `Schema`.
- *
- * **Details**
- *
- * When the first argument is a `Schema` (including `Schema.Class`), the value
- * returned by `fn` is decoded with `Schema.toCodecJson(schema)`. Otherwise `fn`
- * is evaluated directly and its awaited result is returned.
- *
- * **Example** (Schema-validated evaluation inside the ambient frame)
- *
- * ```ts
- * import { Schema } from "effect"
- * import { Frame } from "kurogo"
- *
- * const Metrics = Schema.Struct({
- *   title: Schema.String,
- *   headingCount: Schema.Int
- * })
- *
- * const readMetrics = Frame.evaluate(Metrics, () => ({
- *   title: document.title,
- *   headingCount: document.querySelectorAll("h1, h2").length
- * }))
- * ```
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const evaluate: {
-  <S extends Schema.Constraint, Args extends ReadonlyArray<unknown>>(
-    schema: S,
-    fn: (...args: Types.NoInfer<Args>) => unknown,
-    ...args: Args
-  ): Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, Frame | S["DecodingServices"]>
-  <Args extends ReadonlyArray<unknown>, R>(
-    fn: (...args: Types.NoInfer<Args>) => R | Promise<R>,
-    ...args: Args
-  ): Effect.Effect<Awaited<R>, BrowserError.BrowserError, Frame>
-} = ((...args: Array<any>) => {
-  if (Schema.isSchema(args[0])) {
-    const [schema, fn, ...rest] = args
-    return Effect.flatMap(Frame, (frame) => InternalDrivers.getFrameDriver(frame).evaluateSchema(schema, fn, ...rest))
-  }
-  const [fn, ...rest] = args
-  return Effect.flatMap(Frame, (frame) => InternalDrivers.getFrameDriver(frame).evaluate(fn, ...rest))
-}) as any
-
-/**
- * Polls until `fn` returns a truthy value inside the {@link Frame} service in
- * context and resolves with that value.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const waitForFunction = <Args extends ReadonlyArray<unknown>, R>(
-  fn: (...args: Types.NoInfer<Args>) => R | Promise<R>,
-  ...args: Args
-  // oxlint-disable-next-line effect/no-bigint-literals -- type-level literal only
-): Effect.Effect<NonNullable<Exclude<Awaited<R>, false | 0 | 0n | "">>, BrowserError.BrowserError, Frame> =>
-  InternalStepRecorder.withRecord(
-    Effect.flatMap(Frame, (frame) => InternalDrivers.getFrameDriver(frame).waitForFunction(fn, ...args)),
-    () => "Frame.waitForFunction"
-  )
-
-/**
- * Resolves one or more nested `<iframe>` elements from outer to inner starting
- * from the ambient {@link Frame} and runs `effect` with {@link Frame} bound to
- * the innermost child frame.
- *
- * **When to use**
- *
- * Use to execute `Locator.*` and `Frame.*` operations inside an iframe (or a
- * chain of nested iframes) without threading frame handles manually.
- *
- * **Example** (Filling a payment form inside an embedded iframe)
- *
- * ```ts
- * import { Effect, Redacted } from "effect"
- * import { Frame, Locator } from "kurogo"
- *
- * const paymentIframe = Locator.css("iframe[title='Card input']")
- *
- * const enterCard = Effect.gen(function*() {
- *   yield* Locator.fill(Locator.label("Card number"), Redacted.make("4242424242424242"))
- *   yield* Locator.click(Locator.role("button", { name: "Pay" }))
- * }).pipe(Frame.within(paymentIframe))
- * ```
- *
- * @see {@link layerWithin} for the `Layer` variant
- * @see {@link inChild} for selecting a child frame by index, name, or URL
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const within: {
-  (
-    ...iframeLocators: readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>]
-  ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | BrowserError.BrowserError, Frame | R>
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    ...iframeLocators: readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>]
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Frame | R>
-} = Function.dual(
-  (args) => Effect.isEffect(args[0]),
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    ...iframeLocators: readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>]
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Frame | R> =>
-    Effect.flatMap(Frame, (frame) =>
-      Effect.flatMap(
-        resolveFrameChain(frame, iframeLocators),
-        (target) => Effect.provideService(effect, Frame, target)
-      ))
-)
-
-/**
- * Layer that resolves one or more nested `<iframe>` elements from outer to
- * inner starting from the ambient {@link Frame} and provides the innermost
- * child {@link Frame}.
- *
- * @see {@link within} for the `Effect` combinator variant
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const layerWithin = (
-  ...iframeLocators: readonly [Locator.Locator, ...ReadonlyArray<Locator.Locator>]
-): Layer.Layer<Frame, BrowserError.BrowserError, Frame> =>
-  Layer.effect(
-    Frame,
-    Effect.flatMap(Frame, (frame) => resolveFrameChain(frame, iframeLocators))
-  )
-
-const matchChildFrame = (
-  frames: ReadonlyArray<Frame>,
-  selector: ChildFrameSelector
-): Effect.Effect<Option.Option<Frame>, BrowserError.BrowserError> =>
-  Effect.gen(function*() {
-    if (typeof selector === "number") {
-      return Option.fromNullishOr(frames[selector])
-    }
-    for (const child of frames) {
-      const info = yield* InternalDrivers.frameToInfo(child)
-      if (typeof selector === "string") {
-        if (info.name === selector || info.url.includes(selector)) {
-          return Option.some(child)
-        }
-      } else if (selector instanceof RegExp) {
-        if (InternalJs.testRegExp(selector, info.name) || InternalJs.testRegExp(selector, info.url)) {
-          return Option.some(child)
-        }
-      } else if (selector(info)) {
-        return Option.some(child)
-      }
-    }
-    return Option.none()
-  })
-
-/**
- * Selects a direct child frame of the ambient {@link Frame} matching `selector`
- * and runs `effect` with {@link Frame} bound to that child frame.
- *
- * **Details**
- *
- * Fails with {@link BrowserError.ActionabilityError} when no direct child frame
- * matches `selector`.
- *
- * **Example** (Selecting a child frame by URL pattern)
- *
- * ```ts
- * import { Frame, Locator } from "kurogo"
- *
- * const readWidgetTitle = Locator.innerText(Locator.role("heading")).pipe(
- *   Frame.inChild(/\/embed\/widget/)
- * )
- * ```
- *
- * @see {@link within} for auto-waiting on an `<iframe>` locator
- * @see {@link children} for inspecting child {@link FrameInfo} snapshots
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const inChild: {
-  (
-    selector: ChildFrameSelector
-  ): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | BrowserError.BrowserError, Frame | R>
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    selector: ChildFrameSelector
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Frame | R>
-} = Function.dual(
-  2,
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    selector: ChildFrameSelector
-  ): Effect.Effect<A, E | BrowserError.BrowserError, Frame | R> =>
-    Effect.flatMap(
-      Frame,
-      (frame) =>
-        Effect.flatMap(InternalDrivers.getFrameDriver(frame).childFrames, (childList) =>
-          Effect.flatMap(
-            matchChildFrame(childList, selector),
-            (matched): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, Frame>> => {
-              if (Option.isNone(matched)) {
-                return Effect.fail(
-                  InternalErrors.fromReason(
-                    new BrowserError.ActionabilityError({
-                      selector: String(selector),
-                      action: "inChild",
-                      description: "No matching child frame found"
-                    })
-                  )
-                )
-              }
-              return Effect.provideService(effect, Frame, matched.value)
-            }
-          ))
-    )
-)
-
-/**
- * Runs `effect` with {@link Frame} bound to the parent frame of the ambient
- * {@link Frame}.
- *
- * **Details**
- *
- * Fails with {@link BrowserError.ActionabilityError} when the ambient frame is
- * already the main frame and has no parent.
- *
- * @see {@link inMain} to jump directly to the top-level main frame
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const inParent = <A, E, R>(
-  effect: Effect.Effect<A, E, R>
-): Effect.Effect<A, E | BrowserError.BrowserError, Frame | R> =>
-  Effect.flatMap(Frame, (frame): Effect.Effect<A, E | BrowserError.BrowserError, Exclude<R, Frame>> => {
-    const driver = InternalDrivers.getFrameDriver(frame)
-    if (Option.isNone(driver.parentFrame)) {
-      return Effect.fail(
-        InternalErrors.fromReason(
-          new BrowserError.ActionabilityError({
-            selector: driver.id,
-            action: "inParent",
-            description: "Current frame has no parent frame"
-          })
-        )
-      )
-    }
-    return Effect.provideService(effect, Frame, driver.parentFrame.value)
-  })
-
-/**
- * Runs `effect` with {@link Frame} bound to the top-level main frame owning
- * the ambient {@link Frame}.
- *
- * @see {@link inParent} to move up one level in the frame hierarchy
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const inMain = <A, E, R>(
-  effect: Effect.Effect<A, E, R>
-): Effect.Effect<A, E, Frame | R> =>
-  Effect.flatMap(
-    Frame,
-    (frame) => Effect.provideService(effect, Frame, InternalDrivers.getFrameDriver(frame).mainFrame)
-  )

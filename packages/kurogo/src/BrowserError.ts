@@ -351,11 +351,14 @@ export const BrowserErrorReason: Schema.Union<[
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Locator } from "kurogo"
+ * import { Locator, Page } from "kurogo"
  *
- * const banner = Locator.textContent(Locator.css(".promo-banner")).pipe(
- *   Effect.catchReason("BrowserError", "TimeoutError", () => Effect.succeed(null))
- * )
+ * const banner = Effect.gen(function*() {
+ *   const page = yield* Page.Page
+ *   return yield* page.textContent(Locator.css(".promo-banner")).pipe(
+ *     Effect.catchReason("BrowserError", "TimeoutError", () => Effect.succeed(null))
+ *   )
+ * })
  * ```
  *
  * @stability experimental
@@ -415,12 +418,15 @@ export const isBrowserErrorReason = (u: unknown): u is BrowserErrorReason => Pre
  * import { Effect, Schedule } from "effect"
  * import { BrowserError, Page } from "kurogo"
  *
- * const resilientGoto = Page.goto("https://example.com").pipe(
- *   Effect.retry({
- *     while: BrowserError.isTransient,
- *     schedule: Schedule.recurs(2)
- *   })
- * )
+ * const resilientGoto = Effect.gen(function*() {
+ *   const page = yield* Page.Page
+ *   return yield* page.goto("https://example.com").pipe(
+ *     Effect.retry({
+ *       while: BrowserError.isTransient,
+ *       schedule: Schedule.recurs(2)
+ *     })
+ *   )
+ * })
  * ```
  *
  * @see {@link isReason} for matching a specific {@link BrowserErrorReason} tag
@@ -449,14 +455,17 @@ export const isTransient = (error: unknown): boolean =>
  *
  * ```ts
  * import { Effect } from "effect"
- * import { BrowserError, Locator } from "kurogo"
+ * import { BrowserError, Locator, Page } from "kurogo"
  *
- * const safeClick = Locator.click(Locator.role("button")).pipe(
- *   Effect.catchIf(
- *     BrowserError.isReason("StrictModeError"),
- *     (err) => Effect.logWarning(`Matched ${err.reason.count} buttons for ${err.reason.selector}`)
+ * const safeClick = Effect.gen(function*() {
+ *   const page = yield* Page.Page
+ *   yield* page.click(Locator.role("button")).pipe(
+ *     Effect.catchIf(
+ *       BrowserError.isReason("StrictModeError"),
+ *       (err) => Effect.logWarning(`Matched ${err.reason.count} buttons for ${err.reason.selector}`)
+ *     )
  *   )
- * )
+ * })
  * ```
  *
  * @see {@link isTransient} for matching common retryable failures

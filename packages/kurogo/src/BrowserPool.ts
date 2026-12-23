@@ -2,12 +2,10 @@
  * Managed pool of {@link Browser.Browser} instances providing isolated scoped
  * pages and contexts with bounded concurrency.
  *
- * `BrowserPool` sits above {@link Browser.Browser} so callers can acquire an
- * isolated {@link Page.Page} and {@link Frame.Frame} via {@link withPage} or
- * {@link layerPage}, or an isolated {@link BrowserContext.BrowserContext} via
- * {@link withContext} or {@link layerContext}, while browser processes,
- * incognito contexts, setup hooks, and tab concurrency are managed
- * automatically.
+ * Yield {@link BrowserPool} once (`const pool = yield* BrowserPool.BrowserPool`)
+ * and acquire isolated scoped pages via `pool.newPage(...)` or isolated scoped
+ * contexts via `pool.newContext(...)` while browser processes, incognito
+ * contexts, setup hooks, and tab concurrency are managed automatically.
  *
  * @stability experimental
  * @since 0.1.0
@@ -24,7 +22,6 @@ import type * as Scope from "effect/Scope"
 import type * as Browser from "./Browser.ts"
 import type * as BrowserContext from "./BrowserContext.ts"
 import type * as BrowserError from "./BrowserError.ts"
-import type * as Frame from "./Frame.ts"
 import * as InternalDrivers from "./internal/drivers.ts"
 import * as InternalPool from "./internal/pool.ts"
 import * as InternalServices from "./internal/services.ts"
@@ -66,13 +63,38 @@ export interface PoolOptions {
 }
 
 /**
- * Opaque handle for a managed pool of browsers providing scoped isolated pages
- * and contexts.
+ * Combined context and initial navigation options accepted by
+ * {@link BrowserPool.newPage} and {@link layerPage} when passing a URL.
  *
- * **Details**
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type NavigatePageOptions = Browser.NavigatePageOptions
+
+/**
+ * Managed pool of browsers providing scoped isolated pages and contexts with
+ * bounded concurrency.
  *
- * Interact with pools through module-level accessors and combinators in
- * `BrowserPool` rather than calling methods on the handle.
+ * **Example** (Scraping multiple URLs concurrently with bounded pool checkouts)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { BrowserPool } from "kurogo"
+ *
+ * const scrapeTitles = (urls: ReadonlyArray<string>) =>
+ *   Effect.gen(function*() {
+ *     const pool = yield* BrowserPool.BrowserPool
+ *     return yield* Effect.forEach(
+ *       urls,
+ *       (url) =>
+ *         Effect.scoped(
+ *           Effect.flatMap(pool.newPage(url), (page) => page.title)
+ *         ),
+ *       { concurrency: 4 }
+ *     )
+ *   })
+ * ```
  *
  * @stability experimental
  * @category models
@@ -80,6 +102,42 @@ export interface PoolOptions {
  */
 export interface BrowserPool extends Inspectable.Inspectable {
   readonly [TypeId]: typeof TypeId
+  /** Retrieves current pool utilization statistics. */
+  readonly stats: Effect.Effect<Pool.Stats>
+  /** Borrows a pooled {@link Browser.Browser} slot directly for the current `Scope`. */
+  readonly get: Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope>
+  /** Marks a pooled {@link Browser.Browser} unhealthy so it is closed and replaced instead of reused. */
+  readonly invalidate: (browser: Browser.Browser) => Effect.Effect<void>
+
+  /**
+   * Acquires an isolated scoped {@link Page.Page} from the pool, optionally
+   * navigating to `url` after running context and page setups.
+   */
+  readonly newPage: {
+    (
+      options?: BrowserContext.ContextOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+    (
+      url: string,
+      options?: NavigatePageOptions | undefined
+    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
+  }
+
+  /** Acquires an isolated scoped {@link BrowserContext.BrowserContext} from the pool. */
+  readonly newContext: (
+    options?: BrowserContext.ContextOptions | undefined
+  ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
+
+  /** Returns a derived {@link BrowserPool} merging `defaults` into every checkout. */
+  readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => BrowserPool
+  /** Returns a derived {@link BrowserPool} running `setup` on every checked-out context. */
+  readonly withContextSetup: (
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, Scope.Scope>
+  ) => BrowserPool
+  /** Returns a derived {@link BrowserPool} running `setup` on every checked-out page. */
+  readonly withPageSetup: (
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, Scope.Scope>
+  ) => BrowserPool
 }
 
 /**
@@ -145,12 +203,6 @@ export const layer = <R>(
  * Creates a scoped {@link BrowserPool} over an existing {@link Browser.Browser}
  * instance with bounded concurrent page checkouts.
  *
- * **When to use**
- *
- * Use when you already manage a single browser connection (such as a remote
- * browser endpoint or test mock) and want isolated scoped pages with a
- * concurrency cap.
- *
  * @see {@link layerFromBrowser} for the `Layer` variant
  *
  * @stability experimental
@@ -185,125 +237,8 @@ export const layerFromBrowser = (options?: {
   )
 
 /**
- * Runs `effect` with a freshly acquired isolated {@link Page.Page} and main
- * {@link Frame.Frame} from the {@link BrowserPool} service in context, and
- * releases the page, context, and pool slot when `effect` completes.
- *
- * **Details**
- *
- * Acquisition runs in strict order: create context, run context setups, open
- * blank page, run page setups, then perform the optional initial `goto` when
- * `url` is provided.
- *
- * **Example** (Scraping multiple URLs concurrently with bounded pool checkouts)
- *
- * ```ts
- * import { Effect } from "effect"
- * import { BrowserPool, Page } from "kurogo"
- *
- * const scrapeTitles = (urls: ReadonlyArray<string>) =>
- *   Effect.forEach(
- *     urls,
- *     (url) => Page.title.pipe(BrowserPool.withPage(url)),
- *     { concurrency: 4 }
- *   )
- * ```
- *
- * @see {@link layerPage} for the `Layer` variant
- * @see {@link withContext} for acquiring an isolated {@link BrowserContext.BrowserContext}
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withPage: {
-  (
-    url: string,
-    options?:
-      | (BrowserContext.ContextOptions & {
-        readonly waitUntil?: Frame.WaitUntil | undefined
-        readonly referer?: string | undefined
-      })
-      | undefined
-  ): <A, E, R>(
-    effect: Effect.Effect<A, E, R>
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, Page.Page | Frame.Frame>>
-  (
-    options?: BrowserContext.ContextOptions | undefined
-  ): <A, E, R>(
-    effect: Effect.Effect<A, E, R>
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, Page.Page | Frame.Frame>>
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    url: string,
-    options?:
-      | (BrowserContext.ContextOptions & {
-        readonly waitUntil?: Frame.WaitUntil | undefined
-        readonly referer?: string | undefined
-      })
-      | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, Page.Page | Frame.Frame>>
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    options?: BrowserContext.ContextOptions | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, Page.Page | Frame.Frame>>
-} = Function.dual(
-  (args) => Effect.isEffect(args[0]),
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    urlOrOptions?: string | BrowserContext.ContextOptions | undefined,
-    maybeOptions?:
-      | (BrowserContext.ContextOptions & {
-        readonly waitUntil?: Frame.WaitUntil | undefined
-        readonly referer?: string | undefined
-      })
-      | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, Page.Page | Frame.Frame>> =>
-    Effect.flatMap(BrowserPool, (pool) => {
-      const driver = InternalDrivers.getPoolDriver(pool)
-      return typeof urlOrOptions === "string"
-        ? driver.withPage(effect, urlOrOptions, maybeOptions)
-        : driver.withPage(effect, urlOrOptions)
-    })
-)
-
-/**
- * Runs `effect` with a freshly acquired isolated
- * {@link BrowserContext.BrowserContext} from the {@link BrowserPool} service
- * in context, and releases the context and pool slot when `effect` completes.
- *
- * @see {@link layerContext} for the `Layer` variant
- * @see {@link withPage} for acquiring an isolated page directly
- *
- * @stability experimental
- * @category combinators
- * @since 0.1.0
- */
-export const withContext: {
-  (
-    options?: BrowserContext.ContextOptions | undefined
-  ): <A, E, R>(
-    effect: Effect.Effect<A, E, R>
-  ) => Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, BrowserContext.BrowserContext>>
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    options?: BrowserContext.ContextOptions | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, BrowserContext.BrowserContext>>
-} = Function.dual(
-  (args) => Effect.isEffect(args[0]),
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    options?: BrowserContext.ContextOptions | undefined
-  ): Effect.Effect<A, E | BrowserError.BrowserError, BrowserPool | Exclude<R, BrowserContext.BrowserContext>> =>
-    Effect.flatMap(BrowserPool, (pool) => InternalDrivers.getPoolDriver(pool).withContext(effect, options))
-)
-
-/**
- * Layer that acquires a scoped isolated {@link Page.Page} and main
- * {@link Frame.Frame} from the {@link BrowserPool} service in context,
- * optionally navigating to `url`.
- *
- * @see {@link withPage} for the `Effect` combinator variant
+ * Layer that acquires a scoped isolated {@link Page.Page} from the
+ * {@link BrowserPool} service, optionally navigating to `url`.
  *
  * @stability experimental
  * @category layers
@@ -312,40 +247,26 @@ export const withContext: {
 export const layerPage: {
   (
     options?: BrowserContext.ContextOptions | undefined
-  ): Layer.Layer<Page.Page | Frame.Frame, BrowserError.BrowserError, BrowserPool>
+  ): Layer.Layer<Page.Page, BrowserError.BrowserError, BrowserPool>
   (
     url: string,
-    options?:
-      | (BrowserContext.ContextOptions & {
-        readonly waitUntil?: Frame.WaitUntil | undefined
-        readonly referer?: string | undefined
-      })
-      | undefined
-  ): Layer.Layer<Page.Page | Frame.Frame, BrowserError.BrowserError, BrowserPool>
+    options?: NavigatePageOptions | undefined
+  ): Layer.Layer<Page.Page, BrowserError.BrowserError, BrowserPool>
 } = ((
   urlOrOptions?: string | BrowserContext.ContextOptions | undefined,
-  maybeOptions?:
-    | (BrowserContext.ContextOptions & {
-      readonly waitUntil?: Frame.WaitUntil | undefined
-      readonly referer?: string | undefined
-    })
-    | undefined
+  maybeOptions?: NavigatePageOptions | undefined
 ) =>
-  Layer.effectContext(
-    Effect.flatMap(BrowserPool, (pool) => {
-      const driver = InternalDrivers.getPoolDriver(pool)
-      const acquire = typeof urlOrOptions === "string"
-        ? driver.acquirePage(urlOrOptions, maybeOptions)
-        : driver.acquirePage(urlOrOptions)
-      return Effect.map(acquire, InternalDrivers.makePageAndFrameContext)
-    })
+  Layer.effect(
+    InternalServices.Page,
+    Effect.flatMap(BrowserPool, (pool) =>
+      typeof urlOrOptions === "string"
+        ? pool.newPage(urlOrOptions, maybeOptions)
+        : pool.newPage(urlOrOptions))
   )) as any
 
 /**
  * Layer that acquires a scoped isolated {@link BrowserContext.BrowserContext}
- * from the {@link BrowserPool} service in context.
- *
- * @see {@link withContext} for the `Effect` combinator variant
+ * from the {@link BrowserPool} service.
  *
  * @stability experimental
  * @category layers
@@ -356,21 +277,8 @@ export const layerContext = (
 ): Layer.Layer<BrowserContext.BrowserContext, BrowserError.BrowserError, BrowserPool> =>
   Layer.effect(
     InternalServices.BrowserContext,
-    Effect.flatMap(BrowserPool, (pool) => InternalDrivers.getPoolDriver(pool).acquireContext(options))
+    Effect.flatMap(BrowserPool, (pool) => pool.newContext(options))
   )
-
-/**
- * Retrieves current pool utilization statistics from the {@link BrowserPool}
- * service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const stats: Effect.Effect<Pool.Stats, never, BrowserPool> = Effect.flatMap(
-  BrowserPool,
-  (pool) => InternalDrivers.getPoolDriver(pool).stats
-)
 
 /**
  * Transforms a `Layer` providing {@link BrowserPool} so every checkout merges
@@ -418,14 +326,14 @@ export const withDefaultContext: {
   ): Layer.Layer<ROut | BrowserPool, E, RIn | Exclude<BrowserPool, ROut>> =>
     Layer.effect(
       BrowserPool,
-      Effect.map(BrowserPool, (pool) => InternalDrivers.getPoolDriver(pool).withDefaultContext(defaults))
+      Effect.map(BrowserPool, (pool) => pool.withDefaultContext(defaults))
     ).pipe(Layer.provideMerge(layer))
 )
 
 /**
  * Transforms a `Layer` providing {@link BrowserPool} so every checked-out
- * context runs the scoped `setup` layer or effect immediately after creation
- * (before any page is opened or navigated).
+ * context runs the scoped `setup` callback immediately after creation (before
+ * any page is opened or navigated).
  *
  * @see {@link withDefaultContext} for configuring default context options
  * @see {@link withPageSetup} for running scoped setup on every checked-out page
@@ -435,51 +343,58 @@ export const withDefaultContext: {
  * @since 0.1.0
  */
 export const withContextSetup: {
-  <RSetup>(
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+  <RSetup = never>(
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): <ROut, E, RIn>(
     layer: Layer.Layer<ROut, E, RIn>
   ) => Layer.Layer<
     ROut | BrowserPool,
     E,
-    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | BrowserContext.BrowserContext | ROut>
+    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | BrowserPool,
     E,
-    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | BrowserContext.BrowserContext | ROut>
+    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
 } = Function.dual(
   2,
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (context: BrowserContext.BrowserContext) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | BrowserPool,
     E,
-    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | BrowserContext.BrowserContext | ROut>
+    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   > =>
     InternalDrivers.transformLayerWithSetup(
       BrowserPool,
       layer,
       setup,
-      (pool, bound: InternalDrivers.ContextSetupEffect) => InternalDrivers.getPoolDriver(pool).withContextSetup(bound)
+      (pool, bound) => pool.withContextSetup(bound)
     )
 )
 
 /**
- * Transforms a `Layer` providing {@link BrowserPool} so every checked-out
- * page runs the scoped `setup` layer or effect (with `Page | Frame` provided)
- * after the blank page opens and before any optional `goto`.
+ * Transforms a `Layer` providing {@link BrowserPool} so every checked-out page
+ * runs the scoped `setup` callback after the blank page opens and before any
+ * optional `goto`.
+ *
+ * **Example** (Configuring dialog handling on every checked-out page)
+ *
+ * ```ts
+ * import { NodeServices } from "@effect/platform-node"
+ * import { Layer } from "effect"
+ * import { BrowserPool, Chromium, Dialog } from "kurogo"
+ *
+ * const AppPool = Chromium.layerPool({ min: 1, max: 4 }).pipe(
+ *   BrowserPool.withPageSetup((page) => page.onDialog(Dialog.autoDismiss)),
+ *   Layer.provide(NodeServices.layer)
+ * )
+ * ```
  *
  * @see {@link withDefaultContext} for configuring default context options
  * @see {@link withContextSetup} for running scoped setup on every checked-out context
@@ -489,67 +404,37 @@ export const withContextSetup: {
  * @since 0.1.0
  */
 export const withPageSetup: {
-  <RSetup>(
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+  <RSetup = never>(
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): <ROut, E, RIn>(
     layer: Layer.Layer<ROut, E, RIn>
   ) => Layer.Layer<
     ROut | BrowserPool,
     E,
-    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | Page.Page | Frame.Frame | ROut>
+    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | BrowserPool,
     E,
-    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | Page.Page | Frame.Frame | ROut>
+    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   >
 } = Function.dual(
   2,
-  <ROut, E, RIn, RSetup>(
+  <ROut, E, RIn, RSetup = never>(
     layer: Layer.Layer<ROut, E, RIn>,
-    setup:
-      | Layer.Layer<never, BrowserError.BrowserError, RSetup>
-      | Effect.Effect<any, BrowserError.BrowserError, RSetup>
+    setup: (page: Page.Page) => Effect.Effect<unknown, BrowserError.BrowserError, RSetup>
   ): Layer.Layer<
     ROut | BrowserPool,
     E,
-    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | Page.Page | Frame.Frame | ROut>
+    RIn | Exclude<BrowserPool, ROut> | Exclude<RSetup, Scope.Scope | ROut>
   > =>
     InternalDrivers.transformLayerWithSetup(
       BrowserPool,
       layer,
       setup,
-      (pool, bound: InternalDrivers.PageSetupEffect) => InternalDrivers.getPoolDriver(pool).withPageSetup(bound)
+      (pool, bound) => pool.withPageSetup(bound)
     )
 )
-
-/**
- * Borrows a pooled {@link Browser.Browser} slot directly from the
- * {@link BrowserPool} service in context.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const get: Effect.Effect<Browser.Browser, BrowserError.BrowserError, BrowserPool | Scope.Scope> = Effect.flatMap(
-  BrowserPool,
-  (pool) => InternalDrivers.getPoolDriver(pool).get
-)
-
-/**
- * Marks a pooled {@link Browser.Browser} unhealthy in the {@link BrowserPool}
- * service in context so it is closed and replaced instead of reused.
- *
- * @stability experimental
- * @category accessors
- * @since 0.1.0
- */
-export const invalidate = (browser: Browser.Browser): Effect.Effect<void, never, BrowserPool> =>
-  Effect.flatMap(BrowserPool, (pool) => InternalDrivers.getPoolDriver(pool).invalidate(browser))

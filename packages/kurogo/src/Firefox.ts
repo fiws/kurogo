@@ -4,9 +4,9 @@
  *
  * Launches local Firefox processes with `--remote-debugging-port=0` and
  * connects to the WebDriver BiDi WebSocket endpoint advertised on stderr,
- * connects directly to remote BiDi WebSocket endpoints, and exposes ambient
- * WebDriver BiDi escape hatches via {@link bidi}, {@link bidiContext}, and
- * {@link send}.
+ * connects directly to remote BiDi WebSocket endpoints, and exposes
+ * explicit-handle WebDriver BiDi escape hatches via {@link bidi},
+ * {@link bidiContext}, and {@link send}.
  *
  * @stability experimental
  * @since 0.1.0
@@ -189,8 +189,8 @@ export const resolveExecutable = (options?: {
   })
 
 /**
- * Creates a scoped {@link Browser.Browser} over the
- * {@link BidiClient.BidiClient} service in context.
+ * Creates a scoped {@link Browser.Browser} over an existing
+ * {@link BidiClient.BidiClient}.
  *
  * **Details**
  *
@@ -204,18 +204,21 @@ export const resolveExecutable = (options?: {
  * @category constructors
  * @since 0.1.0
  */
-export const fromBidi = (options?: {
-  readonly defaultTimeout?: Duration.Input | undefined
-  readonly capabilities?: Session.CapabilityRequest | undefined
-  /** Existing absolute directory path on the browser host where downloaded files are saved; not deleted when the browser closes. */
-  readonly downloadsPath?: string | undefined
-}): Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope | BidiClient.BidiClient> =>
+export const fromBidi = (
+  client: BidiClient.BidiClient,
+  options?: {
+    readonly defaultTimeout?: Duration.Input | undefined
+    readonly capabilities?: Session.CapabilityRequest | undefined
+    /** Existing absolute directory path on the browser host where downloaded files are saved; not deleted when the browser closes. */
+    readonly downloadsPath?: string | undefined
+  }
+): Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope> =>
   InternalBidiBrowser.makeBrowser({
     defaultTimeout: options?.defaultTimeout,
     capabilities: options?.capabilities,
     downloadsPath: options?.downloadsPath,
     explicitDownloadsPath: options?.downloadsPath !== undefined
-  })
+  }).pipe(Effect.provideService(BidiClient.BidiClient, client))
 
 /**
  * Layer that provides {@link Browser.Browser} from the
@@ -239,7 +242,10 @@ export const layerFromBidi = (options?: {
   /** Existing absolute directory path on the browser host where downloaded files are saved; not deleted when the browser closes. */
   readonly downloadsPath?: string | undefined
 }): Layer.Layer<Browser.Browser, BrowserError.BrowserError, BidiClient.BidiClient> =>
-  Layer.effect(Browser.Browser, fromBidi(options))
+  Layer.effect(
+    Browser.Browser,
+    Effect.flatMap(BidiClient.BidiClient, (client) => fromBidi(client, options))
+  )
 
 /**
  * Creates a scoped {@link Browser.Browser} connected directly to a WebDriver
@@ -473,16 +479,20 @@ export const launch: (
  * import { NodeServices } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Firefox, Page } from "kurogo"
+ * import { Browser, Firefox } from "kurogo"
  *
  * const BrowserLayer = Firefox.layerLaunch().pipe(
  *   Layer.provide(Layer.mergeAll(NodeServices.layer, Socket.layerWebSocketConstructorGlobal))
  * )
  *
- * const program = Effect.gen(function*() {
- *   yield* Page.goto("https://example.com")
- *   return yield* Page.title
- * }).pipe(Page.withIsolated(), Effect.provide(BrowserLayer))
+ * const program = Effect.scoped(
+ *   Effect.gen(function*() {
+ *     const browser = yield* Browser.Browser
+ *     const page = yield* browser.newPage()
+ *     yield* page.goto("https://example.com")
+ *     return yield* page.title
+ *   })
+ * ).pipe(Effect.provide(BrowserLayer))
  * ```
  *
  * @stability experimental
@@ -516,93 +526,88 @@ export const layerPool = (
 > => InternalLauncher.layerPoolFor(launch(options), options)
 
 /**
- * Reads the underlying root {@link BidiClient.BidiClient} from the ambient
- * BiDi-backed {@link Browser.Browser} service in context.
+ * Extracts the underlying root {@link BidiClient.BidiClient} from a
+ * BiDi-backed {@link Browser.Browser}.
  *
  * **Details**
  *
- * Fails with {@link BrowserError.UnsupportedError} when the ambient browser is
- * backed by a non-BiDi protocol.
+ * Fails with {@link BrowserError.UnsupportedError} when `browser` is backed by
+ * a non-BiDi protocol.
  *
- * @see {@link bidiContext} for reading the ambient frame's BiDi browsing context ID
- * @see {@link send} for sending a typed BiDi command using the ambient frame's BiDi client
+ * @see {@link bidiContext} for reading a page or frame's BiDi browsing context ID
+ * @see {@link send} for sending a typed BiDi command
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
-export const bidi: Effect.Effect<
-  BidiClient.BidiClient,
-  BrowserError.BrowserError,
-  Browser.Browser
-> = InternalBidiBrowser.bidiClientAccessor
+export const bidi: (
+  browser: Browser.Browser
+) => Effect.Effect<BidiClient.BidiClient, BrowserError.BrowserError> = InternalBidiBrowser.getBidiClient
 
 /**
- * Reads the underlying W3C WebDriver BiDi browsing context identifier from the
- * ambient BiDi-backed {@link Frame.Frame} service in context.
+ * Extracts the underlying W3C WebDriver BiDi browsing context identifier from a
+ * BiDi-backed {@link Page.Page} or {@link Frame.Frame}.
  *
  * **Details**
  *
- * Fails with {@link BrowserError.UnsupportedError} when the ambient frame is
- * backed by a non-BiDi protocol.
+ * Fails with {@link BrowserError.UnsupportedError} when `target` is backed by
+ * a non-BiDi protocol.
  *
  * @see {@link bidi} for reading the browser's root `BidiClient`
- * @see {@link send} for sending a typed BiDi command using the ambient frame's BiDi client
+ * @see {@link send} for sending a typed BiDi command
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
-export const bidiContext: Effect.Effect<
-  BrowsingContext.BrowsingContext,
-  BrowserError.BrowserError,
-  Frame.Frame
-> = InternalBidiBrowser.bidiContextAccessor
+export const bidiContext: (
+  target: Page.Page | Frame.Frame
+) => Effect.Effect<BrowsingContext.BrowsingContext, BrowserError.BrowserError> = InternalBidiBrowser.getBidiContext
 
 /**
  * Sends a typed W3C WebDriver BiDi {@link Bidi.Command} over the underlying
- * {@link BidiClient.BidiClient} reachable from the ambient {@link Frame.Frame}
- * service in context, mapping protocol or transport failures to
+ * {@link BidiClient.BidiClient} reachable from `target` ({@link Page.Page} or
+ * {@link Frame.Frame}), mapping protocol or transport failures to
  * {@link BrowserError.BrowserError}.
  *
  * **Details**
  *
- * Requires {@link Frame.Frame} (matching `Chromium.send`) so raw BiDi commands
- * can be sent inside `BrowserPool.withPage`, `Page.withIsolated`, and
- * `Frame.within` without needing {@link Browser.Browser} in context. Preserves
- * the exact parameter requirement and result typing of
+ * Preserves the exact parameter requirement and result typing of
  * {@link BidiClient.BidiClient.send}. Fails with
  * {@link BrowserError.UnsupportedError} when run against a non-BiDi backend.
  *
  * **Gotchas**
  *
  * Unlike CDP sessions, WebDriver BiDi commands are dispatched on the root
- * `BidiClient` and are not implicitly scoped to the ambient frame; commands
- * that target a specific browsing context must pass `yield* Firefox.bidiContext`
+ * `BidiClient` and are not implicitly scoped to `target`; commands that target
+ * a specific browsing context must pass `yield* Firefox.bidiContext(target)`
  * explicitly in their parameters.
  *
- * **Example** (Sending a typed WebDriver BiDi command for the current frame)
+ * **Example** (Sending a typed WebDriver BiDi command for a page)
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Firefox } from "kurogo"
+ * import { Firefox, Page } from "kurogo"
  * import { BrowsingContext } from "kurogo/bidi-protocol"
  *
  * const captureBase64 = Effect.gen(function*() {
- *   const context = yield* Firefox.bidiContext
- *   const result = yield* Firefox.send(BrowsingContext.captureScreenshot, { context })
+ *   const page = yield* Page.Page
+ *   const context = yield* Firefox.bidiContext(page)
+ *   const result = yield* Firefox.send(page, BrowsingContext.captureScreenshot, { context })
  *   return result.data
  * })
  * ```
  *
- * @see {@link bidiContext} for reading the ambient frame's BiDi browsing context ID
+ * @see {@link bidiContext} for reading a page or frame's BiDi browsing context ID
  * @see {@link bidi} for reading the browser's root `BidiClient`
  *
  * @stability experimental
- * @category accessors
+ * @category utils
  * @since 0.1.0
  */
 export const send: <Method extends string, Params, Result>(
+  target: Page.Page | Frame.Frame,
   command: Bidi.Command<Method, Params, Result>,
   ...args: BidiClient.CommandArgs<Params>
-) => Effect.Effect<Result, BrowserError.BrowserError, Frame.Frame> = InternalBidiBrowser.sendBidiCommand
+) => Effect.Effect<Result, BrowserError.BrowserError> = InternalBidiBrowser.sendBidiCommand

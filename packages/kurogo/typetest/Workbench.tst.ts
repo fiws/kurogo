@@ -1,8 +1,8 @@
-import { Context, Effect, Schema, type Scope } from "effect"
+import { Context, Effect, type Layer, Schema, type Scope } from "effect"
 import { Command, Component, UiSchema, type View } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
-import { type BrowserPool, Dialog, type Frame, Intercept, type Page } from "kurogo"
+import { type BrowserPool, Dialog, Intercept, type Page } from "kurogo"
 import { type Play, Workbench } from "kurogo/testing"
 import { describe, expect, it } from "tstyche"
 
@@ -82,65 +82,136 @@ const genericCases = Case.make(GenericComp, {
 
 declare const anyCase: Case.Case<Case.AnyComponent, never>
 declare const maybeUrl: string | undefined
+declare const page: Page.Page
+declare const pool: BrowserPool.BrowserPool
+declare const wb: Workbench.Workbench
 
 describe("kurogo/testing Workbench types", () => {
-  it("infers Workbench requirement from options.url presence", () => {
-    expect(Workbench.make(htmlCases.ready)).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Workbench.Workbench | Page.Page | Scope.Scope>
+  it("types Workbench handle methods, fromPool, pool-bound layer, and standalone make / open with zero leaked handles in R", () => {
+    expect(Workbench.layer("http://127.0.0.1:5173")).type.toBe<
+      Layer.Layer<Workbench.Workbench, never, BrowserPool.BrowserPool>
     >()
-    expect(Workbench.make(htmlCases.ready, { failOnPageError: true })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Workbench.Workbench | Page.Page | Scope.Scope>
+    expect(Workbench.layer({ url: "http://127.0.0.1:5173", bare: false, waitForReady: false })).type.toBe<
+      Layer.Layer<Workbench.Workbench, never, BrowserPool.BrowserPool>
     >()
-    expect(Workbench.make(htmlCases.ready, { url: undefined })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Workbench.Workbench | Page.Page | Scope.Scope>
-    >()
-    expect(Workbench.make(htmlCases.ready, { url: maybeUrl })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Workbench.Workbench | Page.Page | Scope.Scope>
-    >()
-    expect(Workbench.make(htmlCases.ready, { url: "http://127.0.0.1:5173" })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Page.Page | Scope.Scope>
-    >()
-    expect(Workbench.make("HtmlComp/ready", { url: "http://127.0.0.1:5173" })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Page.Page | Scope.Scope>
+    expect(Workbench.fromPool(pool, "http://127.0.0.1:5173")).type.toBe<Workbench.Workbench>()
+    expect(Workbench.fromPool(pool, { url: "http://127.0.0.1:5173", bare: false, waitForReady: false })).type.toBe<
+      Workbench.Workbench
     >()
 
-    expect(Workbench.open(htmlCases.ready)).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Workbench.Workbench | BrowserPool.BrowserPool | Scope.Scope>
+    const u: unknown = null
+    if (Workbench.isWorkbench(u)) {
+      expect(u).type.toBe<Workbench.Workbench>()
+    }
+
+    // Workbench handle methods require no Workbench, Page, or BrowserPool in R
+    expect(wb.url).type.toBe<string>()
+    expect(wb.bare).type.toBe<boolean>()
+    expect(wb.waitForReady).type.toBe<boolean>()
+    expect(wb.caseUrl(htmlCases.ready)).type.toBe<string>()
+    expect(wb.caseUrl("HtmlComp/ready", { bare: false })).type.toBe<string>()
+
+    expect(wb.make(page, htmlCases.ready)).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
-    expect(Workbench.open(htmlCases.ready, { url: maybeUrl })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, Workbench.Workbench | BrowserPool.BrowserPool | Scope.Scope>
+    expect(wb.make(page, htmlCases.ready, { failOnPageError: true })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(wb.make(page, htmlCases.ready, { url: undefined })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(wb.make(page, htmlCases.ready, { url: maybeUrl })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(wb.make(page, "HtmlComp/ready", { url: "http://127.0.0.1:5173" })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+
+    expect(wb.open(htmlCases.ready)).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(wb.open(htmlCases.ready, { url: maybeUrl })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
     expect(
-      Workbench.open(htmlCases.ready, {
+      wb.open(htmlCases.ready, {
+        context: { viewport: { width: 1280, height: 720 } }
+      })
+    ).type.toBe<Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>>()
+
+    // Standalone Workbench.make and Workbench.open require url: string and have R = Scope | RRoutes | RDialogs | RFailure
+    expect(Workbench.make(page, htmlCases.ready, { url: "http://127.0.0.1:5173" })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(Workbench.make(page, "HtmlComp/ready", { url: "http://127.0.0.1:5173" })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(
+      Workbench.open(pool, htmlCases.ready, {
         url: "http://127.0.0.1:5173",
         context: { viewport: { width: 1280, height: 720 } }
       })
-    ).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, BrowserPool.BrowserPool | Scope.Scope>
-    >()
+    ).type.toBe<Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>>()
+
+    // Omitting url (or passing undefined / string | undefined) on standalone Workbench.make / Workbench.open raises a type error
+    expect(Workbench.make).type.not.toBeCallableWith(page, htmlCases.ready)
+    expect(Workbench.make).type.not.toBeCallableWith(page, htmlCases.ready, { failOnPageError: true })
+    expect(Workbench.make).type.not.toBeCallableWith(page, htmlCases.ready, { url: undefined })
+    expect(Workbench.make).type.not.toBeCallableWith(page, htmlCases.ready, { url: maybeUrl })
+    expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready)
+    expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready, { failOnPageError: true })
+    expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready, { url: undefined })
+    expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready, { url: maybeUrl })
+    expect(wb.open).type.not.toBeCallableWith(pool, htmlCases.ready)
   })
 
-  it("propagates setup option requirements while excluding Page and Frame", () => {
+  it("propagates setup option requirements (RRoutes | RDialogs | RFailure) without leaking handles", () => {
     const route = Intercept.route(
       "**/api/save",
       () => Effect.map(RouteDep, (token) => Intercept.fulfill({ body: token }))
     )
-    const dialogHandler: Dialog.Handler<DialogDep | Page.Page | Frame.Frame> = () =>
-      Effect.map(DialogDep, (text) => Dialog.accept(text))
+    const dialogHandler: Dialog.Handler<DialogDep> = () => Effect.map(DialogDep, (text) => Dialog.accept(text))
 
     expect(
-      Workbench.open(htmlCases.ready, {
+      Workbench.open(pool, htmlCases.ready, {
+        url: "http://127.0.0.1:5173",
+        routes: route,
+        dialogs: dialogHandler,
+        onFailure: (ctx) => Effect.all([ctx.page.title, FailureDep], { discard: true })
+      })
+    ).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RouteDep | DialogDep | FailureDep>
+    >()
+
+    expect(
+      Workbench.make(page, htmlCases.ready, {
         url: "http://127.0.0.1:5173",
         routes: route,
         dialogs: dialogHandler,
         onFailure: () => Effect.asVoid(FailureDep)
       })
     ).type.toBe<
-      Effect.Effect<
-        Play.Play,
-        Play.PlayError,
-        BrowserPool.BrowserPool | Scope.Scope | RouteDep | DialogDep | FailureDep
-      >
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RouteDep | DialogDep | FailureDep>
+    >()
+
+    expect(
+      wb.open(htmlCases.ready, {
+        routes: route,
+        dialogs: dialogHandler,
+        onFailure: (ctx) => Effect.all([ctx.page.title, FailureDep], { discard: true })
+      })
+    ).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RouteDep | DialogDep | FailureDep>
+    >()
+
+    expect(
+      wb.make(page, htmlCases.ready, {
+        routes: route,
+        dialogs: dialogHandler,
+        onFailure: () => Effect.asVoid(FailureDep)
+      })
+    ).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RouteDep | DialogDep | FailureDep>
     >()
   })
 
@@ -151,23 +222,42 @@ describe("kurogo/testing Workbench types", () => {
     expect(Workbench.url(anyCase, "http://127.0.0.1:5173")).type.toBe<string>()
     expect(Workbench.url("HtmlComp/ready", "http://127.0.0.1:5173")).type.toBe<string>()
 
-    expect(Workbench.open(hostCases.needsHtmlHost, { url: "http://127.0.0.1:5173" })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, BrowserPool.BrowserPool | Scope.Scope>
+    expect(Workbench.open(pool, hostCases.needsHtmlHost, { url: "http://127.0.0.1:5173" })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
-    expect(Workbench.open(genericCases.ready, { url: "http://127.0.0.1:5173" })).type.toBe<
-      Effect.Effect<Play.Play, Play.PlayError, BrowserPool.BrowserPool | Scope.Scope>
+    expect(Workbench.open(pool, genericCases.ready, { url: "http://127.0.0.1:5173" })).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(wb.open(hostCases.needsHtmlHost)).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+    >()
+    expect(wb.make(page, genericCases.ready)).type.toBe<
+      Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
     >()
 
     expect(Workbench.url).type.not.toBeCallableWith(htmlCases.missingService, "http://127.0.0.1:5173")
-    expect(Workbench.open).type.not.toBeCallableWith(htmlCases.missingService, { url: "http://127.0.0.1:5173" })
-    expect(Workbench.make).type.not.toBeCallableWith(htmlCases.missingService)
+    expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.missingService, { url: "http://127.0.0.1:5173" })
+    expect(Workbench.make).type.not.toBeCallableWith(page, htmlCases.missingService, { url: "http://127.0.0.1:5173" })
+    expect(wb.open).type.not.toBeCallableWith(htmlCases.missingService)
+    expect(wb.make).type.not.toBeCallableWith(page, htmlCases.missingService)
 
     expect(Workbench.url).type.not.toBeCallableWith(foreignCase, "http://127.0.0.1:5173")
-    expect(Workbench.open).type.not.toBeCallableWith(foreignCase, { url: "http://127.0.0.1:5173" })
+    expect(Workbench.open).type.not.toBeCallableWith(pool, foreignCase, { url: "http://127.0.0.1:5173" })
+    expect(Workbench.make).type.not.toBeCallableWith(page, foreignCase, { url: "http://127.0.0.1:5173" })
+    expect(wb.open).type.not.toBeCallableWith(foreignCase)
+    expect(wb.make).type.not.toBeCallableWith(page, foreignCase)
   })
 
-  it("rejects raw html option on Workbench.open and Workbench.make", () => {
-    expect(Workbench.open).type.not.toBeCallableWith(htmlCases.ready, { url: "http://127.0.0.1:5173", html: "<div/>" })
-    expect(Workbench.make).type.not.toBeCallableWith(htmlCases.ready, { url: "http://127.0.0.1:5173", html: "<div/>" })
+  it("rejects raw html option on Workbench.open, Workbench.make, wb.open, and wb.make", () => {
+    expect(Workbench.open).type.not.toBeCallableWith(pool, htmlCases.ready, {
+      url: "http://127.0.0.1:5173",
+      html: "<div/>"
+    })
+    expect(Workbench.make).type.not.toBeCallableWith(page, htmlCases.ready, {
+      url: "http://127.0.0.1:5173",
+      html: "<div/>"
+    })
+    expect(wb.open).type.not.toBeCallableWith(htmlCases.ready, { html: "<div/>" })
+    expect(wb.make).type.not.toBeCallableWith(page, htmlCases.ready, { html: "<div/>" })
   })
 })

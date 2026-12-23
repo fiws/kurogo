@@ -23,7 +23,7 @@ Local launching works with an existing Chrome, Chromium, Edge, Firefox, or TinyB
 ```ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Schema } from "effect"
-import { Browser, Chromium, Locator, Page } from "kurogo"
+import { Browser, Chromium, Locator } from "kurogo"
 
 const Summary = Schema.Struct({
   title: Schema.String,
@@ -36,18 +36,21 @@ const submitButton = Locator.role("button", { name: "Search" })
 const browserLayer = Layer.provide(Chromium.layerLaunch(), NodeServices.layer)
 
 const program = Effect.gen(function*() {
-  yield* Page.goto("https://example.com")
-  yield* Locator.fill(searchInput, "effect")
-  yield* Locator.click(submitButton)
+  const browser = yield* Browser.Browser
+  const page = yield* browser.newPage({ viewport: { width: 1280, height: 800 } })
 
-  const summary = yield* Page.evaluate(Summary, () => ({
+  yield* page.goto("https://example.com")
+  yield* page.fill(searchInput, "effect")
+  yield* page.click(submitButton)
+
+  const summary = yield* page.evaluate(Summary, () => ({
     title: document.title,
     links: document.querySelectorAll("a").length
   }))
 
   yield* Console.log(summary)
 }).pipe(
-  Page.withIsolated({ viewport: { width: 1280, height: 800 } }),
+  Effect.scoped,
   Browser.withDefaultTimeout("10 seconds"),
   Effect.provide(browserLayer)
 )
@@ -59,17 +62,17 @@ Executables are discovered automatically from `PATH`, standard OS locations, and
 
 ## How it works
 
-- **Scoped services, not stateful objects.** `Browser`, `BrowserContext`, `Page`, `Frame`, and `BrowserPool` are opaque Effect services. Opening a page provides both `Page` and `Frame` (bound to the main frame) and closes the tab, context, or browser automatically when the enclosing `Scope` finishes or is interrupted.
-- **Unbound, reusable locators.** Locators are plain values that auto-wait and resolve against whichever `Frame` is in context. Define them once at module scope and reuse them across pages, tests, and nested iframes (via `Frame.within`).
-- **Declarative page policies.** Attach network routes (`Intercept`) and JavaScript dialog handlers (`Dialog`) as layers or scoped wrappers. Handlers are regular Effects, so they can yield your own services directly.
+- **Explicit scoped handles, zero leaked dependencies.** Yield `Browser.Browser`, `BrowserPool.BrowserPool`, `BrowserContext.BrowserContext`, or `Page.Page` explicitly at the boundary and invoke methods directly on the handle (`page.goto(...)`, `page.click(loc)`, `context.cookies()`). Operations on handles have `R = never` (or `Scope` when registering scoped resources), so browser dependencies never leak silently through helper functions. Tabs, contexts, and browsers still close automatically when the enclosing `Scope` finishes or is interrupted.
+- **Pure, reusable locators.** `Locator` values are pure, frame-agnostic descriptors defined once at module scope and refined with `Locator.*` combinators (`Locator.find`, `Locator.filter`, `Locator.nth`, etc.). Pass them directly to any `Page` or child `Frame` (resolved via `page.frame(...)`) with `page.click(loc)`, `frame.fill(loc, value)`, or `Expect.text(page, loc, "1")`.
+- **Declarative scoped policies.** Attach network routes (`page.addRoute` / `context.addRoute`), JavaScript dialog handlers (`page.onDialog`), init scripts (`page.addInitScript` / `context.addInitScript`), and event listeners (`page.onEvent`) directly to handles in a `Scope`, or configure shared setup across every page/context on a browser or pool layer with `Browser.withPageSetup` / `BrowserPool.withPageSetup`. Handlers are regular Effects, so they can yield your own services directly.
 - **Typed errors.** Operations fail with `BrowserError` wrapping a discriminated `reason` (such as `TimeoutError`, `NavigationError`, `ActionabilityError`, or `StrictModeError`), which can be caught selectively with `Effect.catchReason`.
 
 ## Network interception and dialogs
 
-Compose routes into a table and attach them alongside dialog handlers as a layer on the page:
+Compose routes into a table and attach them alongside dialog handlers inside a `Scope`:
 
 ```ts
-import { Effect, Layer } from "effect"
+import { Effect } from "effect"
 import { Dialog, Intercept, Page } from "kurogo"
 
 const routes = Intercept.all([
@@ -77,21 +80,21 @@ const routes = Intercept.all([
   Intercept.block({ resourceType: "image" })
 ])
 
-const pageSetup = Layer.mergeAll(
-  Intercept.layer(routes),
-  Dialog.layerAutoDismiss
+const run = Effect.scoped(
+  Effect.gen(function*() {
+    const page = yield* Page.Page
+    yield* page.addRoute(routes)
+    yield* page.onDialog(Dialog.autoDismiss)
+    yield* page.goto("http://localhost:3000")
+  })
 )
-
-const run = Effect.gen(function*() {
-  yield* Page.goto("http://localhost:3000")
-}).pipe(Effect.provide(pageSetup))
 ```
 
-Use `Intercept.route` when a response depends on request details or ambient Effect services, or `Intercept.layerContext` to intercept across every tab in a `BrowserContext`. Static matchers are pushed down to the browser protocol when supported so unrelated traffic isn't paused.
+Use `Intercept.route` when a response depends on request details or Effect services, or `context.addRoute` to intercept across every tab in a `BrowserContext`. Static matchers are pushed down to the browser protocol when supported so unrelated traffic isn't paused.
 
 ## Testing with `@effect/vitest`
 
-`BrowserPool` pairs directly with `@effect/vitest`'s `layer` / `it.layer`. Share one browser process across a suite while each test runs inside `BrowserPool.withPage(...)`, which opens a fresh isolated incognito context and tab, runs any configured setup, provides `Page` and `Frame`, and tears both down when the test exits.
+`BrowserPool` pairs directly with `@effect/vitest`'s `layer` / `it.layer`. Share one browser process across a suite while each test yields `BrowserPool.BrowserPool` and acquires an isolated scoped page with `pool.newPage(...)`, which opens a fresh incognito context and tab, runs any configured setup, and tears both down when the test scope closes.
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
@@ -105,18 +108,25 @@ const cartCount = Locator.testId("cart-count")
 
 const poolLayer = Chromium.layerPool().pipe(
   BrowserPool.withDefaultContext({ viewport: { width: 1280, height: 800 } }),
-  BrowserPool.withPageSetup(Dialog.layerAutoDismiss),
+  BrowserPool.withPageSetup((page) => page.onDialog(Dialog.autoDismiss)),
   Layer.provide(NodeServices.layer)
 )
 
 layer(poolLayer, { excludeTestServices: true, concurrent: true })("checkout", (it) => {
-  it.effect("loads the homepage", () => BrowserPool.withPage(Expect.title("Shop"), "http://localhost:3000"))
+  it.effect("loads the homepage", () =>
+    Effect.gen(function*() {
+      const pool = yield* BrowserPool.BrowserPool
+      const page = yield* pool.newPage("http://localhost:3000")
+      yield* page.pipe(Expect.title("Shop"))
+    }))
 
   it.effect("adds an item to the cart", () =>
     Effect.gen(function*() {
-      yield* Locator.click(addToCartButton)
-      yield* Expect.text(cartCount, "1")
-    }).pipe(BrowserPool.withPage("http://localhost:3000/items/1")))
+      const pool = yield* BrowserPool.BrowserPool
+      const page = yield* pool.newPage("http://localhost:3000/items/1")
+      yield* page.click(addToCartButton)
+      yield* page.pipe(Expect.text(cartCount, "1"))
+    }))
 })
 ```
 
@@ -128,13 +138,13 @@ Notes when running against real Chromium, Firefox, or TinyBrowser:
 
 ### Multi-step flows with `Play`
 
-For interactive flows that need `Schema`-typed network gates, dialog expectations, deterministic browser clocks, or failure transcripts with pinned call-site stack traces, acquire a scoped `Play` cursor from `kurogo/testing` with `Play.open(...)` (or `Play.make(...)` on an existing `Page`):
+For interactive flows that need `Schema`-typed network gates, dialog expectations, deterministic browser clocks, or failure transcripts with pinned call-site stack traces, acquire a scoped `Play` cursor from `kurogo/testing` with `Play.open(pool, ...)` (or `Play.make(page, ...)` on an existing `Page`):
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Layer, Schema } from "effect"
-import { BrowserPool, Chromium, Locator, Page } from "kurogo"
+import { BrowserPool, Chromium, Locator } from "kurogo"
 import { Dialogs, Network, Play } from "kurogo/testing"
 
 const submitButton = Locator.role("button", { name: "Place order" })
@@ -160,7 +170,8 @@ const poolLayer = Chromium.layerPool().pipe(
 layer(poolLayer, { excludeTestServices: true, concurrent: true })("orders", (it) => {
   it.effect("submits an order after confirmation", () =>
     Effect.gen(function*() {
-      const play = yield* Play.open({
+      const pool = yield* BrowserPool.BrowserPool
+      const play = yield* Play.open(pool, {
         url: "/checkout",
         timeout: "5 seconds",
         hold: [CreateOrder],
@@ -186,7 +197,7 @@ layer(poolLayer, { excludeTestServices: true, concurrent: true })("orders", (it)
       )
 
       yield* play.expect.poll(
-        Page.evaluate(
+        play.page.evaluate(
           SummarySchema,
           () => ({ items: 1, status: document.querySelector("[role=status]")?.textContent ?? "" })
         ),
@@ -199,7 +210,7 @@ layer(poolLayer, { excludeTestServices: true, concurrent: true })("orders", (it)
 })
 ```
 
-When a test finishes cleanly, `Play` verifies that no held network request was left unresolved across any page (unless marked with `play.network.keepPending`), no expected dialog went unconsumed, and no fatal page or console error occurred. If the test already failed, those checks are skipped so the original error isn't masked, and `onFailure` hooks receive a `FailureContext` with pre-release snapshots of `pendingRequests`, `pageErrors`, and `consoleErrors`.
+When a test finishes cleanly, `Play` verifies that no held network request was left unresolved across any page (unless marked with `play.network.keepPending`), no expected dialog went unconsumed, and no fatal page or console error occurred. If the test already failed, those checks are skipped so the original error isn't masked, and `onFailure` hooks receive a `FailureContext` with the active `page` / `frame` handles and pre-release snapshots of `pendingRequests`, `pageErrors`, and `consoleErrors`.
 
 Key behaviors in `kurogo/testing`:
 
@@ -210,7 +221,7 @@ Key behaviors in `kurogo/testing`:
 
 ### Testing `effect/ui` cases (`Workbench`)
 
-Reuse `effect/ui` `Case` definitions served by `DevToolsVite`'s `/__workbench/` route with the same `Play` API. `Workbench.open` (or `Workbench.make` on an existing `Page`) navigates to `/__workbench/<Component>/<key>?bare`, waits for `#root[data-workbench-ready]`, and returns a `Play` cursor:
+Reuse `effect/ui` `Case` definitions served by `DevToolsVite`'s `/__workbench/` route with the same `Play` API. Provide `Workbench.layer(url)` over a `BrowserPool`, yield `Workbench.Workbench`, and call `wb.open(target, options?)` (or construct a handle directly with `Workbench.fromPool(pool, url)`, or call standalone `Workbench.open(pool, target, { url })` / `Workbench.make(page, target, { url })`)—each navigates to `/__workbench/<Component>/<key>?bare`, waits for `#root[data-workbench-ready]`, and returns a `Play` cursor:
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
@@ -220,22 +231,23 @@ import { Chromium, Locator } from "kurogo"
 import { Workbench } from "kurogo/testing"
 import { TodoItemCases } from "../src/TodoItem.cases.ts"
 
-const testLayer = Layer.merge(
-  Layer.provide(Chromium.layerPool(), NodeServices.layer),
-  Workbench.layer("http://127.0.0.1:5173")
+const testLayer = Workbench.layer("http://127.0.0.1:5173").pipe(
+  Layer.provideMerge(Chromium.layerPool()),
+  Layer.provide(NodeServices.layer)
 )
 
 layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
   it.effect("renders saved state", () =>
     Effect.gen(function*() {
-      const play = yield* Workbench.open(TodoItemCases.saved, { failOnPageError: true })
+      const wb = yield* Workbench.Workbench
+      const play = yield* wb.open(TodoItemCases.saved, { failOnPageError: true })
       yield* play.expect(Locator.role("button")).toBeVisible()
       yield* play.expect(Locator.role("button")).toHaveText("saved")
     }))
 })
 ```
 
-You can also pass `url` inline to omit `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
+You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.fromPool(pool, url)` without `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
 
 ## Browsers and raw protocol access
 
@@ -243,18 +255,19 @@ You can also pass `url` inline to omit `Workbench.layer`, pass a `"<Component>/<
 - **Firefox**: Launches with WebDriver BiDi over a loopback WebSocket via `Firefox.layerLaunch` or `Firefox.layerPool`, or connects remotely via `Firefox.layerConnect` / `Firefox.layerWebSocket`. Because BiDi uses WebSockets, provide `Socket.layerWebSocketConstructorGlobal` from `effect/socket` alongside your platform layer.
 - **TinyBrowser**: Launches a scoped `tinybrowser daemon serve` process over WebDriver BiDi via `TinyBrowser.layerLaunch` or `TinyBrowser.layerPool`, or connects to an existing daemon via `TinyBrowser.layerConnect` / `TinyBrowser.layerWebSocket`. Provide `Socket.layerWebSocketConstructorGlobal` alongside your platform layer. To connect to a running TinyBrowser daemon over CDP instead, use `Chromium.layerConnect`.
 
-When you need a protocol command that isn't wrapped at a high level, drop down to `kurogo/cdp-protocol` or `kurogo/bidi-protocol` directly against the ambient frame:
+When you need a protocol command that isn't wrapped at a high level, drop down to `kurogo/cdp-protocol` or `kurogo/bidi-protocol` directly on a `Page` or `Frame` handle:
 
 ```ts
-import { Chromium } from "kurogo"
+import { Chromium, type Page } from "kurogo"
 import * as Emulation from "kurogo/cdp-protocol/Emulation"
 
-const setTokyoTimezone = Chromium.send(Emulation.setTimezoneOverride, {
-  timezoneId: "Asia/Tokyo"
-})
+const setTokyoTimezone = (page: Page.Page) =>
+  Chromium.send(page, Emulation.setTimezoneOverride, {
+    timezoneId: "Asia/Tokyo"
+  })
 ```
 
-`Firefox.send` and `TinyBrowser.send` work the same way for WebDriver BiDi commands. All three modules also expose accessors for the underlying client (`cdp` / `bidi`) and frame session/context (`cdpSession` / `bidiContext`).
+`Firefox.send` and `TinyBrowser.send` work the same way for WebDriver BiDi commands. All three modules also expose helpers for the underlying client (`cdp(browser)` / `bidi(browser)`) and frame session/context (`cdpSession(page)` / `bidiContext(pageOrFrame)`).
 
 ## Modules
 
@@ -263,17 +276,17 @@ const setTokyoTimezone = Chromium.send(Emulation.setTimezoneOverride, {
 | Module                                 | Purpose                                                                   |
 | -------------------------------------- | ------------------------------------------------------------------------- |
 | `Browser`                              | Browser service, default timeouts, and multi-persona sessions             |
-| `BrowserClock`                         | Fake and paused browser clocks                                            |
+| `BrowserClock`                         | Fake and paused browser clock handle (`page.clock`)                       |
 | `BrowserContext`                       | Isolated incognito contexts, cookies, storage state, and init scripts     |
 | `BrowserPool`                          | Bounded pools of browsers and isolated concurrent pages                   |
 | `Page`                                 | Tabs, navigation, screenshots, PDFs, events, popups, and named tabs       |
-| `Frame`                                | Document evaluation and scoping into nested iframes                       |
-| `Locator`                              | Auto-waiting element selectors, actions, queries, and element screenshots |
+| `Frame`                                | Document evaluation and resolving nested iframes                          |
+| `Locator`                              | Pure selectors and bound auto-waiting element actions and queries         |
 | `Intercept`                            | Declarative network routing, mocking, blocking, and header/response edits |
 | `Dialog`                               | Handlers for `alert`, `confirm`, `prompt`, and `beforeunload` dialogs     |
-| `Download`                             | Capturing and saving file downloads                                       |
-| `FileChooser`                          | Supplying files to native file chooser dialogs                            |
-| `Keyboard` / `Mouse`                   | Low-level keyboard and pointer input                                      |
+| `Download`                             | Capturing and saving file downloads (`page.withDownload`)                 |
+| `FileChooser`                          | Supplying files to native file chooser dialogs (`page.withFileChooser`)   |
+| `Keyboard` / `Mouse`                   | Low-level keyboard and pointer input (`page.keyboard` / `page.mouse`)     |
 | `Chromium` / `Firefox` / `TinyBrowser` | Launchers, remote connectors, pools, and raw CDP/BiDi commands            |
 | `BrowserError`                         | Structured error wrapper and typed failure reasons                        |
 

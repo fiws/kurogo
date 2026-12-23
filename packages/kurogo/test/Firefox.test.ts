@@ -17,22 +17,7 @@ import {
 } from "effect"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as TestClock from "effect/testing/TestClock"
-import {
-  Browser,
-  BrowserClock,
-  BrowserContext,
-  BrowserPool,
-  Chromium,
-  Dialog,
-  Download,
-  Firefox,
-  Frame,
-  Intercept,
-  Keyboard,
-  Locator,
-  Mouse,
-  Page
-} from "kurogo"
+import { Browser, type BrowserContext, BrowserPool, Chromium, Dialog, Firefox, Intercept, Locator } from "kurogo"
 import { BidiClient, BidiError, BidiTransport } from "kurogo/bidi"
 import * as BrowsingContext from "kurogo/bidi-protocol/BrowsingContext"
 import * as Session from "kurogo/bidi-protocol/Session"
@@ -151,7 +136,7 @@ describe("Firefox / BiDi backend", () => {
         }
       })
 
-      const ver = yield* Browser.version.pipe(
+      const ver = yield* Effect.flatMap(Browser.Browser, (b) => b.version).pipe(
         Effect.provide(
           Firefox.layerLaunch({
             executablePath: "/usr/bin/firefox",
@@ -275,56 +260,64 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const bidiClient = yield* Firefox.bidi
-        assert.isTrue(BidiClient.isBidiClient(bidiClient))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const bidiClient = yield* Firefox.bidi(browser)
+          assert.isTrue(BidiClient.isBidiClient(bidiClient))
 
-        // Calling Chromium.cdp on a Firefox browser fails with UnsupportedError
-        const cdpErr = yield* Chromium.cdp.pipe(expectBrowserReason("UnsupportedError"))
-        assert.strictEqual(cdpErr.feature, "cdp")
+          // Calling Chromium.cdp on a Firefox browser fails with UnsupportedError
+          const cdpErr = yield* Chromium.cdp(browser).pipe(expectBrowserReason("UnsupportedError"))
+          assert.strictEqual(cdpErr.feature, "cdp")
 
-        yield* Effect.gen(function*() {
-          const pageId = yield* Page.id
-          assert.strictEqual(yield* Firefox.bidiContext, pageId)
+          const ctx = yield* browser.newContext({
+            ignoreHttpsErrors: true,
+            proxy: { server: "http://proxy.local:8080", bypass: ["localhost"] },
+            viewport: { width: 1024, height: 768 },
+            userAgent: "CustomAgent/1.0"
+          })
+          const page = yield* ctx.newPage
+          const pageId = page.id
+          assert.strictEqual(yield* Firefox.bidiContext(page), pageId)
 
-          const openPages = yield* BrowserContext.pages
+          const openPages = yield* ctx.pages
           assert.strictEqual(openPages.length, 1)
           assert.strictEqual(openPages[0]?.id, pageId)
 
           // goto + NavigationResponse
-          const navRes = yield* Page.goto("https://ok.test")
+          const navRes = yield* page.goto("https://ok.test")
           assert.isTrue(Option.isSome(navRes))
           if (Option.isSome(navRes)) {
             assert.strictEqual(navRes.value.status, 200)
           }
 
           // goto network failure -> NavigationError
-          const navErr = yield* Page.goto("https://bad.test").pipe(expectBrowserReason("NavigationError"))
+          const navErr = yield* page.goto("https://bad.test").pipe(expectBrowserReason("NavigationError"))
           assert.include(navErr.errorText, "NS_ERROR_UNKNOWN_HOST")
 
           // goBack at history boundary -> Option.none()
-          assert.isTrue(Option.isNone(yield* Page.goBack()))
+          assert.isTrue(Option.isNone(yield* page.goBack()))
 
-          // Unified Schema-aware Page.evaluate + EvaluationError
-          const decoded = yield* Page.evaluate(
+          // Unified Schema-aware page.evaluate + EvaluationError
+          const decoded = yield* page.evaluate(
             Schema.Struct({ title: Schema.String, count: Schema.Number }),
             () => ({ title: "Hello", count: 42 })
           )
           assert.deepStrictEqual(decoded, { title: "Hello", count: 42 })
 
-          const evalErr = yield* Page.evaluate(() => {
+          const evalErr = yield* page.evaluate(() => {
             throw new Error("boom")
           }).pipe(expectBrowserReason("EvaluationError"))
           assert.strictEqual(evalErr.text, "boom")
 
           // screenshot quality scaling (80 -> 0.8) & PDF inches -> cm conversion
-          const shot = yield* Page.screenshot({ format: "jpeg", quality: 80, fullPage: true })
+          const shot = yield* page.screenshot({ format: "jpeg", quality: 80, fullPage: true })
           assert.strictEqual(new TextDecoder().decode(shot), "fake-png")
           const shotCmd = mock.sent.find((c) => c.method === "browsingContext.captureScreenshot")
           assert.deepStrictEqual(shotCmd?.params.format, { type: "image/jpeg", quality: 0.8 })
           assert.strictEqual(shotCmd?.params.origin, "document")
 
-          const pdf = yield* Page.pdf({ paperWidth: 10, marginTop: 1, pageRanges: "1-2, 4" })
+          const pdf = yield* page.pdf({ paperWidth: 10, marginTop: 1, pageRanges: "1-2, 4" })
           assert.strictEqual(new TextDecoder().decode(pdf), "%PDF-1.4")
           const pdfCmd = mock.sent.find((c) => c.method === "browsingContext.print")
           assert.deepStrictEqual(pdfCmd?.params.page, { width: 25.4 })
@@ -332,79 +325,77 @@ describe("Firefox / BiDi backend", () => {
           assert.deepStrictEqual(pdfCmd?.params.pageRanges, ["1-2", "4"])
 
           // Cookies & Permissions
-          yield* BrowserContext.setCookies([{ name: "sid", value: Redacted.make("abc"), url: "https://ok.test/app" }])
-          const gotCookies = yield* BrowserContext.cookies(["https://ok.test/app"])
+          yield* ctx.setCookies([{ name: "sid", value: Redacted.make("abc"), url: "https://ok.test/app" }])
+          const gotCookies = yield* ctx.cookies(["https://ok.test/app"])
           assert.strictEqual(gotCookies.length, 1)
           assert.strictEqual(gotCookies[0].sameSite, "Lax")
 
-          yield* BrowserContext.grantPermissions(["notifications"], { origin: "https://ok.test" })
-          const permNoOrigin = yield* BrowserContext.grantPermissions(["notifications"]).pipe(
+          yield* ctx.grantPermissions(["notifications"], { origin: "https://ok.test" })
+          const permNoOrigin = yield* ctx.grantPermissions(["notifications"]).pipe(
             expectBrowserReason("UnsupportedError")
           )
           assert.include(permNoOrigin.feature, "origin")
-          yield* BrowserContext.clearPermissions
+          yield* ctx.clearPermissions
 
-          // Dialogs via Dialog.layer
-          yield* Effect.gen(function*() {
-            mock.pushEvent("browsingContext.userPromptOpened", {
-              context: pageId,
-              handler: "ignore",
-              message: "Password?",
-              type: "prompt",
-              defaultValue: ""
+          // Dialogs via page.onDialog
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* page.onDialog(() => Dialog.accept(Redacted.make("secret-answer")))
+              mock.pushEvent("browsingContext.userPromptOpened", {
+                context: pageId,
+                handler: "ignore",
+                message: "Password?",
+                type: "prompt",
+                defaultValue: ""
+              })
+              const handled = yield* Deferred.await(dialogHandled)
+              assert.deepStrictEqual(handled, { context: pageId, accept: true, userText: "secret-answer" })
             })
-            const handled = yield* Deferred.await(dialogHandled)
-            assert.deepStrictEqual(handled, { context: pageId, accept: true, userText: "secret-answer" })
-          }).pipe(
-            Effect.provide(Dialog.layer(() => Dialog.accept(Redacted.make("secret-answer"))))
           )
 
-          // Interception via Intercept.layer + automatic network.removeIntercept on scope close
-          yield* Effect.gen(function*() {
-            mock.pushEvent("network.beforeRequestSent", {
-              context: pageId,
-              isBlocked: true,
-              navigation: null,
-              redirectCount: 0,
-              timestamp: 200,
-              request: makeNetworkReq("req-api-1", "https://ok.test/api/users")
+          // Interception via page.addRoute + automatic network.removeIntercept on scope close
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* page.addRoute(
+                Intercept.route("**/api/*", () => Intercept.fulfill({ status: 201, body: "mocked" }))
+              )
+              mock.pushEvent("network.beforeRequestSent", {
+                context: pageId,
+                isBlocked: true,
+                navigation: null,
+                redirectCount: 0,
+                timestamp: 200,
+                request: makeNetworkReq("req-api-1", "https://ok.test/api/users")
+              })
+              const provideParams = yield* Deferred.await(fulfilled)
+              assert.strictEqual(provideParams.request, "req-api-1")
+              assert.strictEqual(provideParams.statusCode, 201)
             })
-            const provideParams = yield* Deferred.await(fulfilled)
-            assert.strictEqual(provideParams.request, "req-api-1")
-            assert.strictEqual(provideParams.statusCode, 201)
-          }).pipe(
-            Effect.provide(
-              Intercept.layer(Intercept.route("**/api/*", () => Intercept.fulfill({ status: 201, body: "mocked" })))
-            )
           )
           assert.isDefined(mock.sent.find((c) => c.method === "network.removeIntercept"))
 
-          // Console events via Page.expectEvent (eager subscribe before trigger)
-          const msg = yield* Effect.sync(() => {
-            mock.pushEvent("log.entryAdded", {
-              type: "console",
-              level: "info",
-              method: "log",
-              source: { realm: "r1", context: pageId },
-              text: "hi bidi",
-              timestamp: 300,
-              args: [{ type: "string", value: "hi bidi" }]
-            })
-          }).pipe(Page.expectEvent("console", (entry) => entry.text.includes("bidi")))
+          // Console events via page.expectEvent (eager subscribe before trigger)
+          const msg = yield* page.expectEvent(
+            Effect.sync(() => {
+              mock.pushEvent("log.entryAdded", {
+                type: "console",
+                level: "info",
+                method: "log",
+                source: { realm: "r1", context: pageId },
+                text: "hi bidi",
+                timestamp: 300,
+                args: [{ type: "string", value: "hi bidi" }]
+              })
+            }),
+            "console",
+            (entry) => entry.text.includes("bidi")
+          )
           assert.strictEqual(msg.text, "hi bidi")
-        }).pipe(
-          Page.withNew,
-          BrowserContext.withNew({
-            ignoreHttpsErrors: true,
-            proxy: { server: "http://proxy.local:8080", bypass: ["localhost"] },
-            viewport: { width: 1024, height: 768 },
-            userAgent: "CustomAgent/1.0"
-          })
-        )
-      }).pipe(Effect.provide(mock.layer))
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
-  it.effect("supports purely ambient Firefox.bidi, Firefox.bidiContext, and Firefox.send (R = Frame)", () =>
+  it.effect("supports explicit Firefox.bidi, Firefox.bidiContext, and Firefox.send", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBidiBrowser((cmd) => {
         if (cmd.method === "browsingContext.activate" && cmd.params.context === "missing-ctx") {
@@ -413,46 +404,47 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      // Use BrowserPool so only Page | Frame is provided (Browser is NOT in R)
+      // Use BrowserPool so only a Page handle is acquired (Browser is NOT in R)
       const poolLayer = BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
 
-      yield* Effect.gen(function*() {
-        const ctxId = yield* Firefox.bidiContext
-        assert.strictEqual(ctxId, yield* Frame.id)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const pool = yield* BrowserPool.BrowserPool
+          const page = yield* pool.newPage()
+          const ctxId = yield* Firefox.bidiContext(page)
+          assert.strictEqual(ctxId, page.id)
 
-        // Firefox.send with void-param command (no params required)
-        const status = yield* Firefox.send(Session.status)
-        assert.isTrue(status.ready)
+          // Firefox.send with void-param command (no params required)
+          const status = yield* Firefox.send(page, Session.status)
+          assert.isTrue(status.ready)
 
-        // Firefox.send with typed params command
-        const tree = yield* Firefox.send(BrowsingContext.getTree, { root: ctxId })
-        assert.strictEqual(tree.contexts[0]?.context, ctxId)
+          // Firefox.send with typed params command
+          const tree = yield* Firefox.send(page, BrowsingContext.getTree, { root: ctxId })
+          assert.strictEqual(tree.contexts[0]?.context, ctxId)
 
-        // Firefox.send maps BiDi protocol errors into BrowserError.ProtocolError
-        const protoErr = yield* Firefox.send(BrowsingContext.activate, { context: "missing-ctx" }).pipe(
-          expectBrowserReason("ProtocolError")
-        )
-        assert.strictEqual(protoErr.code, "no such frame")
-      }).pipe(
-        BrowserPool.withPage(),
-        Effect.provide(poolLayer)
-      )
+          // Firefox.send maps BiDi protocol errors into BrowserError.ProtocolError
+          const protoErr = yield* Firefox.send(page, BrowsingContext.activate, { context: "missing-ctx" }).pipe(
+            expectBrowserReason("ProtocolError")
+          )
+          assert.strictEqual(protoErr.code, "no such frame")
+        })
+      ).pipe(Effect.provide(poolLayer))
 
-      // Handle capture & re-provision via Browser.withBrowser / Frame.withFrame
-      yield* Effect.gen(function*() {
-        const browserHandle = yield* Browser.Browser
-        const client = yield* Firefox.bidi.pipe(Browser.withBrowser(browserHandle))
-        assert.isTrue(BidiClient.isBidiClient(client))
+      // Explicit handle calls with Browser and Frame handles
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browserHandle = yield* Browser.Browser
+          const client = yield* Firefox.bidi(browserHandle)
+          assert.isTrue(BidiClient.isBidiClient(client))
 
-        yield* Effect.gen(function*() {
-          const frameHandle = yield* Frame.Frame
-          const id = yield* Firefox.bidiContext.pipe(Frame.withFrame(frameHandle))
+          const page = yield* browserHandle.newPage()
+          const id = yield* Firefox.bidiContext(page.mainFrame)
           assert.isTrue(id.startsWith("ctx-"))
-        }).pipe(Page.withIsolated())
-      }).pipe(Effect.provide(mock.layer))
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
-  it.effect("resolves nested iframes in BiDi via Frame.within (contentWindow WindowProxy + getTree hydration)", () =>
+  it.effect("resolves nested iframes in BiDi via page.frame (contentWindow WindowProxy + getTree hydration)", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBidiBrowser((cmd) => {
         if (cmd.method === "browsingContext.getTree") {
@@ -573,44 +565,39 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const mainId = yield* Page.id
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const mainId = page.id
 
-        // Single-level Frame.within
-        const outerInfo = yield* Effect.gen(function*() {
-          const bidiCtx = yield* Firefox.bidiContext
-          const url = yield* Frame.url
-          const tabId = yield* Page.id
-          return { bidiCtx, url, tabId }
-        }).pipe(Frame.within(Locator.css("#outer-iframe")))
+          // Single-level page.frame
+          const outer = yield* page.frame(Locator.css("#outer-iframe"))
+          assert.strictEqual(yield* Firefox.bidiContext(outer), "iframe-outer")
+          assert.strictEqual(yield* outer.url, "https://embed.test/outer")
+          assert.strictEqual(page.id, mainId)
 
-        assert.strictEqual(outerInfo.bidiCtx, "iframe-outer")
-        assert.strictEqual(outerInfo.url, "https://embed.test/outer")
-        assert.strictEqual(outerInfo.tabId, mainId)
+          // Variadic outer-to-inner page.frame + frame.parent + frame.mainFrame
+          const inner = yield* page.frame(Locator.css("#outer-iframe"), Locator.css("#inner-iframe"))
+          const innerId = yield* Firefox.bidiContext(inner)
+          const innerUrl = yield* inner.url
+          const parentId = yield* Firefox.bidiContext(Option.getOrThrow(inner.parent))
+          const rootId = yield* Firefox.bidiContext(inner.mainFrame)
 
-        // Variadic outer-to-inner Frame.within + Frame.inParent + Frame.inMain
-        const nested = yield* Effect.gen(function*() {
-          const innerId = yield* Firefox.bidiContext
-          const innerUrl = yield* Frame.url
-          const parentId = yield* Frame.inParent(Firefox.bidiContext)
-          const rootId = yield* Frame.inMain(Firefox.bidiContext)
-          return { innerId, innerUrl, parentId, rootId }
-        }).pipe(Frame.within(Locator.css("#outer-iframe"), Locator.css("#inner-iframe")))
+          assert.strictEqual(innerId, "iframe-inner")
+          assert.strictEqual(innerUrl, "https://embed.test/inner")
+          assert.strictEqual(parentId, "iframe-outer")
+          assert.strictEqual(rootId, mainId)
 
-        assert.strictEqual(nested.innerId, "iframe-inner")
-        assert.strictEqual(nested.innerUrl, "https://embed.test/inner")
-        assert.strictEqual(nested.parentId, "iframe-outer")
-        assert.strictEqual(nested.rootId, mainId)
-
-        // Non-iframe element fails fast with ActionabilityError including Locator.describe label
-        const notFrameErr = yield* Frame.url.pipe(
-          Frame.within(Locator.css("#not-a-frame").pipe(Locator.describe("widget box"))),
-          expectBrowserReason("ActionabilityError")
-        )
-        assert.strictEqual(notFrameErr.action, "resolveChildFrame")
-        assert.include(notFrameErr.description ?? "", "widget box")
-        assert.include(notFrameErr.description ?? "", "<div>")
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+          // Non-iframe element fails fast with ActionabilityError including Locator.describe label
+          const notFrameErr = yield* page.frame(
+            Locator.css("#not-a-frame").pipe(Locator.describe("widget box"))
+          ).pipe(expectBrowserReason("ActionabilityError"))
+          assert.strictEqual(notFrameErr.action, "resolveChildFrame")
+          assert.include(notFrameErr.description ?? "", "widget box")
+          assert.include(notFrameErr.description ?? "", "<div>")
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       // Verify browsingContext.getTree hydration and script.disown cleanup occurred
       assert.isDefined(
@@ -622,7 +609,7 @@ describe("Firefox / BiDi backend", () => {
       assert.isTrue(mock.sent.some((c) => c.method === "script.disown"))
     }))
 
-  it.effect("handles BiDi Page.withPopup and Browser.withDefaultContext / withContextSetup / withPageSetup", () =>
+  it.effect("handles BiDi page.withPopup and Browser.withDefaultContext / withContextSetup / withPageSetup", () =>
     Effect.gen(function*() {
       const setupOrder: Array<string> = []
       const mock = yield* makeMockBidiBrowser((cmd) => {
@@ -645,46 +632,50 @@ describe("Firefox / BiDi backend", () => {
 
       const configuredBrowser = mock.layer.pipe(
         Browser.withDefaultContext({ viewport: { width: 1280, height: 720 }, userAgent: "ConfiguredFF/1.0" }),
-        Browser.withContextSetup(
+        Browser.withContextSetup(() =>
           Effect.sync(() => {
             setupOrder.push("context-setup")
           })
         ),
-        Browser.withPageSetup(
+        Browser.withPageSetup((page) =>
           Effect.gen(function*() {
-            const ctxId = yield* Firefox.bidiContext
+            const ctxId = yield* Firefox.bidiContext(page)
             setupOrder.push(`page-setup:${ctxId}`)
           })
         )
       )
 
-      yield* Effect.gen(function*() {
-        const parentId = yield* Page.id
-        const popupResult = yield* Effect.sync(() => {
-          mock.pushEvent("browsingContext.contextCreated", {
-            children: [],
-            clientWindow: "win-1",
-            context: "popup-ctx-1",
-            originalOpener: parentId,
-            parent: null,
-            url: "https://popup.test/auth",
-            userContext: "uc-1",
-            hasPlannedNavigation: false
-          })
-        }).pipe(
-          Page.withPopup(
-            Effect.gen(function*() {
-              return {
-                popupCtx: yield* Firefox.bidiContext,
-                popupUrl: yield* Page.url
-              }
-            })
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const parentId = page.id
+          const popupResult = yield* page.withPopup(
+            Effect.sync(() => {
+              mock.pushEvent("browsingContext.contextCreated", {
+                children: [],
+                clientWindow: "win-1",
+                context: "popup-ctx-1",
+                originalOpener: parentId,
+                parent: null,
+                url: "https://popup.test/auth",
+                userContext: "uc-1",
+                hasPlannedNavigation: false
+              })
+            }),
+            (popup) =>
+              Effect.gen(function*() {
+                return {
+                  popupCtx: yield* Firefox.bidiContext(popup),
+                  popupUrl: yield* popup.url
+                }
+              })
           )
-        )
 
-        assert.strictEqual(popupResult.popupCtx, "popup-ctx-1")
-        assert.strictEqual(popupResult.popupUrl, "https://popup.test/auth")
-      }).pipe(Page.withIsolated(), Effect.provide(configuredBrowser))
+          assert.strictEqual(popupResult.popupCtx, "popup-ctx-1")
+          assert.strictEqual(popupResult.popupUrl, "https://popup.test/auth")
+        })
+      ).pipe(Effect.provide(configuredBrowser))
 
       // Popup closed automatically when withPopup handler exited
       assert.isDefined(
@@ -701,18 +692,20 @@ describe("Firefox / BiDi backend", () => {
   it.effect("fails with UnsupportedError when calling Firefox escape hatches on a Chromium browser", () =>
     Effect.gen(function*() {
       const mockCdp = yield* makeMockBrowser()
-      yield* Effect.gen(function*() {
-        const err1 = yield* Firefox.bidi.pipe(expectBrowserReason("UnsupportedError"))
-        assert.strictEqual(err1.feature, "bidi")
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const err1 = yield* Firefox.bidi(browser).pipe(expectBrowserReason("UnsupportedError"))
+          assert.strictEqual(err1.feature, "bidi")
 
-        yield* Effect.gen(function*() {
-          const err2 = yield* Firefox.bidiContext.pipe(expectBrowserReason("UnsupportedError"))
+          const page = yield* browser.newPage()
+          const err2 = yield* Firefox.bidiContext(page).pipe(expectBrowserReason("UnsupportedError"))
           assert.strictEqual(err2.feature, "bidiContext")
 
-          const err3 = yield* Firefox.send(Session.status).pipe(expectBrowserReason("UnsupportedError"))
+          const err3 = yield* Firefox.send(page, Session.status).pipe(expectBrowserReason("UnsupportedError"))
           assert.strictEqual(err3.feature, "bidi")
-        }).pipe(Page.withIsolated())
-      }).pipe(Effect.provide(mockCdp.layer))
+        })
+      ).pipe(Effect.provide(mockCdp.layer))
     }))
 
   it.effect("maps every BidiErrorReason variant into protocol-agnostic BrowserErrorReason", () =>
@@ -752,13 +745,15 @@ describe("Firefox / BiDi backend", () => {
         }
       })
 
-      yield* Page.withIsolated(
+      yield* Effect.scoped(
         Effect.gen(function*() {
-          const ctxId = yield* Firefox.bidiContext
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const ctxId = yield* Firefox.bidiContext(page)
           for (const { expectedTag, reason } of cases) {
             const bidiErr = new BidiError.BidiError({ reason })
             nextFailure = bidiErr
-            const mapped = yield* Firefox.send(BrowsingContext.activate, { context: ctxId }).pipe(
+            const mapped = yield* Firefox.send(page, BrowsingContext.activate, { context: ctxId }).pipe(
               expectBrowserReason(expectedTag)
             )
             assert.strictEqual(mapped.cause, bidiErr)
@@ -824,56 +819,55 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const page = yield* Page.Page
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext({
+            proxy: { server: "socks4://socks.local:1080/", bypass: ["localhost"] }
+          })
+          const page = yield* ctx.newPage
 
-        // Duplicate BiDi headers preserved
-        const nav = yield* Page.goto("https://headers.test")
-        assert.isTrue(Option.isSome(nav))
-        if (Option.isSome(nav)) {
-          assert.strictEqual(nav.value.headers.link, "<a>, <b>")
-        }
-
-        // Lazy mouse.wheel coordinates when composed before execution
-        const composedWheel = Mouse.move(60, 90).pipe(
-          Effect.andThen(Mouse.wheel(0, 120)),
-          Page.withPage(page)
-        )
-        yield* composedWheel
-
-        // Failed Mouse.move leaves tracked coordinates unchanged for subsequent Mouse.wheel
-        const moveErr = yield* Mouse.move(999, 888).pipe(expectBrowserReason("ProtocolError"))
-        assert.strictEqual(moveErr.code, "move target out of bounds")
-        yield* Mouse.wheel(0, 40)
-
-        // Shared DAG object serializes both references cleanly; circular object fails with EvaluationError
-        const shared = { ok: true }
-        const dagRes = yield* Page.evaluate((pair: ReadonlyArray<{ readonly ok: boolean }>) => pair.length, [
-          shared,
-          shared
-        ])
-        assert.strictEqual(dagRes, 2)
-        assert.deepStrictEqual(capturedCallArgs[0], [
-          {
-            type: "array",
-            value: [
-              { type: "object", value: [["ok", { type: "boolean", value: true }]] },
-              { type: "object", value: [["ok", { type: "boolean", value: true }]] }
-            ]
+          // Duplicate BiDi headers preserved
+          const nav = yield* page.goto("https://headers.test")
+          assert.isTrue(Option.isSome(nav))
+          if (Option.isSome(nav)) {
+            assert.strictEqual(nav.value.headers.link, "<a>, <b>")
           }
-        ])
 
-        const circular: Record<string, unknown> = {}
-        circular.self = circular
-        const circErr = yield* Page.evaluate((x: unknown) => x, circular).pipe(expectBrowserReason("EvaluationError"))
-        assert.include(circErr.message, "circular")
-      }).pipe(
-        Page.withNew,
-        BrowserContext.withNew({
-          proxy: { server: "socks4://socks.local:1080/", bypass: ["localhost"] }
-        }),
-        Effect.provide(mock.layer)
-      )
+          // Lazy mouse.wheel coordinates when composed before execution
+          const composedWheel = page.mouse.move(60, 90).pipe(
+            Effect.andThen(page.mouse.wheel(0, 120))
+          )
+          yield* composedWheel
+
+          // Failed mouse.move leaves tracked coordinates unchanged for subsequent mouse.wheel
+          const moveErr = yield* page.mouse.move(999, 888).pipe(expectBrowserReason("ProtocolError"))
+          assert.strictEqual(moveErr.code, "move target out of bounds")
+          yield* page.mouse.wheel(0, 40)
+
+          // Shared DAG object serializes both references cleanly; circular object fails with EvaluationError
+          const shared = { ok: true }
+          const dagRes = yield* page.evaluate((pair: ReadonlyArray<{ readonly ok: boolean }>) => pair.length, [
+            shared,
+            shared
+          ])
+          assert.strictEqual(dagRes, 2)
+          assert.deepStrictEqual(capturedCallArgs[0], [
+            {
+              type: "array",
+              value: [
+                { type: "object", value: [["ok", { type: "boolean", value: true }]] },
+                { type: "object", value: [["ok", { type: "boolean", value: true }]] }
+              ]
+            }
+          ])
+
+          const circular: Record<string, unknown> = {}
+          circular.self = circular
+          const circErr = yield* page.evaluate((x: unknown) => x, circular).pipe(expectBrowserReason("EvaluationError"))
+          assert.include(circErr.message, "circular")
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       const createUc = mock.sent.find((c) => c.method === "browser.createUserContext")
       assert.deepStrictEqual(createUc?.params.proxy, {
@@ -950,7 +944,7 @@ describe("Firefox / BiDi backend", () => {
 
       const launchFiber = yield* Effect.scoped(
         Firefox.launch({ executablePath: "/usr/bin/firefox" }).pipe(
-          Effect.flatMap((b) => Browser.version.pipe(Browser.withBrowser(b)))
+          Effect.flatMap((b) => b.version)
         )
       ).pipe(Effect.provide(trackedEnvLayer), Effect.forkChild)
 
@@ -983,95 +977,99 @@ describe("Firefox / BiDi backend", () => {
     Effect.gen(function*() {
       const mock = yield* makeMockBidiBrowser()
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const idleFiber = yield* Page.waitForLoadState("networkidle").pipe(Effect.forkChild)
-        yield* Effect.yieldNow
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const pageId = page.id
+          const idleFiber = yield* page.waitForLoadState("networkidle").pipe(Effect.forkChild)
+          yield* Effect.yieldNow
 
-        // Start request 1 before 500ms elapses
-        yield* TestClock.adjust("200 millis")
-        // Back-to-back burst (req-1 starts, req-burst starts and finishes immediately without yielding)
-        mock.pushEvent("network.beforeRequestSent", {
-          context: pageId,
-          isBlocked: false,
-          navigation: null,
-          redirectCount: 0,
-          timestamp: 1,
-          request: makeNetworkReq("req-1")
-        })
-        mock.pushEvent("network.beforeRequestSent", {
-          context: pageId,
-          isBlocked: false,
-          navigation: null,
-          redirectCount: 0,
-          timestamp: 1,
-          request: makeNetworkReq("req-burst")
-        })
-        mock.pushEvent("network.fetchError", {
-          context: pageId,
-          isBlocked: false,
-          navigation: null,
-          redirectCount: 0,
-          timestamp: 1,
-          request: makeNetworkReq("req-burst"),
-          errorText: "cached"
-        })
-        yield* Effect.yieldNow
+          // Start request 1 before 500ms elapses
+          yield* TestClock.adjust("200 millis")
+          // Back-to-back burst (req-1 starts, req-burst starts and finishes immediately without yielding)
+          mock.pushEvent("network.beforeRequestSent", {
+            context: pageId,
+            isBlocked: false,
+            navigation: null,
+            redirectCount: 0,
+            timestamp: 1,
+            request: makeNetworkReq("req-1")
+          })
+          mock.pushEvent("network.beforeRequestSent", {
+            context: pageId,
+            isBlocked: false,
+            navigation: null,
+            redirectCount: 0,
+            timestamp: 1,
+            request: makeNetworkReq("req-burst")
+          })
+          mock.pushEvent("network.fetchError", {
+            context: pageId,
+            isBlocked: false,
+            navigation: null,
+            redirectCount: 0,
+            timestamp: 1,
+            request: makeNetworkReq("req-burst"),
+            errorText: "cached"
+          })
+          yield* Effect.yieldNow
 
-        // Even after 600ms, req-1 is still in flight -> must NOT resolve
-        yield* TestClock.adjust("600 millis")
-        assert.isUndefined(idleFiber.pollUnsafe())
+          // Even after 600ms, req-1 is still in flight -> must NOT resolve
+          yield* TestClock.adjust("600 millis")
+          assert.isUndefined(idleFiber.pollUnsafe())
 
-        // req-1 completes, then req-2 starts at +300ms (cancels idle timer)
-        mock.pushEvent("network.responseCompleted", {
-          context: pageId,
-          isBlocked: false,
-          navigation: null,
-          redirectCount: 0,
-          timestamp: 2,
-          request: makeNetworkReq("req-1"),
-          response: {
-            url: "https://example.com/req-1",
-            protocol: "http/1.1",
-            status: 200,
-            statusText: "OK",
-            fromCache: false,
-            headers: [],
-            mimeType: "text/plain",
-            bytesReceived: 1,
-            headersSize: 1,
-            bodySize: 1,
-            content: { size: 1 }
-          }
-        })
-        yield* Effect.yieldNow
-        yield* TestClock.adjust("300 millis")
-        mock.pushEvent("network.beforeRequestSent", {
-          context: pageId,
-          isBlocked: false,
-          navigation: null,
-          redirectCount: 0,
-          timestamp: 3,
-          request: makeNetworkReq("req-2")
-        })
-        yield* Effect.yieldNow
-        yield* TestClock.adjust("400 millis")
-        assert.isUndefined(idleFiber.pollUnsafe())
+          // req-1 completes, then req-2 starts at +300ms (cancels idle timer)
+          mock.pushEvent("network.responseCompleted", {
+            context: pageId,
+            isBlocked: false,
+            navigation: null,
+            redirectCount: 0,
+            timestamp: 2,
+            request: makeNetworkReq("req-1"),
+            response: {
+              url: "https://example.com/req-1",
+              protocol: "http/1.1",
+              status: 200,
+              statusText: "OK",
+              fromCache: false,
+              headers: [],
+              mimeType: "text/plain",
+              bytesReceived: 1,
+              headersSize: 1,
+              bodySize: 1,
+              content: { size: 1 }
+            }
+          })
+          yield* Effect.yieldNow
+          yield* TestClock.adjust("300 millis")
+          mock.pushEvent("network.beforeRequestSent", {
+            context: pageId,
+            isBlocked: false,
+            navigation: null,
+            redirectCount: 0,
+            timestamp: 3,
+            request: makeNetworkReq("req-2")
+          })
+          yield* Effect.yieldNow
+          yield* TestClock.adjust("400 millis")
+          assert.isUndefined(idleFiber.pollUnsafe())
 
-        // req-2 finishes via fetchError, then 500ms quiet window completes waitForLoadState
-        mock.pushEvent("network.fetchError", {
-          context: pageId,
-          isBlocked: false,
-          navigation: null,
-          redirectCount: 0,
-          timestamp: 4,
-          request: makeNetworkReq("req-2"),
-          errorText: "aborted"
+          // req-2 finishes via fetchError, then 500ms quiet window completes waitForLoadState
+          mock.pushEvent("network.fetchError", {
+            context: pageId,
+            isBlocked: false,
+            navigation: null,
+            redirectCount: 0,
+            timestamp: 4,
+            request: makeNetworkReq("req-2"),
+            errorText: "aborted"
+          })
+          yield* Effect.yieldNow
+          yield* TestClock.adjust("500 millis")
+          yield* Fiber.join(idleFiber)
         })
-        yield* Effect.yieldNow
-        yield* TestClock.adjust("500 millis")
-        yield* Fiber.join(idleFiber)
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("enforces BiDi parity: detached frames, closed page name, UnsupportedError for omitBackground/referer/permissions, reducedMotion, and hasTouch", () =>
@@ -1111,51 +1109,44 @@ describe("Firefox / BiDi backend", () => {
       })
 
       yield* Effect.gen(function*() {
+        const browser = yield* Browser.Browser
         // 1. contextOptions.permissions fails with UnsupportedError BEFORE creating a user context
-        const permErr = yield* Effect.void.pipe(
-          BrowserContext.withNew({ permissions: ["notifications"] }),
+        const permErr = yield* Effect.scoped(browser.newContext({ permissions: ["notifications"] })).pipe(
           expectBrowserReason("UnsupportedError")
         )
         assert.strictEqual(permErr.feature, "contextOptions.permissions")
         assert.strictEqual(mock.sent.filter((c) => c.method === "browser.createUserContext").length, 0)
 
         // 2. reducedMotion and viewport.hasTouch (both true and false) are wired through BiDi Emulation
-        yield* Effect.gen(function*() {
-          const ctxId = yield* BrowserContext.id
-          const pageScope = yield* Scope.make()
-          const pageContext = yield* Layer.buildWithScope(Page.layer, pageScope)
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const ctx = yield* browser.newContext({
+              reducedMotion: "reduce",
+              viewport: { width: 800, height: 600, hasTouch: true }
+            })
+            const ctxId = ctx.id
+            const pageScope = yield* Scope.make()
+            const page = yield* ctx.newPage.pipe(Scope.provide(pageScope))
+            const pageId = page.id
 
-          yield* Effect.gen(function*() {
-            const pageId = yield* Page.id
-            yield* Page.setViewport({ width: 800, height: 600, hasTouch: false })
+            yield* page.setViewport({ width: 800, height: 600, hasTouch: false })
 
             // 3. UnsupportedError for omitBackground and goto referer
-            const bgErr = yield* Page.screenshot({ omitBackground: true }).pipe(
+            const bgErr = yield* page.screenshot({ omitBackground: true }).pipe(
               expectBrowserReason("UnsupportedError")
             )
             assert.strictEqual(bgErr.feature, "screenshot.omitBackground")
 
-            const refErr = yield* Page.goto("https://example.com", { referer: "https://ref.test" }).pipe(
+            const refErr = yield* page.goto("https://example.com", { referer: "https://ref.test" }).pipe(
               expectBrowserReason("UnsupportedError")
             )
             assert.strictEqual(refErr.feature, "goto.referer")
 
             // 4. Detached child frame (and its nested grandchild) fail with ClosedError({ target: "frame" })
-            const { child, grandchild } = yield* Frame.inChild(
-              Effect.gen(function*() {
-                const childFrame = yield* Frame.Frame
-                assert.strictEqual(yield* Frame.id, "child-frame-1")
-                const grandchildFrame = yield* Frame.inChild(
-                  Effect.gen(function*() {
-                    assert.strictEqual(yield* Frame.id, "grandchild-frame-1")
-                    return yield* Frame.Frame
-                  }),
-                  0
-                )
-                return { child: childFrame, grandchild: grandchildFrame }
-              }),
-              0
-            )
+            const child = yield* page.childFrame(0)
+            assert.strictEqual(child.id, "child-frame-1")
+            const grandchild = yield* child.childFrame(0)
+            assert.strictEqual(grandchild.id, "grandchild-frame-1")
 
             mock.pushEvent("browsingContext.contextDestroyed", {
               children: [],
@@ -1168,30 +1159,16 @@ describe("Firefox / BiDi backend", () => {
             })
             yield* Effect.yieldNow
 
-            const frameClosed = yield* Frame.name.pipe(
-              Frame.withFrame(child),
-              expectBrowserReason("ClosedError")
-            )
+            const frameClosed = yield* child.name.pipe(expectBrowserReason("ClosedError"))
             assert.strictEqual(frameClosed.target, "frame")
 
-            const grandchildClosed = yield* Frame.name.pipe(
-              Frame.withFrame(grandchild),
-              expectBrowserReason("ClosedError")
-            )
+            const grandchildClosed = yield* grandchild.name.pipe(expectBrowserReason("ClosedError"))
             assert.strictEqual(grandchildClosed.target, "frame")
-          }).pipe(Effect.provideContext(pageContext))
 
-          // 5. Closed page's main frame name fails with ClosedError({ target: "page" }) instead of returning ""
-          yield* Scope.close(pageScope, Exit.void)
-          const pageClosed = yield* Frame.name.pipe(
-            Effect.provideContext(pageContext),
-            expectBrowserReason("ClosedError")
-          )
-          assert.strictEqual(pageClosed.target, "page")
-        }).pipe(
-          BrowserContext.withNew({
-            reducedMotion: "reduce",
-            viewport: { width: 800, height: 600, hasTouch: true }
+            // 5. Closed page's main frame name fails with ClosedError({ target: "page" }) instead of returning ""
+            yield* Scope.close(pageScope, Exit.void)
+            const pageClosed = yield* page.mainFrame.name.pipe(expectBrowserReason("ClosedError"))
+            assert.strictEqual(pageClosed.target, "page")
           })
         )
       }).pipe(Effect.provide(mock.layer))
@@ -1217,14 +1194,15 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        yield* Page.goto("/alerts")
-        assert.strictEqual(yield* Page.waitForUrl("/alerts"), "http://localhost:3000/alerts")
-        yield* Page.goto("https://other.test/page")
-      }).pipe(
-        Page.withIsolated({ baseUrl: "http://localhost:3000" }),
-        Effect.provide(mock.layer)
-      )
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage({ baseUrl: "http://localhost:3000" })
+          yield* page.goto("/alerts")
+          assert.strictEqual(yield* page.waitForUrl("/alerts"), "http://localhost:3000/alerts")
+          yield* page.goto("https://other.test/page")
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       assert.deepStrictEqual(navigated, [
         "http://localhost:3000/alerts",
@@ -1314,29 +1292,29 @@ describe("Firefox / BiDi backend", () => {
         ]
       }
 
-      yield* Effect.gen(function*() {
-        assert.strictEqual(setCookies.length, 2)
-        assert.isUndefined(setCookies[0]?.expiry)
-        // Fractional Unix timestamps must be floored to integer js-uint for WebDriver BiDi
-        assert.strictEqual(setCookies[1]?.expiry, 1900000000)
-        // Context init scripts attach per page (so BrowserClock preamble ordering matches CDP)
-        assert.strictEqual(addedPreloads.length, 0)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext({ storageState: state })
+          assert.strictEqual(setCookies.length, 2)
+          assert.isUndefined(setCookies[0]?.expiry)
+          // Fractional Unix timestamps must be floored to integer js-uint for WebDriver BiDi
+          assert.strictEqual(setCookies[1]?.expiry, 1900000000)
+          // Context init scripts attach per page (so BrowserClock preamble ordering matches CDP)
+          assert.strictEqual(addedPreloads.length, 0)
 
-        const snapBefore = yield* BrowserContext.storageState
-        assert.strictEqual(snapBefore.cookies.length, 2)
-        assert.strictEqual(snapBefore.cookies[0]?.name, "sid")
-        assert.isFalse("expires" in snapBefore.cookies[0]!)
-        assert.deepStrictEqual(snapBefore.origins, state.origins)
+          const snapBefore = yield* ctx.storageState
+          assert.strictEqual(snapBefore.cookies.length, 2)
+          assert.strictEqual(snapBefore.cookies[0]?.name, "sid")
+          assert.isFalse("expires" in snapBefore.cookies[0]!)
+          assert.deepStrictEqual(snapBefore.origins, state.origins)
 
-        yield* Effect.gen(function*() {
+          const page = yield* ctx.newPage
           assert.strictEqual(addedPreloads.length, 1)
-          yield* Page.goto("https://app.test/alerts")
+          yield* page.goto("https://app.test/alerts")
           assert.strictEqual(yield* Deferred.await(removedPreload), "preload-1")
-        }).pipe(Page.withNew)
-      }).pipe(
-        BrowserContext.withNew({ storageState: state }),
-        Effect.provide(mock.layer)
-      )
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("uses frame-viewport coordinates for BiDi pointer actions and top-level viewport coordinates for boundingBox & screenshot across iframes", () =>
@@ -1482,16 +1460,20 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Frame.within(Locator.css("#cross"))(
+      yield* Effect.scoped(
         Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const crossFrame = yield* page.frame(Locator.css("#cross"))
+          const btn = Locator.css("#btn")
           // Pointer actions use child browsingContext with frame-local coordinates (no parent offset query)
           const parentQueriesBeforeClick = mock.sent.filter(
             (c) =>
               c.method === "script.callFunction" &&
               String(c.params.functionDeclaration ?? "").includes("querySelectorAll(\"iframe, frame\")")
           ).length
-          yield* Locator.click(Locator.css("#btn"))
-          yield* Locator.hover(Locator.css("#btn"))
+          yield* crossFrame.click(btn)
+          yield* crossFrame.hover(btn)
           const parentQueriesAfterClick = mock.sent.filter(
             (c) =>
               c.method === "script.callFunction" &&
@@ -1500,11 +1482,11 @@ describe("Firefox / BiDi backend", () => {
           assert.strictEqual(parentQueriesAfterClick, parentQueriesBeforeClick)
 
           // boundingBox & screenshot translate to top-level viewport coordinates
-          const box = yield* Locator.boundingBox(Locator.css("#btn"))
+          const box = yield* crossFrame.boundingBox(btn)
           assert.deepStrictEqual(Option.getOrUndefined(box), { x: 97, y: 147, width: 120, height: 40 })
-          yield* Locator.screenshot(Locator.css("#btn"))
+          yield* crossFrame.screenshot(btn)
         })
-      ).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+      ).pipe(Effect.provide(mock.layer))
 
       assert.deepStrictEqual(capturedToTopArgs, [false, false])
       const inputCmds = mock.sent.filter((c) => c.method === "input.performActions")
@@ -1562,39 +1544,41 @@ describe("Firefox / BiDi backend", () => {
 
       const browserLayer = Firefox.layerFromBidi().pipe(Layer.provide(countingClientLayer))
 
-      yield* Effect.gen(function*() {
-        const parentId = yield* Page.id
-        const userContext = (yield* Page.context.pipe(
-          Effect.flatMap((ctx) => BrowserContext.id.pipe(BrowserContext.withContext(ctx)))
-        )) ?? "default"
-        const rawBefore = activeRawSubs
-        const typedBefore = activeTypedSubs
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const parentId = page.id
+          const userContext = page.context.id ?? "default"
+          const rawBefore = activeRawSubs
+          const typedBefore = activeTypedSubs
 
-        // Opening a popup subscribes pageRawStream (which multiplexes frame, dialog, and file chooser events)
-        // on BidiClient; exiting Page.withPopup calls PageDriver.close inside the still-open context scope,
-        // which must immediately unsubscribe it without leaving typed subscriptions behind.
-        yield* Effect.sync(() => {
-          mock.pushEvent("browsingContext.contextCreated", {
-            children: [],
-            clientWindow: "win-1",
-            context: "popup-bidi-1",
-            originalOpener: parentId,
-            parent: null,
-            url: "https://popup.example",
-            userContext
-          })
-        }).pipe(
-          Page.withPopup(
+          // Opening a popup subscribes pageRawStream (which multiplexes frame, dialog, and file chooser events)
+          // on BidiClient; exiting page.withPopup calls PageDriver.close inside the still-open context scope,
+          // which must immediately unsubscribe it without leaving typed subscriptions behind.
+          yield* page.withPopup(
             Effect.sync(() => {
-              assert.strictEqual(activeRawSubs, rawBefore + 1)
-              assert.strictEqual(activeTypedSubs, typedBefore)
-            })
+              mock.pushEvent("browsingContext.contextCreated", {
+                children: [],
+                clientWindow: "win-1",
+                context: "popup-bidi-1",
+                originalOpener: parentId,
+                parent: null,
+                url: "https://popup.example",
+                userContext
+              })
+            }),
+            () =>
+              Effect.sync(() => {
+                assert.strictEqual(activeRawSubs, rawBefore + 1)
+                assert.strictEqual(activeTypedSubs, typedBefore)
+              })
           )
-        )
 
-        assert.strictEqual(activeRawSubs, rawBefore)
-        assert.strictEqual(activeTypedSubs, typedBefore)
-      }).pipe(Page.withIsolated(), Effect.provide(browserLayer))
+          assert.strictEqual(activeRawSubs, rawBefore)
+          assert.strictEqual(activeTypedSubs, typedBefore)
+        })
+      ).pipe(Effect.provide(browserLayer))
     }))
 
   it.effect("maps BiDi DOM key codes, terminates event streams on Page.close, handles iframe & concurrent dialogs, and registers/removes Network data collectors", () =>
@@ -1626,123 +1610,130 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const page = yield* ctx.newPage
+          const pageId = page.id
 
-        // 1. BiDi DOM key code mapping: Control + Shift + KeyA and Digit1
-        yield* Keyboard.shortcut("Control", "Shift", "KeyA")
-        yield* Keyboard.press("Digit1")
-        const keyActions = mock.sent.filter((c) => c.method === "input.performActions")
-        const allKeyDowns = keyActions.flatMap((c) =>
-          (c.params.actions as ReadonlyArray<
-            { readonly actions: ReadonlyArray<{ readonly type: string; readonly value?: string }> }
-          >)
-            .flatMap((src) => src.actions.filter((a) => a.type === "keyDown").map((a) => a.value))
-        )
-        assert.deepStrictEqual(allKeyDowns, ["\uE009", "\uE008", "a", "1"])
+          // 1. BiDi DOM key code mapping: Control + Shift + KeyA and Digit1
+          yield* page.keyboard.shortcut("Control", "Shift", "KeyA")
+          yield* page.keyboard.press("Digit1")
+          const keyActions = mock.sent.filter((c) => c.method === "input.performActions")
+          const allKeyDowns = keyActions.flatMap((c) =>
+            (c.params.actions as ReadonlyArray<
+              { readonly actions: ReadonlyArray<{ readonly type: string; readonly value?: string }> }
+            >)
+              .flatMap((src) => src.actions.filter((a) => a.type === "keyDown").map((a) => a.value))
+          )
+          assert.deepStrictEqual(allKeyDowns, ["\uE009", "\uE008", "a", "1"])
 
-        // 2. Network.addDataCollector passed to Network.getData
-        const respEv = yield* Effect.sync(() => {
-          mock.pushEvent("network.responseCompleted", {
-            context: pageId,
-            isBlocked: false,
-            navigation: null,
-            redirectCount: 0,
-            request: {
-              request: "req-col-1",
-              url: "https://app.test/api",
-              method: "GET",
-              headers: [],
-              cookies: [],
-              headersSize: 0,
-              bodySize: 0,
-              timings: {
-                timeOrigin: 0,
-                requestTime: 0,
-                redirectStart: 0,
-                redirectEnd: 0,
-                fetchStart: 0,
-                dnsStart: 0,
-                dnsEnd: 0,
-                connectStart: 0,
-                connectEnd: 0,
-                tlsStart: 0,
-                requestStart: 0,
-                responseStart: 0,
-                responseEnd: 0
-              }
-            },
-            timestamp: 1,
-            response: {
-              url: "https://app.test/api",
-              protocol: "http/1.1",
-              status: 200,
-              statusText: "OK",
-              fromCache: false,
-              headers: [],
-              mimeType: "text/plain",
-              bytesReceived: 10,
-              headersSize: 0,
-              bodySize: 10,
-              content: { size: 10 }
-            }
-          })
-        }).pipe(Page.expectEvent("response"))
-        assert.strictEqual(new TextDecoder().decode(yield* respEv.body), "collector=collector-1")
+          // 2. Network.addDataCollector passed to Network.getData
+          const respEv = yield* page.expectEvent(
+            Effect.sync(() => {
+              mock.pushEvent("network.responseCompleted", {
+                context: pageId,
+                isBlocked: false,
+                navigation: null,
+                redirectCount: 0,
+                request: {
+                  request: "req-col-1",
+                  url: "https://app.test/api",
+                  method: "GET",
+                  headers: [],
+                  cookies: [],
+                  headersSize: 0,
+                  bodySize: 0,
+                  timings: {
+                    timeOrigin: 0,
+                    requestTime: 0,
+                    redirectStart: 0,
+                    redirectEnd: 0,
+                    fetchStart: 0,
+                    dnsStart: 0,
+                    dnsEnd: 0,
+                    connectStart: 0,
+                    connectEnd: 0,
+                    tlsStart: 0,
+                    requestStart: 0,
+                    responseStart: 0,
+                    responseEnd: 0
+                  }
+                },
+                timestamp: 1,
+                response: {
+                  url: "https://app.test/api",
+                  protocol: "http/1.1",
+                  status: 200,
+                  statusText: "OK",
+                  fromCache: false,
+                  headers: [],
+                  mimeType: "text/plain",
+                  bytesReceived: 10,
+                  headersSize: 0,
+                  bodySize: 10,
+                  content: { size: 10 }
+                }
+              })
+            }),
+            "response"
+          )
+          assert.strictEqual(new TextDecoder().decode(yield* respEv.body), "collector=collector-1")
 
-        // 3. userPromptOpened racing iframe contextCreated on pageRawStream + concurrent async dialog handler
-        yield* Dialog.withHandler(
-          Effect.gen(function*() {
-            mock.pushEvent("browsingContext.contextCreated", {
-              children: [],
-              clientWindow: "win-1",
-              context: "iframe-dialog-1",
-              originalOpener: null,
-              parent: pageId,
-              url: "https://app.test/frame",
-              userContext: "default"
-            })
-            mock.pushEvent("browsingContext.userPromptOpened", {
-              context: "iframe-dialog-1",
-              handler: "ignore",
-              message: "slow-first",
-              type: "alert"
-            })
-            yield* Deferred.await(dialog1Entered)
-            mock.pushEvent("browsingContext.userPromptOpened", {
-              context: pageId,
-              handler: "ignore",
-              message: "fast-second",
-              type: "alert"
-            })
-            // Second dialog resolves even while first dialog's async handler is still awaiting releaseDialog1
-            yield* Deferred.await(dialog2Handled)
-            yield* Deferred.succeed(releaseDialog1, undefined)
-            yield* Deferred.await(dialog1Handled)
-          }),
-          (d) =>
-            d.message === "slow-first"
-              ? Deferred.succeed(dialog1Entered, undefined).pipe(
-                Effect.andThen(Deferred.await(releaseDialog1)),
-                Effect.as(Dialog.accept())
+          // 3. userPromptOpened racing iframe contextCreated on pageRawStream + concurrent async dialog handler
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* page.onDialog((d) =>
+                d.message === "slow-first"
+                  ? Deferred.succeed(dialog1Entered, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseDialog1)),
+                    Effect.as(Dialog.accept())
+                  )
+                  : Dialog.accept()
               )
-              : Dialog.accept()
-        )
+              mock.pushEvent("browsingContext.contextCreated", {
+                children: [],
+                clientWindow: "win-1",
+                context: "iframe-dialog-1",
+                originalOpener: null,
+                parent: pageId,
+                url: "https://app.test/frame",
+                userContext: "default"
+              })
+              mock.pushEvent("browsingContext.userPromptOpened", {
+                context: "iframe-dialog-1",
+                handler: "ignore",
+                message: "slow-first",
+                type: "alert"
+              })
+              yield* Deferred.await(dialog1Entered)
+              mock.pushEvent("browsingContext.userPromptOpened", {
+                context: pageId,
+                handler: "ignore",
+                message: "fast-second",
+                type: "alert"
+              })
+              // Second dialog resolves even while first dialog's async handler is still awaiting releaseDialog1
+              yield* Deferred.await(dialog2Handled)
+              yield* Deferred.succeed(releaseDialog1, undefined)
+              yield* Deferred.await(dialog1Handled)
+            })
+          )
 
-        // 4. Console stream terminates cleanly when Page closes so Page.expectEvent fails with ClosedError
-        const closePageScope = yield* Scope.make()
-        const closePageCtx = yield* Layer.buildWithScope(Page.layer, closePageScope)
-        const expectFiber = yield* Effect.void.pipe(
-          Page.expectEvent("console"),
-          Effect.provideContext(closePageCtx),
-          expectBrowserReason("ClosedError"),
-          Effect.forkChild
-        )
-        yield* Effect.yieldNow
-        yield* Scope.close(closePageScope, Exit.void)
-        const closedErr = yield* Fiber.join(expectFiber)
-        assert.strictEqual(closedErr.target, "page")
-      }).pipe(Page.withNew, BrowserContext.withNew(), Effect.provide(mock.layer))
+          // 4. Console stream terminates cleanly when Page closes so page.expectEvent fails with ClosedError
+          const closePageScope = yield* Scope.make()
+          const closePage = yield* ctx.newPage.pipe(Scope.provide(closePageScope))
+          const expectFiber = yield* closePage.expectEvent(Effect.void, "console").pipe(
+            expectBrowserReason("ClosedError"),
+            Effect.forkChild
+          )
+          yield* Effect.yieldNow
+          yield* Scope.close(closePageScope, Exit.void)
+          const closedErr = yield* Fiber.join(expectFiber)
+          assert.strictEqual(closedErr.target, "page")
+        })
+      ).pipe(Effect.provide(mock.layer))
 
       assert.isDefined(
         mock.sent.find((c) => c.method === "network.removeDataCollector" && c.params.collector === "collector-1")
@@ -1750,9 +1741,13 @@ describe("Firefox / BiDi backend", () => {
 
       // 5. Older BiDi endpoints without network.addDataCollector fall back cleanly without failing Page creation
       failAddDataCollector = true
-      yield* Effect.gen(function*() {
-        assert.isString(yield* Page.id)
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          assert.isString(page.id)
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("handles BiDi setContent waitUntil, goBack/reload commit correlation, waiter close cleanup, Frame.name TransportError, and pre-existing session version fallback", () =>
@@ -1832,111 +1827,120 @@ describe("Firefox / BiDi backend", () => {
 
       const { layer, pushEvent, sent, transport } = mock
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const page = yield* ctx.newPage
+          const pageId = page.id
 
-        // 1. reload({ waitUntil: "commit" }) correlates navigationCommitted by navigation ID
-        yield* Page.reload({ waitUntil: "commit" })
-        assert.strictEqual(yield* Page.url, "https://app.test/reloaded")
+          // 1. reload({ waitUntil: "commit" }) correlates navigationCommitted by navigation ID
+          yield* page.reload({ waitUntil: "commit" })
+          assert.strictEqual(yield* page.url, "https://app.test/reloaded")
 
-        // 2. goBack subscribes BEFORE traverseHistory (doesn't short-circuit on stale readyState: "complete")
-        //    and settles on same-document historyUpdated
-        yield* Page.goBack()
-        assert.strictEqual(yield* Page.url, "https://app.test/#prev")
+          // 2. goBack subscribes BEFORE traverseHistory (doesn't short-circuit on stale readyState: "complete")
+          //    and settles on same-document historyUpdated
+          yield* page.goBack()
+          assert.strictEqual(yield* page.url, "https://app.test/#prev")
 
-        // 3. setContent passes waitUntil ("domcontentloaded" / "load") into document write script
-        yield* Page.setContent("<h1>Hi</h1>", { waitUntil: "domcontentloaded" })
-        const setContentCall = sent.find(
-          (c) => c.method === "script.callFunction" && String(c.params.functionDeclaration).includes("document.open")
-        )
-        assert.isDefined(setContentCall)
-        assert.include(String(setContentCall?.params.functionDeclaration), "DOMContentLoaded")
+          // 3. setContent passes waitUntil ("domcontentloaded" / "load") into document write script
+          yield* page.setContent("<h1>Hi</h1>", { waitUntil: "domcontentloaded" })
+          const setContentCall = sent.find(
+            (c) => c.method === "script.callFunction" && String(c.params.functionDeclaration).includes("document.open")
+          )
+          assert.isDefined(setContentCall)
+          assert.include(String(setContentCall?.params.functionDeclaration), "DOMContentLoaded")
 
-        // 4. grantPermissions deduplicates repeated grants before clearPermissions
-        yield* BrowserContext.grantPermissions(["notifications"], { origin: "https://app.test" })
-        yield* BrowserContext.grantPermissions(["notifications"], { origin: "https://app.test" })
-        yield* BrowserContext.clearPermissions
-        const resetPerms = sent.filter((c) => c.method === "permissions.setPermission" && c.params.state === "prompt")
-        assert.strictEqual(resetPerms.length, 1)
+          // 4. grantPermissions deduplicates repeated grants before clearPermissions
+          yield* ctx.grantPermissions(["notifications"], { origin: "https://app.test" })
+          yield* ctx.grantPermissions(["notifications"], { origin: "https://app.test" })
+          yield* ctx.clearPermissions
+          const resetPerms = sent.filter((c) => c.method === "permissions.setPermission" && c.params.state === "prompt")
+          assert.strictEqual(resetPerms.length, 1)
 
-        // 5. setCookies follows RFC 6265 Section 5.1.4 default path (/a/b/c -> /a/b)
-        yield* BrowserContext.setCookies([{ name: "rfc", value: "1", url: "https://app.test/a/b/c" }])
-        const setCookieCmd = sent.find((c) => c.method === "storage.setCookie")
-        assert.strictEqual((setCookieCmd?.params.cookie as { readonly path?: string } | undefined)?.path, "/a/b")
+          // 5. setCookies follows RFC 6265 Section 5.1.4 default path (/a/b/c -> /a/b)
+          yield* ctx.setCookies([{ name: "rfc", value: "1", url: "https://app.test/a/b/c" }])
+          const setCookieCmd = sent.find((c) => c.method === "storage.setCookie")
+          assert.strictEqual((setCookieCmd?.params.cookie as { readonly path?: string } | undefined)?.path, "/a/b")
 
-        // 6. Interruption during network.addIntercept removes the orphaned remote intercept when it replies
-        holdNextAddIntercept = true
-        const interceptFiber = yield* Effect.never.pipe(
-          Intercept.withRoute(Intercept.block("**/slow")),
-          Effect.forkChild
-        )
-        const heldAdd = yield* Deferred.await(addInterceptHeld)
-        yield* Fiber.interrupt(interceptFiber)
-        heldAdd.respond({ intercept: "leaked-intercept-1" })
-        while (
-          !sent.some((c) => c.method === "network.removeIntercept" && c.params.intercept === "leaked-intercept-1")
-        ) {
+          // 6. Interruption during network.addIntercept removes the orphaned remote intercept when it replies
+          holdNextAddIntercept = true
+          const interceptFiber = yield* Effect.scoped(
+            page.addRoute(Intercept.block("**/slow")).pipe(Effect.andThen(Effect.never))
+          ).pipe(Effect.forkChild)
+          const heldAdd = yield* Deferred.await(addInterceptHeld)
+          yield* Fiber.interrupt(interceptFiber)
+          heldAdd.respond({ intercept: "leaked-intercept-1" })
+          while (
+            !sent.some((c) => c.method === "network.removeIntercept" && c.params.intercept === "leaked-intercept-1")
+          ) {
+            yield* Effect.yieldNow
+          }
+
+          // 7. waitForLoadState settles with NavigationError on navigationFailed, and ClosedError on contextDestroyed
+          readyStateValue = "loading"
+          const loadFiber = yield* page.waitForLoadState("load").pipe(
+            expectBrowserReason("NavigationError"),
+            Effect.forkChild
+          )
           yield* Effect.yieldNow
-        }
+          pushEvent("browsingContext.navigationFailed", {
+            context: pageId,
+            navigation: "nav-fail-1",
+            timestamp: 3,
+            url: "https://app.test/fail"
+          })
+          const navFailErr = yield* Fiber.join(loadFiber)
+          assert.strictEqual(navFailErr.url, "https://app.test/fail")
+          readyStateValue = "complete"
 
-        // 7. waitForLoadState settles with NavigationError on navigationFailed, and ClosedError on contextDestroyed
-        readyStateValue = "loading"
-        const loadFiber = yield* Page.waitForLoadState("load").pipe(
-          expectBrowserReason("NavigationError"),
-          Effect.forkChild
-        )
-        yield* Effect.yieldNow
-        pushEvent("browsingContext.navigationFailed", {
-          context: pageId,
-          navigation: "nav-fail-1",
-          timestamp: 3,
-          url: "https://app.test/fail"
-        })
-        const navFailErr = yield* Fiber.join(loadFiber)
-        assert.strictEqual(navFailErr.url, "https://app.test/fail")
-        readyStateValue = "complete"
-
-        const idleFiber = yield* Page.waitForLoadState("networkidle").pipe(
-          expectBrowserReason("ClosedError"),
-          Effect.forkChild
-        )
-        yield* Effect.yieldNow
-        pushEvent("browsingContext.contextDestroyed", {
-          children: [],
-          clientWindow: "win-1",
-          context: pageId,
-          originalOpener: null,
-          parent: null,
-          url: "https://app.test/",
-          userContext: "default"
-        })
-        yield* Fiber.join(idleFiber)
-
-        // External contextDestroyed must still clean up the page's Network data collector
-        while (!sent.some((c) => c.method === "network.removeDataCollector")) {
+          const idleFiber = yield* page.waitForLoadState("networkidle").pipe(
+            expectBrowserReason("ClosedError"),
+            Effect.forkChild
+          )
           yield* Effect.yieldNow
-        }
+          pushEvent("browsingContext.contextDestroyed", {
+            children: [],
+            clientWindow: "win-1",
+            context: pageId,
+            originalOpener: null,
+            parent: null,
+            url: "https://app.test/",
+            userContext: "default"
+          })
+          yield* Fiber.join(idleFiber)
 
-        // 8. Malformed raw BiDi event must not kill event loop
-        pushEvent("browsingContext.contextCreated", null as any)
-      }).pipe(Page.withNew, BrowserContext.withNew(), Effect.provide(layer))
+          // External contextDestroyed must still clean up the page's Network data collector
+          while (!sent.some((c) => c.method === "network.removeDataCollector")) {
+            yield* Effect.yieldNow
+          }
 
-      // 9. Frame.name propagates TransportError instead of swallowing it as ""
+          // 8. Malformed raw BiDi event must not kill event loop
+          pushEvent("browsingContext.contextCreated", null as any)
+        })
+      ).pipe(Effect.provide(layer))
+
+      // 9. frame.name propagates TransportError instead of swallowing it as ""
       failFrameNameTransport = true
-      yield* Effect.gen(function*() {
-        const nameErr = yield* Frame.name.pipe(expectBrowserReason("TransportError"))
-        assert.include(nameErr.description, "transport lost")
-      }).pipe(Page.withIsolated(), Effect.provide(layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const nameErr = yield* page.mainFrame.name.pipe(expectBrowserReason("TransportError"))
+          assert.include(nameErr.description, "transport lost")
+        })
+      ).pipe(Effect.provide(layer))
       failFrameNameTransport = false
 
-      // 10. Browser.version falls back to "unknown" (not "firefox") when session already existed (ready: false)
+      // 10. browser.version falls back to "unknown" (not "firefox") when session already existed (ready: false)
       sessionStatusReady = false
       const versionLayer = Firefox.layerFromBidi().pipe(
         Layer.provide(BidiClient.layer()),
         Layer.provide(Layer.succeed(BidiTransport.BidiTransport, transport))
       )
       yield* Effect.gen(function*() {
-        const ver = yield* Browser.version
+        const browser = yield* Browser.Browser
+        const ver = yield* browser.version
         assert.strictEqual(ver.product, "unknown")
       }).pipe(Effect.provide(versionLayer))
     }))
@@ -2016,17 +2020,21 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const value = yield* Page.evaluate(() => ({}) as any)
-        assert.strictEqual(value.pair[0].a, 1)
-        assert.strictEqual(value.pair[0], value.pair[1])
-        assert.strictEqual(value.self, value)
-        assert.strictEqual(value.list[0], value.list)
-        assert.isTrue(value.set.has(value.set))
-        assert.strictEqual(value.map.get("loop"), value.map)
-        assert.strictEqual(value.dates[0], value.dates[1])
-        assert.strictEqual(value.regexps[0], value.regexps[1])
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const value = yield* page.evaluate(() => ({}) as any)
+          assert.strictEqual(value.pair[0].a, 1)
+          assert.strictEqual(value.pair[0], value.pair[1])
+          assert.strictEqual(value.self, value)
+          assert.strictEqual(value.list[0], value.list)
+          assert.isTrue(value.set.has(value.set))
+          assert.strictEqual(value.map.get("loop"), value.map)
+          assert.strictEqual(value.dates[0], value.dates[1])
+          assert.strictEqual(value.regexps[0], value.regexps[1])
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("drains BiDi requests paused during removeIntercept, tracks same-id request/response separately, falls back on provideResponse error, and preserves Set-Cookie", () =>
@@ -2078,86 +2086,90 @@ describe("Firefox / BiDi backend", () => {
         return false
       })
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const routeScope = yield* Scope.make()
-        yield* Intercept.layer(
-          Intercept.all([
-            Intercept.route("https://app.test/cookies", () =>
-              Intercept.fulfill({
-                status: 200,
-                headers: [["set-cookie", "a=1"], ["set-cookie", "b=2"]],
-                body: "ok"
-              })),
-            Intercept.route("https://app.test/bad", () => Intercept.text("fail")),
-            Intercept.modifyResponse(
-              "https://app.test/shared",
-              () => Deferred.succeed(respHandlerRunning, undefined).pipe(Effect.andThen(Effect.never))
-            )
-          ])
-        ).pipe(Layer.buildWithScope(routeScope))
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const pageId = page.id
+          const routeScope = yield* Scope.make()
+          yield* page.addRoute(
+            Intercept.all([
+              Intercept.route("https://app.test/cookies", () =>
+                Intercept.fulfill({
+                  status: 200,
+                  headers: [["set-cookie", "a=1"], ["set-cookie", "b=2"]],
+                  body: "ok"
+                })),
+              Intercept.route("https://app.test/bad", () => Intercept.text("fail")),
+              Intercept.modifyResponse(
+                "https://app.test/shared",
+                () => Deferred.succeed(respHandlerRunning, undefined).pipe(Effect.andThen(Effect.never))
+              )
+            ])
+          ).pipe(Scope.provide(routeScope))
 
-        const pushBefore = (id: string, url: string, timestamp: number) => {
-          mock.pushEvent("network.beforeRequestSent", {
+          const pushBefore = (id: string, url: string, timestamp: number) => {
+            mock.pushEvent("network.beforeRequestSent", {
+              context: pageId,
+              isBlocked: true,
+              navigation: null,
+              redirectCount: 0,
+              request: makeNetworkReq(id, url),
+              timestamp,
+              initiator: { type: "script" }
+            })
+          }
+
+          pushBefore("cookie-req", "https://app.test/cookies", 1)
+          pushBefore("bad-fulfill", "https://app.test/bad", 2)
+
+          // Overlapping request + response pauses sharing requestId "shared-id"
+          pushBefore("shared-id", "https://app.test/shared", 3)
+          yield* Deferred.await(reqContinueStarted)
+          mock.pushEvent("network.responseStarted", {
             context: pageId,
             isBlocked: true,
             navigation: null,
             redirectCount: 0,
-            request: makeNetworkReq(id, url),
-            timestamp,
-            initiator: { type: "script" }
+            request: makeNetworkReq("shared-id", "https://app.test/shared"),
+            response: {
+              url: "https://app.test/shared",
+              protocol: "http/1.1",
+              status: 200,
+              statusText: "OK",
+              fromCache: false,
+              headers: [],
+              mimeType: "text/plain",
+              bytesReceived: 0,
+              headersSize: 0,
+              bodySize: 0,
+              content: { size: 0 }
+            },
+            timestamp: 4
           })
-        }
+          yield* Deferred.await(respHandlerRunning)
+          // Finish request-stage continueRequest while response-stage is still parked; must NOT drop response-stage from inFlight
+          reqContinueHold!.respond({})
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
 
-        pushBefore("cookie-req", "https://app.test/cookies", 1)
-        pushBefore("bad-fulfill", "https://app.test/bad", 2)
+          // Close route scope: response-stage "shared-id" must be released, AND "late-req" arriving during removeIntercept must be drained
+          const closeFiber = yield* Scope.close(routeScope, Exit.void).pipe(Effect.forkChild)
+          yield* Deferred.await(removeStarted)
+          assert.include(continuedResponses, "shared-id")
 
-        // Overlapping request + response pauses sharing requestId "shared-id"
-        pushBefore("shared-id", "https://app.test/shared", 3)
-        yield* Deferred.await(reqContinueStarted)
-        mock.pushEvent("network.responseStarted", {
-          context: pageId,
-          isBlocked: true,
-          navigation: null,
-          redirectCount: 0,
-          request: makeNetworkReq("shared-id", "https://app.test/shared"),
-          response: {
-            url: "https://app.test/shared",
-            protocol: "http/1.1",
-            status: 200,
-            statusText: "OK",
-            fromCache: false,
-            headers: [],
-            mimeType: "text/plain",
-            bytesReceived: 0,
-            headersSize: 0,
-            bodySize: 0,
-            content: { size: 0 }
-          },
-          timestamp: 4
+          pushBefore("late-req", "https://app.test/late", 5)
+          removeHold!.respond({})
+          yield* Fiber.join(closeFiber)
+
+          assert.include(continuedRequests, "bad-fulfill")
+          assert.include(continuedRequests, "late-req")
+          assert.deepStrictEqual(
+            providedHeaders[0]?.filter((h) => h.name === "set-cookie").map((h) => h.value.value),
+            ["a=1", "b=2"]
+          )
         })
-        yield* Deferred.await(respHandlerRunning)
-        // Finish request-stage continueRequest while response-stage is still parked; must NOT drop response-stage from inFlight
-        reqContinueHold!.respond({})
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-
-        // Close route scope: response-stage "shared-id" must be released, AND "late-req" arriving during removeIntercept must be drained
-        const closeFiber = yield* Scope.close(routeScope, Exit.void).pipe(Effect.forkChild)
-        yield* Deferred.await(removeStarted)
-        assert.include(continuedResponses, "shared-id")
-
-        pushBefore("late-req", "https://app.test/late", 5)
-        removeHold!.respond({})
-        yield* Fiber.join(closeFiber)
-
-        assert.include(continuedRequests, "bad-fulfill")
-        assert.include(continuedRequests, "late-req")
-        assert.deepStrictEqual(
-          providedHeaders[0]?.filter((h) => h.name === "set-cookie").map((h) => h.value.value),
-          ["a=1", "b=2"]
-        )
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("ends pending BiDi downloads and popup waiters when the transport drops", () =>
@@ -2166,36 +2178,40 @@ describe("Firefox / BiDi backend", () => {
       const downloadStarted = yield* Deferred.make<void>()
       const popupReady = yield* Deferred.make<void>()
 
-      yield* Effect.gen(function*() {
-        const pageId = yield* Page.id
-        const dlFiber = yield* Download.withDownload(
-          Effect.sync(() => {
-            mock.pushEvent("browsingContext.downloadWillBegin", {
-              context: pageId,
-              navigation: "dl-1",
-              suggestedFilename: "report.csv",
-              timestamp: 1,
-              url: "https://app.test/report.csv"
-            })
-          }),
-          (dl) => Deferred.succeed(downloadStarted, undefined).pipe(Effect.andThen(Download.path(dl)))
-        ).pipe(Effect.forkChild)
-        const popupFiber = yield* Page.expectEvent(Deferred.succeed(popupReady, undefined), "popup").pipe(
-          Effect.forkChild
-        )
-        yield* Deferred.await(downloadStarted)
-        yield* Deferred.await(popupReady)
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const pageId = page.id
+          const dlFiber = yield* page.withDownload(
+            Effect.sync(() => {
+              mock.pushEvent("browsingContext.downloadWillBegin", {
+                context: pageId,
+                navigation: "dl-1",
+                suggestedFilename: "report.csv",
+                timestamp: 1,
+                url: "https://app.test/report.csv"
+              })
+            }),
+            (dl) => Deferred.succeed(downloadStarted, undefined).pipe(Effect.andThen(dl.path))
+          ).pipe(Effect.forkChild)
+          const popupFiber = yield* page.expectEvent(Deferred.succeed(popupReady, undefined), "popup").pipe(
+            Effect.forkChild
+          )
+          yield* Deferred.await(downloadStarted)
+          yield* Deferred.await(popupReady)
 
-        mock.failTransport(
-          new BidiError.BidiError({ reason: new BidiError.TransportError({ description: "socket dropped" }) })
-        )
+          mock.failTransport(
+            new BidiError.BidiError({ reason: new BidiError.TransportError({ description: "socket dropped" }) })
+          )
 
-        const dlErr = yield* Fiber.join(dlFiber).pipe(expectBrowserReason("ClosedError"))
-        assert.strictEqual(dlErr.target, "browser")
-        yield* Fiber.join(popupFiber).pipe(expectBrowserReason("ClosedError"))
-        const afterErr = yield* Page.url.pipe(expectBrowserReason("ClosedError"))
-        assert.strictEqual(afterErr.target, "browser")
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+          const dlErr = yield* Fiber.join(dlFiber).pipe(expectBrowserReason("ClosedError"))
+          assert.strictEqual(dlErr.target, "browser")
+          yield* Fiber.join(popupFiber).pipe(expectBrowserReason("ClosedError"))
+          const afterErr = yield* page.url.pipe(expectBrowserReason("ClosedError"))
+          assert.strictEqual(afterErr.target, "browser")
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("resolveExecutable searches PATH and Firefox.connect upgrades HTTP URLs with HeadersInput", () =>
@@ -2329,81 +2345,84 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        // 1. Same-document #hash navigation with waitUntil: "commit" resolves on fragmentNavigated
-        yield* Page.goto("https://app.test/#section", { waitUntil: "commit" })
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          yield* ctx.addInitScript(() => {})
+          const page = yield* ctx.newPage
 
-        // 1b. Unrelated historyUpdated URL does NOT prematurely resolve waitUntil: "commit"
-        const mainCtxId = yield* Page.id
-        const navFiber = yield* Page.goto("https://app.test/target", { waitUntil: "commit" }).pipe(Effect.forkChild)
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-        mock.pushEvent("browsingContext.historyUpdated", {
-          context: mainCtxId,
-          timestamp: 2,
-          url: "https://app.test/unrelated-pushstate"
-        })
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-        assert.isUndefined(navFiber.pollUnsafe())
-        mock.pushEvent("browsingContext.historyUpdated", {
-          context: mainCtxId,
-          timestamp: 3,
-          url: "https://app.test/target"
-        })
-        yield* Fiber.join(navFiber)
+          // 1. Same-document #hash navigation with waitUntil: "commit" resolves on fragmentNavigated
+          yield* page.goto("https://app.test/#section", { waitUntil: "commit" })
 
-        // 2. Context init scripts re-register AFTER BrowserClock preamble rotation
-        yield* BrowserClock.install({ time: 1000, mode: "paused" })
-        const lastTwo = preloadOrder.slice(-2)
-        assert.deepStrictEqual(lastTwo, ["clock", "user"])
+          // 1b. Unrelated historyUpdated URL does NOT prematurely resolve waitUntil: "commit"
+          const mainCtxId = page.id
+          const navFiber = yield* page.goto("https://app.test/target", { waitUntil: "commit" }).pipe(Effect.forkChild)
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          mock.pushEvent("browsingContext.historyUpdated", {
+            context: mainCtxId,
+            timestamp: 2,
+            url: "https://app.test/unrelated-pushstate"
+          })
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          assert.isUndefined(navFiber.pollUnsafe())
+          mock.pushEvent("browsingContext.historyUpdated", {
+            context: mainCtxId,
+            timestamp: 3,
+            url: "https://app.test/target"
+          })
+          yield* Fiber.join(navFiber)
 
-        // 3. Exception handle returned by script.callFunction is disowned
-        yield* Page.evaluate(() => "disown-exc").pipe(expectBrowserReason("EvaluationError"))
-        assert.include(disowned, "exc-handle-9")
+          // 2. Context init scripts re-register AFTER BrowserClock preamble rotation
+          yield* page.clock.install({ time: 1000, mode: "paused" })
+          const lastTwo = preloadOrder.slice(-2)
+          assert.deepStrictEqual(lastTwo, ["clock", "user"])
 
-        // 4. userPromptOpened from an uncached iframe resolves via getTree & handles dialog
-        mock.pushEvent("browsingContext.userPromptOpened", {
-          context: "uncached-iframe",
-          type: "alert",
-          message: "from-iframe",
-          handler: "ignore"
-        })
-        yield* Effect.yieldNow
-        yield* Effect.yieldNow
-        assert.isTrue(promptReplies.some((r) => r.context === "uncached-iframe"))
+          // 3. Exception handle returned by script.callFunction is disowned
+          yield* page.evaluate(() => "disown-exc").pipe(expectBrowserReason("EvaluationError"))
+          assert.include(disowned, "exc-handle-9")
 
-        // 5. Interrupting an in-flight BiDi dialog handler during teardown auto-dismisses it
-        promptReplies.length = 0
-        const started = yield* Deferred.make<void>()
-        let subId = ""
-        const preloadsBeforeSub = addedPreloads.length
-        yield* Effect.gen(function*() {
-          subId = yield* Page.id
+          // 4. userPromptOpened from an uncached iframe resolves via getTree & handles dialog
           mock.pushEvent("browsingContext.userPromptOpened", {
-            context: subId,
-            type: "confirm",
-            message: "hang-bidi",
+            context: "uncached-iframe",
+            type: "alert",
+            message: "from-iframe",
             handler: "ignore"
           })
-          yield* Deferred.await(started)
-        }).pipe(
-          Dialog.withHandler(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))),
-          Page.withNew
-        )
-        assert.isTrue(promptReplies.some((r) => r.context === subId && r.accept === false))
-        // Per-page BiDi context preload scripts are removed when the page closes (no leak).
-        const subPreloads = addedPreloads.slice(preloadsBeforeSub)
-        assert.isAbove(subPreloads.length, 0)
-        for (const id of subPreloads) {
-          assert.include(removedPreloads, id)
-        }
-      }).pipe(
-        Page.withNew,
-        BrowserContext.withInitScript(() => {}),
-        BrowserContext.withNew(),
-        Effect.provide(mock.layer)
-      )
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          assert.isTrue(promptReplies.some((r) => r.context === "uncached-iframe"))
+
+          // 5. Interrupting an in-flight BiDi dialog handler during teardown auto-dismisses it
+          promptReplies.length = 0
+          const started = yield* Deferred.make<void>()
+          let subId = ""
+          const preloadsBeforeSub = addedPreloads.length
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              const subPage = yield* ctx.newPage
+              yield* subPage.onDialog(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)))
+              subId = subPage.id
+              mock.pushEvent("browsingContext.userPromptOpened", {
+                context: subId,
+                type: "confirm",
+                message: "hang-bidi",
+                handler: "ignore"
+              })
+              yield* Deferred.await(started)
+            })
+          )
+          assert.isTrue(promptReplies.some((r) => r.context === subId && r.accept === false))
+          // Per-page BiDi context preload scripts are removed when the page closes (no leak).
+          const subPreloads = addedPreloads.slice(preloadsBeforeSub)
+          assert.isAbove(subPreloads.length, 0)
+          for (const id of subPreloads) {
+            assert.include(removedPreloads, id)
+          }
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("fails fast on early Firefox exit with open grandchild pipes and exercises fromBidi/layerWebSocket/layerLaunchBidi", () =>
@@ -2450,7 +2469,7 @@ describe("Firefox / BiDi backend", () => {
       const bidiClient = yield* BidiClient.make().pipe(
         Effect.provideService(BidiTransport.BidiTransport, mock.transport)
       )
-      const browser = yield* Firefox.fromBidi().pipe(Effect.provideService(BidiClient.BidiClient, bidiClient))
+      const browser = yield* Firefox.fromBidi(bidiClient)
       assert.isTrue(Browser.isBrowser(browser))
       yield* Effect.void.pipe(
         Effect.provide(Firefox.layerWebSocket("ws://127.0.0.1:9999/session")),
@@ -2525,10 +2544,14 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const id1 = yield* Page.id
-        const chooserSub = yield* Page.subscribe("fileChooser")
-        yield* Effect.gen(function*() {
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const page1 = yield* ctx.newPage
+          const id1 = page1.id
+          const chooserSub = yield* page1.subscribe("fileChooser")
+          yield* ctx.newPage
           getTreeCalls = 0
 
           // Known tab dialog triggers zero getTree calls even with another tab open
@@ -2563,12 +2586,10 @@ describe("Firefox / BiDi backend", () => {
           })
           const chooser = (yield* Stream.runCollect(Stream.take(chooserSub, 1)))[0]!
           assert.strictEqual(getTreeCalls, 1)
-          const chooserFrameId = yield* Frame.id.pipe(Effect.provideService(Frame.Frame, chooser.frame))
-          const parentFrameId = yield* Frame.inParent(Frame.id).pipe(Effect.provideService(Frame.Frame, chooser.frame))
-          assert.strictEqual(chooserFrameId, "leaf-iframe")
-          assert.strictEqual(parentFrameId, "unknown-iframe")
-        }).pipe(Page.withNew)
-      }).pipe(Page.withNew, BrowserContext.withNew(), Effect.provide(mock.layer))
+          assert.strictEqual(chooser.frame.id, "leaf-iframe")
+          assert.strictEqual(Option.getOrThrow(chooser.frame.parent).id, "unknown-iframe")
+        })
+      ).pipe(Effect.provide(mock.layer))
     }))
 
   it.effect("maps BiDi Enter/Return to \\uE006 (NumpadEnter to \\uE007), wraps preload scripts with a trailing newline, and ignores stale navigateHistory events", () =>
@@ -2602,80 +2623,84 @@ describe("Firefox / BiDi backend", () => {
         return undefined
       })
 
-      yield* Effect.gen(function*() {
-        const ctxId = yield* Page.id
-        yield* Keyboard.press("Enter")
-        yield* Keyboard.press("Return")
-        yield* Keyboard.press("NumpadEnter")
-        assert.deepStrictEqual(keyValues, ["\uE006", "\uE006", "\uE007"])
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          const ctxId = page.id
+          yield* page.keyboard.press("Enter")
+          yield* page.keyboard.press("Return")
+          yield* page.keyboard.press("NumpadEnter")
+          assert.deepStrictEqual(keyValues, ["\uE006", "\uE006", "\uE007"])
 
-        yield* Page.withInitScript(Effect.void, () => {})
-        assert.isAbove(preloadDecls.length, 0)
-        assert.isTrue(preloadDecls[0]!.endsWith("\n}"))
+          yield* Effect.scoped(page.addInitScript(() => {}))
+          assert.isAbove(preloadDecls.length, 0)
+          assert.isTrue(preloadDecls[0]!.endsWith("\n}"))
 
-        const backFiber = yield* Effect.forkChild(Page.goBack({ waitUntil: "load" }))
-        yield* Deferred.await(traverseSent)
-        mock.pushEvent("browsingContext.navigationStarted", {
-          context: ctxId,
-          navigation: "nav-new",
-          timestamp: 1,
-          url: "https://app.test/back"
-        })
-        mock.pushEvent("network.responseCompleted", {
-          context: ctxId,
-          navigation: "nav-new",
-          response: { url: "https://app.test/back", status: 200, statusText: "OK", headers: [], fromCache: false }
-        })
-        // Missing/stale navigation IDs must not overwrite latestResponse or complete/fail goBack
-        mock.pushEvent("network.responseCompleted", {
-          context: ctxId,
-          response: { url: "https://app.test/undef", status: 500, statusText: "ERR", headers: [], fromCache: false }
-        })
-        mock.pushEvent("browsingContext.navigationCommitted", {
-          context: ctxId,
-          navigation: "nav-old",
-          timestamp: 2,
-          url: "https://app.test/old"
-        })
-        mock.pushEvent("browsingContext.domContentLoaded", {
-          context: ctxId,
-          navigation: "nav-old",
-          timestamp: 3,
-          url: "https://app.test/old"
-        })
-        mock.pushEvent("browsingContext.navigationAborted", {
-          context: ctxId,
-          navigation: "nav-old",
-          timestamp: 4,
-          url: "https://app.test/old"
-        })
-        mock.pushEvent("browsingContext.navigationFailed", {
-          context: ctxId,
-          navigation: "nav-old",
-          timestamp: 5,
-          url: "https://app.test/old"
-        })
-        mock.pushEvent("browsingContext.load", {
-          context: ctxId,
-          navigation: "nav-old",
-          timestamp: 6,
-          url: "https://app.test/old"
-        })
-        // Flush reader fiber deterministically via a round-trip command before checking pollUnsafe
-        yield* Firefox.send(Session.status)
-        for (let i = 0; i < 8; i++) yield* Effect.yieldNow
-        assert.isUndefined(backFiber.pollUnsafe())
+          const backFiber = yield* Effect.forkChild(page.goBack({ waitUntil: "load" }))
+          yield* Deferred.await(traverseSent)
+          mock.pushEvent("browsingContext.navigationStarted", {
+            context: ctxId,
+            navigation: "nav-new",
+            timestamp: 1,
+            url: "https://app.test/back"
+          })
+          mock.pushEvent("network.responseCompleted", {
+            context: ctxId,
+            navigation: "nav-new",
+            response: { url: "https://app.test/back", status: 200, statusText: "OK", headers: [], fromCache: false }
+          })
+          // Missing/stale navigation IDs must not overwrite latestResponse or complete/fail goBack
+          mock.pushEvent("network.responseCompleted", {
+            context: ctxId,
+            response: { url: "https://app.test/undef", status: 500, statusText: "ERR", headers: [], fromCache: false }
+          })
+          mock.pushEvent("browsingContext.navigationCommitted", {
+            context: ctxId,
+            navigation: "nav-old",
+            timestamp: 2,
+            url: "https://app.test/old"
+          })
+          mock.pushEvent("browsingContext.domContentLoaded", {
+            context: ctxId,
+            navigation: "nav-old",
+            timestamp: 3,
+            url: "https://app.test/old"
+          })
+          mock.pushEvent("browsingContext.navigationAborted", {
+            context: ctxId,
+            navigation: "nav-old",
+            timestamp: 4,
+            url: "https://app.test/old"
+          })
+          mock.pushEvent("browsingContext.navigationFailed", {
+            context: ctxId,
+            navigation: "nav-old",
+            timestamp: 5,
+            url: "https://app.test/old"
+          })
+          mock.pushEvent("browsingContext.load", {
+            context: ctxId,
+            navigation: "nav-old",
+            timestamp: 6,
+            url: "https://app.test/old"
+          })
+          // Flush reader fiber deterministically via a round-trip command before checking pollUnsafe
+          yield* Firefox.send(page, Session.status)
+          for (let i = 0; i < 8; i++) yield* Effect.yieldNow
+          assert.isUndefined(backFiber.pollUnsafe())
 
-        mock.pushEvent("browsingContext.load", {
-          context: ctxId,
-          navigation: "nav-new",
-          timestamp: 7,
-          url: "https://app.test/back"
+          mock.pushEvent("browsingContext.load", {
+            context: ctxId,
+            navigation: "nav-new",
+            timestamp: 7,
+            url: "https://app.test/back"
+          })
+          const resp = yield* Fiber.join(backFiber)
+          assert.strictEqual(Option.getOrUndefined(resp)?.url, "https://app.test/back")
+          assert.strictEqual(Option.getOrUndefined(resp)?.status, 200)
+          assert.strictEqual(yield* page.url, "https://app.test/back")
         })
-        const resp = yield* Fiber.join(backFiber)
-        assert.strictEqual(Option.getOrUndefined(resp)?.url, "https://app.test/back")
-        assert.strictEqual(Option.getOrUndefined(resp)?.status, 200)
-        assert.strictEqual(yield* Page.url, "https://app.test/back")
-      }).pipe(Page.withIsolated(), Effect.provide(mock.layer))
+      ).pipe(Effect.provide(mock.layer))
     }))
 })
