@@ -23,7 +23,8 @@ Local launching works with an existing Chrome, Chromium, Edge, Firefox, or TinyB
 ```ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Schema } from "effect"
-import { Browser, Chromium, Locator } from "kurogo"
+import { Browser, Locator } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 
 const Summary = Schema.Struct({
   title: Schema.String,
@@ -100,7 +101,8 @@ Use `Intercept.route` when a response depends on request details or Effect servi
 import { NodeServices } from "@effect/platform-node"
 import { layer } from "@effect/vitest"
 import { Effect, Layer } from "effect"
-import { BrowserPool, Chromium, Dialog, Locator } from "kurogo"
+import { BrowserPool, Dialog, Locator } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { Expect } from "kurogo/testing"
 
 const addToCartButton = Locator.role("button", { name: "Add to cart" })
@@ -144,7 +146,8 @@ For interactive flows that need `Schema`-typed network gates, dialog expectation
 import { NodeServices } from "@effect/platform-node"
 import { assert, layer } from "@effect/vitest"
 import { Effect, Layer, Schema } from "effect"
-import { BrowserPool, Chromium, Locator } from "kurogo"
+import { BrowserPool, Locator } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { Dialogs, Network, Play } from "kurogo/testing"
 
 const submitButton = Locator.role("button", { name: "Place order" })
@@ -227,7 +230,8 @@ Reuse `effect/ui` `Case` definitions served by `DevToolsVite`'s `/__workbench/` 
 import { NodeServices } from "@effect/platform-node"
 import { layer } from "@effect/vitest"
 import { Effect, Layer } from "effect"
-import { Chromium, Locator } from "kurogo"
+import { Locator } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { Workbench } from "kurogo/testing"
 import { TodoItemCases } from "../src/TodoItem.cases.ts"
 
@@ -251,6 +255,8 @@ You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.f
 
 ## Browsers and raw protocol access
 
+Concrete browser launchers and connectors live under `kurogo/browsers` (or individual subpaths like `kurogo/browsers/Chromium`):
+
 - **Chromium**: Launches over `--remote-debugging-pipe` (no open TCP port or WebSocket needed) via `Chromium.layerLaunch` or `Chromium.layerPool`. Connect directly to a WebSocket debugger URL with `Chromium.layerWebSocket` (requires `Socket.WebSocketConstructor`), or use `Chromium.layerConnect` for HTTP `/json/version` discovery (requires `HttpClient.HttpClient` and `Socket.WebSocketConstructor`).
 - **Firefox**: Launches with WebDriver BiDi over a loopback WebSocket via `Firefox.layerLaunch` or `Firefox.layerPool`, or connects remotely via `Firefox.layerConnect` / `Firefox.layerWebSocket`. Because BiDi uses WebSockets, provide `Socket.layerWebSocketConstructorGlobal` from `effect/socket` alongside your platform layer.
 - **TinyBrowser**: Launches a scoped `tinybrowser daemon serve` process over WebDriver BiDi via `TinyBrowser.layerLaunch` or `TinyBrowser.layerPool`, or connects to an existing daemon via `TinyBrowser.layerConnect` / `TinyBrowser.layerWebSocket`. Provide `Socket.layerWebSocketConstructorGlobal` alongside your platform layer. To connect to a running TinyBrowser daemon over CDP instead, use `Chromium.layerConnect`.
@@ -258,7 +264,8 @@ You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.f
 When you need a protocol command that isn't wrapped at a high level, drop down to `kurogo/cdp-protocol` or `kurogo/bidi-protocol` directly on a `Page` or `Frame` handle:
 
 ```ts
-import { Chromium, type Page } from "kurogo"
+import type { Page } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import * as Emulation from "kurogo/cdp-protocol/Emulation"
 
 const setTokyoTimezone = (page: Page.Page) =>
@@ -273,22 +280,29 @@ const setTokyoTimezone = (page: Page.Page) =>
 
 ### `kurogo`
 
-| Module                                 | Purpose                                                                   |
-| -------------------------------------- | ------------------------------------------------------------------------- |
-| `Browser`                              | Browser service, default timeouts, and multi-persona sessions             |
-| `BrowserClock`                         | Fake and paused browser clock handle (`page.clock`)                       |
-| `BrowserContext`                       | Isolated incognito contexts, cookies, storage state, and init scripts     |
-| `BrowserPool`                          | Bounded pools of browsers and isolated concurrent pages                   |
-| `Page`                                 | Tabs, navigation, screenshots, PDFs, events, popups, and named tabs       |
-| `Frame`                                | Document evaluation and resolving nested iframes                          |
-| `Locator`                              | Pure selectors and bound auto-waiting element actions and queries         |
-| `Intercept`                            | Declarative network routing, mocking, blocking, and header/response edits |
-| `Dialog`                               | Handlers for `alert`, `confirm`, `prompt`, and `beforeunload` dialogs     |
-| `Download`                             | Capturing and saving file downloads (`page.withDownload`)                 |
-| `FileChooser`                          | Supplying files to native file chooser dialogs (`page.withFileChooser`)   |
-| `Keyboard` / `Mouse`                   | Low-level keyboard and pointer input (`page.keyboard` / `page.mouse`)     |
-| `Chromium` / `Firefox` / `TinyBrowser` | Launchers, remote connectors, pools, and raw CDP/BiDi commands            |
-| `BrowserError`                         | Structured error wrapper and typed failure reasons                        |
+| Module               | Purpose                                                                   |
+| -------------------- | ------------------------------------------------------------------------- |
+| `Browser`            | Browser service, default timeouts, and multi-persona sessions             |
+| `BrowserClock`       | Fake and paused browser clock handle (`page.clock`)                       |
+| `BrowserContext`     | Isolated incognito contexts, cookies, storage state, and init scripts     |
+| `BrowserPool`        | Bounded pools of browsers and isolated concurrent pages                   |
+| `Page`               | Tabs, navigation, screenshots, PDFs, events, popups, and named tabs       |
+| `Frame`              | Document evaluation and resolving nested iframes                          |
+| `Locator`            | Pure selectors and bound auto-waiting element actions and queries         |
+| `Intercept`          | Declarative network routing, mocking, blocking, and header/response edits |
+| `Dialog`             | Handlers for `alert`, `confirm`, `prompt`, and `beforeunload` dialogs     |
+| `Download`           | Capturing and saving file downloads (`page.withDownload`)                 |
+| `FileChooser`        | Supplying files to native file chooser dialogs (`page.withFileChooser`)   |
+| `Keyboard` / `Mouse` | Low-level keyboard and pointer input (`page.keyboard` / `page.mouse`)     |
+| `BrowserError`       | Structured error wrapper and typed failure reasons                        |
+
+### `kurogo/browsers`
+
+| Module        | Purpose                                                               |
+| ------------- | --------------------------------------------------------------------- |
+| `Chromium`    | Chromium/CDP launcher, remote connectors, pool, and raw CDP commands  |
+| `Firefox`     | Firefox/BiDi launcher, remote connectors, pool, and raw BiDi commands |
+| `TinyBrowser` | TinyBrowser daemon launcher, connectors, pool, and raw BiDi commands  |
 
 ### `kurogo/testing`
 

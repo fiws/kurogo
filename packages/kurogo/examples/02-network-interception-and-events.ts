@@ -9,7 +9,8 @@
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Context, Effect, Option, Redacted } from "effect"
-import { Browser, Chromium, Dialog, Intercept, Locator } from "kurogo"
+import { Browser, Dialog, Intercept, Locator } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 
 class ApiToken extends Context.Service<ApiToken, Redacted.Redacted<string>>()("example/ApiToken") {}
 

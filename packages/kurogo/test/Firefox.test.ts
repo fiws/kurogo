@@ -17,10 +17,11 @@ import {
 } from "effect"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, type BrowserContext, BrowserPool, Chromium, Dialog, Firefox, Intercept, Locator } from "kurogo"
+import { Browser, type BrowserContext, BrowserPool, Dialog, Intercept, Locator } from "kurogo"
 import { BidiClient, BidiError, BidiTransport } from "kurogo/bidi"
 import * as BrowsingContext from "kurogo/bidi-protocol/BrowsingContext"
 import * as Session from "kurogo/bidi-protocol/Session"
+import { Chromium, Firefox } from "kurogo/browsers"
 import {
   expectBrowserReason,
   type HeldBidiReply,

@@ -268,7 +268,8 @@ export const isBrowser = (u: unknown): u is Browser => Predicate.hasProperty(u, 
  * ```ts
  * import { NodeServices } from "@effect/platform-node"
  * import { Layer } from "effect"
- * import { Browser, Chromium } from "kurogo"
+ * import { Browser } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  *
  * const AppBrowser = Chromium.layerLaunch().pipe(
  *   Browser.withDefaultContext({
@@ -366,7 +367,8 @@ export const withContextSetup: {
  * ```ts
  * import { NodeServices } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
- * import { Browser, Chromium, Dialog, Intercept } from "kurogo"
+ * import { Browser, Dialog, Intercept } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  *
  * const AppBrowser = Chromium.layerLaunch().pipe(
  *   Browser.withPageSetup((page) =>

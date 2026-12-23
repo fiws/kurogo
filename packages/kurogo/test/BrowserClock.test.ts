@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { type Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
-import { BrowserContext, BrowserPool, Chromium, Page } from "kurogo"
+import { BrowserContext, BrowserPool, Page } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { CdpClient, type CdpError, CdpTransport } from "kurogo/cdp"
 import { Play } from "kurogo/testing"
 import * as vm from "node:vm"

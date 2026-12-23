@@ -10,7 +10,7 @@ import type { createBrowserWasi as CreateBrowserWasiFn } from "@tinybrowser/wasm
 import type { instantiate as InstantiateFn } from "@tinybrowser/wasm/instantiate"
 import * as Layer from "effect/Layer"
 import * as Socket from "effect/socket/Socket"
-import * as TinyBrowser from "kurogo/TinyBrowser"
+import * as TinyBrowser from "kurogo/browsers/TinyBrowser"
 import { SANDBOX_APPS } from "./sandboxApps.ts"
 
 export interface BidiWireEntry {

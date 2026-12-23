@@ -23,22 +23,20 @@ import {
   BrowserContext,
   BrowserError,
   BrowserPool,
-  Chromium,
   Dialog,
   Download,
   FileChooser,
-  Firefox,
   Frame,
   Intercept,
   type Keyboard,
   Locator,
   type Mouse,
-  Page,
-  TinyBrowser
+  Page
 } from "kurogo"
 import type { BidiClient } from "kurogo/bidi"
 import type * as BidiBrowsingContext from "kurogo/bidi-protocol/BrowsingContext"
 import * as BidiSession from "kurogo/bidi-protocol/Session"
+import { Chromium, Firefox, TinyBrowser } from "kurogo/browsers"
 import type { CdpClient } from "kurogo/cdp"
 import * as CdpPage from "kurogo/cdp-protocol/Page"
 import { describe, expect, it } from "tstyche"

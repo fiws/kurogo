@@ -14,7 +14,8 @@ import {
   Stream
 } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, BrowserContext, Chromium, Dialog, Intercept, Locator, Page } from "kurogo"
+import { Browser, BrowserContext, Dialog, Intercept, Locator, Page } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { CdpError } from "kurogo/cdp"
 import {
   expectBrowserReason,
