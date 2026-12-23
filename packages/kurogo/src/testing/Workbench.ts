@@ -13,7 +13,8 @@
  * **Example** (Testing a `Case` in Chromium with a shared workbench layer)
  *
  * ```ts
- * import { Chromium, Locator } from "kurogo"
+ * import { Locator } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  * import { Workbench } from "kurogo/testing"
  * import { NodeServices } from "@effect/platform-node"
  * import { layer } from "@effect/vitest"

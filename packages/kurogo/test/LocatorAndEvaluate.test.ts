@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Equal, Fiber, Hash, HashSet, Layer, Option, Redacted, Schema } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, Chromium, Locator, Page } from "kurogo"
+import { Browser, Locator, Page } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { expectBrowserReason, makeCdpFrameTree, makeMockBrowser, okNum, okObj } from "./fixtures.ts"
 
 declare const __name: <T>(target: T, name: string) => T

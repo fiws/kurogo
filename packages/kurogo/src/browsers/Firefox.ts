@@ -20,20 +20,20 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Redacted from "effect/Redacted"
 import type * as Scope from "effect/Scope"
 import type * as Socket from "effect/socket/Socket"
-import type * as BrowsingContext from "./bidi-protocol/BrowsingContext.ts"
-import type * as Session from "./bidi-protocol/Session.ts"
-import type * as Bidi from "./bidi/Bidi.ts"
-import * as BidiClient from "./bidi/BidiClient.ts"
-import * as Browser from "./Browser.ts"
-import * as BrowserError from "./BrowserError.ts"
-import type * as BrowserPool from "./BrowserPool.ts"
-import type * as Frame from "./Frame.ts"
-import * as InternalBidiBrowser from "./internal/bidi/browser.ts"
-import * as InternalBidiErrors from "./internal/bidi/errors.ts"
-import * as InternalErrors from "./internal/errors.ts"
-import * as InternalFiles from "./internal/files.ts"
-import * as InternalLauncher from "./internal/launcher.ts"
-import type * as Page from "./Page.ts"
+import type * as BrowsingContext from "../bidi-protocol/BrowsingContext.ts"
+import type * as Session from "../bidi-protocol/Session.ts"
+import type * as Bidi from "../bidi/Bidi.ts"
+import * as BidiClient from "../bidi/BidiClient.ts"
+import * as Browser from "../Browser.ts"
+import * as BrowserError from "../BrowserError.ts"
+import type * as BrowserPool from "../BrowserPool.ts"
+import type * as Frame from "../Frame.ts"
+import * as InternalBidiBrowser from "../internal/bidi/browser.ts"
+import * as InternalBidiErrors from "../internal/bidi/errors.ts"
+import * as InternalErrors from "../internal/errors.ts"
+import * as InternalFiles from "../internal/files.ts"
+import * as InternalLauncher from "../internal/launcher.ts"
+import type * as Page from "../Page.ts"
 
 /**
  * Named Firefox browser release channel searched by {@link resolveExecutable}.
@@ -479,7 +479,8 @@ export const launch: (
  * import { NodeServices } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Browser, Firefox } from "kurogo"
+ * import { Browser } from "kurogo"
+ * import { Firefox } from "kurogo/browsers"
  *
  * const BrowserLayer = Firefox.layerLaunch().pipe(
  *   Layer.provide(Layer.mergeAll(NodeServices.layer, Socket.layerWebSocketConstructorGlobal))
@@ -588,7 +589,8 @@ export const bidiContext: (
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Firefox, Page } from "kurogo"
+ * import { Page } from "kurogo"
+ * import { Firefox } from "kurogo/browsers"
  * import { BrowsingContext } from "kurogo/bidi-protocol"
  *
  * const captureBase64 = Effect.gen(function*() {

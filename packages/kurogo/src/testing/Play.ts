@@ -26,7 +26,8 @@
  * **Example** (Driving a checkout flow with a held network gate and dialog)
  *
  * ```ts
- * import { BrowserPool, Chromium, Locator } from "kurogo"
+ * import { BrowserPool, Locator } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  * import { Dialogs, Network, Play } from "kurogo/testing"
  * import { NodeServices } from "@effect/platform-node"
  * import { assert, layer } from "@effect/vitest"

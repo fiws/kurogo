@@ -4,7 +4,8 @@ import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Socket from "effect/socket/Socket"
-import { BrowserContext, BrowserPool, Chromium, Dialog, Frame, Intercept, Page } from "kurogo"
+import { BrowserContext, BrowserPool, Dialog, Frame, Intercept, Page } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { CdpClient, CdpError, CdpTransport } from "kurogo/cdp"
 import {
   expectBrowserReason,

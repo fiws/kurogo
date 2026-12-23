@@ -27,21 +27,21 @@ import type * as Redacted from "effect/Redacted"
 import type * as Scope from "effect/Scope"
 import type * as Socket from "effect/socket/Socket"
 import * as Stream from "effect/Stream"
-import * as Browser from "./Browser.ts"
-import * as BrowserError from "./BrowserError.ts"
-import type * as BrowserPool from "./BrowserPool.ts"
-import type * as Cdp from "./cdp/Cdp.ts"
-import * as CdpClient from "./cdp/CdpClient.ts"
-import * as CdpDiscovery from "./cdp/CdpDiscovery.ts"
-import * as CdpTransport from "./cdp/CdpTransport.ts"
-import type * as Frame from "./Frame.ts"
-import * as InternalCdpBrowser from "./internal/cdp/browser.ts"
-import * as InternalCdpErrors from "./internal/cdp/errors.ts"
-import * as InternalDrivers from "./internal/drivers.ts"
-import * as InternalEncoding from "./internal/encoding.ts"
-import * as InternalErrors from "./internal/errors.ts"
-import * as InternalLauncher from "./internal/launcher.ts"
-import type * as Page from "./Page.ts"
+import * as Browser from "../Browser.ts"
+import * as BrowserError from "../BrowserError.ts"
+import type * as BrowserPool from "../BrowserPool.ts"
+import type * as Cdp from "../cdp/Cdp.ts"
+import * as CdpClient from "../cdp/CdpClient.ts"
+import * as CdpDiscovery from "../cdp/CdpDiscovery.ts"
+import * as CdpTransport from "../cdp/CdpTransport.ts"
+import type * as Frame from "../Frame.ts"
+import * as InternalCdpBrowser from "../internal/cdp/browser.ts"
+import * as InternalCdpErrors from "../internal/cdp/errors.ts"
+import * as InternalDrivers from "../internal/drivers.ts"
+import * as InternalEncoding from "../internal/encoding.ts"
+import * as InternalErrors from "../internal/errors.ts"
+import * as InternalLauncher from "../internal/launcher.ts"
+import type * as Page from "../Page.ts"
 
 /**
  * Named Chromium browser release channel searched by {@link resolveExecutable}.
@@ -427,7 +427,8 @@ export const connect = (
  * import { NodeHttpClient } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Browser, Chromium } from "kurogo"
+ * import { Browser } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  *
  * const RemoteBrowser = Chromium.layerConnect("http://127.0.0.1:9222").pipe(
  *   Layer.provide(Layer.mergeAll(NodeHttpClient.layerUndici, Socket.layerWebSocketConstructorGlobal))
@@ -633,7 +634,8 @@ export const launch: (
  * ```ts
  * import { NodeServices } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
- * import { Browser, Chromium } from "kurogo"
+ * import { Browser } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  *
  * const BrowserLayer = Chromium.layerLaunch().pipe(Layer.provide(NodeServices.layer))
  *
@@ -774,7 +776,8 @@ export const cdpSession = (
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Chromium, Page } from "kurogo"
+ * import { Page } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  * import { Emulation } from "kurogo/cdp-protocol"
  *
  * const program = Effect.gen(function*() {

@@ -37,12 +37,6 @@ export * as BrowserPool from "./BrowserPool.ts"
  * @stability experimental
  * @since 0.1.0
  */
-export * as Chromium from "./Chromium.ts"
-
-/**
- * @stability experimental
- * @since 0.1.0
- */
 export * as Dialog from "./Dialog.ts"
 
 /**
@@ -56,12 +50,6 @@ export * as Download from "./Download.ts"
  * @since 0.1.0
  */
 export * as FileChooser from "./FileChooser.ts"
-
-/**
- * @stability experimental
- * @since 0.1.0
- */
-export * as Firefox from "./Firefox.ts"
 
 /**
  * @stability experimental
@@ -98,9 +86,3 @@ export * as Mouse from "./Mouse.ts"
  * @since 0.1.0
  */
 export * as Page from "./Page.ts"
-
-/**
- * @stability experimental
- * @since 0.1.0
- */
-export * as TinyBrowser from "./TinyBrowser.ts"

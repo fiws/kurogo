@@ -21,21 +21,21 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Redacted from "effect/Redacted"
 import type * as Scope from "effect/Scope"
 import type * as Socket from "effect/socket/Socket"
-import type * as BrowsingContext from "./bidi-protocol/BrowsingContext.ts"
-import type * as Session from "./bidi-protocol/Session.ts"
-import type * as Bidi from "./bidi/Bidi.ts"
-import * as BidiClient from "./bidi/BidiClient.ts"
-import * as Browser from "./Browser.ts"
-import * as BrowserError from "./BrowserError.ts"
-import type * as BrowserPool from "./BrowserPool.ts"
-import type * as Frame from "./Frame.ts"
-import * as InternalBidiBrowser from "./internal/bidi/browser.ts"
-import * as InternalBidiErrors from "./internal/bidi/errors.ts"
-import * as InternalEncoding from "./internal/encoding.ts"
-import * as InternalErrors from "./internal/errors.ts"
-import * as InternalFiles from "./internal/files.ts"
-import * as InternalLauncher from "./internal/launcher.ts"
-import type * as Page from "./Page.ts"
+import type * as BrowsingContext from "../bidi-protocol/BrowsingContext.ts"
+import type * as Session from "../bidi-protocol/Session.ts"
+import type * as Bidi from "../bidi/Bidi.ts"
+import * as BidiClient from "../bidi/BidiClient.ts"
+import * as Browser from "../Browser.ts"
+import * as BrowserError from "../BrowserError.ts"
+import type * as BrowserPool from "../BrowserPool.ts"
+import type * as Frame from "../Frame.ts"
+import * as InternalBidiBrowser from "../internal/bidi/browser.ts"
+import * as InternalBidiErrors from "../internal/bidi/errors.ts"
+import * as InternalEncoding from "../internal/encoding.ts"
+import * as InternalErrors from "../internal/errors.ts"
+import * as InternalFiles from "../internal/files.ts"
+import * as InternalLauncher from "../internal/launcher.ts"
+import type * as Page from "../Page.ts"
 
 /**
  * Options shared by {@link launch}, {@link layerLaunch}, and {@link layerPool}.
@@ -314,7 +314,8 @@ export const connect = (
  * ```ts
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Browser, TinyBrowser } from "kurogo"
+ * import { Browser } from "kurogo"
+ * import { TinyBrowser } from "kurogo/browsers"
  *
  * const DaemonBrowser = TinyBrowser.layerConnect("http://127.0.0.1:41234").pipe(
  *   Layer.provide(Socket.layerWebSocketConstructorGlobal)
@@ -461,7 +462,8 @@ export const launch: (
  * import { NodeServices } from "@effect/platform-node"
  * import { Effect, Layer } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Browser, TinyBrowser } from "kurogo"
+ * import { Browser } from "kurogo"
+ * import { TinyBrowser } from "kurogo/browsers"
  *
  * const BrowserLayer = TinyBrowser.layerLaunch().pipe(
  *   Layer.provide(Layer.mergeAll(NodeServices.layer, Socket.layerWebSocketConstructorGlobal))

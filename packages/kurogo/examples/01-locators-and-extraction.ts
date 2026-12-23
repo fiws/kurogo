@@ -9,7 +9,8 @@
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Schema } from "effect"
-import { Browser, Chromium, Locator } from "kurogo"
+import { Browser, Locator } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 
 const Task = Schema.Struct({
   title: Schema.String,

@@ -9,7 +9,8 @@
  */
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Schema } from "effect"
-import { Browser, BrowserPool, Chromium, Locator } from "kurogo"
+import { Browser, BrowserPool, Locator } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import * as Emulation from "kurogo/cdp-protocol/Emulation"
 import * as Performance from "kurogo/cdp-protocol/Performance"
 

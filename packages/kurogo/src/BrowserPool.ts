@@ -290,7 +290,8 @@ export const layerContext = (
  * ```ts
  * import { NodeServices } from "@effect/platform-node"
  * import { Layer } from "effect"
- * import { BrowserPool, Chromium } from "kurogo"
+ * import { BrowserPool } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  *
  * const AppPool = Chromium.layerPool({ min: 1, max: 4, maxPagesPerBrowser: 8 }).pipe(
  *   BrowserPool.withDefaultContext({
@@ -388,7 +389,8 @@ export const withContextSetup: {
  * ```ts
  * import { NodeServices } from "@effect/platform-node"
  * import { Layer } from "effect"
- * import { BrowserPool, Chromium, Dialog } from "kurogo"
+ * import { BrowserPool, Dialog } from "kurogo"
+ * import { Chromium } from "kurogo/browsers"
  *
  * const AppPool = Chromium.layerPool({ min: 1, max: 4 }).pipe(
  *   BrowserPool.withPageSetup((page) => page.onDialog(Dialog.autoDismiss)),

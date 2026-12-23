@@ -15,7 +15,8 @@ import {
   SchemaTransformation
 } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, BrowserError, BrowserPool, Chromium, Dialog, Intercept, Locator, Page } from "kurogo"
+import { Browser, BrowserError, BrowserPool, Dialog, Intercept, Locator, Page } from "kurogo"
+import { Chromium } from "kurogo/browsers"
 import { CdpClient, CdpTransport } from "kurogo/cdp"
 import { Dialogs, Expect, Network, Play } from "kurogo/testing"
 import {

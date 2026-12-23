@@ -16,6 +16,7 @@ import * as BidiStorage from "kurogo/bidi-protocol/Storage"
 import * as Browser from "kurogo/Browser"
 import * as BrowserContext from "kurogo/BrowserContext"
 import * as BrowserError from "kurogo/BrowserError"
+import * as TinyBrowser from "kurogo/browsers/TinyBrowser"
 import * as Dialog from "kurogo/Dialog"
 import * as Frame from "kurogo/Frame"
 import * as Intercept from "kurogo/Intercept"
@@ -25,7 +26,6 @@ import * as Dialogs from "kurogo/testing/Dialogs"
 import * as Expect from "kurogo/testing/Expect"
 import * as Network from "kurogo/testing/Network"
 import * as Play from "kurogo/testing/Play"
-import * as TinyBrowser from "kurogo/TinyBrowser"
 import {
   createBrowserTinyBrowserInstance,
   DEMO_VIEWPORT,
