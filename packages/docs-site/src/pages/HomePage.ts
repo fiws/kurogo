@@ -115,7 +115,6 @@ export const HomePage = Html.component({
         headingIds: guideSplit.restHeadingIds
       }),
       h.nav.class("doc-pager").attr("aria-label", "Page navigation").children(
-        h.span.class("pager-spacer"),
         h.a.class("pager-link is-next").attr("href", playgroundHref()).children(
           h.span.class("pager-label").children("Next"),
           h.span.class("pager-title").children(
