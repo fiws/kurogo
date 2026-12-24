@@ -1,4 +1,4 @@
-export type InterfaceMemberKind = "method" | "property" | "call" | "construct" | "index"
+type InterfaceMemberKind = "method" | "property" | "call" | "construct" | "index"
 
 export interface ParsedInterfaceMember {
   readonly name: string
@@ -587,7 +587,7 @@ const formatMethodFromArrowProperty = (
     .trimEnd()
 }
 
-export interface ParsedJsDoc {
+interface ParsedJsDoc {
   readonly markdown: string
   readonly deprecated: boolean
   readonly since: string | null
@@ -597,7 +597,7 @@ export interface ParsedJsDoc {
  * Strips `/** ... * /` delimiters and leading `*` prefixes from a JSDoc comment,
  * extracting `@deprecated` / `@since` metadata and returning clean Markdown text.
  */
-export const parseMemberJsDoc = (rawJsDoc: string): ParsedJsDoc => {
+const parseMemberJsDoc = (rawJsDoc: string): ParsedJsDoc => {
   const inner = rawJsDoc.replace(/^\/\*\*/, "").replace(/\*\/$/, "")
   const rawLines = inner.split("\n")
   const cleanedLines = rawLines.map((line) => line.replace(/^\s*\*(?: ?)/, ""))

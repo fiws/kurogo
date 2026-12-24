@@ -16,7 +16,7 @@ const SearchDialogMessage = UiSchema.TaggedEnum({
   ClickedResult: { path: Schema.String, hash: Schema.NullOr(Schema.String) }
 })
 
-export const SearchDialogEvents = UiSchema.TaggedEnum({
+const SearchDialogEvents = UiSchema.TaggedEnum({
   Closed: {},
   Selected: { path: Schema.String, hash: Schema.NullOr(Schema.String) }
 })
