@@ -102,6 +102,7 @@ export interface DocsSiteData {
   readonly repoUrl: string
   readonly palette: ReadonlyArray<string>
   readonly guide: GuidePageData
+  readonly troubleshooting: GuidePageData
   readonly groups: ReadonlyArray<ModuleGroup>
   readonly modules: ReadonlyArray<ModuleSummary>
   readonly modulesBySlug: Readonly<Record<string, ModulePageData>>

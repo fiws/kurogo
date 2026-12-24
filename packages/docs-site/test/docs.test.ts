@@ -4,6 +4,7 @@ import { instantiate } from "@tinybrowser/wasm/instantiate"
 import { createNodeModuleLoader, createNodeWasi } from "@tinybrowser/wasm/node"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as fs from "node:fs"
 import * as path from "node:path"
 import { codeToText } from "../src/components/CodeBlock.ts"
 import { preparePlaygroundSource, runPlaygroundProgram } from "../src/demo/codeRunner.ts"
@@ -11,7 +12,14 @@ import { SANDBOX_APPS } from "../src/demo/sandboxApps.ts"
 import { DEMO_SCENARIOS, getScenarioById } from "../src/demo/scenarios.ts"
 import { tokenizeTs } from "../src/demo/syntaxHighlight.ts"
 import { createVirtualTransport, type DemoEvent } from "../src/demo/tinyBrowserRuntime.ts"
-import { AppRoute, homeHref, moduleHref, playgroundHref, referenceHref } from "../src/domain/Routes.ts"
+import {
+  AppRoute,
+  homeHref,
+  moduleHref,
+  playgroundHref,
+  referenceHref,
+  troubleshootingHref
+} from "../src/domain/Routes.ts"
 import { searchDocs } from "../src/domain/Search.ts"
 import { buildDocsSiteData } from "../vite/docsPlugin.ts"
 import { parseInterfaceSignature, resolveJsDocLinks } from "../vite/interfaceParser.ts"
@@ -21,6 +29,7 @@ const repoRoot = path.resolve(import.meta.dirname, "../../..")
 describe("AppRoute", () => {
   it("parses and prints home, playground, reference, module, subpath module, and 404 routes", () => {
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/"))._tag, "Home")
+    assert.strictEqual(Option.getOrThrow(AppRoute.parse("/troubleshooting"))._tag, "Troubleshooting")
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/playground"))._tag, "Playground")
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/reference"))._tag, "Reference")
 
@@ -38,6 +47,11 @@ describe("AppRoute", () => {
 
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/missing/page"))._tag, "NotFound")
     assert.strictEqual(homeHref("quick-start"), "/#quick-start")
+    assert.strictEqual(troubleshootingHref(), "/troubleshooting")
+    assert.strictEqual(
+      troubleshootingHref("linux-container-sandbox-flags"),
+      "/troubleshooting#linux-container-sandbox-flags"
+    )
     assert.strictEqual(playgroundHref(), "/playground")
     assert.strictEqual(referenceHref("kurogo-testing"), "/reference#kurogo-testing")
     assert.strictEqual(moduleHref("testing/Play", "open"), "/modules/testing/Play#open")
@@ -453,5 +467,27 @@ describe("buildDocsSiteData", () => {
     assert.isTrue(searchSendRaw.some((item) => item.title === "BidiClient.sendRaw" && item.kind === "member"))
     const searchFulfill = searchDocs(data.searchIndex, "fulfillJson")
     assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
+
+    assert.strictEqual(data.troubleshooting.title, "CI & Troubleshooting")
+    assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "linux-container-sandbox-flags"))
+    assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "github-actions-ci"))
+    assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "docker-and-linux-shared-libraries"))
+    assert.isTrue(data.troubleshooting.codeBlocks.length >= 5)
+
+    const searchTroubleshooting = searchDocs(data.searchIndex, "troubleshooting")
+    assert.isTrue(searchTroubleshooting.some((item) => item.path === "/troubleshooting"))
+    const searchDocker = searchDocs(data.searchIndex, "docker")
+    assert.isTrue(searchDocker.some((item) => item.path === "/troubleshooting"))
+    const searchSandbox = searchDocs(data.searchIndex, "no-sandbox")
+    assert.isTrue(searchSandbox.some((item) => item.path === "/troubleshooting"))
+  })
+
+  it("keeps root README.md and packages/kurogo/README.md in sync", () => {
+    const rootReadme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8")
+    const pkgReadme = fs.readFileSync(path.join(repoRoot, "packages/kurogo/README.md"), "utf8")
+    assert.strictEqual(rootReadme, pkgReadme)
+    assert.include(rootReadme, "Intercept.mockHtml")
+    assert.include(rootReadme, "sandbox: false")
+    assert.include(rootReadme, "--no-sandbox")
   })
 })

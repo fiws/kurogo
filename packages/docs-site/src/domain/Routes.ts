@@ -2,6 +2,7 @@ import * as Route from "effect/ui/Route"
 
 export const AppRoute = Route.union({
   Home: Route.make("/"),
+  Troubleshooting: Route.make("/troubleshooting"),
   Playground: Route.make("/playground"),
   Reference: Route.make("/reference"),
   Module: Route.make("/modules/*"),
@@ -17,6 +18,11 @@ export const moduleHref = (slug: string, hash?: string | null): string => {
 
 export const homeHref = (hash?: string | null): string => {
   const base = AppRoute.Home.href()
+  return hash ? `${base}#${hash}` : base
+}
+
+export const troubleshootingHref = (hash?: string | null): string => {
+  const base = AppRoute.Troubleshooting.href()
   return hash ? `${base}#${hash}` : base
 }
 
