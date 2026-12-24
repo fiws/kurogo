@@ -36,6 +36,9 @@ jobs:
       - name: Generate API docs
         run: pnpm docgen
 
+      - name: Typecheck docs site
+        run: pnpm docs:check
+
       - name: Build docs site
         env:
           DOCS_BASE: /
