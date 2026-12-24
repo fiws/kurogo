@@ -1,6 +1,6 @@
 export type SandboxAppId = "shop" | "tasks"
 
-export interface SandboxAppDefinition {
+interface SandboxAppDefinition {
   readonly id: SandboxAppId
   readonly url: string
   readonly title: string

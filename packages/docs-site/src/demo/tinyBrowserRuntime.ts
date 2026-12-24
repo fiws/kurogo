@@ -13,7 +13,7 @@ import * as Socket from "effect/socket/Socket"
 import * as TinyBrowser from "kurogo/browsers/TinyBrowser"
 import { SANDBOX_APPS } from "./sandboxApps.ts"
 
-export interface BidiWireEntry {
+interface BidiWireEntry {
   readonly id: number
   readonly direction: "out" | "in" | "event"
   readonly method: string
@@ -22,7 +22,7 @@ export interface BidiWireEntry {
   readonly isError: boolean
 }
 
-export interface NetworkLogEntry {
+interface NetworkLogEntry {
   readonly id: string
   readonly method: string
   readonly url: string
@@ -31,7 +31,7 @@ export interface NetworkLogEntry {
   readonly responsePreview: string | null
 }
 
-export interface HighlightState {
+interface HighlightState {
   readonly rects: ReadonlyArray<
     { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
   >
@@ -138,7 +138,7 @@ const decodeBidiBody = (body: { readonly type?: string; readonly value?: string 
   return body.value
 }
 
-export const createBidiWebSocketLayer = (
+const createBidiWebSocketLayer = (
   adapter: WebDriverAdapter,
   onEvent?: (event: DemoEvent) => void
 ): Layer.Layer<Socket.WebSocketConstructor> => {
