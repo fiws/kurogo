@@ -79,6 +79,41 @@ export interface LaunchOptions {
   readonly maxMessageBytes?: number | undefined
 }
 
+/**
+ * Options for {@link launchServer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface LaunchServerOptions {
+  /** Path to the browser executable. Auto-discovered via `channel`, `PATH`, and standard OS locations when omitted. */
+  readonly executablePath?: string | undefined
+  readonly channel?: Channel | undefined
+  /** `true` uses Chromium's new headless mode (`--headless=new`); `"shell"` uses `--headless`. Defaults to `true`. */
+  readonly headless?: boolean | "shell" | undefined
+  readonly args?: ReadonlyArray<string> | undefined
+  readonly ignoreDefaultArgs?: boolean | ReadonlyArray<string> | undefined
+  /** Custom profile directory. When omitted, a temporary directory is created and deleted when the scope closes. */
+  readonly userDataDir?: string | undefined
+  readonly env?: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>> | undefined
+  readonly cwd?: string | undefined
+  /** Time to wait for Chromium to print its DevTools WebSocket URL. Defaults to `"15 seconds"`. */
+  readonly launchTimeout?: Duration.Input | undefined
+}
+
+/**
+ * Running Chromium server returned by {@link launchServer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface BrowserServer {
+  /** WebSocket debugger URL to pass to {@link makeWebSocket} or {@link connect}. */
+  readonly wsEndpoint: string
+}
+
 const DEFAULT_ARGS: ReadonlyArray<string> = [
   "--allow-pre-commit-input",
   "--disable-background-networking",
@@ -139,7 +174,11 @@ const CHANNEL_CANDIDATES: Readonly<Record<Channel, ReadonlyArray<string>>> = {
   ]
 }
 
-const buildLaunchArgs = (userDataDir: string, options?: LaunchOptions | undefined): Array<string> => {
+const buildLaunchArgs = (
+  userDataDir: string,
+  options?: LaunchServerOptions | LaunchOptions | undefined,
+  debuggingFlag = "--remote-debugging-pipe"
+): Array<string> => {
   const args: Array<string> = []
   const ignore = options?.ignoreDefaultArgs
   const ignoredSet = Array.isArray(ignore) ? new Set(ignore) : undefined
@@ -170,7 +209,7 @@ const buildLaunchArgs = (userDataDir: string, options?: LaunchOptions | undefine
   }
 
   args.push(`--user-data-dir=${userDataDir}`)
-  args.push("--remote-debugging-pipe")
+  args.push(debuggingFlag)
 
   if (userArgs !== undefined) {
     for (const flag of userArgs) {
@@ -180,6 +219,8 @@ const buildLaunchArgs = (userDataDir: string, options?: LaunchOptions | undefine
 
   return args
 }
+
+const DEVTOOLS_LISTENING_RE = /DevTools listening on (wss?:\/\/[^\s]+)/
 
 const CHANNEL_EXECUTABLE_NAMES: Readonly<Record<Channel, ReadonlyArray<string>>> = {
   chrome: ["google-chrome", "google-chrome-stable", "chrome"],
@@ -530,6 +571,79 @@ const launchChromiumProcess = Effect.fnUntraced(function*(options?: LaunchOption
     stderrFiber,
     getStderrTail: (): string => stderrLines.join("\n").slice(-2048).trim()
   }
+})
+
+/**
+ * Launches a scoped Chromium process with `--remote-debugging-port=0` and
+ * returns its DevTools WebSocket endpoint so multiple connections or worker
+ * processes can share one browser.
+ *
+ * Closing the scope stops the process and deletes any temporary profile
+ * directory.
+ *
+ * @see {@link makeWebSocket} for connecting to the returned `wsEndpoint`
+ * @see {@link launch} for launching and connecting over a pipe in one step
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const launchServer: (
+  options?: LaunchServerOptions | undefined
+) => Effect.Effect<
+  BrowserServer,
+  BrowserError.BrowserError,
+  Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+> = Effect.fnUntraced(function*(options?: LaunchServerOptions | undefined) {
+  const fs = yield* FileSystem.FileSystem
+  const executablePath = yield* resolveExecutable({
+    executablePath: options?.executablePath,
+    channel: options?.channel
+  })
+
+  const userDataDir = options?.userDataDir !== undefined
+    ? options.userDataDir
+    : yield* InternalLauncher.makeTempDirScoped(fs, {
+      prefix: "kurogo-",
+      executablePath,
+      description: "Failed to create temporary Chromium user-data-dir"
+    })
+
+  const argv = buildLaunchArgs(userDataDir, options, "--remote-debugging-port=0")
+  const command = ChildProcess.make(executablePath, argv, {
+    cwd: options?.cwd,
+    env: options?.env,
+    extendEnv: true,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe"
+  })
+
+  const handle = yield* command.pipe(
+    Effect.mapError((cause) =>
+      InternalErrors.fromReason(
+        new BrowserError.LaunchError({
+          executablePath,
+          description: "Failed to spawn Chromium process",
+          cause
+        })
+      )
+    )
+  )
+
+  const wsEndpoint = yield* InternalLauncher.waitForProcessEndpoint({
+    handle,
+    executablePath,
+    matchLine: (line) => {
+      const match = DEVTOOLS_LISTENING_RE.exec(line)
+      return match !== null ? match[1] : undefined
+    },
+    launchTimeout: options?.launchTimeout,
+    exitMessage: "Chromium exited before advertising a DevTools WebSocket endpoint",
+    timeoutMessage: "Timed out waiting for Chromium DevTools WebSocket endpoint"
+  })
+
+  return { wsEndpoint }
 })
 
 /**

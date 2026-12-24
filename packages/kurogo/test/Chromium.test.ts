@@ -1565,4 +1565,43 @@ describe("Chromium.connect", () => {
 
       assert.deepStrictEqual(mainFetchCommands, [])
     }))
+
+  it.effect("launchServer starts Chromium with --remote-debugging-port=0 and returns wsEndpoint", () =>
+    Effect.gen(function*() {
+      let spawnedCommand = ""
+      let spawnedArgs: ReadonlyArray<string> = []
+      const wsUrl = "ws://127.0.0.1:45678/devtools/browser/abc-123"
+      const encoder = new TextEncoder()
+      const mockHandle = makeMockChildProcessHandle({
+        pid: 4243,
+        stderr: Stream.make(encoder.encode(`\nDevTools listening on ${wsUrl}\n`))
+      })
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag === "StandardCommand") {
+          spawnedCommand = command.command
+          spawnedArgs = command.args as ReadonlyArray<string>
+        }
+        return Effect.succeed(mockHandle)
+      })
+      const fs = makeMockExecutableFs((path) => path === "/usr/bin/chromium", {
+        makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-server-profile")
+      })
+
+      const server = yield* Effect.scoped(
+        Chromium.launchServer({
+          executablePath: "/usr/bin/chromium",
+          args: ["--no-sandbox"]
+        })
+      ).pipe(
+        Effect.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        Effect.provide(Layer.succeed(FileSystem.FileSystem, fs))
+      )
+
+      assert.strictEqual(spawnedCommand, "/usr/bin/chromium")
+      assert.include(spawnedArgs, "--remote-debugging-port=0")
+      assert.notInclude(spawnedArgs, "--remote-debugging-pipe")
+      assert.include(spawnedArgs, "--user-data-dir=/tmp/kurogo-server-profile")
+      assert.include(spawnedArgs, "--no-sandbox")
+      assert.strictEqual(server.wsEndpoint, wsUrl)
+    }))
 })

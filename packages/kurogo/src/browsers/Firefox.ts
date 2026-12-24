@@ -77,6 +77,18 @@ export interface LaunchOptions {
 }
 
 /**
+ * Running Firefox server returned by {@link launchServer}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface BrowserServer {
+  /** WebDriver BiDi WebSocket URL to pass to {@link makeWebSocket} or {@link connect}. */
+  readonly wsEndpoint: string
+}
+
+/**
  * Options shared by {@link connect}, {@link layerConnect},
  * {@link makeWebSocket}, and {@link layerWebSocket}.
  *
@@ -333,18 +345,25 @@ export const layerConnect = (
 
 /**
  * Launches a scoped Firefox process with `--remote-debugging-port=0` and
- * returns a connected {@link BidiClient.BidiClient}.
+ * returns its WebDriver BiDi WebSocket endpoint so multiple connections or
+ * worker processes can share one browser.
+ *
+ * Closing the scope stops the process and deletes any temporary profile
+ * directory.
+ *
+ * @see {@link makeWebSocket} for connecting to the returned `wsEndpoint`
+ * @see {@link launch} for launching and connecting in one step
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const launchBidi: (
+export const launchServer: (
   options?: LaunchOptions | undefined
 ) => Effect.Effect<
-  BidiClient.BidiClient,
+  BrowserServer,
   BrowserError.BrowserError,
-  Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Socket.WebSocketConstructor
+  Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
 > = Effect.fnUntraced(function*(options?: LaunchOptions | undefined) {
   const fs = yield* FileSystem.FileSystem
   const executablePath = yield* resolveExecutable({
@@ -400,7 +419,7 @@ export const launchBidi: (
     )
   )
 
-  const wsUrl = yield* InternalLauncher.waitForProcessEndpoint({
+  const wsEndpoint = yield* InternalLauncher.waitForProcessEndpoint({
     handle,
     executablePath,
     matchLine: (line) => {
@@ -412,7 +431,26 @@ export const launchBidi: (
     timeoutMessage: "Timed out waiting for Firefox WebDriver BiDi endpoint"
   })
 
-  return yield* BidiClient.makeWebSocket(wsUrl, {
+  return { wsEndpoint }
+})
+
+/**
+ * Launches a scoped Firefox process with `--remote-debugging-port=0` and
+ * returns a connected {@link BidiClient.BidiClient}.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const launchBidi: (
+  options?: LaunchOptions | undefined
+) => Effect.Effect<
+  BidiClient.BidiClient,
+  BrowserError.BrowserError,
+  Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Socket.WebSocketConstructor
+> = Effect.fnUntraced(function*(options?: LaunchOptions | undefined) {
+  const { wsEndpoint } = yield* launchServer(options)
+  return yield* BidiClient.makeWebSocket(wsEndpoint, {
     openTimeout: options?.openTimeout,
     timeout: options?.bidiTimeout
   }).pipe(InternalBidiErrors.mapBidiError)

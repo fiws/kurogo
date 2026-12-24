@@ -95,7 +95,7 @@ Use `Intercept.route` when a response depends on request details or Effect servi
 
 ## Testing with `@effect/vitest`
 
-`BrowserPool` pairs directly with `@effect/vitest`'s `layer` / `it.layer`. Share one browser process across a suite while each test yields `BrowserPool.BrowserPool` and acquires an isolated scoped page with `pool.newPage(...)`, which opens a fresh incognito context and tab, runs any configured setup, and tears both down when the test scope closes.
+`BrowserPool` works with `@effect/vitest`'s `layer` / `it.layer`. Each test calls `pool.newPage(...)` to get a fresh incognito context and tab, and both are closed when the test scope ends.
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
@@ -132,68 +132,49 @@ layer(poolLayer, { excludeTestServices: true, concurrent: true })("checkout", (i
 })
 ```
 
-Notes when running against real Chromium, Firefox, or TinyBrowser:
+A few things to keep in mind with real browsers:
 
-- Pass `excludeTestServices: true` on `layer(...)` (or use `it.live`) so polling, timeouts, and pool idle timers use the live Effect clock instead of Vitest's `TestClock`.
-- Pass `timeout` (for example `timeout: "30 seconds"`) on `layer(...)` if cold-starting the browser in CI can exceed Vitest's default hook timeout.
-- `concurrent: true` is safe to enable; `max` and `maxPagesPerBrowser` bound how many browser processes and tabs run at once **within that pool**.
+- Pass `excludeTestServices: true` (or use `it.live`) so timeouts, polling, and idle timers use the real clock instead of `TestClock`.
+- Pass `timeout: "30 seconds"` if cold-starting the browser in CI can exceed Vitest's default hook timeout.
+- `concurrent: true` is safe. `max` and `maxPagesPerBrowser` limit browsers and tabs inside a single pool.
 
 ### Sharing one browser across test files
 
-Vitest runs test files in parallel workers, and each `layer(...)` call builds its own layer, so every test file builds at least one. Every file that declares `layer(Chromium.layerPool())` starts its own pool, so a suite with many files cold-starts many browser processes at once. Pool limits like `max` only apply within one pool, not across files or workers.
+Vitest runs test files in separate workers, and each `layer(...)` call creates its own pool. If you put `Chromium.layerPool()` in every file, you get one browser per parallel worker.
 
-For small suites this is usually fine. To cap it, limit file parallelism for the project that runs real browsers (`maxWorkers: 2`, or `fileParallelism: false`). That caps the number of browsers at `maxWorkers × max`, but each file still pays its own browser startup.
+To cap it without extra setup, lower `maxWorkers` (or set `fileParallelism: false`) on that Vitest project.
 
-To start one browser for the whole run, launch Chromium once in Vitest's `globalSetup` with a DevTools port and pass its WebSocket URL to workers with `provide` / `inject`:
+To share one browser across the entire run, start it in `globalSetup` with `Chromium.launchServer()` (or `Firefox.launchServer()`) and pass its `wsEndpoint` to workers:
 
 ```ts
 // vitest.global-setup.ts
 import { NodeServices } from "@effect/platform-node"
-import { Effect } from "effect"
+import { Effect, Exit, Scope } from "effect"
 import { Chromium } from "kurogo/browsers"
-import { spawn } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import type { TestProject } from "vitest/node"
 
 declare module "vitest" {
   export interface ProvidedContext {
-    readonly chromiumWsEndpoint: string
+    readonly browserWsEndpoint: string
   }
 }
 
 export default async function setup(project: TestProject) {
-  const executable = await Effect.runPromise(Chromium.resolveExecutable().pipe(Effect.provide(NodeServices.layer)))
-  const userDataDir = await mkdtemp(join(tmpdir(), "kurogo-vitest-"))
-  const chrome = spawn(executable, [
-    "--headless=new",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${userDataDir}`,
-    "--no-first-run",
-    "--no-default-browser-check"
-  ])
+  const scope = await Effect.runPromise(Scope.make())
+  const server = await Effect.runPromise(
+    Chromium.launchServer().pipe(
+      Effect.provideService(Scope.Scope, scope),
+      Effect.provide(NodeServices.layer),
+      Effect.onError(() => Scope.close(scope, Exit.void))
+    )
+  )
+  project.provide("browserWsEndpoint", server.wsEndpoint)
 
-  const wsEndpoint = await new Promise<string>((resolve, reject) => {
-    let stderr = ""
-    chrome.stderr.on("data", (chunk) => {
-      stderr += String(chunk)
-      const match = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)
-      if (match !== null) resolve(match[1]!)
-    })
-    chrome.once("exit", (code) => reject(new Error(`Chromium exited early (${code}):\n${stderr}`)))
-  })
-  project.provide("chromiumWsEndpoint", wsEndpoint)
-
-  return async () => {
-    chrome.kill()
-    await new Promise((resolve) => chrome.once("exit", resolve))
-    await rm(userDataDir, { recursive: true, force: true })
-  }
+  return () => Effect.runPromise(Scope.close(scope, Exit.void))
 }
 ```
 
-Register it with `test: { globalSetup: ["./vitest.global-setup.ts"] }`. Then have each test file connect to the shared browser instead of launching one:
+Register `globalSetup: ["./vitest.global-setup.ts"]` in your Vitest config, then connect from each test file:
 
 ```ts
 import { layer } from "@effect/vitest"
@@ -205,9 +186,7 @@ import { Expect } from "kurogo/testing"
 import { inject } from "vitest"
 
 const poolLayer = BrowserPool.layer({
-  acquire: Chromium.makeWebSocket(inject("chromiumWsEndpoint")),
-  min: 1,
-  max: 1
+  acquire: Chromium.makeWebSocket(inject("browserWsEndpoint"))
 }).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal))
 
 layer(poolLayer, { excludeTestServices: true, concurrent: true })("checkout", (it) => {
@@ -220,7 +199,9 @@ layer(poolLayer, { excludeTestServices: true, concurrent: true })("checkout", (i
 })
 ```
 
-Each worker gets its own CDP connection, and every `pool.newPage(...)` still runs in a fresh, isolated incognito context. When a worker's scope closes, it disposes only its own contexts and disconnects; the shared browser keeps running until the `globalSetup` teardown kills it. `maxPagesPerBrowser` is still counted per worker, so the shared browser can have up to `workers × maxPagesPerBrowser` tabs open at once. Lower it (or `maxWorkers`) if one browser gets overloaded.
+Each worker opens its own connection and still gets isolated contexts from `pool.newPage(...)`. Closing a worker only cleans up its own contexts; the browser stays up until `globalSetup` closes `scope`.
+
+Because `maxPagesPerBrowser` applies per worker, total open tabs can reach `maxWorkers × maxPagesPerBrowser`.
 
 ### Multi-step flows with `Play`
 

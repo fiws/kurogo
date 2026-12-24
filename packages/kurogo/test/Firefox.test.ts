@@ -2704,4 +2704,41 @@ describe("Firefox / BiDi backend", () => {
         })
       ).pipe(Effect.provide(mock.layer))
     }))
+
+  it.effect("launchServer starts Firefox and returns its normalized BiDi wsEndpoint", () =>
+    Effect.gen(function*() {
+      let spawnedCommand = ""
+      let spawnedArgs: ReadonlyArray<string> = []
+      const encoder = new TextEncoder()
+      const mockHandle = makeMockChildProcessHandle({
+        pid: 9002,
+        stderr: Stream.make(encoder.encode("WebDriver BiDi listening on ws://127.0.0.1:41234\n"))
+      })
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag === "StandardCommand") {
+          spawnedCommand = command.command
+          spawnedArgs = command.args as ReadonlyArray<string>
+        }
+        return Effect.succeed(mockHandle)
+      })
+      const fs = makeMockExecutableFs((path) => path === "/usr/bin/firefox", {
+        makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-firefox-server-profile"),
+        writeFileString: () => Effect.void
+      })
+
+      const server = yield* Effect.scoped(
+        Firefox.launchServer({
+          executablePath: "/usr/bin/firefox",
+          args: ["--safe-mode"]
+        })
+      ).pipe(
+        Effect.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        Effect.provide(Layer.succeed(FileSystem.FileSystem, fs))
+      )
+
+      assert.strictEqual(spawnedCommand, "/usr/bin/firefox")
+      assert.include(spawnedArgs, "--remote-debugging-port=0")
+      assert.include(spawnedArgs, "--safe-mode")
+      assert.strictEqual(server.wsEndpoint, "ws://127.0.0.1:41234/session")
+    }))
 })
