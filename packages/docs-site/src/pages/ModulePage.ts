@@ -239,7 +239,7 @@ export const ModulePage = Html.component({
     }
 
     const importLine = `import { ${mod.name} } from "${mod.importPath}"`
-    const groupId = mod.group.replace(/\//g, "-")
+    const groupId = mod.group.replaceAll("/", "-")
     const prevMod = mod.prevSlug ? docsData.modulesBySlug[mod.prevSlug] : null
     const nextMod = mod.nextSlug ? docsData.modulesBySlug[mod.nextSlug] : null
 

@@ -380,7 +380,7 @@ export const parseCddl = (source: string): Result.Result<Cddl.CddlDocument, Cddl
 }
 
 const dedent = (text: string): string => {
-  const lines = text.replace(/\r\n/g, "\n").split("\n")
+  const lines = text.replaceAll("\r\n", "\n").split("\n")
   let min = Infinity
   for (const line of lines) {
     if (line.trim().length === 0) continue
@@ -393,12 +393,12 @@ const dedent = (text: string): string => {
 
 const decodeHtmlEntities = (source: string): string =>
   source
-    .replace(/<[^>]+>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, "\"")
-    .replace(/&#39;/g, "'")
+    .replaceAll(/<[^>]+>/g, "")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&quot;", "\"")
+    .replaceAll("&#39;", "'")
 
 /** @internal */
 export const extractFromSpec = (specText: string): Readonly<Record<string, string>> => {

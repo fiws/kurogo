@@ -65,9 +65,12 @@ const extractPlaygroundLine = (stack: string | undefined): number | null => {
 
 export const preparePlaygroundSource = (source: string): string =>
   source
-    .replace(/^[ \t]*import\s+[\s\S]*?from\s+["'][^"']+["'][ \t]*;?[ \t]*$/gm, (match) => match.replace(/[^\n]/g, ""))
-    .replace(/^[ \t]*export[ \t]+(?=(?:const|let|var|function)\b)/gm, "")
-    .replace(/[ \t]+as[ \t]+const\b/g, "")
+    .replaceAll(
+      /^[ \t]*import\s+[\s\S]*?from\s+["'][^"']+["'][ \t]*;?[ \t]*$/gm,
+      (match) => match.replaceAll(/[^\n]/g, "")
+    )
+    .replaceAll(/^[ \t]*export[ \t]+(?=(?:const|let|var|function)\b)/gm, "")
+    .replaceAll(/[ \t]+as[ \t]+const\b/g, "")
 
 export const formatRunError = (error: unknown): { readonly title: string; readonly detail: string } => {
   if (Play.isPlayError(error)) {
