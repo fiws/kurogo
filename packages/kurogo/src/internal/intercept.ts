@@ -132,7 +132,7 @@ interface CompiledMatcherParts extends CompiledMatcher {
   readonly unstagedMatches: (request: Intercept.InterceptedRequest) => boolean
 }
 
-const escapeRegex = (ch: string): string => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const escapeRegex = (ch: string): string => ch.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 const ANY_DIR = "(?:.*/)?"
 const ANY_SLASH = ".*/"

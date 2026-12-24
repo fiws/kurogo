@@ -701,7 +701,7 @@ export const resolveJsDocLinks = (
       const nextTick = line.indexOf("`", cursor)
       const segmentEnd = nextTick === -1 ? line.length : nextTick
       const segment = line.slice(cursor, segmentEnd)
-      result += segment.replace(/\{@link\s+([^}]+)\}/g, (_match, rawContent: string) => {
+      result += segment.replaceAll(/\{@link\s+([^}]+)\}/g, (_match, rawContent: string) => {
         const content = rawContent.trim()
         const pipeIdx = content.indexOf("|")
         if (pipeIdx !== -1) {
@@ -945,7 +945,7 @@ const parseRawMember = (
               const callStart = tokens[c.startIdx].start
               const callEnd = tokens[c.lastSigIdx].end
               const dedentedCall = dedentSnippet(source, callStart, callEnd)
-              const prefix = c.jsdoc !== null ? `${c.jsdoc.replace(/^\s+/gm, "")}\n` : ""
+              const prefix = c.jsdoc !== null ? `${c.jsdoc.replaceAll(/^\s+/gm, "")}\n` : ""
               return `${prefix}${name}${dedentedCall}`
             })
             return {

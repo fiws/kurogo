@@ -95,9 +95,9 @@ const createSlugger = () => {
   return (text: string): string => {
     const base = text
       .toLowerCase()
-      .replace(/[^\w\s-]/g, "")
+      .replaceAll(/[^\w\s-]/g, "")
       .trim()
-      .replace(/\s+/g, "-") || "section"
+      .replaceAll(/\s+/g, "-") || "section"
     const count = counts.get(base) ?? 0
     counts.set(base, count + 1)
     return count === 0 ? base : `${base}-${count}`
@@ -105,7 +105,7 @@ const createSlugger = () => {
 }
 
 const firstSentence = (text: string): string => {
-  const normalized = text.replace(/\s+/g, " ").trim()
+  const normalized = text.replaceAll(/\s+/g, " ").trim()
   if (normalized === "") return ""
   const match = normalized.match(/^(.+?[.!?])(?:\s|$)/)
   const sentence = match ? match[1] : normalized
@@ -1115,7 +1115,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
     const groups: Array<ModuleGroup> = Array.from(groupMap.entries())
       .sort(([a], [b]) => groupRank(a) - groupRank(b) || a.localeCompare(b))
       .map(([group, groupModules]) => ({
-        id: group.replace(/\//g, "-"),
+        id: group.replaceAll("/", "-"),
         label: group,
         importPath: group,
         modules: groupModules
