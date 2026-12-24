@@ -636,19 +636,6 @@ export const frameToInfo = (frame: Frame.Frame): Effect.Effect<Frame.FrameInfo, 
 }
 
 /**
- * Acquires a scoped resource inside a dedicated local `Scope`, passes it to
- * `use`, and closes that local `Scope` when `use` exits — leaving `use`'s own
- * `Scope` requirements untouched.
- *
- * @internal
- */
-export const withScopedResource = <Resource, A, E, R, E2, R2>(
-  acquire: Effect.Effect<Resource, E2, Scope.Scope | R2>,
-  use: (resource: Resource) => Effect.Effect<A, E, R>
-): Effect.Effect<A, E | E2, R | Exclude<R2, Scope.Scope>> =>
-  Effect.scopedWith((scope) => Effect.flatMap(acquire.pipe(Scope.provide(scope)), use))
-
-/**
  * Runs a scoped registration (such as `intercept`, `onDialog`, or
  * `addInitScript`) inside a dedicated local `Scope` for the duration of
  * `effect`, leaving `effect`'s own `Scope` requirements untouched.
@@ -658,4 +645,5 @@ export const withScopedResource = <Resource, A, E, R, E2, R2>(
 export const withScopedRegistration = <A, E, R, E2, R2>(
   register: Effect.Effect<void, E2, Scope.Scope | R2>,
   effect: Effect.Effect<A, E, R>
-): Effect.Effect<A, E | E2, R | Exclude<R2, Scope.Scope>> => withScopedResource(register, () => effect)
+): Effect.Effect<A, E | E2, R | Exclude<R2, Scope.Scope>> =>
+  Effect.scopedWith((scope) => Effect.flatMap(register.pipe(Scope.provide(scope)), () => effect))
