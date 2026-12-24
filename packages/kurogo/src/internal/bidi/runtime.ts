@@ -142,7 +142,6 @@ const decodeRemoteValueInner = (
         case "-Infinity":
           return -Infinity
       }
-      return Number(remote.value)
     }
     case "bigint":
       return BigInt(remote.value)
