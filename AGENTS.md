@@ -20,3 +20,22 @@ To update the vendored Effect subtree:
 ```bash
 git subtree pull --prefix=repos/effect https://github.com/Effect-TS/effect.git main --squash
 ```
+
+## Verification
+
+Before opening or updating a pull request, run the full verification suite locally to match `.github/workflows/ci.yml`:
+
+```bash
+pnpm lint
+pnpm check
+pnpm docs:check
+pnpm build
+pnpm readme:check
+pnpm codegen:check
+pnpm test-types
+pnpm docgen
+pnpm docs:build
+pnpm test --run
+```
+
+Run `pnpm docgen` before `pnpm docs:build` and `pnpm test --run` so generated API docs are present for the docs site build and tests.
