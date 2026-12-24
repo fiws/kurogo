@@ -53,7 +53,11 @@ const SUPPORTED_LANGS = new Set([
   "shell",
   "json",
   "html",
-  "css"
+  "css",
+  "yaml",
+  "yml",
+  "dockerfile",
+  "docker"
 ])
 
 const normalizeLanguage = (lang: string | null): string => {
@@ -62,6 +66,8 @@ const normalizeLanguage = (lang: string | null): string => {
   if (lower === "typescript") return "ts"
   if (lower === "javascript") return "js"
   if (lower === "shell") return "sh"
+  if (lower === "yml") return "yaml"
+  if (lower === "docker") return "dockerfile"
   return SUPPORTED_LANGS.has(lower) ? lower : "text"
 }
 
@@ -513,6 +519,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
   const pkgJsonPath = path.join(kurogoDir, "package.json")
   const docgenJsonPath = path.join(kurogoDir, "docgen.json")
   const readmePath = path.join(kurogoDir, "README.md")
+  const troubleshootingPath = path.join(repoRoot, "packages/docs-site/content/troubleshooting.md")
 
   if (!fs.existsSync(modulesDir)) {
     throw new Error(
@@ -534,7 +541,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
 
   const highlighter = await createHighlighter({
     themes: ["github-light", "github-dark"],
-    langs: ["ts", "tsx", "js", "jsx", "sh", "bash", "json", "html", "css"]
+    langs: ["ts", "tsx", "js", "jsx", "sh", "bash", "json", "html", "css", "yaml", "dockerfile"]
   })
 
   try {
@@ -590,6 +597,47 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       ]
     }
 
+    // 1b. Parse CI & Troubleshooting guide
+    const troubleshootingRaw = fs.readFileSync(troubleshootingPath, "utf8")
+    const troubleshootingParsed = MarkdownParser.parseMarkdownLenient(troubleshootingRaw, {
+      islands: {}
+    })
+    const troubleshootingBlocks = troubleshootingParsed.document.blocks
+    const troubleshootingSlugger = createSlugger()
+    const troubleshootingHeadings = collectHeadings(troubleshootingBlocks)
+    const troubleshootingHeadingIds: Array<string> = []
+    const troubleshootingToc: Array<TocEntry> = []
+    let troubleshootingTitle = "CI & Troubleshooting"
+
+    for (const heading of troubleshootingHeadings) {
+      const text = inlineText(heading.content).trim()
+      const id = troubleshootingSlugger(text)
+      troubleshootingHeadingIds.push(id)
+      if (heading.level === 1 && troubleshootingTitle === "CI & Troubleshooting") {
+        troubleshootingTitle = text
+      } else if (heading.level === 2 || heading.level === 3) {
+        troubleshootingToc.push({ id, text, depth: heading.level })
+      }
+    }
+
+    const firstTroubleshootingPara = troubleshootingBlocks.find((b) => b._tag === "Paragraph")
+    const troubleshootingDescription = firstTroubleshootingPara && firstTroubleshootingPara._tag === "Paragraph"
+      ? firstSentence(inlineText(firstTroubleshootingPara.content))
+      : "CI setup, Docker images, Linux sandbox flags, and common launch error fixes."
+
+    const troubleshootingCodeBlocks = collectCodeBlocks(troubleshootingBlocks).map((cb) =>
+      highlight(cb.value, Option.getOrNull(cb.language))
+    )
+
+    const troubleshooting: GuidePageData = {
+      title: troubleshootingTitle,
+      description: troubleshootingDescription,
+      document: Markdown.encodeDocument({ blocks: troubleshootingBlocks }),
+      headingIds: troubleshootingHeadingIds,
+      codeBlocks: troubleshootingCodeBlocks,
+      toc: troubleshootingToc
+    }
+
     // 2. Discover & parse all generated docgen module markdown files (Pass 1: structure + symbol index)
     const mdFiles = Array.from(fs.globSync("**/*.ts.md", { cwd: modulesDir }))
       .map((rel) => rel.split(path.sep).join("/"))
@@ -610,6 +658,16 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         path: "/playground",
         hash: null,
         keywords: "playground demo interactive sandbox locator intercept dialog play strict mode live"
+      },
+      {
+        id: "guide:troubleshooting",
+        title: troubleshooting.title,
+        subtitle: "Guide · GitHub Actions, Docker, Linux sandbox, and launch errors",
+        kind: "guide",
+        path: "/troubleshooting",
+        hash: null,
+        keywords:
+          "troubleshooting ci docker linux container no-sandbox sandbox github actions shared libraries timeout tinybrowser chromium"
       }
     ]
 
@@ -623,6 +681,20 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
           path: "/",
           hash: tocItem.id,
           keywords: `guide readme ${tocItem.text}`
+        })
+      }
+    }
+
+    for (const tocItem of troubleshooting.toc) {
+      if (tocItem.depth === 2) {
+        searchIndex.push({
+          id: `troubleshooting:${tocItem.id}`,
+          title: tocItem.text,
+          subtitle: troubleshooting.title,
+          kind: "guide",
+          path: "/troubleshooting",
+          hash: tocItem.id,
+          keywords: `troubleshooting ci docker linux sandbox ${tocItem.text}`
         })
       }
     }
@@ -1128,6 +1200,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       repoUrl,
       palette,
       guide,
+      troubleshooting,
       groups,
       modules,
       modulesBySlug,
@@ -1155,8 +1228,10 @@ export const docsPlugin = (repoRoot: string): Plugin => {
       if (id !== RESOLVED_VIRTUAL_ID) return
       const kurogoDir = path.join(repoRoot, "packages/kurogo")
       const readmePath = path.join(kurogoDir, "README.md")
+      const troubleshootingPath = path.join(repoRoot, "packages/docs-site/content/troubleshooting.md")
       const modulesDir = path.join(kurogoDir, "docs/modules")
       this.addWatchFile(readmePath)
+      this.addWatchFile(troubleshootingPath)
       if (fs.existsSync(modulesDir)) {
         for (const rel of fs.globSync("**/*.ts.md", { cwd: modulesDir })) {
           this.addWatchFile(path.join(modulesDir, rel))
