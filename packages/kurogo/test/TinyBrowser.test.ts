@@ -205,6 +205,51 @@ describe("TinyBrowser", () => {
       )
       assert.strictEqual(crashErr.exitCode, 2)
       assert.include(crashErr.stderr ?? "", "bind failed")
+      assert.notInclude(crashErr.description, "Hint:")
+
+      const sandboxStderr =
+        "ERROR daemon renderer failed to start: renderer handshake failed: renderer Landlock sandbox not enforced by host kernel (pass --no-sandbox only inside an already-isolated container)"
+      const sandboxErr = yield* Effect.scoped(
+        TinyBrowser.launch({ executablePath: "/usr/local/bin/tinybrowser" })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeMockChildProcessHandle({
+                pid: 994,
+                exitCode: 1,
+                isRunning: false,
+                stdout: Stream.empty,
+                stderr: Stream.succeed(encoder.encode(`${sandboxStderr}\n`))
+              })
+            )
+          )
+        ),
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provide(makeTinyBidiWsLayer()),
+        expectBrowserReason("LaunchError")
+      )
+      assert.strictEqual(sandboxErr.exitCode, 1)
+      assert.strictEqual(sandboxErr.stderr, sandboxStderr)
+      assert.include(sandboxErr.description, "sandbox: false")
+
+      const missingFs = makeMockExecutableFs(() => false)
+      const largePath = Array.from({ length: 14 }, (_, i) => `/tb/bin-${i}`).join(":")
+      const notFoundErr = yield* TinyBrowser.resolveExecutable().pipe(
+        Effect.provideService(FileSystem.FileSystem, missingFs),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { PATH: largePath, TINYBROWSER_INSTALL_DIR: "/opt/tb" } })
+        ),
+        expectBrowserReason("LaunchError")
+      )
+      assert.include(
+        notFoundErr.description,
+        "TINYBROWSER_PATH, TINYBROWSER_BINARY, TINYBROWSER_BIN, TINYBROWSER_INSTALL_DIR"
+      )
+      assert.include(notFoundErr.description, "/opt/tb/tinybrowser")
+      assert.match(notFoundErr.description, /\(\+\d+ more\)/)
 
       const fiber = yield* Effect.scoped(
         TinyBrowser.launch({ executablePath: "/usr/local/bin/tinybrowser", launchTimeout: "500 millis" })

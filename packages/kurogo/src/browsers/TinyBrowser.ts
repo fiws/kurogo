@@ -237,7 +237,12 @@ export const resolveExecutable = (options?: {
 
     return yield* InternalErrors.fromReason(
       new BrowserError.LaunchError({
-        description: "Could not locate a TinyBrowser executable; pass executablePath or set TINYBROWSER_PATH"
+        description: InternalLauncher.formatMissingExecutableDescription({
+          browserName: "TinyBrowser",
+          defaultEnvKey: "TINYBROWSER_PATH",
+          envKeys: [...ENV_EXECUTABLE_KEYS, "TINYBROWSER_INSTALL_DIR"],
+          paths: candidates
+        })
       })
     )
   })

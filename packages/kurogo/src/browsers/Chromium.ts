@@ -30,6 +30,7 @@ import * as Stream from "effect/Stream"
 import * as Browser from "../Browser.ts"
 import * as BrowserError from "../BrowserError.ts"
 import type * as BrowserPool from "../BrowserPool.ts"
+import * as CdpBrowser from "../cdp-protocol/Browser.ts"
 import type * as Cdp from "../cdp/Cdp.ts"
 import * as CdpClient from "../cdp/CdpClient.ts"
 import * as CdpDiscovery from "../cdp/CdpDiscovery.ts"
@@ -66,6 +67,8 @@ export interface LaunchOptions {
   readonly channel?: Channel | undefined
   /** `true` uses Chromium's new headless mode (`--headless=new`); `"shell"` uses `--headless`. Defaults to `true`. */
   readonly headless?: boolean | "shell" | undefined
+  /** Whether to enable the Chromium OS process sandbox. Pass `false` to append `--no-sandbox` (commonly needed in Linux containers and CI). Defaults to `true`. */
+  readonly sandbox?: boolean | undefined
   readonly args?: ReadonlyArray<string> | undefined
   readonly ignoreDefaultArgs?: boolean | ReadonlyArray<string> | undefined
   /** Custom profile directory. When omitted, a temporary directory is created and deleted when the scope closes. */
@@ -171,6 +174,13 @@ const buildLaunchArgs = (userDataDir: string, options?: LaunchOptions | undefine
 
   args.push(`--user-data-dir=${userDataDir}`)
   args.push("--remote-debugging-pipe")
+
+  if (
+    options?.sandbox === false &&
+    (userArgs === undefined || !userArgs.includes("--no-sandbox"))
+  ) {
+    args.push("--no-sandbox")
+  }
 
   if (userArgs !== undefined) {
     for (const flag of userArgs) {
@@ -532,6 +542,50 @@ const launchChromiumProcess = Effect.fnUntraced(function*(options?: LaunchOption
   }
 })
 
+interface LaunchedChromiumProcess {
+  readonly cdp: CdpClient.CdpClient
+  readonly executablePath: string
+  readonly handle: ChildProcessSpawner.ChildProcessHandle
+  readonly stderrFiber: Fiber.Fiber<void, never>
+  readonly getStderrTail: () => string
+}
+
+const enrichEarlyChromiumExit =
+  (launched: LaunchedChromiumProcess) =>
+  <A, R>(effect: Effect.Effect<A, BrowserError.BrowserError, R>): Effect.Effect<A, BrowserError.BrowserError, R> =>
+    effect.pipe(
+      Effect.catch((error) => {
+        if (error.reason._tag !== "TransportError" && error.reason._tag !== "ClosedError") {
+          return Effect.fail(error)
+        }
+        return Effect.gen(function*() {
+          const running = yield* launched.handle.isRunning.pipe(Effect.orElseSucceed(() => true))
+          if (running) return yield* Effect.fail(error)
+          yield* Fiber.await(launched.stderrFiber).pipe(Effect.timeoutOption("250 millis"))
+          const exitCode = yield* launched.handle.exitCode.pipe(
+            Effect.timeoutOption("1 second"),
+            Effect.orElseSucceed(() => Option.none()),
+            Effect.map(Option.getOrUndefined)
+          )
+          const stderr = launched.getStderrTail()
+          return yield* Effect.fail(
+            InternalErrors.fromReason(
+              new BrowserError.LaunchError({
+                executablePath: launched.executablePath,
+                exitCode: exitCode !== undefined ? Number(exitCode) : undefined,
+                stderr: stderr.length > 0 ? stderr : undefined,
+                description: InternalLauncher.formatStartupErrorDescription(
+                  "Chromium exited before completing startup",
+                  stderr
+                ),
+                cause: error
+              })
+            )
+          )
+        })
+      })
+    )
+
 /**
  * Launches a scoped Chromium process over `--remote-debugging-pipe` and returns
  * a connected {@link CdpClient.CdpClient}.
@@ -546,7 +600,14 @@ export const launchCdp: (
   CdpClient.CdpClient,
   BrowserError.BrowserError,
   Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
-> = (options) => Effect.map(launchChromiumProcess(options), (launched) => launched.cdp)
+> = Effect.fnUntraced(function*(options?: LaunchOptions | undefined) {
+  const launched = yield* launchChromiumProcess(options)
+  yield* launched.cdp.send(CdpBrowser.getVersion).pipe(
+    InternalCdpErrors.mapCdpError,
+    enrichEarlyChromiumExit(launched)
+  )
+  return launched.cdp
+})
 
 /**
  * Layer that launches Chromium over `--remote-debugging-pipe` and provides
@@ -595,33 +656,7 @@ export const launch: (
     fs
   }).pipe(
     Effect.provideService(CdpClient.CdpClient, launched.cdp),
-    Effect.catch((error) => {
-      if (error.reason._tag !== "TransportError" && error.reason._tag !== "ClosedError") {
-        return Effect.fail(error)
-      }
-      return Effect.gen(function*() {
-        const running = yield* launched.handle.isRunning.pipe(Effect.orElseSucceed(() => true))
-        if (running) return yield* Effect.fail(error)
-        yield* Fiber.await(launched.stderrFiber).pipe(Effect.timeoutOption("250 millis"))
-        const exitCode = yield* launched.handle.exitCode.pipe(
-          Effect.timeoutOption("1 second"),
-          Effect.orElseSucceed(() => Option.none()),
-          Effect.map(Option.getOrUndefined)
-        )
-        const stderr = launched.getStderrTail()
-        return yield* Effect.fail(
-          InternalErrors.fromReason(
-            new BrowserError.LaunchError({
-              executablePath: launched.executablePath,
-              exitCode: exitCode !== undefined ? Number(exitCode) : undefined,
-              stderr: stderr.length > 0 ? stderr : undefined,
-              description: `Chromium exited before completing startup${stderr.length > 0 ? `: ${stderr}` : ""}`,
-              cause: error
-            })
-          )
-        )
-      })
-    })
+    enrichEarlyChromiumExit(launched)
   )
 })
 
