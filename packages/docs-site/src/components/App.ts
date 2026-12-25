@@ -15,6 +15,7 @@ import { ModulePage } from "../pages/ModulePage.ts"
 import { NotFoundPage } from "../pages/NotFoundPage.ts"
 import { PlaygroundPage } from "../pages/PlaygroundPage.ts"
 import { ReferencePage } from "../pages/ReferencePage.ts"
+import { TroubleshootingPage } from "../pages/TroubleshootingPage.ts"
 import { BrandMark, GitHubIcon, MenuIcon, SearchIcon } from "./Icons.ts"
 import { MobileNav } from "./MobileNav.ts"
 import { SearchDialog } from "./SearchDialog.ts"
@@ -40,6 +41,8 @@ const tocForRoute = (route: AppRoute): ReadonlyArray<TocEntry> => {
   switch (route._tag) {
     case "Home":
       return docsData.guide.toc
+    case "Troubleshooting":
+      return docsData.troubleshooting.toc
     case "Playground":
       return []
     case "Reference":
@@ -56,17 +59,24 @@ const tocForRoute = (route: AppRoute): ReadonlyArray<TocEntry> => {
   }
 }
 
+const nextAnimationFrame = Effect.callback<void>((resume) => {
+  const id = window.requestAnimationFrame(() => resume(Effect.void))
+  return Effect.sync(() => window.cancelAnimationFrame(id))
+})
+
 class ScrollToHashCommand extends Command.Service<ScrollToHashCommand>()("docs/ScrollToHash", {
   args: { hash: Schema.String },
-  success: Schema.Void
+  success: AppMessage,
+  mode: "switch"
 }) {
   static readonly layer = this.toLayer(
     Effect.succeed(
       Effect.fnUntraced(function*({ hash }: { readonly hash: string }) {
-        yield* Effect.sleep("20 millis")
-        yield* Effect.sync(() => {
-          const el = document.getElementById(hash)
-          if (el) {
+        for (let attempt = 0; attempt < 20; attempt++) {
+          yield* nextAnimationFrame
+          const found = yield* Effect.sync(() => {
+            const el = document.getElementById(hash)
+            if (!el) return false
             el.scrollIntoView({ behavior: "instant", block: "start" })
             const nextUrl = `${window.location.pathname}${window.location.search}#${hash}`
             window.history.replaceState(window.history.state, "", nextUrl)
@@ -74,8 +84,11 @@ class ScrollToHashCommand extends Command.Service<ScrollToHashCommand>()("docs/S
             if (tocLink) {
               tocLink.scrollIntoView({ block: "nearest" })
             }
-          }
-        })
+            return true
+          })
+          if (found) break
+        }
+        return AppMessage.UpdatedActiveToc({ id: hash })
       })
     )
   )
@@ -115,6 +128,7 @@ class ResolveActiveHeadingCommand extends Command.Service<ResolveActiveHeadingCo
 
 const pushForPath = (path: string) => {
   if (path === "/") return AppNavigation.Home.push().pipe(Command.asNoop)
+  if (path === "/troubleshooting") return AppNavigation.Troubleshooting.push().pipe(Command.asNoop)
   if (path === "/playground") return AppNavigation.Playground.push().pipe(Command.asNoop)
   if (path === "/reference") return AppNavigation.Reference.push().pipe(Command.asNoop)
   if (path.startsWith("/modules/")) {
@@ -134,7 +148,8 @@ export const App = Html.component({
     route: AppRoute,
     searchOpen: Schema.Boolean,
     mobileNavOpen: Schema.Boolean,
-    activeTocId: Schema.NullOr(Schema.String)
+    activeTocId: Schema.NullOr(Schema.String),
+    pendingHash: Schema.NullOr(Schema.String)
   }),
   message: AppMessage
 }).make({
@@ -142,14 +157,16 @@ export const App = Html.component({
     route: $.props.route,
     searchOpen: false,
     mobileNavOpen: false,
-    activeTocId: tocForRoute($.props.route)[0]?.id ?? null
+    activeTocId: tocForRoute($.props.route)[0]?.id ?? null,
+    pendingHash: null
   }),
   update: {
     ChangedRoute: ($, { route }) =>
       $.evolve({
         route,
         mobileNavOpen: false,
-        activeTocId: tocForRoute(route)[0]?.id ?? null
+        activeTocId: $.model.pendingHash ?? tocForRoute(route)[0]?.id ?? null,
+        pendingHash: null
       }),
     ToggledSearch: ($) => $.evolve({ searchOpen: (open) => !open, mobileNavOpen: false }),
     OpenedSearch: ($) => $.evolve({ searchOpen: true, mobileNavOpen: false }),
@@ -158,10 +175,11 @@ export const App = Html.component({
       const next = $.evolve({
         searchOpen: false,
         mobileNavOpen: false,
-        activeTocId: hash
+        activeTocId: hash,
+        pendingHash: hash
       }).run(pushForPath(path))
       return hash
-        ? next.run(ScrollToHashCommand.make({ hash }).pipe(Command.asNoop))
+        ? next.run(ScrollToHashCommand.make({ hash }))
         : next
     },
     OpenedMobileNav: ($) => $.evolve({ mobileNavOpen: true, searchOpen: false }),
@@ -262,6 +280,7 @@ export const App = Html.component({
         h.main.id("main-content").class("docs-main").children(
           AppRoute.match(model.route, {
             Home: (route) => HomePage(h, { key: AppRoute.printPath(route) }),
+            Troubleshooting: (route) => TroubleshootingPage(h, { key: AppRoute.printPath(route) }),
             Playground: (route) => PlaygroundPage(h, { key: AppRoute.printPath(route) }),
             Reference: (route) => ReferencePage(h, { key: AppRoute.printPath(route) }),
             Module: (route) =>

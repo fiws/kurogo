@@ -283,13 +283,18 @@ const createThemeSyncStream = (iframeId: string): Stream.Stream<DemoMsg> =>
           syncIframeTheme(el)
         }
       }
+      const onLoad = (event: Event) => {
+        if (event.target instanceof HTMLIFrameElement && event.target.id === iframeId) {
+          syncIframeTheme(event.target)
+        }
+      }
       sync()
-      const timer = window.setTimeout(sync, 120)
+      document.addEventListener("load", onLoad, true)
       const observer = new MutationObserver(sync)
       observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
-          window.clearTimeout(timer)
+          document.removeEventListener("load", onLoad, true)
           observer.disconnect()
         })
       )
@@ -862,50 +867,53 @@ export const InteractiveDemo = Html.component({
                 )
                 : undefined
               : h.div.class("demo-inspector").children(
-                h.div.class("demo-inspector-tabs").attr("role", "tablist").children(
-                  h.button
-                    .class(model.inspectorTab === "steps" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
-                    .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "steps"}` })
-                    .on("click", DemoMessage.SelectedInspectorTab({ tab: "steps" }))
-                    .children(
-                      "Steps",
-                      model.steps.length > 0
-                        ? h.span.class("demo-count-badge").children(String(model.steps.length))
-                        : undefined
-                    ),
-                  h.button
-                    .class(model.inspectorTab === "bidi" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
-                    .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "bidi"}` })
-                    .on("click", DemoMessage.SelectedInspectorTab({ tab: "bidi" }))
-                    .children(
-                      "BiDi",
-                      model.bidiFrames.length > 0
-                        ? h.span.class("demo-count-badge").children(String(model.bidiFrames.length))
-                        : undefined
-                    ),
-                  h.button
-                    .class(model.inspectorTab === "network" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
-                    .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "network"}` })
-                    .on("click", DemoMessage.SelectedInspectorTab({ tab: "network" }))
-                    .children(
-                      "Network",
-                      model.network.length > 0
-                        ? h.span.class("demo-count-badge").children(String(model.network.length))
-                        : undefined
-                    ),
-                  h.button
-                    .class(model.inspectorTab === "output" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
-                    .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "output"}` })
-                    .on("click", DemoMessage.SelectedInspectorTab({ tab: "output" }))
-                    .children(
-                      "Output",
-                      model.consoleLogs.length > 0 || model.errorTitle
-                        ? h.span
-                          .class(model.errorTitle ? "demo-count-badge is-error" : "demo-count-badge")
-                          .children(model.errorTitle ? "!" : String(model.consoleLogs.length))
-                        : undefined
-                    )
-                ),
+                h.div
+                  .class("demo-inspector-tabs")
+                  .attrs({ role: "tablist", "aria-label": "Inspector panels" })
+                  .children(
+                    h.button
+                      .class(model.inspectorTab === "steps" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
+                      .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "steps"}` })
+                      .on("click", DemoMessage.SelectedInspectorTab({ tab: "steps" }))
+                      .children(
+                        "Steps",
+                        model.steps.length > 0
+                          ? h.span.class("demo-count-badge").children(String(model.steps.length))
+                          : undefined
+                      ),
+                    h.button
+                      .class(model.inspectorTab === "bidi" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
+                      .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "bidi"}` })
+                      .on("click", DemoMessage.SelectedInspectorTab({ tab: "bidi" }))
+                      .children(
+                        "BiDi",
+                        model.bidiFrames.length > 0
+                          ? h.span.class("demo-count-badge").children(String(model.bidiFrames.length))
+                          : undefined
+                      ),
+                    h.button
+                      .class(model.inspectorTab === "network" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
+                      .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "network"}` })
+                      .on("click", DemoMessage.SelectedInspectorTab({ tab: "network" }))
+                      .children(
+                        "Network",
+                        model.network.length > 0
+                          ? h.span.class("demo-count-badge").children(String(model.network.length))
+                          : undefined
+                      ),
+                    h.button
+                      .class(model.inspectorTab === "output" ? "demo-inspector-tab is-active" : "demo-inspector-tab")
+                      .attrs({ type: "button", role: "tab", "aria-selected": `${model.inspectorTab === "output"}` })
+                      .on("click", DemoMessage.SelectedInspectorTab({ tab: "output" }))
+                      .children(
+                        "Output",
+                        model.consoleLogs.length > 0 || model.errorTitle
+                          ? h.span
+                            .class(model.errorTitle ? "demo-count-badge is-error" : "demo-count-badge")
+                            .children(model.errorTitle ? "!" : String(model.consoleLogs.length))
+                          : undefined
+                      )
+                  ),
                 h.div.class("demo-inspector-body").children(
                   model.inspectorTab === "steps"
                     ? model.steps.length === 0

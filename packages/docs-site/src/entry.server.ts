@@ -18,6 +18,7 @@ export default layerHttp(App, {
 
 export const prerender: ReadonlyArray<string> = [
   "/",
+  "/troubleshooting",
   "/playground",
   "/reference",
   ...docsData.modules.map((mod) => `/modules/${mod.slug}`),

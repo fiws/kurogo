@@ -60,6 +60,9 @@ jobs:
       - name: Typecheck
         run: pnpm check
 
+      - name: Typecheck docs site
+        run: pnpm docs:check
+
       - name: Check README & codegen
         run: pnpm readme:check && pnpm codegen:check
 

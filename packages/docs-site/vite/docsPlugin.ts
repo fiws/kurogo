@@ -53,7 +53,11 @@ const SUPPORTED_LANGS = new Set([
   "shell",
   "json",
   "html",
-  "css"
+  "css",
+  "yaml",
+  "yml",
+  "dockerfile",
+  "docker"
 ])
 
 const normalizeLanguage = (lang: string | null): string => {
@@ -62,6 +66,8 @@ const normalizeLanguage = (lang: string | null): string => {
   if (lower === "typescript") return "ts"
   if (lower === "javascript") return "js"
   if (lower === "shell") return "sh"
+  if (lower === "yml") return "yaml"
+  if (lower === "docker") return "dockerfile"
   return SUPPORTED_LANGS.has(lower) ? lower : "text"
 }
 
@@ -204,22 +210,96 @@ const collectHeadings = (blocks: ReadonlyArray<Markdown.Block>): Array<Markdown.
   return out
 }
 
-const rewriteReadmeBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<Markdown.Block> =>
-  blocks.filter((block) => {
-    // Replace the standalone `[API Documentation](https://fiws.github.io/kurogo/)` self-link
-    // since users are already on the docs site with dedicated top-level navigation.
-    if (block._tag === "Paragraph" && block.content.length === 1) {
-      const only = block.content[0]
-      if (
-        only._tag === "Link" &&
-        only.url.replace(/\/$/, "") === "https://fiws.github.io/kurogo" &&
-        inlineText(only.content).trim() === "API Documentation"
-      ) {
-        return false
-      }
+const DOCS_SITE_ORIGIN_PREFIX = "https://fiws.github.io/kurogo"
+
+const rewriteDocsSiteUrl = (url: string): string => {
+  if (url === DOCS_SITE_ORIGIN_PREFIX || url === `${DOCS_SITE_ORIGIN_PREFIX}/`) {
+    return "/"
+  }
+  if (url.startsWith(`${DOCS_SITE_ORIGIN_PREFIX}/`)) {
+    return url.slice(DOCS_SITE_ORIGIN_PREFIX.length)
+  }
+  if (url.startsWith(`${DOCS_SITE_ORIGIN_PREFIX}#`)) {
+    return `/${url.slice(DOCS_SITE_ORIGIN_PREFIX.length)}`
+  }
+  return url
+}
+
+const rewriteInlines = (inlines: ReadonlyArray<Markdown.Inline>): ReadonlyArray<Markdown.Inline> =>
+  inlines.map((inline): Markdown.Inline => {
+    switch (inline._tag) {
+      case "Link":
+        return {
+          ...inline,
+          url: rewriteDocsSiteUrl(inline.url),
+          content: rewriteInlines(inline.content)
+        }
+      case "Emphasis":
+      case "Strong":
+      case "Strikethrough":
+        return {
+          ...inline,
+          content: rewriteInlines(inline.content)
+        }
+      default:
+        return inline
     }
-    return true
   })
+
+const rewriteBlockLinks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<Markdown.Block> =>
+  blocks.map((block): Markdown.Block => {
+    switch (block._tag) {
+      case "Heading":
+      case "Paragraph":
+        return { ...block, content: rewriteInlines(block.content) }
+      case "List": {
+        const [first, ...rest] = block.items
+        return {
+          ...block,
+          items: [
+            { ...first, blocks: rewriteBlockLinks(first.blocks) },
+            ...rest.map((item) => ({ ...item, blocks: rewriteBlockLinks(item.blocks) }))
+          ]
+        }
+      }
+      case "Blockquote":
+      case "Island":
+        return { ...block, blocks: rewriteBlockLinks(block.blocks) }
+      case "Table":
+        return {
+          ...block,
+          headerRow: {
+            ...block.headerRow,
+            cells: block.headerRow.cells.map((cell) => ({ ...cell, content: rewriteInlines(cell.content) }))
+          },
+          bodyRows: block.bodyRows.map((row) => ({
+            ...row,
+            cells: row.cells.map((cell) => ({ ...cell, content: rewriteInlines(cell.content) }))
+          }))
+        }
+      default:
+        return block
+    }
+  })
+
+const rewriteReadmeBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArray<Markdown.Block> =>
+  rewriteBlockLinks(
+    blocks.filter((block) => {
+      // Replace the standalone `[API Documentation](https://fiws.github.io/kurogo/)` self-link
+      // since users are already on the docs site with dedicated top-level navigation.
+      if (block._tag === "Paragraph" && block.content.length === 1) {
+        const only = block.content[0]
+        if (
+          only._tag === "Link" &&
+          only.url.replace(/\/$/, "") === DOCS_SITE_ORIGIN_PREFIX &&
+          inlineText(only.content).trim() === "API Documentation"
+        ) {
+          return false
+        }
+      }
+      return true
+    })
+  )
 
 const stripLeadingSpaces = (spans: Array<TokenSpan>, count: number): Array<TokenSpan> => {
   let remaining = count
@@ -390,14 +470,12 @@ const finalizeEntryBlocks = (
   readonly body: Markdown.DocumentEncoded
   readonly codeBlocks: ReadonlyArray<HighlightedCode>
   readonly signature: HighlightedCode | null
-  readonly rawSignatureText: string | null
   readonly sourceUrl: string | null
   readonly since: string | null
   readonly summary: string
 } => {
   const bodyBlocks: Array<Markdown.Block> = []
   let signature: HighlightedCode | null = null
-  let rawSignatureText: string | null = null
   let sourceUrl: string | null = null
   let since: string | null = null
   const sigHighlighter = highlightSignature ?? highlight
@@ -407,7 +485,6 @@ const finalizeEntryBlocks = (
     if (isSingleStrongText(block, "Signature")) {
       const next = rawBlocks[i + 1]
       if (next && next._tag === "CodeBlock") {
-        rawSignatureText = next.value
         signature = sigHighlighter(next.value, Option.getOrNull(next.language) ?? "ts")
         i++
         continue
@@ -436,7 +513,6 @@ const finalizeEntryBlocks = (
     body: Markdown.encodeDocument(doc),
     codeBlocks,
     signature,
-    rawSignatureText,
     sourceUrl,
     since,
     summary
@@ -513,6 +589,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
   const pkgJsonPath = path.join(kurogoDir, "package.json")
   const docgenJsonPath = path.join(kurogoDir, "docgen.json")
   const readmePath = path.join(kurogoDir, "README.md")
+  const troubleshootingPath = path.join(repoRoot, "packages/docs-site/content/troubleshooting.md")
 
   if (!fs.existsSync(modulesDir)) {
     throw new Error(
@@ -534,7 +611,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
 
   const highlighter = await createHighlighter({
     themes: ["github-light", "github-dark"],
-    langs: ["ts", "tsx", "js", "jsx", "sh", "bash", "json", "html", "css"]
+    langs: ["ts", "tsx", "js", "jsx", "sh", "bash", "json", "html", "css", "yaml", "dockerfile"]
   })
 
   try {
@@ -546,49 +623,65 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       highlightTypeExpression
     } = makeTokenizer(highlighter)
 
-    // 1. Parse README.md for the Home / Guide page
-    const readmeRaw = fs.readFileSync(readmePath, "utf8")
-    const readmeParsed = MarkdownParser.parseMarkdownLenient(readmeRaw, {
-      islands: {}
-    })
-    const guideBlocks = rewriteReadmeBlocks(readmeParsed.document.blocks)
-    const guideSlugger = createSlugger()
-    const guideHeadings = collectHeadings(guideBlocks)
-    const guideHeadingIds: Array<string> = []
-    const guideToc: Array<TocEntry> = []
-    let guideTitle = pkg.name
+    const buildGuidePageData = (options: {
+      readonly filePath: string
+      readonly defaultTitle: string
+      readonly defaultDescription: string
+      readonly transformBlocks?: (blocks: ReadonlyArray<Markdown.Block>) => ReadonlyArray<Markdown.Block>
+      readonly prependToc?: ReadonlyArray<TocEntry>
+    }): GuidePageData => {
+      const raw = fs.readFileSync(options.filePath, "utf8")
+      const parsed = MarkdownParser.parseMarkdownLenient(raw, { islands: {} })
+      const blocks = options.transformBlocks ? options.transformBlocks(parsed.document.blocks) : parsed.document.blocks
+      const slugger = createSlugger()
+      const headings = collectHeadings(blocks)
+      const headingIds: Array<string> = []
+      const toc: Array<TocEntry> = []
+      let title = options.defaultTitle
 
-    for (const heading of guideHeadings) {
-      const text = inlineText(heading.content).trim()
-      const id = guideSlugger(text)
-      guideHeadingIds.push(id)
-      if (heading.level === 1 && guideTitle === pkg.name) {
-        guideTitle = text
-      } else if (heading.level === 2 || heading.level === 3) {
-        guideToc.push({ id, text, depth: heading.level })
+      for (const heading of headings) {
+        const text = inlineText(heading.content).trim()
+        const id = slugger(text)
+        headingIds.push(id)
+        if (heading.level === 1 && title === options.defaultTitle) {
+          title = text
+        } else if (heading.level === 2 || heading.level === 3) {
+          toc.push({ id, text, depth: heading.level })
+        }
+      }
+
+      const firstPara = blocks.find((b) => b._tag === "Paragraph")
+      const description = firstPara && firstPara._tag === "Paragraph"
+        ? firstSentence(inlineText(firstPara.content))
+        : options.defaultDescription
+
+      const codeBlocks = collectCodeBlocks(blocks).map((cb) => highlight(cb.value, Option.getOrNull(cb.language)))
+
+      return {
+        title,
+        description,
+        document: Markdown.encodeDocument({ blocks }),
+        headingIds,
+        codeBlocks,
+        toc: options.prependToc ? [...options.prependToc, ...toc] : toc
       }
     }
 
-    const firstGuidePara = guideBlocks.find((b) => b._tag === "Paragraph")
-    const guideDescription = firstGuidePara && firstGuidePara._tag === "Paragraph"
-      ? firstSentence(inlineText(firstGuidePara.content))
-      : pkg.description
+    // 1. Parse README.md for the Home / Guide page
+    const guide = buildGuidePageData({
+      filePath: readmePath,
+      defaultTitle: pkg.name,
+      defaultDescription: pkg.description,
+      transformBlocks: rewriteReadmeBlocks,
+      prependToc: [{ id: "interactive-demo", text: "Interactive demo", depth: 2 }]
+    })
 
-    const guideCodeBlocks = collectCodeBlocks(guideBlocks).map((cb) =>
-      highlight(cb.value, Option.getOrNull(cb.language))
-    )
-
-    const guide: GuidePageData = {
-      title: guideTitle,
-      description: guideDescription,
-      document: Markdown.encodeDocument({ blocks: guideBlocks }),
-      headingIds: guideHeadingIds,
-      codeBlocks: guideCodeBlocks,
-      toc: [
-        { id: "interactive-demo", text: "Interactive demo", depth: 2 },
-        ...guideToc
-      ]
-    }
+    // 1b. Parse CI & Troubleshooting guide
+    const troubleshooting = buildGuidePageData({
+      filePath: troubleshootingPath,
+      defaultTitle: "CI & Troubleshooting",
+      defaultDescription: "CI setup, Docker images, Linux sandbox flags, and common launch error fixes."
+    })
 
     // 2. Discover & parse all generated docgen module markdown files (Pass 1: structure + symbol index)
     const mdFiles = Array.from(fs.globSync("**/*.ts.md", { cwd: modulesDir }))
@@ -610,6 +703,16 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         path: "/playground",
         hash: null,
         keywords: "playground demo interactive sandbox locator intercept dialog play strict mode live"
+      },
+      {
+        id: "guide:troubleshooting",
+        title: troubleshooting.title,
+        subtitle: "Guide · GitHub Actions, Docker, Linux sandbox, and launch errors",
+        kind: "guide",
+        path: "/troubleshooting",
+        hash: null,
+        keywords:
+          "troubleshooting ci docker linux container no-sandbox sandbox github actions shared libraries timeout tinybrowser chromium"
       }
     ]
 
@@ -623,6 +726,20 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
           path: "/",
           hash: tocItem.id,
           keywords: `guide readme ${tocItem.text}`
+        })
+      }
+    }
+
+    for (const tocItem of troubleshooting.toc) {
+      if (tocItem.depth === 2) {
+        searchIndex.push({
+          id: `troubleshooting:${tocItem.id}`,
+          title: tocItem.text,
+          subtitle: troubleshooting.title,
+          kind: "guide",
+          path: "/troubleshooting",
+          hash: tocItem.id,
+          keywords: `troubleshooting ci docker linux sandbox ${tocItem.text}`
         })
       }
     }
@@ -1128,6 +1245,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       repoUrl,
       palette,
       guide,
+      troubleshooting,
       groups,
       modules,
       modulesBySlug,
@@ -1155,8 +1273,10 @@ export const docsPlugin = (repoRoot: string): Plugin => {
       if (id !== RESOLVED_VIRTUAL_ID) return
       const kurogoDir = path.join(repoRoot, "packages/kurogo")
       const readmePath = path.join(kurogoDir, "README.md")
+      const troubleshootingPath = path.join(repoRoot, "packages/docs-site/content/troubleshooting.md")
       const modulesDir = path.join(kurogoDir, "docs/modules")
       this.addWatchFile(readmePath)
+      this.addWatchFile(troubleshootingPath)
       if (fs.existsSync(modulesDir)) {
         for (const rel of fs.globSync("**/*.ts.md", { cwd: modulesDir })) {
           this.addWatchFile(path.join(modulesDir, rel))

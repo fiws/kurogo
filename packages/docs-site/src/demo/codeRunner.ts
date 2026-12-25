@@ -45,7 +45,7 @@ const BidiProtocol = {
   Input: BidiInput
 } as const
 
-export const formatValue = (value: unknown): string => {
+const formatValue = (value: unknown): string => {
   if (typeof value === "string") return value
   if (value instanceof RegExp) return String(value)
   try {
@@ -72,7 +72,7 @@ export const preparePlaygroundSource = (source: string): string =>
     .replaceAll(/^[ \t]*export[ \t]+(?=(?:const|let|var|function)\b)/gm, "")
     .replaceAll(/[ \t]+as[ \t]+const\b/g, "")
 
-export const formatRunError = (error: unknown): { readonly title: string; readonly detail: string } => {
+const formatRunError = (error: unknown): { readonly title: string; readonly detail: string } => {
   if (Play.isPlayError(error)) {
     const causeMsg = error.cause instanceof Error ? error.cause.message : String(error.cause)
     return { title: `PlayError at step #${error.stepIndex} (${error.stepLabel})`, detail: causeMsg }
@@ -100,7 +100,7 @@ const formatArg = (value: unknown): string => {
   return ""
 }
 
-export interface RunPlaygroundOptions {
+interface RunPlaygroundOptions {
   readonly code: string
   readonly baseUrl: string
   readonly initialUrl: string
@@ -111,7 +111,7 @@ export interface RunPlaygroundOptions {
   readonly onEvent: (event: DemoEvent) => void
 }
 
-export interface RunPlaygroundResult {
+interface RunPlaygroundResult {
   readonly ok: boolean
   readonly errorTitle: string | null
   readonly errorDetail: string | null
@@ -236,8 +236,12 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
         if (screenshotAfter) yield* captureFrame
         return exit.value
       }
-      const first = exit.cause.reasons[0]
-      const detail = first && first._tag === "Fail" ? formatRunError(first.error).detail : "Interrupted"
+      const firstFailure = exit.cause.reasons.find((r) => r._tag === "Fail" || r._tag === "Die")
+      const detail = Cause.hasInterruptsOnly(exit.cause)
+        ? "Interrupted"
+        : firstFailure
+        ? formatRunError(firstFailure._tag === "Fail" ? firstFailure.error : firstFailure.defect).detail
+        : "Execution failed"
       onEvent({ _tag: "StepFinished", id, status: "failed", durationMs, detail })
       return yield* Effect.failCause(exit.cause)
     })
