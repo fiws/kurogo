@@ -26,7 +26,7 @@ const poolLayer = TinyBrowser.layerPool({
 
 ### Chromium
 
-Pass `args: ["--no-sandbox"]` to `Chromium.layerLaunch`, `Chromium.layerPool`, or `Chromium.launch`. Kurogo already passes `--disable-dev-shm-usage` by default so small Docker `/dev/shm` mounts do not crash renderer processes:
+Pass `sandbox: false` to `Chromium.layerLaunch`, `Chromium.layerPool`, `Chromium.launch`, or `Chromium.launchCdp`. Kurogo appends `--no-sandbox` and already passes `--disable-dev-shm-usage` by default so small Docker `/dev/shm` mounts do not crash renderer processes:
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
@@ -34,7 +34,7 @@ import { Layer } from "effect"
 import { Chromium } from "kurogo/browsers"
 
 const poolLayer = Chromium.layerPool({
-  args: process.env.CI ? ["--no-sandbox"] : []
+  sandbox: !process.env.CI
 }).pipe(Layer.provide(NodeServices.layer))
 ```
 
@@ -87,7 +87,7 @@ import { Layer } from "effect"
 import { Chromium } from "kurogo/browsers"
 
 const poolLayer = Chromium.layerPool({
-  args: process.env.CI ? ["--no-sandbox"] : [],
+  sandbox: !process.env.CI,
   max: 2,
   maxPagesPerBrowser: 4
 }).pipe(Layer.provide(NodeServices.layer))
@@ -184,7 +184,7 @@ Kurogo discovers browser executables automatically from `PATH`, standard OS inst
 
 **Cause**: The container kernel blocks user namespaces or Landlock (for example TinyBrowser's `renderer Landlock sandbox not enforced by host kernel`), or the process runs as `root` without `--no-sandbox`.
 
-**Fix**: Pass `sandbox: false` for `TinyBrowser` (`TinyBrowser.layerLaunch({ sandbox: false })` / `TinyBrowser.layerPool({ sandbox: false })`) or `args: ["--no-sandbox"]` for `Chromium` (`Chromium.layerLaunch({ args: ["--no-sandbox"] })`).
+**Fix**: Pass `sandbox: false` for `TinyBrowser` (`TinyBrowser.layerLaunch({ sandbox: false })` / `TinyBrowser.layerPool({ sandbox: false })`) or `Chromium` (`Chromium.layerLaunch({ sandbox: false })` / `Chromium.layerPool({ sandbox: false })`).
 
 ### Missing shared libraries (`error while loading shared libraries: libnss3.so` or `libgbm.so.1`)
 

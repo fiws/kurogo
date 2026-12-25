@@ -275,13 +275,13 @@ Concrete browser launchers and connectors live under `kurogo/browsers` (or indiv
 Containerized Linux environments (Docker, GitHub Actions, and remote VMs without unprivileged user namespaces) typically require disabling the renderer OS sandbox:
 
 - **TinyBrowser**: Pass `sandbox: false` to `TinyBrowser.layerLaunch` or `TinyBrowser.layerPool` (appends `--no-sandbox` to `tinybrowser daemon serve`).
-- **Chromium**: Pass `args: ["--no-sandbox"]` to `Chromium.layerLaunch` or `Chromium.layerPool`. (`--disable-dev-shm-usage` is already included by default.)
+- **Chromium**: Pass `sandbox: false` to `Chromium.layerLaunch` or `Chromium.layerPool` (appends `--no-sandbox`; `--disable-dev-shm-usage` is already included by default).
 
 ```ts
 import { Chromium, TinyBrowser } from "kurogo/browsers"
 
 const chromiumPool = Chromium.layerPool({
-  args: process.env.CI ? ["--no-sandbox"] : []
+  sandbox: !process.env.CI
 })
 
 const tinyBrowserPool = TinyBrowser.layerPool({
