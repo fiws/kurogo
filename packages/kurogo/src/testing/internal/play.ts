@@ -215,6 +215,7 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   resourceScope: Scope.Scope,
   initialPage: Page.Page
 ): Effect.fn.Return<Runtime.PlayRuntime, BrowserError.BrowserError> {
+  const runnerHooks = yield* Runtime.RunnerHooksRef
   const pageScopes = new WeakMap<Page.Page, Scope.Scope>()
   pageScopes.set(initialPage, resourceScope)
   const getPageScope = (page: Page.Page): Scope.Scope => pageScopes.get(page) ?? resourceScope
@@ -424,7 +425,8 @@ const makePlayRuntime = Effect.fnUntraced(function*(
     setLastFailure: (failure) => {
       lastFailure = failure
     },
-    getLastFailure: () => lastFailure
+    getLastFailure: () => lastFailure,
+    runnerHooks
   }
 
   return runtime
@@ -731,8 +733,10 @@ const makeCursor = (
     error: unknown,
     site: Error
   ): Effect.Effect<never, Play.PlayError> =>
-    Effect.suspend(() => {
-      rt.recordStep({ index: stepIndex, label: stepLabel, durationMs, status: "failed" })
+    Effect.flatMap(Runtime.RunnerHooksRef, (activeHooks) => {
+      const record: Runtime.StepRecord = { index: stepIndex, label: stepLabel, durationMs, status: "failed" }
+      rt.recordStep(record)
+      ;(activeHooks ?? rt.runnerHooks)?.onPlayStep(record, Runtime.formatCallSite(site))
       const playError = Runtime.pinStack(
         buildPlayError(errorFactory, rt, stepIndex, stepLabel, error),
         site
@@ -798,8 +802,21 @@ const makeCursor = (
     effect: Effect.Effect<A, E, R>,
     explicitLabel: string | undefined,
     site: Error
-  ): Effect.Effect<A, Play.PlayError, R> =>
-    Effect.gen(function*() {
+  ): Effect.Effect<A, Play.PlayError, R> => {
+    const initialLabel = explicitLabel ?? Runtime.getStepLabel(effect)
+    const callSiteStr = Runtime.formatCallSite(site)
+    const trackedOpId = rt.runnerHooks !== undefined
+      ? rt.runnerHooks.trackPendingOp("play-step", initialLabel ?? "<play-step>", callSiteStr)
+      : undefined
+    const settleOp = () => {
+      if (trackedOpId !== undefined) {
+        rt.runnerHooks?.settlePendingOp(trackedOpId)
+      }
+    }
+
+    const stepped = Effect.gen(function*() {
+      settleOp()
+      const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
       const knownLabel = explicitLabel ?? Runtime.getStepLabel(effect)
       const recordedLabels: Array<string> = []
 
@@ -836,9 +853,14 @@ const makeCursor = (
 
       const stepIndex = rt.nextStepIndex()
       yield* checkPostStepInvariants(stepIndex, stepLabel, durationMs, site)
-      rt.recordStep({ index: stepIndex, label: stepLabel, durationMs, status: "passed" })
+      const record: Runtime.StepRecord = { index: stepIndex, label: stepLabel, durationMs, status: "passed" }
+      rt.recordStep(record)
+      activeHooks?.onPlayStep(record, callSiteStr)
       return exit.value
     })
+
+    return trackedOpId !== undefined ? Runtime.setPendingOpSettler(stepped, settleOp) : stepped
+  }
 
   const runScopedBlock = <A, E, R>(
     blockLabel: string,
@@ -1391,6 +1413,11 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
           const endFailure = checkEndOfPlay(errorFactory, rt, site)
           if (endFailure !== undefined) {
             yield* rt.network.releaseAll
+            if (rt.runnerHooks !== undefined) {
+              yield* rt.runnerHooks.onPlayFailure(endFailure.hookContext, page, frame).pipe(
+                Effect.catchCause(() => Effect.void)
+              )
+            }
             yield* rt.runFailureHooks(endFailure.hookContext, page, rootTimeoutCell.value, endFailure.playError)
             return yield* Effect.die(endFailure.playError)
           }
@@ -1418,6 +1445,11 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
         const hookTimeout = isLastFailure ? last.activeTimeout : rootTimeoutCell.value
 
         yield* rt.network.releaseAll
+        if (rt.runnerHooks !== undefined) {
+          yield* rt.runnerHooks.onPlayFailure(hookContext, page, frame).pipe(
+            Effect.catchCause(() => Effect.void)
+          )
+        }
         yield* rt.runFailureHooks(hookContext, page, hookTimeout, squashed)
       }))
 

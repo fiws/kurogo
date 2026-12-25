@@ -246,83 +246,89 @@ const pollProbe = <E, R>(
   options?: ExpectOptions | undefined
 ): Assertion<E, R> => {
   const effect = Effect.suspend(() =>
-    Effect.flatMap(SingleShotRef, (singleShot) =>
-      Effect.flatMap(NegationRef, (negation) => {
-        const claimed = negation !== undefined && negation.claim()
-        const isNegated = claimed && negation.negated
-        const effectiveTimeoutInput = singleShot
-          ? Duration.zero
-          : claimed
-          ? negation.timeout ?? options?.timeout
-          : options?.timeout
-        const effectiveIntervalInput = claimed
-          ? negation.interval ?? options?.interval
-          : options?.interval
+    Effect.flatMap(Runtime.RunnerHooksRef, (hooks) => {
+      if (hooks !== undefined) {
+        hooks.recordCheck(descriptor.label)
+      }
+      return Effect.flatMap(SingleShotRef, (singleShot) =>
+        Effect.flatMap(NegationRef, (negation) => {
+          const claimed = negation !== undefined && negation.claim()
+          const isNegated = claimed && negation.negated
+          const effectiveTimeoutInput = singleShot
+            ? Duration.zero
+            : claimed
+            ? negation.timeout ?? options?.timeout
+            : options?.timeout
+          const effectiveIntervalInput = claimed
+            ? negation.interval ?? options?.interval
+            : options?.interval
 
-        return Effect.flatMap(resolveTimeout(effectiveTimeoutInput, descriptor.defaultTimeout), (timeout) => {
-          const interval = effectiveIntervalInput !== undefined
-            ? Duration.fromInputUnsafe(effectiveIntervalInput)
-            : DEFAULT_POLL_INTERVAL
+          return Effect.flatMap(resolveTimeout(effectiveTimeoutInput, descriptor.defaultTimeout), (timeout) => {
+            const interval = effectiveIntervalInput !== undefined
+              ? Duration.fromInputUnsafe(effectiveIntervalInput)
+              : DEFAULT_POLL_INTERVAL
 
-          let lastActual: string | undefined = undefined
-          let lastCause: unknown = undefined
+            let lastActual: string | undefined = undefined
+            let lastCause: unknown = undefined
 
-          const makeFailure = (durationLabel?: string): AssertionError =>
-            new AssertionError({
-              assertion: isNegated ? `Expect.not(${descriptor.assertion})` : descriptor.assertion,
-              expected: isNegated ? descriptor.negatedExpected : descriptor.expected,
-              ...(lastActual !== undefined ? { actual: lastActual } : {}),
-              ...(descriptor.selector !== undefined ? { selector: descriptor.selector } : {}),
-              ...(descriptor.description !== undefined ? { description: descriptor.description } : {}),
-              ...(durationLabel !== undefined ? { duration: durationLabel } : {}),
-              ...(lastCause !== undefined ? { cause: lastCause } : {})
-            })
+            const makeFailure = (durationLabel?: string): AssertionError =>
+              new AssertionError({
+                assertion: isNegated ? `Expect.not(${descriptor.assertion})` : descriptor.assertion,
+                expected: isNegated ? descriptor.negatedExpected : descriptor.expected,
+                ...(lastActual !== undefined ? { actual: lastActual } : {}),
+                ...(descriptor.selector !== undefined ? { selector: descriptor.selector } : {}),
+                ...(descriptor.description !== undefined ? { description: descriptor.description } : {}),
+                ...(durationLabel !== undefined ? { duration: durationLabel } : {}),
+                ...(lastCause !== undefined ? { cause: lastCause } : {})
+              })
 
-          const baseProbe = Effect.provideService(descriptor.probe, NegationRef, undefined)
-          const isolatedProbe = !singleShot && effectiveTimeoutInput !== undefined && !Duration.isZero(timeout)
-            ? Effect.provideService(baseProbe, InternalErrors.DefaultTimeout, timeout)
-            : baseProbe
+            const baseProbe = Effect.provideService(descriptor.probe, NegationRef, undefined)
+            const isolatedProbe = !singleShot && effectiveTimeoutInput !== undefined && !Duration.isZero(timeout)
+              ? Effect.provideService(baseProbe, InternalErrors.DefaultTimeout, timeout)
+              : baseProbe
 
-          const attempt: Effect.Effect<boolean, E, R> = Effect.catch(
-            Effect.map(isolatedProbe, (outcome) => {
-              lastActual = outcome.actual
-              lastCause = outcome.cause
-              return isNegated ? outcome._tag === "Mismatch" : outcome._tag === "Match"
-            }),
-            (error) => {
-              if (isRetryableProbeError(error)) {
-                lastActual = Runtime.formatUnknown(error)
-                lastCause = error
-                return Effect.succeed(false)
+            const attempt: Effect.Effect<boolean, E, R> = Effect.catch(
+              Effect.map(isolatedProbe, (outcome) => {
+                lastActual = outcome.actual
+                lastCause = outcome.cause
+                return isNegated ? outcome._tag === "Mismatch" : outcome._tag === "Match"
+              }),
+              (error) => {
+                if (isRetryableProbeError(error)) {
+                  lastActual = Runtime.formatUnknown(error)
+                  lastCause = error
+                  return Effect.succeed(false)
+                }
+                return Effect.fail(error)
               }
-              return Effect.fail(error)
+            )
+
+            if (Duration.isZero(timeout)) {
+              return Effect.flatMap(
+                attempt,
+                (matched) => matched ? Effect.void : Effect.fail(makeFailure(Duration.format(timeout)))
+              )
             }
-          )
 
-          if (Duration.isZero(timeout)) {
-            return Effect.flatMap(attempt, (matched) =>
-              matched ? Effect.void : Effect.fail(makeFailure(Duration.format(timeout))))
-          }
+            const loop: Effect.Effect<void, E, R> = attempt.pipe(
+              Effect.repeat({
+                schedule: Schedule.spaced(interval),
+                until: (matched) => matched
+              }),
+              Effect.asVoid
+            )
 
-          const loop: Effect.Effect<void, E, R> = attempt.pipe(
-            Effect.repeat({
-              schedule: Schedule.spaced(interval),
-              until: (matched) =>
-                matched
-            }),
-            Effect.asVoid
-          )
+            if (Duration.equals(timeout, Duration.infinity)) {
+              return loop
+            }
 
-          if (Duration.equals(timeout, Duration.infinity)) {
-            return loop
-          }
-
-          return Effect.timeoutOrElse(loop, {
-            duration: timeout,
-            orElse: () => Effect.fail(makeFailure(Duration.format(timeout)))
+            return Effect.timeoutOrElse(loop, {
+              duration: timeout,
+              orElse: () => Effect.fail(makeFailure(Duration.format(timeout)))
+            })
           })
-        })
-      }))
+        }))
+    })
   )
 
   return Runtime.setStepLabel(makeAssertion(effect, descriptor.defaultTimeout), descriptor.label)

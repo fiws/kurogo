@@ -126,7 +126,14 @@ export const makePlayExpect = (
     ...assertions: ReadonlyArray<Effect.Effect<any, any, any>>
   ): Effect.Effect<void, Play.PlayError, any> => {
     const site = Runtime.callSite(all)
-    const unwrapped = assertions.map((a) => Runtime.getRawAssertion(a) ?? a)
+    const unwrapped = assertions.map((a) => {
+      const raw = Runtime.getRawAssertion(a)
+      if (raw !== undefined) {
+        Runtime.settlePendingOpFor(a)
+        return raw
+      }
+      return a
+    })
     return wrapAssertion(Expect.all(...(unwrapped as any)), site)
   }
 
@@ -141,7 +148,7 @@ export const makePlayExpect = (
 
   const noPageErrors = (): Effect.Effect<void, Play.PlayError> => {
     const site = Runtime.callSite(noPageErrors)
-    const raw = Effect.suspend(() => {
+    const raw = Effect.flatMap(Runtime.recordCheckEffect("Play.expect.noPageErrors()"), () => {
       const errors = rt.getPageErrors()
       if (errors.length === 0) return Effect.void
       return Effect.fail(
@@ -157,7 +164,7 @@ export const makePlayExpect = (
 
   const noConsoleErrors = (): Effect.Effect<void, Play.PlayError> => {
     const site = Runtime.callSite(noConsoleErrors)
-    const raw = Effect.suspend(() => {
+    const raw = Effect.flatMap(Runtime.recordCheckEffect("Play.expect.noConsoleErrors()"), () => {
       const errors = rt.getConsoleErrors()
       if (errors.length === 0) return Effect.void
       return Effect.fail(

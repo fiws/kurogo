@@ -415,7 +415,7 @@ const makeTokenizer = (highlighter: Highlighter) => {
   }
 }
 
-const GROUP_ORDER = ["kurogo", "kurogo/browsers", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
+const GROUP_ORDER = ["kurogo", "kurogo/browsers", "kurogo/test", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
 
 const groupRank = (group: string): number => {
   const idx = GROUP_ORDER.indexOf(group)

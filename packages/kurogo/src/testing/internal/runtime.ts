@@ -1,4 +1,6 @@
 import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
+import * as Context from "effect/Context"
 import type * as Deferred from "effect/Deferred"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
@@ -9,6 +11,7 @@ import type * as Option from "effect/Option"
 import type * as Scope from "effect/Scope"
 import type * as BrowserError from "../../BrowserError.ts"
 import * as Dialog from "../../Dialog.ts"
+import type * as Frame from "../../Frame.ts"
 import type * as Intercept from "../../Intercept.ts"
 import * as InternalJs from "../../internal/js.ts"
 import type * as Page from "../../Page.ts"
@@ -39,6 +42,85 @@ export const setRawAssertion = <T extends object>(value: T, assertion: Effect.Ef
 /** @internal */
 export const getRawAssertion = (value: unknown): Effect.Effect<void, any, any> | undefined =>
   typeof value === "object" && value !== null ? RawAssertionRegistry.get(value) : undefined
+
+const PendingOpSettleRegistry = new WeakMap<object, () => void>()
+
+/** @internal */
+export const setPendingOpSettler = <T extends object>(value: T, settle: () => void): T => {
+  PendingOpSettleRegistry.set(value, settle)
+  return value
+}
+
+/** @internal */
+export const settlePendingOpFor = (value: unknown): void => {
+  if (typeof value === "object" && value !== null) {
+    const settle = PendingOpSettleRegistry.get(value)
+    if (settle !== undefined) {
+      PendingOpSettleRegistry.delete(value)
+      settle()
+    }
+  }
+}
+
+/** @internal */
+export const formatCallSite = (site: Error): string => {
+  const line = site.stack?.split("\n")[1]?.trim()
+  if (line === undefined || line.length === 0) return "<unknown>"
+  return line.startsWith("at ") ? line.slice(3).trim() : line
+}
+
+/** @internal */
+export type RunnerStepKind = "given" | "step" | "play" | "assert"
+
+/** @internal */
+export interface RunnerHooks {
+  readonly withStep: <A, E, R>(
+    meta: {
+      readonly kind: RunnerStepKind
+      readonly label: string
+      readonly callSite?: string | undefined
+    },
+    effect: Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R>
+  readonly onPlayStep: (record: StepRecord, callSite: string | undefined) => void
+  readonly trackPendingOp: (kind: "play-step", label: string, callSite: string) => number
+  readonly settlePendingOp: (id: number) => void
+  readonly recordCheck: (label: string) => void
+  readonly onPlayFailure: (
+    ctx: FailureHookContext,
+    page: Page.Page,
+    frame: Frame.Frame
+  ) => Effect.Effect<void>
+  readonly attachArtifact: (
+    name: string,
+    mediaType: string,
+    data: Uint8Array | string
+  ) => Effect.Effect<void>
+}
+
+/** @internal */
+export const RunnerHooksRef: Context.Reference<RunnerHooks | undefined> = Context.Reference<
+  RunnerHooks | undefined
+>("kurogo/testing/internal/RunnerHooks", {
+  defaultValue: () => undefined
+})
+
+/** @internal */
+export const LiveClockRef: Context.Reference<Clock.Clock> = Context.Reference<Clock.Clock>(
+  "kurogo/testing/internal/LiveClock",
+  {
+    defaultValue: () => Clock.Clock.defaultValue()
+  }
+)
+
+/** @internal */
+export const recordCheckEffect = (label: string): Effect.Effect<void> =>
+  Effect.flatMap(RunnerHooksRef, (hooks) => {
+    if (hooks !== undefined) {
+      hooks.recordCheck(label)
+    }
+    return Effect.void
+  })
 
 /** @internal */
 export const callSite = (fn: Function): Error => {
@@ -294,6 +376,7 @@ export interface PlayRuntime {
   readonly nextStepIndex: () => number
   readonly setLastFailure: (failure: LastFailure | undefined) => void
   readonly getLastFailure: () => LastFailure | undefined
+  readonly runnerHooks: RunnerHooks | undefined
 }
 
 /** @internal */
