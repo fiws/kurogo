@@ -163,7 +163,10 @@ export const makePlayDialogs = (
       const { action, check, matcher } = Runtime.parseDialogExpectation(actionOrOptions)
       const label = `Dialogs.expect(${Runtime.formatDialogMatcher(matcher)})`
       return runStep(
-        rt.dialogs.enqueue(page, { label, matcher, action, check }),
+        Effect.andThen(
+          Runtime.recordCheckEffect(label),
+          rt.dialogs.enqueue(page, { label, matcher, action, check })
+        ),
         label,
         site
       )
@@ -171,10 +174,14 @@ export const makePlayDialogs = (
 
     during(trigger: Effect.Effect<any, any, any>, actionOrOptions: any): any {
       const site = Runtime.callSite(dialogs.during)
+      Runtime.settlePendingOpFor(trigger)
       const { matcher } = Runtime.parseDialogExpectation(actionOrOptions)
       const label = `Dialogs.during(${Runtime.formatDialogMatcher(matcher)})`
       return runStep(
-        Dialogs.during(page, trigger, actionOrOptions),
+        Effect.andThen(
+          Runtime.recordCheckEffect(label),
+          Dialogs.during(page, trigger, actionOrOptions)
+        ),
         label,
         site
       )
@@ -183,7 +190,7 @@ export const makePlayDialogs = (
     expectAllConsumed() {
       const site = Runtime.callSite(dialogs.expectAllConsumed)
       return runStep(
-        Effect.suspend(() => {
+        Effect.flatMap(Runtime.recordCheckEffect("Dialogs.expectAllConsumed()"), () => {
           const mismatches = rt.dialogs.getMismatches(page)
           if (mismatches.length > 0) {
             rt.dialogs.clearMismatches(page)

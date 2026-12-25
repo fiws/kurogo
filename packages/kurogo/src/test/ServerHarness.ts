@@ -1,0 +1,599 @@
+/**
+ * Managed application server harnesses for `kurogo/test`.
+ *
+ * All three server modes — in-process Effect `HttpServer` layers
+ * ({@link inProcess}), spawned external CLI commands ({@link command}), and
+ * already-running endpoints ({@link external}) — provide the exact same
+ * {@link AppServer} service so browser tests never hardcode URLs or ports.
+ *
+ * **Example** (Spawning a managed Vite dev server or targeting an external URL)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Assert, ServerHarness, Spec } from "kurogo/test"
+ *
+ * const ViteServer = ServerHarness.command("app/Vite", {
+ *   command: "pnpm",
+ *   args: ["vite", "--port", "0"],
+ *   ready: { _tag: "LogUrl", pattern: /Local:\s+(https?:\/\/\S+)/ },
+ *   buildTimeout: "30 seconds"
+ * })
+ *
+ * const StagingServer = ServerHarness.external("app/Staging", "http://127.0.0.1:3000", {
+ *   healthPath: "/health"
+ * })
+ *
+ * export const serverSpec = Spec.test("reads dynamic server URL", () =>
+ *   Effect.gen(function*() {
+ *     const server = yield* ServerHarness.AppServer
+ *     yield* Assert.matches(server.url, /^https?:\/\//)
+ *   })).pipe(Spec.provide(ViteServer))
+ *
+ * void StagingServer
+ * ```
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+import * as Cause from "effect/Cause"
+import * as Context from "effect/Context"
+import * as Deferred from "effect/Deferred"
+import type * as Duration from "effect/Duration"
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
+import * as HttpServer from "effect/http/HttpServer"
+import * as Layer from "effect/Layer"
+import * as NetAddress from "effect/net/NetAddress"
+import * as Predicate from "effect/Predicate"
+import * as ChildProcess from "effect/process/ChildProcess"
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
+import type * as Redacted from "effect/Redacted"
+import * as Schedule from "effect/Schedule"
+import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
+import * as Runtime from "../testing/internal/runtime.ts"
+import type * as Harness from "./Harness.ts"
+import * as Ast from "./internal/ast.ts"
+
+const MAX_LOG_LINES = 200
+const DEFAULT_HTTP_PROBE_INTERVAL: Duration.Input = "100 millis"
+const DRAIN_GRACE_TIMEOUT: Duration.Input = "250 millis"
+const OUTER_BUILD_TIMEOUT_GRACE_MS = 250
+
+/**
+ * Runtime type identifier for {@link ServerStartupError} instances.
+ *
+ * @stability experimental
+ * @category type IDs
+ * @since 0.1.0
+ */
+export const ServerStartupErrorTypeId = "~kurogo/test/ServerHarness/ServerStartupError" as const
+
+/**
+ * Service exposing a running application server's resolved base URL, bounded
+ * recent log lines (attached automatically to failing test artifacts), and a
+ * crash-notification channel for mid-run server failures.
+ *
+ * @stability experimental
+ * @category services
+ * @since 0.1.0
+ */
+export class AppServer extends Context.Service<AppServer, {
+  readonly url: string
+  readonly recentLogs: Effect.Effect<ReadonlyArray<string>>
+  readonly awaitCrash: Effect.Effect<ServerStartupError>
+}>()("kurogo/test/AppServer") {}
+
+/**
+ * Structured error raised when a `ServerHarness` fails to boot, exits
+ * prematurely, or crashes mid-run.
+ *
+ * @stability experimental
+ * @category errors
+ * @since 0.1.0
+ */
+export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
+  "kurogo/test/ServerHarness/ServerStartupError"
+)("ServerStartupError", {
+  id: Schema.String,
+  reason: Schema.Literals(["exited-early", "crashed", "timeout", "spawn-failed", "invalid-address"]),
+  exitCode: Schema.optional(Schema.Int),
+  logs: Schema.Array(Schema.String),
+  cause: Schema.optional(Schema.Defect())
+}) {
+  readonly [ServerStartupErrorTypeId] = ServerStartupErrorTypeId
+
+  override get message(): string {
+    const header = this.exitCode !== undefined
+      ? `Server harness "${this.id}" failed (${this.reason}, exitCode=${this.exitCode})`
+      : `Server harness "${this.id}" failed (${this.reason})`
+    const parts = [header]
+    if (this.cause !== undefined) {
+      const formatted = Runtime.formatUnknown(this.cause)
+      if (formatted.length > 0) parts.push(`  Cause: ${formatted}`)
+    }
+    if (this.logs.length > 0) {
+      parts.push("  Recent logs:", ...this.logs.slice(-20).map((line) => `    ${line}`))
+    }
+    return parts.join("\n")
+  }
+}
+
+/**
+ * Returns whether `u` is a {@link ServerStartupError}.
+ *
+ * @stability experimental
+ * @category guards
+ * @since 0.1.0
+ */
+export const isServerStartupError = (u: unknown): u is ServerStartupError =>
+  Predicate.hasProperty(u, ServerStartupErrorTypeId)
+
+/**
+ * Readiness strategy used by {@link command} to detect when a spawned server
+ * is accepting traffic.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type ReadinessProbe =
+  | {
+    readonly _tag: "LogUrl"
+    /** Regex whose first capture group yields the bound URL (ideal with `--port 0`). */
+    readonly pattern: RegExp
+  }
+  | {
+    readonly _tag: "LogMatch"
+    readonly pattern: RegExp
+    readonly url: string
+  }
+  | {
+    readonly _tag: "Http"
+    readonly url: string
+    readonly expectedStatus?: number | ((status: number) => boolean) | undefined
+    readonly interval?: Duration.Input | undefined
+  }
+
+/**
+ * Configuration for spawning an external server process via {@link command}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface CommandServerOptions<R = never, T extends Harness.Tier = "run"> {
+  readonly command: string
+  readonly args?: ReadonlyArray<string> | undefined
+  readonly cwd?: string | undefined
+  readonly env?:
+    | Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>
+    | Effect.Effect<Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>, never, R>
+    | undefined
+  readonly ready: ReadinessProbe
+  /**
+   * When `true` and `ready` specifies a static `url` (`Http` or `LogMatch`),
+   * probes that URL first and reuses the existing server without spawning or
+   * killing it on teardown.
+   */
+  readonly reuseExisting?: boolean | undefined
+  readonly tier?: T | undefined
+  readonly buildTimeout?: Duration.Input | undefined
+  readonly teardownTimeout?: Duration.Input | undefined
+}
+
+interface FetchResponseLike {
+  readonly status: number
+}
+
+type FetchFn = (
+  input: string,
+  init?: { readonly signal?: AbortSignal | undefined }
+) => Promise<FetchResponseLike>
+
+const getGlobalFetch = (): FetchFn | undefined => {
+  const g = globalThis as { readonly fetch?: unknown }
+  return Predicate.isFunction(g.fetch) ? (g.fetch as FetchFn) : undefined
+}
+
+const probeHttpOnce = (
+  url: string,
+  expectedStatus?: number | ((status: number) => boolean) | undefined
+): Effect.Effect<boolean> =>
+  Effect.suspend(() => {
+    const fetchFn = getGlobalFetch()
+    if (fetchFn === undefined) return Effect.succeed(false)
+    return Effect.tryPromise({
+      try: async (signal) => {
+        const res = await fetchFn(url, { signal })
+        if (expectedStatus === undefined) return res.status >= 200 && res.status < 400
+        return Predicate.isFunction(expectedStatus) ? expectedStatus(res.status) : res.status === expectedStatus
+      },
+      catch: () => false
+    }).pipe(Effect.catch(() => Effect.succeed(false)))
+  })
+
+const pollHttpUntilReady = (
+  url: string,
+  expectedStatus: number | ((status: number) => boolean) | undefined,
+  interval: Duration.Input
+): Effect.Effect<string> =>
+  probeHttpOnce(url, expectedStatus).pipe(
+    Effect.repeat({
+      schedule: Schedule.spaced(interval),
+      until: (ready) => ready
+    }),
+    Effect.as(url)
+  )
+
+const pushLogLine = (ring: Array<string>, line: string): void => {
+  const trimmed = line.trimEnd()
+  if (trimmed.length === 0) return
+  ring.push(trimmed)
+  if (ring.length > MAX_LOG_LINES) {
+    ring.splice(0, ring.length - MAX_LOG_LINES)
+  }
+}
+
+const formatHttpAddress = (address: HttpServer.HttpServer["Service"]["address"]): string | undefined => {
+  if (address._tag === "InetAddressV4" || address._tag === "InetAddressV6") {
+    const formatted = NetAddress.formatSocketAddress(address)
+    const normalized = formatted.startsWith("0.0.0.0:")
+      ? `127.0.0.1:${formatted.slice("0.0.0.0:".length)}`
+      : formatted.startsWith("[::]:")
+      ? `127.0.0.1:${formatted.slice("[::]:".length)}`
+      : formatted
+    return `http://${normalized}`
+  }
+  return undefined
+}
+
+/**
+ * Wraps an in-process Effect `HttpServer` layer (such as `HttpRouter.serve(...)`
+ * backed by `NodeHttpServer.layer(createServer, { port: 0 })`) as a typed
+ * {@link AppServer} harness.
+ *
+ * **Details**
+ *
+ * Runs directly in the test process on an OS-assigned ephemeral port with zero
+ * child-process overhead and lets you inject fake backend `Layer`s while driving
+ * real browsers against `AppServer.url`.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const inProcess: {
+  <E, R>(
+    id: string,
+    serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
+    options?: {
+      readonly tier?: undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
+  ): Harness.Harness<AppServer, E | ServerStartupError, R, "run", "live">
+  <E, R, T extends Harness.Tier>(
+    id: string,
+    serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
+    options: {
+      readonly tier: T
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    }
+  ): Harness.Harness<AppServer, E | ServerStartupError, R, T, "live">
+  <E, R, T extends Harness.Tier = "run">(
+    id: string,
+    serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
+    options?: {
+      readonly tier?: T | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
+  ): Harness.Harness<AppServer, E | ServerStartupError, R, T | "run", "live">
+} = (<E, R, T extends Harness.Tier = "run">(
+  id: string,
+  serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
+  options?: {
+    readonly tier?: T | undefined
+    readonly buildTimeout?: Duration.Input | undefined
+    readonly teardownTimeout?: Duration.Input | undefined
+  } | undefined
+): Harness.Harness<AppServer, E | ServerStartupError, R, Harness.Tier, "live"> => {
+  const tier = (options?.tier ?? "run") as T
+  const builtLayer: Layer.Layer<AppServer, E | ServerStartupError, R> = Layer.effect(
+    AppServer,
+    Effect.gen(function*() {
+      const server = yield* HttpServer.HttpServer
+      const url = formatHttpAddress(server.address)
+      if (url === undefined) {
+        return yield* new ServerStartupError({
+          id,
+          reason: "invalid-address",
+          logs: [`Unsupported HttpServer address type: ${server.address._tag}`]
+        })
+      }
+      return AppServer.of({
+        url,
+        recentLogs: Effect.succeed([]),
+        awaitCrash: Effect.never
+      })
+    })
+  ).pipe(Layer.provide(serverLayer))
+
+  return Ast.makeTierHarness(tier, id, builtLayer, {
+    clock: "live",
+    ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
+    ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
+  })
+}) as typeof inProcess
+
+/**
+ * Spawns an external CLI server process (`vite`, `pnpm dev`, Go/Rust binary,
+ * etc.) in a managed `Scope`, waits for {@link ReadinessProbe}, drains stdout
+ * and stderr continuously into a bounded ring buffer, and terminates the
+ * process cleanly (SIGTERM -> `teardownTimeout` -> SIGKILL) when the harness
+ * tier closes.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const command: {
+  <R = never>(
+    id: string,
+    options: Omit<CommandServerOptions<R, "run">, "tier"> & { readonly tier?: undefined }
+  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, "run", "live">
+  <R = never, T extends Harness.Tier = "run">(
+    id: string,
+    options: CommandServerOptions<R, T> & { readonly tier: T }
+  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T, "live">
+  <R = never, T extends Harness.Tier = "run">(
+    id: string,
+    options: CommandServerOptions<R, T>
+  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T | "run", "live">
+} = (<R = never, T extends Harness.Tier = "run">(
+  id: string,
+  options: CommandServerOptions<R, T>
+): Harness.Harness<
+  AppServer,
+  ServerStartupError,
+  ChildProcessSpawner.ChildProcessSpawner | R,
+  Harness.Tier,
+  "live"
+> => {
+  const tier = (options.tier ?? "run") as T
+  const buildTimeout = options.buildTimeout ?? "30 seconds"
+  const teardownTimeout = options.teardownTimeout ?? "10 seconds"
+
+  const compiledPattern: RegExp | undefined = options.ready._tag === "LogUrl" || options.ready._tag === "LogMatch"
+    ? new RegExp(options.ready.pattern.source, options.ready.pattern.flags.replace(/[gy]/g, ""))
+    : undefined
+
+  const matchLine = (line: string): string | undefined => {
+    if (compiledPattern === undefined) return undefined
+    if (options.ready._tag === "LogUrl") {
+      const match = compiledPattern.exec(line)
+      return match !== null && Predicate.isString(match[1]) && match[1].length > 0 ? match[1] : undefined
+    }
+    if (options.ready._tag === "LogMatch") {
+      return compiledPattern.test(line) ? options.ready.url : undefined
+    }
+    return undefined
+  }
+
+  const layer: Layer.Layer<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R> = Layer.effect(
+    AppServer,
+    Effect.gen(function*() {
+      const reuseUrl = options.reuseExisting === true
+        ? options.ready._tag === "Http" || options.ready._tag === "LogMatch"
+          ? options.ready.url
+          : undefined
+        : undefined
+
+      if (reuseUrl !== undefined) {
+        const expectedStatus = options.ready._tag === "Http" ? options.ready.expectedStatus : undefined
+        const alreadyUp = yield* probeHttpOnce(reuseUrl, expectedStatus)
+        if (alreadyUp) {
+          return AppServer.of({
+            url: reuseUrl,
+            recentLogs: Effect.succeed([`Reused existing server at ${reuseUrl}`]),
+            awaitCrash: Effect.never
+          })
+        }
+      }
+
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const resolvedEnv: Record<string, string | Redacted.Redacted<string> | undefined> | undefined =
+        options.env === undefined
+          ? undefined
+          : Effect.isEffect(options.env)
+          ? { ...(yield* options.env) }
+          : { ...options.env }
+
+      const cmd = ChildProcess.make(options.command, options.args ?? [], {
+        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+        ...(resolvedEnv !== undefined ? { env: resolvedEnv, extendEnv: true } : {}),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        killSignal: "SIGTERM",
+        forceKillAfter: teardownTimeout
+      })
+
+      const handle = yield* spawner.spawn(cmd).pipe(
+        Effect.mapError((cause) =>
+          new ServerStartupError({
+            id,
+            reason: "spawn-failed",
+            logs: [],
+            cause
+          })
+        )
+      )
+
+      const logs: Array<string> = []
+      const readyDeferred = yield* Deferred.make<string, ServerStartupError>()
+      const crashDeferred = yield* Deferred.make<ServerStartupError>()
+
+      const linesFrom = (stream: Stream.Stream<Uint8Array, unknown>) =>
+        stream.pipe(
+          Stream.decodeText(),
+          Stream.splitLines,
+          Stream.catch(() => Stream.empty)
+        )
+
+      // Continuously drain stdout and stderr for the entire lifetime of the server
+      // so OS pipe buffers never block and recent logs stay fresh for failure artifacts.
+      const drainFiber = yield* Stream.merge(linesFrom(handle.stdout), linesFrom(handle.stderr)).pipe(
+        Stream.runForEach((line) =>
+          Effect.suspend(() => {
+            pushLogLine(logs, line)
+            const matchedUrl = matchLine(line)
+            if (matchedUrl !== undefined) {
+              return Deferred.succeed(readyDeferred, matchedUrl).pipe(Effect.asVoid)
+            }
+            return Effect.void
+          })
+        ),
+        Effect.forkScoped
+      )
+
+      // Coordinate Http readiness atomically through `readyDeferred` so early exit
+      // and HTTP readiness can never both win.
+      if (options.ready._tag === "Http") {
+        const httpReady = options.ready
+        yield* pollHttpUntilReady(
+          httpReady.url,
+          httpReady.expectedStatus,
+          httpReady.interval ?? DEFAULT_HTTP_PROBE_INTERVAL
+        ).pipe(
+          Effect.flatMap((url) => Deferred.succeed(readyDeferred, url)),
+          Effect.asVoid,
+          Effect.forkScoped
+        )
+      }
+
+      // Monitor child process exit: ignore scope-teardown interruption, allow a brief
+      // grace window for final stderr lines to flush, and fail readyDeferred or signal crashDeferred.
+      yield* handle.exitCode.pipe(
+        Effect.exit,
+        Effect.flatMap((exit) => {
+          if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+            return Effect.void
+          }
+          return Effect.gen(function*() {
+            yield* Fiber.await(drainFiber).pipe(Effect.timeoutOption(DRAIN_GRACE_TIMEOUT))
+            const exitCode = Exit.isSuccess(exit) ? Number(exit.value) : undefined
+            const cause = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+            const earlyErr = new ServerStartupError({
+              id,
+              reason: "exited-early",
+              ...(exitCode !== undefined ? { exitCode } : {}),
+              ...(cause !== undefined ? { cause } : {}),
+              logs: [...logs]
+            })
+            const wonEarly = yield* Deferred.fail(readyDeferred, earlyErr)
+            if (!wonEarly) {
+              yield* Deferred.succeed(
+                crashDeferred,
+                new ServerStartupError({
+                  id,
+                  reason: "crashed",
+                  ...(exitCode !== undefined ? { exitCode } : {}),
+                  ...(cause !== undefined ? { cause } : {}),
+                  logs: [...logs]
+                })
+              )
+            }
+          })
+        }),
+        Effect.forkScoped
+      )
+
+      const resolvedUrl = yield* Deferred.await(readyDeferred).pipe(
+        Effect.timeoutOrElse({
+          duration: buildTimeout,
+          orElse: () =>
+            Effect.fail(
+              new ServerStartupError({
+                id,
+                reason: "timeout",
+                logs: [...logs]
+              })
+            )
+        })
+      )
+
+      return AppServer.of({
+        url: resolvedUrl,
+        recentLogs: Effect.sync(() => [...logs]),
+        awaitCrash: Deferred.await(crashDeferred)
+      })
+    })
+  )
+
+  return Ast.makeTierHarness(
+    tier,
+    id,
+    layer,
+    { clock: "live", buildTimeout, teardownTimeout },
+    { buildTimeoutGraceMs: OUTER_BUILD_TIMEOUT_GRACE_MS }
+  )
+}) as typeof command
+
+/**
+ * Connects to an already-running server at `url`, optionally verifying a health
+ * endpoint once during harness build so a down target fails fast once instead of
+ * timing out every test.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const external = (
+  id: string,
+  url: string,
+  options?: {
+    readonly healthPath?: string | undefined
+    readonly expectedStatus?: number | ((status: number) => boolean) | undefined
+    readonly buildTimeout?: Duration.Input | undefined
+  } | undefined
+): Harness.Harness<AppServer, ServerStartupError, never, "run", "live"> => {
+  const buildTimeout = options?.buildTimeout ?? "10 seconds"
+  const layer = Layer.effect(
+    AppServer,
+    Effect.gen(function*() {
+      if (options?.healthPath !== undefined) {
+        const healthUrl = new URL(options.healthPath, url).toString()
+        yield* pollHttpUntilReady(healthUrl, options.expectedStatus, DEFAULT_HTTP_PROBE_INTERVAL).pipe(
+          Effect.timeoutOrElse({
+            duration: buildTimeout,
+            orElse: () =>
+              Effect.fail(
+                new ServerStartupError({
+                  id,
+                  reason: "timeout",
+                  logs: [`Health check failed for ${healthUrl}`]
+                })
+              )
+          })
+        )
+      }
+      return AppServer.of({
+        url,
+        recentLogs: Effect.succeed([]),
+        awaitCrash: Effect.never
+      })
+    })
+  )
+
+  return Ast.makeTierHarness(
+    "run",
+    id,
+    layer,
+    { clock: "live", buildTimeout },
+    { buildTimeoutGraceMs: OUTER_BUILD_TIMEOUT_GRACE_MS }
+  )
+}

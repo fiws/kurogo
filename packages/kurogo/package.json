@@ -31,6 +31,7 @@
     "./package.json": "./package.json",
     ".": "./src/index.ts",
     "./browsers": "./src/browsers/index.ts",
+    "./test": "./src/test/index.ts",
     "./testing": "./src/testing/index.ts",
     "./bidi": "./src/bidi/index.ts",
     "./bidi-protocol": "./src/bidi-protocol/index.ts",
@@ -38,6 +39,7 @@
     "./cdp-protocol": "./src/cdp-protocol/index.ts",
     "./*": "./src/*.ts",
     "./internal/*": null,
+    "./test/internal/*": null,
     "./testing/internal/*": null,
     "./index": null,
     "./*/index": null
@@ -56,6 +58,7 @@
       "./package.json": "./package.json",
       ".": "./dist/index.js",
       "./browsers": "./dist/browsers/index.js",
+      "./test": "./dist/test/index.js",
       "./testing": "./dist/testing/index.js",
       "./bidi": "./dist/bidi/index.js",
       "./bidi-protocol": "./dist/bidi-protocol/index.js",
@@ -63,6 +66,7 @@
       "./cdp-protocol": "./dist/cdp-protocol/index.js",
       "./*": "./dist/*.js",
       "./internal/*": null,
+      "./test/internal/*": null,
       "./testing/internal/*": null,
       "./index": null,
       "./*/index": null

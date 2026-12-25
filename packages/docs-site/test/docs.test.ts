@@ -19,6 +19,7 @@ import {
   playgroundHref,
   referenceHref,
   resolveSiteHref,
+  testRunnerHref,
   troubleshootingHref
 } from "../src/domain/Routes.ts"
 import { searchDocs } from "../src/domain/Search.ts"
@@ -30,6 +31,7 @@ const repoRoot = path.resolve(import.meta.dirname, "../../..")
 describe("AppRoute", () => {
   it("parses and prints home, playground, reference, module, subpath module, and 404 routes", () => {
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/"))._tag, "Home")
+    assert.strictEqual(Option.getOrThrow(AppRoute.parse("/test-runner"))._tag, "TestRunner")
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/troubleshooting"))._tag, "Troubleshooting")
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/playground"))._tag, "Playground")
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/reference"))._tag, "Reference")
@@ -48,6 +50,11 @@ describe("AppRoute", () => {
 
     assert.strictEqual(Option.getOrThrow(AppRoute.parse("/missing/page"))._tag, "NotFound")
     assert.strictEqual(homeHref("quick-start"), "/#quick-start")
+    assert.strictEqual(testRunnerHref(), "/test-runner")
+    assert.strictEqual(
+      testRunnerHref("four-tier-monotonic-harnesses"),
+      "/test-runner#four-tier-monotonic-harnesses"
+    )
     assert.strictEqual(troubleshootingHref(), "/troubleshooting")
     assert.strictEqual(
       troubleshootingHref("linux-container-sandbox-flags"),
@@ -59,6 +66,15 @@ describe("AppRoute", () => {
 
     assert.strictEqual(resolveSiteHref("/"), "/")
     assert.strictEqual(resolveSiteHref("/", "quick-start"), "/#quick-start")
+    assert.strictEqual(resolveSiteHref("/test-runner"), "/test-runner")
+    assert.strictEqual(
+      resolveSiteHref("/test-runner", "four-tier-monotonic-harnesses"),
+      "/test-runner#four-tier-monotonic-harnesses"
+    )
+    assert.strictEqual(
+      resolveSiteHref("/test-runner#cli-programmatic-execution-and-vitest-bridge"),
+      "/test-runner#cli-programmatic-execution-and-vitest-bridge"
+    )
     assert.strictEqual(resolveSiteHref("/troubleshooting"), "/troubleshooting")
     assert.strictEqual(
       resolveSiteHref("/troubleshooting", "linux-container-sandbox-flags"),
@@ -429,7 +445,7 @@ describe("buildDocsSiteData", () => {
     assert.isTrue(data.searchIndex.some((item) => item.path === "/playground"))
     assert.deepStrictEqual(
       data.groups.map((group) => group.label),
-      ["kurogo", "kurogo/browsers", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
+      ["kurogo", "kurogo/browsers", "kurogo/test", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
     )
 
     const cdpClient = data.modulesBySlug["cdp/CdpClient"]
@@ -526,6 +542,21 @@ describe("buildDocsSiteData", () => {
     const searchFulfill = searchDocs(data.searchIndex, "fulfillJson")
     assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
 
+    assert.strictEqual(data.testRunner.title, "Effect-Native Test Runner (kurogo/test)")
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "four-tier-monotonic-harnesses"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "compile-time-clock-isolation"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "managed-application-servers"))
+    assert.isTrue(data.testRunner.codeBlocks.length >= 6)
+
+    const searchTestRunner = searchDocs(data.searchIndex, "test runner")
+    assert.isTrue(searchTestRunner.some((item) => item.path === "/test-runner"))
+    const searchRunnerModule = searchDocs(data.searchIndex, "Runner")
+    assert.isTrue(searchRunnerModule.some((item) => item.path === "/modules/test/Runner"))
+
+    const runnerMod = data.modulesBySlug["test/Runner"]
+    assert.isDefined(runnerMod)
+    assert.isTrue(runnerMod.overviewCodeBlocks.length >= 1)
+
     assert.strictEqual(data.troubleshooting.title, "CI & Troubleshooting")
     assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "linux-container-sandbox-flags"))
     assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "github-actions-ci"))
@@ -540,6 +571,7 @@ describe("buildDocsSiteData", () => {
     assert.isTrue(searchSandbox.some((item) => item.path === "/troubleshooting"))
 
     const guideJson = JSON.stringify(data.guide.document)
+    assert.include(guideJson, "\"url\":\"/test-runner\"")
     assert.include(guideJson, "\"url\":\"/troubleshooting\"")
     assert.notInclude(guideJson, "https://fiws.github.io/kurogo")
   })

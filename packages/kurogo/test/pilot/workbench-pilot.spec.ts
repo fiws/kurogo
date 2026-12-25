@@ -1,0 +1,359 @@
+import { Effect, Layer, Schema } from "effect"
+import { Command, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { Case } from "effect/ui/testing"
+import { BrowserPool, Locator } from "kurogo"
+import { Assert, Given, Harness, PlayHarness, Reporter, Runner, ServerHarness, Spec } from "kurogo/test"
+import { Dialogs, Play } from "kurogo/testing"
+import {
+  makeCdpDialogMock,
+  makeCdpNavigationHandler,
+  makeMockBrowser,
+  okNum,
+  okObj,
+  okStr,
+  probeBody
+} from "../fixtures.ts"
+
+const TodoMessage = UiSchema.TaggedEnum({
+  ClickedSave: {},
+  CompletedSave: {}
+})
+
+class SaveTodo extends Command.Service<SaveTodo>()(
+  "pilot/SaveTodo",
+  { args: { id: Schema.String }, success: TodoMessage }
+) {}
+
+const TodoItem = Html.component({
+  name: "TodoItem",
+  props: Schema.Struct({ id: Schema.String }),
+  model: Schema.Struct({ saved: Schema.Boolean }),
+  message: TodoMessage
+}).make({
+  init: () => ({ saved: false }),
+  update: ($, message) =>
+    TodoMessage.match(message, {
+      ClickedSave: () => $.run(SaveTodo.make({ id: $.props.id })),
+      CompletedSave: () => ({ saved: true })
+    }),
+  view: (h, model) =>
+    h.button.on("click", TodoMessage.ClickedSave()).children(
+      model.saved ? "saved" : "save"
+    )
+})
+
+const TodoCases = Case.make(TodoItem, {
+  saved: { props: { id: "t1" }, model: { saved: true }, layer: SaveTodo.toLayer(() => Effect.never) }
+})
+
+const makeMockPoolHarness = (id: string, onNavigate?: (url: string) => void) =>
+  Harness.run(
+    id,
+    Layer.unwrap(
+      Effect.map(
+        makeMockBrowser(
+          makeCdpNavigationHandler({
+            handleSetContent: true,
+            onNavigate: (url) => onNavigate?.(url),
+            extra: (cmd) => {
+              if (cmd.method !== "Runtime.callFunctionOn") return undefined
+              const decl = String(cmd.params?.functionDeclaration ?? "")
+              const body = probeBody(decl)
+              const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
+              const selector = args[0]?.value?.selector
+              if (decl.includes("return resolve(document, spec).length;")) {
+                if (selector === "#root[data-workbench-ready]" || selector === ".status") return okNum(1)
+                return okNum(0)
+              }
+              if (body.includes("anyVisible")) {
+                return okObj({ count: 1, anyVisible: selector !== ".missing" })
+              }
+              if (body.includes("innerText") || body.includes("textContent")) {
+                return okObj({ status: "ok", value: selector === ".status" ? "saved" : "Submit" })
+              }
+              if (decl.includes("doctype") || decl.includes("outerHTML")) {
+                return okStr("<html><body><main>mock</main></body></html>")
+              }
+              return undefined
+            }
+          })
+        ),
+        (mock) => BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+      )
+    ),
+    { clock: "live", capacity: { _tag: "Slots", permits: 4 } }
+  )
+
+const BasePlay = PlayHarness.open({
+  failOnPageError: true,
+  viewport: { width: 1280, height: 800 }
+})
+
+const StatusPagePlay = BasePlay.extend({
+  url: "http://127.0.0.1:3000/status"
+})
+
+const LoadedLabel = Given.attempt(
+  "LoadedLabel",
+  Effect.gen(function*() {
+    const play = yield* Play.Play
+    yield* play.expect(Locator.css(".status")).toBeVisible()
+    return "saved" as const
+  })
+)
+
+const SharedMockPool = makeMockPoolHarness("pilot/SharedMockBrowserPool")
+
+export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/test", [
+  Spec.test("mounts Workbench case via workbenchFromServer and matrix/profile-injected BrowserPool", () =>
+    Effect.gen(function*() {
+      const seenUrls: Array<string> = []
+      const pool = makeMockPoolHarness("pilot/WbMatrixPool", (url) => seenUrls.push(url))
+      const fakeServer = ServerHarness.external("pilot/WbFakeServer", "http://127.0.0.1:5173")
+      const wb = PlayHarness.workbenchFromServer(fakeServer, { id: "pilot/WbFromServer" })
+
+      const inner = Spec.given(
+        "Workbench TodoItem saved case",
+        PlayHarness.workbench(TodoCases.saved, { failOnPageError: true }),
+        [
+          Spec.test("renders saved state", () =>
+            Effect.gen(function*() {
+              const play = yield* Play.Play
+              yield* play.expect(Locator.css(".status")).toHaveText("saved")
+            }))
+        ]
+      ).pipe(Spec.provide(wb))
+
+      // Provide BrowserPool via Runner.profile (proves run-tier Workbench receives profile BrowserPool!)
+      const report = yield* Runner.run(
+        Runner.plan({
+          specs: [inner],
+          profiles: [Runner.profile("mock-chromium", { harness: pool })]
+        })
+      ).pipe(Effect.provide(Reporter.silent))
+
+      yield* Assert.strictEqual(report.passed, 1)
+      yield* Assert.isTrue(seenUrls.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
+    })),
+
+  Spec.test("resolves relative URLs via PlayHarness.withAppServer", () =>
+    Effect.gen(function*() {
+      const seenUrls: Array<string> = []
+      const server = ServerHarness.external("pilot/AppBase", "http://127.0.0.1:4567")
+      const pool = makeMockPoolHarness("pilot/AppBasePool", (url) => seenUrls.push(url)).pipe(
+        PlayHarness.withAppServer(server)
+      )
+
+      const inner = Spec.given("relative page", PlayHarness.open({ url: "/dashboard" }), [
+        Spec.test("loads relative url against AppServer", () =>
+          Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
+      ]).pipe(Spec.provide(pool))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
+      yield* Assert.strictEqual(report.passed, 1)
+      yield* Assert.isTrue(seenUrls.some((u) => u === "http://127.0.0.1:4567/dashboard"))
+    })),
+
+  Spec.given("Deep-merged PlayPreset + yieldable Given branching", StatusPagePlay, [
+    Spec.given("after verifying status visible", LoadedLabel, [
+      Spec.test("passes play.expect.all without false UnawaitedOperation errors", () =>
+        Effect.gen(function*() {
+          const play = yield* Play.Play
+          const expected = yield* LoadedLabel
+          yield* play.expect.all(
+            play.expect(Locator.css(".status")).toBeVisible(),
+            play.expect(Locator.css(".status")).toHaveText(expected)
+          )
+        })),
+
+      Spec.test("streams Play steps into Spec.step transcript via Runner.run", () =>
+        Effect.gen(function*() {
+          const inner = Spec.given("step-transcript", StatusPagePlay, [
+            Spec.test("nested step", () =>
+              Effect.gen(function*() {
+                const play = yield* Play.Play
+                yield* play.expect(Locator.css(".status")).toBeVisible().pipe(Spec.step("check status banner"))
+              }))
+          ]).pipe(Spec.provide(SharedMockPool))
+
+          const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
+          yield* Assert.strictEqual(report.passed, 1)
+          const stepNode = report.results[0]?.steps.find((s) => s.kind === "step" && s.label === "check status banner")
+          yield* Assert.isDefined(stepNode)
+          yield* Assert.isTrue(
+            (stepNode?.children ?? []).some((c) => c.kind === "play" && c.status === "passed")
+          )
+        }))
+    ])
+  ]).pipe(Spec.provide(SharedMockPool)),
+
+  Spec.test("isolates Workbench across Spec.matrix browser branches without reusing Branch 1's BrowserPool", () =>
+    Effect.gen(function*() {
+      const poolAVisits: Array<string> = []
+      const poolBVisits: Array<string> = []
+      const poolA = makeMockPoolHarness("pilot/MatrixPoolA", (url) => poolAVisits.push(url))
+      const poolB = makeMockPoolHarness("pilot/MatrixPoolB", (url) => poolBVisits.push(url))
+      const fakeServer = ServerHarness.external("pilot/MatrixFakeServer", "http://127.0.0.1:5174")
+      const wb = PlayHarness.workbenchFromServer(fakeServer, { id: "pilot/MatrixWbFromServer" })
+
+      const inner = Spec.given(
+        "Workbench branch",
+        PlayHarness.workbench(TodoCases.saved),
+        [
+          Spec.test("renders saved", () =>
+            Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toHaveText("saved")))
+        ]
+      ).pipe(
+        Spec.provide(wb),
+        Spec.matrix({ alpha: poolA, beta: poolB })
+      )
+
+      const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
+      yield* Assert.strictEqual(report.passed, 2)
+      yield* Assert.isTrue(poolAVisits.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
+      yield* Assert.isTrue(poolBVisits.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
+    })),
+
+  Spec.test("catches forgotten `yield*` on tabs.inTab(...) with UnawaitedOperation", () =>
+    Effect.gen(function*() {
+      const inner = Spec.given("unawaited-tab", StatusPagePlay, [
+        Spec.test("forgets to yield inTab", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            yield* play.withTabs((tabs) =>
+              Effect.sync(() => {
+                // Intentionally dropped without yield*
+                void tabs.inTab("main", (tab) => tab.expect(Locator.css(".status")).toBeVisible())
+              })
+            )
+            yield* Assert.isTrue(true)
+          }))
+      ]).pipe(Spec.provide(SharedMockPool))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
+      yield* Assert.strictEqual(report.failed, 1)
+      yield* Assert.strictEqual(report.results[0]?.failure?._tag, "InvariantViolation")
+      yield* Assert.includes(report.results[0]?.failure?.message ?? "", "inTab")
+    })),
+
+  Spec.test("preserves both outer and inner onFailure hooks when coalescing adjacent PlayPresets", () =>
+    Effect.gen(function*() {
+      const firedHooks: Array<string> = []
+      const outer = PlayHarness.open({
+        failOnPageError: true,
+        onFailure: () =>
+          Effect.sync(() => {
+            firedHooks.push("outer")
+          })
+      })
+      const innerPreset = PlayHarness.open({
+        url: "http://127.0.0.1:3000/status",
+        onFailure: () =>
+          Effect.sync(() => {
+            firedHooks.push("inner")
+          })
+      })
+
+      const spec = Spec.given("outer", outer, [
+        Spec.given("inner", innerPreset, [
+          Spec.test("fails to trigger both hooks", () =>
+            Effect.flatMap(
+              Play.Play,
+              (play) => play.expect(Locator.css(".missing")).toBeVisible({ timeout: "40 millis" })
+            ))
+        ])
+      ]).pipe(Spec.provide(SharedMockPool))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [spec] })).pipe(Effect.provide(Reporter.silent))
+      yield* Assert.strictEqual(report.failed, 1)
+      yield* Assert.equal(firedHooks, ["outer", "inner"])
+    })),
+
+  Spec.test("catches forgotten `yield*` on play.expect(...) and play.given(...) with UnawaitedOperation", () =>
+    Effect.gen(function*() {
+      const inner = Spec.given("unawaited", StatusPagePlay, [
+        Spec.test("forgets yield* on play.expect and play.given", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            void play.expect(Locator.css(".status")).toBeVisible()
+            void play.given({ timeout: "1 second" })
+            yield* Assert.isTrue(true)
+          }))
+      ]).pipe(Spec.provide(SharedMockPool))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
+      yield* Assert.strictEqual(report.failed, 1)
+      const failure = report.results[0]?.failure
+      yield* Assert.strictEqual(failure?._tag, "InvariantViolation")
+      if (failure?._tag === "InvariantViolation") {
+        yield* Assert.strictEqual(failure.reasons[0]?._tag, "UnawaitedOperation")
+        if (failure.reasons[0]?._tag === "UnawaitedOperation") {
+          yield* Assert.strictEqual(failure.reasons[0].operations.length, 2)
+        }
+      }
+    })),
+
+  Spec.test("captures artifacts on failure AND on passing tests when ArtifactPolicy is 'always'", () =>
+    Effect.gen(function*() {
+      const failingSpec = Spec.given("failing play", StatusPagePlay, [
+        Spec.test("fails visibility probe on missing element", () =>
+          Effect.flatMap(
+            Play.Play,
+            (play) => play.expect(Locator.css(".missing")).toBeVisible({ timeout: "50 millis" })
+          ))
+      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
+
+      const passingAlwaysSpec = Spec.given("passing play", StatusPagePlay, [
+        Spec.test("passes and still captures artifacts under policy=always", () =>
+          Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
+      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("always"))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [failingSpec, passingAlwaysSpec] })).pipe(
+        Effect.provide(Reporter.silent)
+      )
+      yield* Assert.strictEqual(report.failed, 1)
+      yield* Assert.strictEqual(report.passed, 1)
+      const failNames = (report.results[0]?.artifacts ?? []).map((a) => a.name)
+      yield* Assert.includes(failNames, "failure-screenshot.png")
+      yield* Assert.includes(failNames, "failure-dom.html")
+      yield* Assert.includes(failNames, "failure-diagnostics.json")
+
+      const passNames = (report.results[1]?.artifacts ?? []).map((a) => a.name)
+      yield* Assert.includes(passNames, "pass-screenshot.png")
+      yield* Assert.includes(passNames, "pass-dom.html")
+      yield* Assert.includes(passNames, "pass-diagnostics.json")
+    })),
+
+  Spec.test("flags unconsumed Given.effect Dialogs.expect at Play scope end", () =>
+    Effect.gen(function*() {
+      const dialogMockHarness = Harness.run(
+        "pilot/DialogMockPool",
+        Layer.unwrap(
+          Effect.map(
+            makeCdpDialogMock(),
+            (mock) => BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+          )
+        ),
+        { clock: "live" }
+      )
+
+      const withConfirm = Given.effect(
+        "expect confirm",
+        Effect.flatMap(Play.Play, (play) =>
+          play.dialogs.expect({ match: { type: "confirm", message: "Proceed?" }, action: Dialogs.accept() }))
+      )
+
+      const inner = Spec.given("dialog page", PlayHarness.open(), [
+        Spec.given("with confirm handler", withConfirm, [
+          Spec.test("exits without triggering expected dialog", () =>
+            Assert.isTrue(true))
+        ])
+      ]).pipe(Spec.provide(dialogMockHarness))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
+      yield* Assert.strictEqual(report.failed, 1)
+      yield* Assert.strictEqual(report.results[0]?.failure?._tag, "PlayStepFailure")
+      yield* Assert.includes(report.results[0]?.failure?.message ?? "", "unconsumed")
+    }))
+])
