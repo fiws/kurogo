@@ -222,7 +222,159 @@ describe("Chromium launcher", () => {
       assert.strictEqual(err.executablePath, "/usr/bin/chromium")
       assert.strictEqual(err.exitCode, 137)
       assert.strictEqual(err.stderr, "FATAL:zygote_host_impl_linux.cc: No usable sandbox!")
+      assert.include(err.description, "sandbox: false")
       assert.include(err.message, "(exit code 137)")
+    }))
+
+  it.effect("reports checked env vars, channels, and bounded candidate paths when Chromium cannot be located", () =>
+    Effect.gen(function*() {
+      const fs = makeMockExecutableFs(() => false)
+      const largePath = Array.from({ length: 15 }, (_, i) => `/custom/bin-${i}`).join(":")
+
+      const err = yield* Chromium.resolveExecutable().pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { PATH: largePath } })
+        ),
+        expectBrowserReason("LaunchError")
+      )
+
+      assert.include(err.description, "Could not locate a Chromium executable")
+      assert.include(err.description, "CHROME_PATH, CHROMIUM_PATH, GOOGLE_CHROME_BIN")
+      assert.include(err.description, "channels: chrome, chromium, msedge, chrome-beta")
+      assert.include(err.description, "/custom/bin-0/google-chrome")
+      assert.match(err.description, /\(\+\d+ more\)/)
+
+      const channelErr = yield* Chromium.resolveExecutable({ channel: "chrome-beta" }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: "" } })),
+        expectBrowserReason("LaunchError")
+      )
+      assert.notInclude(channelErr.description, "CHROME_PATH, CHROMIUM_PATH")
+      assert.include(channelErr.description, "channels: chrome-beta")
+      assert.include(channelErr.description, "/usr/bin/google-chrome-beta")
+    }))
+
+  it.effect("passes --no-sandbox only when sandbox: false without duplicating user args", () =>
+    Effect.gen(function*() {
+      const captureArgs = Effect.fnUntraced(function*(options: Chromium.LaunchOptions) {
+        let captured: ReadonlyArray<string> = []
+        const fd4Queue = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+        const encoder = new TextEncoder()
+        const decoder = new TextDecoder()
+
+        const fd3Sink = Sink.forEach<Uint8Array, void, never, never>((chunk) =>
+          Effect.sync(() => {
+            const text = decoder.decode(chunk).replace(/\0+$/, "")
+            if (text.length === 0) return
+            const cmd = JSON.parse(text) as { id: number }
+            Queue.offerUnsafe(fd4Queue, encoder.encode(`${JSON.stringify({ id: cmd.id, result: {} })}\0`))
+          })
+        )
+
+        const mockHandle = makeMockChildProcessHandle({
+          pid: 4244,
+          getInputFd: (fd) => (fd === 3 ? fd3Sink : Sink.drain),
+          getOutputFd: (fd) => (fd === 4 ? Stream.fromQueue(fd4Queue) : Stream.empty)
+        })
+
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (command._tag === "StandardCommand") {
+            captured = command.args as ReadonlyArray<string>
+          }
+          return Effect.succeed(mockHandle)
+        })
+
+        const fs = makeMockExecutableFs((path) => path === "/usr/bin/chromium", {
+          makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-sandbox-test")
+        })
+
+        yield* Effect.scoped(
+          Chromium.launch({ executablePath: "/usr/bin/chromium", ...options })
+        ).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fs)
+        )
+
+        return captured
+      })
+
+      const defaultArgs = yield* captureArgs({})
+      assert.notInclude(defaultArgs, "--no-sandbox")
+
+      const sandboxTrueArgs = yield* captureArgs({ sandbox: true })
+      assert.notInclude(sandboxTrueArgs, "--no-sandbox")
+
+      const sandboxFalseArgs = yield* captureArgs({ sandbox: false })
+      assert.strictEqual(sandboxFalseArgs.filter((a) => a === "--no-sandbox").length, 1)
+
+      const dedupedArgs = yield* captureArgs({ sandbox: false, args: ["--no-sandbox", "--disable-gpu"] })
+      assert.strictEqual(dedupedArgs.filter((a) => a === "--no-sandbox").length, 1)
+      assert.include(dedupedArgs, "--disable-gpu")
+    }))
+
+  it.effect("enriches Chromium.launchCdp early exits and classifies shared library vs plain stderr", () =>
+    Effect.gen(function*() {
+      const encoder = new TextEncoder()
+      const fs = makeMockExecutableFs((path) => path === "/usr/bin/chromium", {
+        makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-cdp-crash-test")
+      })
+
+      const sharedLibStderr =
+        "/usr/bin/chromium: error while loading shared libraries: libatk-1.0.so.0: cannot open shared object file: No such file or directory"
+      const libErr = yield* Effect.scoped(
+        Chromium.launchCdp({ executablePath: "/usr/bin/chromium" })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeMockChildProcessHandle({
+                pid: 4301,
+                exitCode: 127,
+                isRunning: false,
+                stderr: Stream.succeed(encoder.encode(`${sharedLibStderr}\n`)),
+                all: Stream.empty
+              })
+            )
+          )
+        ),
+        Effect.provideService(FileSystem.FileSystem, fs),
+        expectBrowserReason("LaunchError")
+      )
+
+      assert.strictEqual(libErr.executablePath, "/usr/bin/chromium")
+      assert.strictEqual(libErr.exitCode, 127)
+      assert.strictEqual(libErr.stderr, sharedLibStderr)
+      assert.include(libErr.description, "shared libraries")
+      assert.notInclude(libErr.description, "sandbox: false")
+
+      const plainStderr = "ERROR:profile_lock: profile directory is already in use"
+      const plainErr = yield* Effect.scoped(
+        Chromium.launchCdp({ executablePath: "/usr/bin/chromium" })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeMockChildProcessHandle({
+                pid: 4302,
+                exitCode: 21,
+                isRunning: false,
+                stderr: Stream.succeed(encoder.encode(`${plainStderr}\n`)),
+                all: Stream.empty
+              })
+            )
+          )
+        ),
+        Effect.provideService(FileSystem.FileSystem, fs),
+        expectBrowserReason("LaunchError")
+      )
+
+      assert.strictEqual(plainErr.exitCode, 21)
+      assert.strictEqual(plainErr.stderr, plainStderr)
+      assert.notInclude(plainErr.description, "Hint:")
     }))
 })
 
