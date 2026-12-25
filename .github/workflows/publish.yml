@@ -19,17 +19,15 @@ on:
 permissions: {}
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-npm
   cancel-in-progress: false
 
 jobs:
-  stage-publish:
-    name: Stage publish kurogo
+  verify:
+    name: Verify
     runs-on: ubuntu-latest
-    environment: production
     permissions:
       contents: read
-      id-token: write
 
     steps:
       - name: Checkout
@@ -74,6 +72,26 @@ jobs:
 
       - name: Test
         run: pnpm test --run
+
+  stage-publish:
+    name: Stage publish kurogo
+    needs: [verify]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm & Node.js
+        uses: pnpm/setup@v3
+        with:
+          runtime: node@lts
+          cache: true
+          require-lockfile: true
 
       - name: Stage publish to npm
         env:
