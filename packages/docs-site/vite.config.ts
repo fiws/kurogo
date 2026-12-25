@@ -6,8 +6,8 @@ import { tinybrowserWasmPlugin } from "./vite/tinybrowserWasmPlugin.ts"
 
 const repoRoot = path.resolve(import.meta.dirname, "../..")
 
-export default defineConfig(({ command }) => {
-  const base = process.env.DOCS_BASE ?? (command === "build" ? "/" : "/")
+export default defineConfig(() => {
+  const base = process.env.DOCS_BASE ?? "/"
   return {
     base,
     plugins: [

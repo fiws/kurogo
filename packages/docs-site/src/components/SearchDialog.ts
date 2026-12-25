@@ -3,12 +3,13 @@ import * as Html from "effect/ui/html/Html"
 import { Dialog, DialogDismissReason } from "effect/ui/kit/Dialog"
 import * as UiSchema from "effect/ui/UiSchema"
 import { docsData } from "virtual:docs"
-import { homeHref, moduleHref, playgroundHref, referenceHref } from "../domain/Routes.ts"
+import { resolveSiteHref } from "../domain/Routes.ts"
 import { searchDocs } from "../domain/Search.ts"
 import { CloseIcon, SearchIcon } from "./Icons.ts"
 
 const SearchDialogMessage = UiSchema.TaggedEnum({
   RequestedClose: { reason: DialogDismissReason },
+  Reset: {},
   UpdatedQuery: { query: Schema.String },
   MovedSelection: { delta: Schema.Number },
   HoveredResult: { index: Schema.Number },
@@ -20,14 +21,6 @@ const SearchDialogEvents = UiSchema.TaggedEnum({
   Closed: {},
   Selected: { path: Schema.String, hash: Schema.NullOr(Schema.String) }
 })
-
-const itemHref = (path: string, hash: string | null): string => {
-  if (path === "/") return homeHref(hash)
-  if (path === "/playground") return playgroundHref(hash)
-  if (path === "/reference") return referenceHref(hash)
-  if (path.startsWith("/modules/")) return moduleHref(path.slice("/modules/".length), hash)
-  return path
-}
 
 const highlightTitle = <M>(h: Html.H<M>, title: string, query: string) => {
   const trimmed = query.trim()
@@ -59,6 +52,10 @@ export const SearchDialog = Html.component({
   init: () => ({ query: "", selectedIndex: 0 }),
   update: {
     RequestedClose: ($) => $.evolve({ query: "", selectedIndex: 0 }).emit(SearchDialogEvents.Closed()),
+    Reset: ($) =>
+      $.model.query === "" && $.model.selectedIndex === 0
+        ? $.model
+        : $.evolve({ query: "", selectedIndex: 0 }),
     UpdatedQuery: ($, { query }) => $.evolve({ query, selectedIndex: 0 }),
     MovedSelection: ($, { delta }) => {
       const results = searchDocs(docsData.searchIndex, $.model.query)
@@ -83,13 +80,14 @@ export const SearchDialog = Html.component({
   view: (h, model) => {
     const results = searchDocs(docsData.searchIndex, model.query)
     const activeIndex = results.length > 0 ? Math.min(model.selectedIndex, results.length - 1) : -1
+    const activeOptionId = activeIndex >= 0 ? `search-result-${activeIndex}` : undefined
 
     return Dialog(h, {
       props: { open: h.props.open },
       onEmit: {
         RequestedOpen: () => undefined,
         RequestedClose: ({ reason }) => SearchDialogMessage.RequestedClose({ reason }),
-        Settled: () => undefined
+        Settled: ({ open }) => (open ? undefined : SearchDialogMessage.Reset())
       },
       view: (dialog) =>
         dialog.portal(h.div)?.children(
@@ -104,12 +102,15 @@ export const SearchDialog = Html.component({
                     .class("search-input")
                     .attrs({
                       type: "search",
+                      role: "combobox",
                       placeholder: "Search modules, functions, types…",
                       autocomplete: "off",
                       spellcheck: "false",
                       "aria-label": "Search documentation",
                       "aria-autocomplete": "list",
-                      "aria-controls": "search-results-list"
+                      "aria-expanded": `${results.length > 0}`,
+                      ...(results.length > 0 ? { "aria-controls": "search-results-list" } : {}),
+                      ...(activeOptionId ? { "aria-activedescendant": activeOptionId } : {})
                     })
                     .value(model.query)
                     .on("input", ({ value }) => SearchDialogMessage.UpdatedQuery({ query: value }))
@@ -142,6 +143,7 @@ export const SearchDialog = Html.component({
                       results.map((item, idx) => {
                         const selected = idx === activeIndex
                         return h.li
+                          .id(`search-result-${idx}`)
                           .class(selected ? "search-result-item is-selected" : "search-result-item")
                           .attrs({
                             role: "option",
@@ -151,7 +153,7 @@ export const SearchDialog = Html.component({
                           .children(
                             h.a
                               .class("search-result-link")
-                              .attr("href", itemHref(item.path, item.hash))
+                              .attr("href", resolveSiteHref(item.path, item.hash))
                               .on(
                                 "click",
                                 SearchDialogMessage.ClickedResult({

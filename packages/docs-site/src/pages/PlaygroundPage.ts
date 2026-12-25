@@ -15,7 +15,7 @@ export const PlaygroundPage = Html.component({
   init: () => ({}),
   update: ($) => $.model,
   head: () => [
-    Head.title(`Playground — ${docsData.packageName}`),
+    Head.title(`Playground · ${docsData.packageName}`),
     HtmlHead.meta({
       name: "description",
       content:

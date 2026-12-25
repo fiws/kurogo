@@ -236,8 +236,12 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
         if (screenshotAfter) yield* captureFrame
         return exit.value
       }
-      const first = exit.cause.reasons[0]
-      const detail = first && first._tag === "Fail" ? formatRunError(first.error).detail : "Interrupted"
+      const firstFailure = exit.cause.reasons.find((r) => r._tag === "Fail" || r._tag === "Die")
+      const detail = Cause.hasInterruptsOnly(exit.cause)
+        ? "Interrupted"
+        : firstFailure
+        ? formatRunError(firstFailure._tag === "Fail" ? firstFailure.error : firstFailure.defect).detail
+        : "Execution failed"
       onEvent({ _tag: "StepFinished", id, status: "failed", durationMs, detail })
       return yield* Effect.failCause(exit.cause)
     })

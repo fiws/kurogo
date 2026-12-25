@@ -2,7 +2,7 @@ import * as Option from "effect/Option"
 import type * as Html from "effect/ui/html/Html"
 import * as Markdown from "effect/ui/html/Markdown"
 import type { HighlightedCode } from "../domain/DocsData.ts"
-import { moduleHref } from "../domain/Routes.ts"
+import { resolveSiteHref } from "../domain/Routes.ts"
 import { renderHighlightedCode } from "./CodeBlock.ts"
 
 const headingElement = <M>(h: Html.H<M>, level: Markdown.HeadingLevel) => {
@@ -23,14 +23,6 @@ const headingElement = <M>(h: Html.H<M>, level: Markdown.HeadingLevel) => {
 }
 
 const isExternalUrl = (url: string): boolean => url.startsWith("http://") || url.startsWith("https://")
-
-const resolveMarkdownHref = (url: string): string => {
-  if (!url.startsWith("/modules/")) return url
-  const rest = url.slice("/modules/".length)
-  const hashIdx = rest.indexOf("#")
-  if (hashIdx === -1) return moduleHref(rest)
-  return moduleHref(rest.slice(0, hashIdx), rest.slice(hashIdx + 1))
-}
 
 export const renderMarkdown = <M>(
   h: Html.H<M>,
@@ -100,7 +92,7 @@ export const renderMarkdown = <M>(
           const external = isExternalUrl(node.url)
           return h.a
             .attrs({
-              href: external ? node.url : resolveMarkdownHref(node.url),
+              href: external ? node.url : resolveSiteHref(node.url),
               ...(Option.isSome(node.title) ? { title: node.title.value } : {}),
               ...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})
             })

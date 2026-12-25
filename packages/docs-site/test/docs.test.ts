@@ -11,13 +11,14 @@ import { preparePlaygroundSource, runPlaygroundProgram } from "../src/demo/codeR
 import { SANDBOX_APPS } from "../src/demo/sandboxApps.ts"
 import { DEMO_SCENARIOS, getScenarioById } from "../src/demo/scenarios.ts"
 import { tokenizeTs } from "../src/demo/syntaxHighlight.ts"
-import { createVirtualTransport, type DemoEvent } from "../src/demo/tinyBrowserRuntime.ts"
+import { createVirtualTransport, decodeBidiBody, type DemoEvent } from "../src/demo/tinyBrowserRuntime.ts"
 import {
   AppRoute,
   homeHref,
   moduleHref,
   playgroundHref,
   referenceHref,
+  resolveSiteHref,
   troubleshootingHref
 } from "../src/domain/Routes.ts"
 import { searchDocs } from "../src/domain/Search.ts"
@@ -55,6 +56,22 @@ describe("AppRoute", () => {
     assert.strictEqual(playgroundHref(), "/playground")
     assert.strictEqual(referenceHref("kurogo-testing"), "/reference#kurogo-testing")
     assert.strictEqual(moduleHref("testing/Play", "open"), "/modules/testing/Play#open")
+
+    assert.strictEqual(resolveSiteHref("/"), "/")
+    assert.strictEqual(resolveSiteHref("/", "quick-start"), "/#quick-start")
+    assert.strictEqual(resolveSiteHref("/troubleshooting"), "/troubleshooting")
+    assert.strictEqual(
+      resolveSiteHref("/troubleshooting", "linux-container-sandbox-flags"),
+      "/troubleshooting#linux-container-sandbox-flags"
+    )
+    assert.strictEqual(
+      resolveSiteHref("/troubleshooting#github-actions-ci"),
+      "/troubleshooting#github-actions-ci"
+    )
+    assert.strictEqual(resolveSiteHref("/playground"), "/playground")
+    assert.strictEqual(resolveSiteHref("/reference", "kurogo-testing"), "/reference#kurogo-testing")
+    assert.strictEqual(resolveSiteHref("/modules/testing/Play#open"), "/modules/testing/Play#open")
+    assert.strictEqual(resolveSiteHref("#installation"), "#installation")
   })
 })
 
@@ -92,6 +109,15 @@ export const program = Effect.void
     assert.isTrue(tokens.some((t) => t.kind === "kw" && t.text === "const"))
     assert.isTrue(tokens.some((t) => t.kind === "type" && t.text === "TinyBrowser"))
     assert.isTrue(tokens.some((t) => t.kind === "type" && t.text === "Bidi"))
+  })
+
+  it("decodes UTF-8 base64 and plain BiDi response bodies cleanly", () => {
+    const utf8Text = "café — ✓ 🚀"
+    const base64 = Buffer.from(utf8Text, "utf8").toString("base64")
+    assert.strictEqual(decodeBidiBody({ type: "base64", value: base64 }), utf8Text)
+    assert.strictEqual(decodeBidiBody({ type: "string", value: "plain" }), "plain")
+    assert.strictEqual(decodeBidiBody(undefined), "(empty)")
+    assert.strictEqual(decodeBidiBody({ type: "base64", value: "!!!not-base64!!!" }), "!!!not-base64!!!")
   })
 
   it("runs all 5 curated scenarios end-to-end against real @tinybrowser/wasm over WebDriver BiDi", async () => {
@@ -166,6 +192,38 @@ export const program = Effect.void
         }
       }
       assert.deepStrictEqual(failures, [])
+
+      // Verify runtime defects (Die) inside a tracked step report the defect detail, not "Interrupted"
+      const defectEvents: Array<DemoEvent> = []
+      const defectResult = await Effect.runPromise(
+        runPlaygroundProgram({
+          code: `
+const program = Effect.gen(function*() {
+  const page = yield* Page.Page
+  yield* Expect.url(page, () => {
+    throw new Error("boom from defect")
+  })
+})
+`,
+          baseUrl: "https://demo.kurogo.dev",
+          initialUrl: SANDBOX_APPS[DEMO_SCENARIOS[0].appId].url,
+          wasmBrowser,
+          captureScreenshots: false,
+          waitForStepGate: () => Effect.void,
+          onEvent: (ev) => {
+            defectEvents.push(ev)
+          }
+        })
+      )
+      assert.isFalse(defectResult.ok)
+      assert.include(defectResult.errorDetail ?? "", "boom from defect")
+      const failedStep = defectEvents.find(
+        (ev): ev is Extract<DemoEvent, { readonly _tag: "StepFinished" }> =>
+          ev._tag === "StepFinished" && ev.status === "failed"
+      )
+      assert.isDefined(failedStep)
+      assert.include(failedStep.detail ?? "", "boom from defect")
+      assert.notStrictEqual(failedStep.detail, "Interrupted")
     } finally {
       wasmBrowser.dispose()
     }
@@ -480,6 +538,10 @@ describe("buildDocsSiteData", () => {
     assert.isTrue(searchDocker.some((item) => item.path === "/troubleshooting"))
     const searchSandbox = searchDocs(data.searchIndex, "no-sandbox")
     assert.isTrue(searchSandbox.some((item) => item.path === "/troubleshooting"))
+
+    const guideJson = JSON.stringify(data.guide.document)
+    assert.include(guideJson, "\"url\":\"/troubleshooting\"")
+    assert.notInclude(guideJson, "https://fiws.github.io/kurogo")
   })
 
   it("keeps root README.md and packages/kurogo/README.md in sync", () => {
