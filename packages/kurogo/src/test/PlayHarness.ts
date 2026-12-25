@@ -12,11 +12,13 @@
  */
 import * as Effect from "effect/Effect"
 import type * as FileSystem from "effect/FileSystem"
+import * as Function from "effect/Function"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Socket from "effect/socket/Socket"
+import type { Case } from "effect/ui/testing"
 import type * as BrowserContext from "../BrowserContext.ts"
 import type * as BrowserError from "../BrowserError.ts"
 import * as BrowserPool from "../BrowserPool.ts"
@@ -28,7 +30,10 @@ import * as Play from "../testing/Play.ts"
 import * as Workbench from "../testing/Workbench.ts"
 import * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
+import * as InternalPlayPreset from "./internal/playPreset.ts"
 import * as ServerHarness from "./ServerHarness.ts"
+
+const DEFAULT_MAX_PAGES_PER_BROWSER = 16
 
 /**
  * Runtime type identifier for {@link PlayPreset} harnesses.
@@ -40,7 +45,7 @@ import * as ServerHarness from "./ServerHarness.ts"
 export const PlayPresetTypeId = Ast.PlayPresetTypeId
 
 /**
- * Artifact capture policy for failure diagnostics (screenshots, DOM snapshots,
+ * Artifact capture policy for diagnostics (screenshots, DOM snapshots,
  * Play transcripts, and server logs).
  *
  * @stability experimental
@@ -50,9 +55,9 @@ export const PlayPresetTypeId = Ast.PlayPresetTypeId
 export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
 
 /**
- * Composable `"attempt"`-tier harness providing {@link Play.PlayService}.
+ * Composable `"attempt"`-tier harness providing {@link Play.Play}.
  *
- * Calling {@link extend} deep-merges `hold`, `record`, `routes`, `cookies`,
+ * Calling {@link PlayPreset.extend} deep-merges `hold`, `record`, `routes`, `cookies`,
  * `onFailure`, and `context` options so derived presets still open a single
  * isolated browser page per attempt.
  *
@@ -61,14 +66,13 @@ export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
  * @since 0.1.0
  */
 export interface PlayPreset<out R = never>
-  extends Harness.Harness<Play.PlayService, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">
+  extends Harness.Harness<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">
 {
   readonly [PlayPresetTypeId]: typeof PlayPresetTypeId
   /** Deep-merges additional `Play` preconditions into a single page checkout. */
   readonly extend: <RRoutes = never, RDialogs = never, RFailure = never>(
     options: Play.PlayOptions<RRoutes, RDialogs, RFailure> & {
       readonly context?: BrowserContext.ContextOptions | undefined
-      readonly artifacts?: ArtifactPolicy | undefined
     }
   ) => PlayPreset<R | RRoutes | RDialogs | RFailure>
 }
@@ -82,89 +86,35 @@ export interface PlayPreset<out R = never>
  */
 export const isPlayPreset = (u: unknown): u is PlayPreset<unknown> => Predicate.hasProperty(u, PlayPresetTypeId)
 
-let nextPresetId = 0
-
-const buildPlayPresetLayer = (
-  config: Ast.PlayPresetConfig
-): Layer.Layer<Play.PlayService, Play.PlayError, BrowserPool.BrowserPool> =>
-  Layer.effect(
-    Play.PlayService,
-    Effect.gen(function*() {
-      const existingPlay = yield* Effect.serviceOption(Play.PlayService)
-      const appServer = yield* Effect.serviceOption(ServerHarness.AppServer)
-
-      const combinedOnFailure = config.onFailureHooks.length > 0
-        ? (ctx: Play.FailureContext) =>
-          Effect.forEach(
-            config.onFailureHooks,
-            (hook) => hook(ctx),
-            { discard: true }
-          )
-        : undefined
-
-      const playOptions: Play.PlayOptions<unknown, unknown, unknown> = {
-        ...config.options,
-        ...(combinedOnFailure !== undefined ? { onFailure: combinedOnFailure } : {})
-      }
-
-      if (Option.isSome(existingPlay)) {
-        yield* existingPlay.value.given(playOptions)
-        return existingPlay.value
-      }
-
-      const pool = yield* BrowserPool.BrowserPool
-      const baseUrl = config.context?.baseUrl ?? (Option.isSome(appServer) ? appServer.value.url : undefined)
-      const contextOptions: BrowserContext.ContextOptions | undefined =
-        config.context !== undefined || baseUrl !== undefined
-          ? {
-            ...config.context,
-            ...(baseUrl !== undefined ? { baseUrl } : {})
-          }
-          : undefined
-
-      return yield* Play.open(pool, {
-        ...playOptions,
-        ...(contextOptions !== undefined ? { context: contextOptions } : {})
-      })
-    }) as Effect.Effect<Play.Play, Play.PlayError, BrowserPool.BrowserPool>
+const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/test/PlayPreset"): PlayPreset<R> => {
+  const layer = InternalPlayPreset.buildPlayPresetLayer(config)
+  const base = Ast.makeTierHarness<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">(
+    "attempt",
+    id,
+    layer,
+    { clock: "live" },
+    { explicitId: false, playPreset: config }
   )
-
-const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id?: string | undefined): PlayPreset<R> => {
-  const presetId = id ?? `kurogo/test/PlayPreset#${++nextPresetId}`
-  const layer = buildPlayPresetLayer(config)
-  const internal: Ast.HarnessInternal = {
-    id: presetId,
-    tier: "attempt",
-    clock: "live",
-    capacity: { _tag: "Unbounded" },
-    layer: layer as unknown as Layer.Layer<never, unknown, unknown>,
-    upstreams: [],
-    playPreset: config
-  }
-
-  const base = Ast.makeHarnessObject<PlayPreset<R>>(internal)
   return Object.assign(base, {
     [PlayPresetTypeId]: PlayPresetTypeId,
     extend<RRoutes = never, RDialogs = never, RFailure = never>(
       options: Play.PlayOptions<RRoutes, RDialogs, RFailure> & {
         readonly context?: BrowserContext.ContextOptions | undefined
-        readonly artifacts?: ArtifactPolicy | undefined
       }
     ): PlayPreset<R | RRoutes | RDialogs | RFailure> {
-      const { artifacts, context, ...playOpts } = options
+      const { context, ...playOpts } = options
       const merged = Ast.mergePlayPresetConfig(config, {
         options: playOpts as Play.PlayOptions<unknown, unknown, unknown>,
-        ...(context !== undefined ? { context } : {}),
-        ...(artifacts !== undefined ? { artifacts } : {})
+        ...(context !== undefined ? { context } : {})
       })
-      return makePlayPreset<R | RRoutes | RDialogs | RFailure>(merged)
+      return makePlayPreset<R | RRoutes | RDialogs | RFailure>(merged, id)
     }
-  })
+  }) as PlayPreset<R>
 }
 
 /**
  * Creates a composable `"attempt"`-tier {@link PlayPreset} providing
- * {@link Play.PlayService}.
+ * {@link Play.Play}.
  *
  * If an {@link ServerHarness.AppServer} is present in context and
  * `context.baseUrl` is not explicitly set, `AppServer.url` is automatically
@@ -178,17 +128,15 @@ export const open = <RRoutes = never, RDialogs = never, RFailure = never>(
   options?:
     | (Play.PlayOptions<RRoutes, RDialogs, RFailure> & {
       readonly context?: BrowserContext.ContextOptions | undefined
-      readonly artifacts?: ArtifactPolicy | undefined
     })
     | undefined
 ): PlayPreset<RRoutes | RDialogs | RFailure> => {
-  const { artifacts, context, ...playOpts } = options ?? {}
+  const { context, ...playOpts } = options ?? {}
   const initialConfig = Ast.mergePlayPresetConfig(
     { options: {}, onFailureHooks: [] },
     {
       options: playOpts as Play.PlayOptions<unknown, unknown, unknown>,
-      ...(context !== undefined ? { context } : {}),
-      ...(artifacts !== undefined ? { artifacts } : {})
+      ...(context !== undefined ? { context } : {})
     }
   )
   return makePlayPreset<RRoutes | RDialogs | RFailure>(initialConfig)
@@ -205,8 +153,9 @@ export const open = <RRoutes = never, RDialogs = never, RFailure = never>(
 export const page = (
   options?: BrowserContext.ContextOptions | undefined
 ): Harness.Harness<Page.Page, BrowserError.BrowserError, BrowserPool.BrowserPool, "attempt", "live"> =>
-  Harness.attempt(
-    `kurogo/test/Page#${++nextPresetId}`,
+  Ast.makeTierHarness(
+    "attempt",
+    "kurogo/test/Page",
     Layer.effect(
       Page.Page,
       Effect.gen(function*() {
@@ -222,49 +171,47 @@ export const page = (
         return yield* pool.newPage(merged)
       })
     ),
-    { clock: "live" }
+    { clock: "live" },
+    { explicitId: false }
   )
 
 /**
  * Creates an `"attempt"`-tier harness mounting an `effect/ui` `Case` via
- * {@link Workbench.Workbench} and providing {@link Play.PlayService}.
+ * {@link Workbench.Workbench} and providing {@link Play.Play}.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
 export const workbench = <
-  C extends Workbench.CaseInput<any>,
+  C extends Case.AnyComponent = Case.AnyComponent,
   RRoutes = never,
   RDialogs = never,
   RFailure = never
 >(
-  target: C,
+  target: Workbench.CaseInput<C>,
   options?:
     | (Workbench.CaseOptions<RRoutes, RDialogs, RFailure> & {
       readonly context?: BrowserContext.ContextOptions | undefined
-      readonly artifacts?: ArtifactPolicy | undefined
     })
     | undefined
 ): Harness.Harness<
-  Play.PlayService,
+  Play.Play,
   Play.PlayError,
   Workbench.Workbench | RRoutes | RDialogs | RFailure,
   "attempt",
   "live"
 > => {
-  const { artifacts: _artifacts, ...wbOptions } = options ?? {}
-  const caseName = typeof target === "string" ? target : target.name
-  return Harness.attempt(
-    `kurogo/test/WorkbenchCase/${caseName}#${++nextPresetId}`,
+  const caseName = Predicate.isString(target) ? target : target.name
+  return Ast.makeTierHarness(
+    "attempt",
+    `kurogo/test/WorkbenchCase/${caseName}`,
     Layer.effect(
-      Play.PlayService,
-      Effect.flatMap(
-        Workbench.Workbench,
-        (wb) => wb.open(target, wbOptions as Workbench.CaseOptions<RRoutes, RDialogs, RFailure>)
-      )
+      Play.Play,
+      Effect.flatMap(Workbench.Workbench, (wb) => wb.open(target, options))
     ),
-    { clock: "live" }
+    { clock: "live" },
+    { explicitId: false }
   )
 }
 
@@ -304,8 +251,8 @@ export const workbenchUrl = (
  * @category constructors
  * @since 0.1.0
  */
-export const workbenchFromServer = <E, In, T extends "run" | "worker" | "suite">(
-  server: Harness.Harness<ServerHarness.AppServer, E, In, T, "live">,
+export const workbenchFromServer = <E, In, T extends "run" | "suite">(
+  server: Harness.Harness<ServerHarness.AppServer, E, In, T, "any" | "live">,
   options?: {
     readonly id?: string | undefined
     readonly bare?: boolean | undefined
@@ -321,23 +268,46 @@ export const workbenchFromServer = <E, In, T extends "run" | "worker" | "suite">
       }))
   )
   const id = options?.id ?? `kurogo/test/Workbench(${server.id})`
-  const serverInternal = Ast.getHarnessInternal(server)
   return Ast.makeHarnessObject<Harness.Harness<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live">>({
     id,
+    explicitId: true,
     tier: server.tier,
     clock: "live",
     capacity: { _tag: "Unbounded" },
-    layer: wbLayer as unknown as Layer.Layer<never, unknown, unknown>,
-    upstreams: [serverInternal]
+    layer: wbLayer,
+    upstreams: [{ harness: Ast.getHarnessInternal(server), merge: false }]
   })
 }
 
 const poolCapacity = (options?: BrowserPool.PoolOptions | undefined): Harness.ResourceCapacity => {
   const min = options?.min ?? 1
   const max = options?.max ?? Math.max(min, 1)
-  const maxPages = options?.maxPagesPerBrowser ?? 16
+  const maxPages = options?.maxPagesPerBrowser ?? DEFAULT_MAX_PAGES_PER_BROWSER
   return { _tag: "Slots", permits: Math.max(1, max * maxPages) }
 }
+
+interface BrowserPoolHarnessOptions {
+  readonly id?: string | undefined
+  readonly buildTimeout?: Harness.HarnessOptions["buildTimeout"] | undefined
+  readonly teardownTimeout?: Harness.HarnessOptions["teardownTimeout"] | undefined
+}
+
+const makeBrowserPoolHarness = <In>(
+  defaultId: string,
+  layer: Layer.Layer<BrowserPool.BrowserPool, never, In>,
+  poolOpts: BrowserPool.PoolOptions,
+  harnessOpts: BrowserPoolHarnessOptions
+): Harness.Harness<BrowserPool.BrowserPool, never, In, "run", "live"> =>
+  Harness.run(
+    harnessOpts.id ?? defaultId,
+    layer,
+    {
+      clock: "live",
+      capacity: poolCapacity(poolOpts),
+      buildTimeout: harnessOpts.buildTimeout ?? "30 seconds",
+      teardownTimeout: harnessOpts.teardownTimeout ?? "15 seconds"
+    }
+  )
 
 /**
  * Creates a `"run"`-tier Chromium {@link BrowserPool.BrowserPool} harness with
@@ -348,13 +318,7 @@ const poolCapacity = (options?: BrowserPool.PoolOptions | undefined): Harness.Re
  * @since 0.1.0
  */
 export const chromium = (
-  options?:
-    | (Chromium.LaunchOptions & BrowserPool.PoolOptions & {
-      readonly id?: string | undefined
-      readonly buildTimeout?: Harness.HarnessOptions["buildTimeout"] | undefined
-      readonly teardownTimeout?: Harness.HarnessOptions["teardownTimeout"] | undefined
-    })
-    | undefined
+  options?: (Chromium.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolHarnessOptions) | undefined
 ): Harness.Harness<
   BrowserPool.BrowserPool,
   never,
@@ -363,15 +327,11 @@ export const chromium = (
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
-  return Harness.run(
-    id ?? "kurogo/test/BrowserPool/Chromium",
+  return makeBrowserPoolHarness(
+    "kurogo/test/BrowserPool/Chromium",
     Chromium.layerPool(poolOpts),
-    {
-      clock: "live",
-      capacity: poolCapacity(poolOpts),
-      buildTimeout: buildTimeout ?? "30 seconds",
-      teardownTimeout: teardownTimeout ?? "15 seconds"
-    }
+    poolOpts,
+    { id, buildTimeout, teardownTimeout }
   )
 }
 
@@ -384,13 +344,7 @@ export const chromium = (
  * @since 0.1.0
  */
 export const firefox = (
-  options?:
-    | (Firefox.LaunchOptions & BrowserPool.PoolOptions & {
-      readonly id?: string | undefined
-      readonly buildTimeout?: Harness.HarnessOptions["buildTimeout"] | undefined
-      readonly teardownTimeout?: Harness.HarnessOptions["teardownTimeout"] | undefined
-    })
-    | undefined
+  options?: (Firefox.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolHarnessOptions) | undefined
 ): Harness.Harness<
   BrowserPool.BrowserPool,
   never,
@@ -399,15 +353,11 @@ export const firefox = (
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
-  return Harness.run(
-    id ?? "kurogo/test/BrowserPool/Firefox",
+  return makeBrowserPoolHarness(
+    "kurogo/test/BrowserPool/Firefox",
     Firefox.layerPool(poolOpts),
-    {
-      clock: "live",
-      capacity: poolCapacity(poolOpts),
-      buildTimeout: buildTimeout ?? "30 seconds",
-      teardownTimeout: teardownTimeout ?? "15 seconds"
-    }
+    poolOpts,
+    { id, buildTimeout, teardownTimeout }
   )
 }
 
@@ -420,13 +370,7 @@ export const firefox = (
  * @since 0.1.0
  */
 export const tinyBrowser = (
-  options?:
-    | (TinyBrowser.LaunchOptions & BrowserPool.PoolOptions & {
-      readonly id?: string | undefined
-      readonly buildTimeout?: Harness.HarnessOptions["buildTimeout"] | undefined
-      readonly teardownTimeout?: Harness.HarnessOptions["teardownTimeout"] | undefined
-    })
-    | undefined
+  options?: (TinyBrowser.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolHarnessOptions) | undefined
 ): Harness.Harness<
   BrowserPool.BrowserPool,
   never,
@@ -435,15 +379,11 @@ export const tinyBrowser = (
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
-  return Harness.run(
-    id ?? "kurogo/test/BrowserPool/TinyBrowser",
+  return makeBrowserPoolHarness(
+    "kurogo/test/BrowserPool/TinyBrowser",
     TinyBrowser.layerPool(poolOpts),
-    {
-      clock: "live",
-      capacity: poolCapacity(poolOpts),
-      buildTimeout: buildTimeout ?? "30 seconds",
-      teardownTimeout: teardownTimeout ?? "15 seconds"
-    }
+    poolOpts,
+    { id, buildTimeout, teardownTimeout }
   )
 }
 
@@ -455,29 +395,43 @@ export const tinyBrowser = (
  * @category combinators
  * @since 0.1.0
  */
-export const withAppServer = <E, In, T extends "run" | "worker" | "suite">(
-  server: Harness.Harness<ServerHarness.AppServer, E, In, T, "live">
-) =>
-<EPool, InPool, TPool extends Harness.Tier>(
-  pool:
-    & Harness.Harness<BrowserPool.BrowserPool, EPool, InPool, TPool, "live">
-    & Harness.TierOrder<T, TPool>
-): Harness.Harness<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live"> => {
-  const poolInternal = Ast.getHarnessInternal(pool)
-  const serverInternal = Ast.getHarnessInternal(server)
-  const decoratedLayer = Layer.unwrap(
-    Effect.map(
-      ServerHarness.AppServer,
-      (appServer) =>
-        (poolInternal.layer as unknown as Layer.Layer<BrowserPool.BrowserPool, EPool, InPool>).pipe(
-          BrowserPool.withDefaultContext({ baseUrl: appServer.url })
-        )
+export const withAppServer: {
+  <E, In, T extends "run" | "suite">(
+    server: Harness.Harness<ServerHarness.AppServer, E, In, T, "any" | "live">
+  ): <EPool, InPool, TPool extends Harness.Tier>(
+    pool:
+      & Harness.Harness<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
+      & Harness.TierOrder<T, TPool>
+  ) => Harness.Harness<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">
+  <EPool, InPool, TPool extends Harness.Tier, E, In, T extends "run" | "suite">(
+    pool:
+      & Harness.Harness<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
+      & Harness.TierOrder<T, TPool>,
+    server: Harness.Harness<ServerHarness.AppServer, E, In, T, "any" | "live">
+  ): Harness.Harness<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">
+} = Function.dual(
+  2,
+  (
+    pool: Harness.Harness<BrowserPool.BrowserPool, unknown, unknown, Harness.Tier, "any" | "live">,
+    server: Harness.Harness<ServerHarness.AppServer, unknown, unknown, "run" | "suite", "any" | "live">
+  ) => {
+    const poolInternal = Ast.getHarnessInternal(pool)
+    const serverInternal = Ast.getHarnessInternal(server)
+    const decoratedLayer = Layer.unwrap(
+      Effect.map(
+        ServerHarness.AppServer,
+        (appServer) =>
+          (poolInternal.layer as unknown as Layer.Layer<BrowserPool.BrowserPool, unknown, unknown>).pipe(
+            BrowserPool.withDefaultContext({ baseUrl: appServer.url })
+          )
+      )
     )
-  )
-  return Ast.makeHarnessObject<Harness.Harness<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">>({
-    ...poolInternal,
-    id: `${poolInternal.id}@${serverInternal.id}`,
-    layer: decoratedLayer as unknown as Layer.Layer<never, unknown, unknown>,
-    upstreams: [...poolInternal.upstreams, serverInternal]
-  })
-}
+    return Ast.makeHarnessObject({
+      ...poolInternal,
+      clock: "live",
+      id: `${poolInternal.id}@${serverInternal.id}`,
+      layer: decoratedLayer,
+      upstreams: [{ harness: serverInternal, merge: false }, ...poolInternal.upstreams]
+    })
+  }
+)

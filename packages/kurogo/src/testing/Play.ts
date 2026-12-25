@@ -259,9 +259,9 @@ export const isPlay = (u: unknown): u is Play => Predicate.hasProperty(u, PlayTy
  * @category services
  * @since 0.1.0
  */
-export class PlayService extends Context.Service<PlayService, Play>()(
+export const Play: Context.Service<Play, Play> = Context.Service<Play>(
   "kurogo/testing/Play"
-) {}
+)
 
 /**
  * Context passed to `onFailure` hooks when a {@link Play} scope fails or an

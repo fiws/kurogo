@@ -127,12 +127,9 @@ export const makePlayExpect = (
   ): Effect.Effect<void, Play.PlayError, any> => {
     const site = Runtime.callSite(all)
     const unwrapped = assertions.map((a) => {
+      Runtime.settlePendingOpFor(a)
       const raw = Runtime.getRawAssertion(a)
-      if (raw !== undefined) {
-        Runtime.settlePendingOpFor(a)
-        return raw
-      }
-      return a
+      return raw !== undefined ? raw : a
     })
     return wrapAssertion(Expect.all(...(unwrapped as any)), site)
   }
@@ -143,6 +140,7 @@ export const makePlayExpect = (
     options?: (Expect.ExpectOptions & { readonly label?: string | undefined }) | undefined
   ): Effect.Effect<void, Play.PlayError, any> => {
     const site = Runtime.callSite(poll)
+    Runtime.settlePendingOpFor(effect)
     return wrapAssertion(Expect.poll(effect, check, options), site)
   }
 

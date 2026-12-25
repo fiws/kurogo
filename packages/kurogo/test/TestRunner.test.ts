@@ -19,9 +19,11 @@ describe("kurogo/test pilot manifest", () => {
         assert.deepStrictEqual(failures, [])
         assert.strictEqual(report.failed, 0)
         assert.strictEqual(report.blocked, 0)
+        assert.strictEqual(report.skipped, 0)
         assert.strictEqual(report.preRunFailures.length, 0)
         assert.strictEqual(report.teardownFailures.length, 0)
-        assert.isTrue(report.passed >= 15)
+        assert.strictEqual(report.passed, report.total)
+        assert.strictEqual(report.total, 42)
       }),
     30_000
   )

@@ -1,0 +1,681 @@
+import * as Arbitrary from "effect/Arbitrary"
+import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
+import * as Context from "effect/Context"
+import * as Duration from "effect/Duration"
+import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
+import type * as FileSystem from "effect/FileSystem"
+import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
+import * as Scope from "effect/Scope"
+import type * as Supervisor from "effect/Supervisor"
+import type * as TestClock from "effect/testing/TestClock"
+import type * as Page from "../../Page.ts"
+import * as Runtime from "../../testing/internal/runtime.ts"
+import * as Play from "../../testing/Play.ts"
+import type * as Reporter from "../Reporter.ts"
+import type * as ServerHarness from "../ServerHarness.ts"
+import type * as Spec from "../Spec.ts"
+import * as Classify from "./classify.ts"
+import * as Planner from "./planner.ts"
+import * as Stores from "./stores.ts"
+
+const DEADLOCK_POLL_INTERVAL_MS = 40
+const DEADLOCK_CONFIRM_DELAY_MS = 30
+const textEncoder = new TextEncoder()
+
+const sanitizePathSegment = (value: string): string =>
+  value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "item"
+
+const joinFsPath = (...parts: ReadonlyArray<string>): string =>
+  parts.filter((p) => p.length > 0).join("/").replace(/\/+/g, "/")
+
+const compileArbitraryInput = (input: Spec.PropInput): Arbitrary.Arbitrary<unknown> =>
+  Arbitrary.isArbitrary(input) ? input : Arbitrary.schema(input)
+
+/** @internal */
+export interface AttemptOutcome {
+  readonly status: Reporter.TestResult["status"]
+  readonly failure?: Reporter.TestFailure | undefined
+  readonly steps: Array<Reporter.StepNode>
+  readonly artifacts: Array<Reporter.ArtifactRef>
+  readonly assertionCount: number
+}
+
+/** @internal */
+export interface ExecuteAttemptParams {
+  readonly planned: Planner.PlannedTest
+  readonly attemptNumber: number
+  readonly stores: Stores.TierStoreBundle
+  readonly getOuterScopes: () => ReadonlyArray<Scope.Scope>
+  readonly buildEnv: Omit<Stores.HarnessBuildEnv, "onAppServer">
+  readonly fsOption: Option.Option<FileSystem.FileSystem>
+  readonly artifactsRoot: string | undefined
+  readonly cliSeed: number | undefined
+  readonly teardownMs: number
+}
+
+const makeWriteArtifact = (
+  fsOption: Option.Option<FileSystem.FileSystem>,
+  artifactsRoot: string | undefined,
+  planned: Planner.PlannedTest,
+  attemptNumber: number,
+  artifacts: Array<Reporter.ArtifactRef>
+) =>
+  Effect.fnUntraced(function*(
+    name: string,
+    mediaType: string,
+    data: Uint8Array | string
+  ): Effect.fn.Return<void> {
+    const bytes = Predicate.isString(data) ? textEncoder.encode(data) : data
+    let writtenPath: string | undefined = undefined
+    if (artifactsRoot !== undefined && Option.isSome(fsOption)) {
+      const fs = fsOption.value
+      const dir = joinFsPath(
+        artifactsRoot,
+        sanitizePathSegment(planned.profile),
+        ...planned.path.map(sanitizePathSegment),
+        `attempt-${attemptNumber}`
+      )
+      const filePath = joinFsPath(dir, sanitizePathSegment(name))
+      const mkExit = yield* Effect.exit(fs.makeDirectory(dir, { recursive: true }))
+      if (Exit.isFailure(mkExit)) {
+        if (Cause.hasInterruptsOnly(mkExit.cause)) {
+          return yield* Effect.failCause(mkExit.cause as Cause.Cause<never>)
+        }
+        yield* Effect.logWarning(`Failed to create artifact directory "${dir}"`, mkExit.cause)
+      } else {
+        const writeExit = yield* Effect.exit(fs.writeFile(filePath, bytes))
+        if (Exit.isFailure(writeExit)) {
+          if (Cause.hasInterruptsOnly(writeExit.cause)) {
+            return yield* Effect.failCause(writeExit.cause as Cause.Cause<never>)
+          }
+          yield* Effect.logWarning(`Failed to write artifact "${filePath}"`, writeExit.cause)
+        } else {
+          writtenPath = filePath
+        }
+      }
+    }
+    artifacts.push({
+      name,
+      mediaType,
+      ...(writtenPath !== undefined ? { path: writtenPath } : {}),
+      bytes: bytes.byteLength
+    })
+  })
+
+const capturePageDiagnostics = Effect.fnUntraced(function*(
+  page: Page.Page,
+  prefix: string,
+  diagnosticsPayload: Record<string, unknown>,
+  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>,
+  writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
+) {
+  const shotExit = yield* Effect.exit(page.screenshot())
+  if (Exit.isFailure(shotExit) && Cause.hasInterruptsOnly(shotExit.cause)) {
+    return yield* Effect.failCause(shotExit.cause as Cause.Cause<never>)
+  }
+  if (Exit.isSuccess(shotExit) && shotExit.value instanceof Uint8Array) {
+    yield* writeArtifact(`${prefix}-screenshot.png`, "image/png", shotExit.value)
+  }
+
+  const domExit = yield* Effect.exit(page.content)
+  if (Exit.isFailure(domExit) && Cause.hasInterruptsOnly(domExit.cause)) {
+    return yield* Effect.failCause(domExit.cause as Cause.Cause<never>)
+  }
+  if (Exit.isSuccess(domExit) && Predicate.isString(domExit.value)) {
+    yield* writeArtifact(`${prefix}-dom.html`, "text/html", domExit.value)
+  }
+
+  const serverLogs: Array<string> = []
+  for (const srv of appServers) {
+    const logs = yield* srv.recentLogs.pipe(
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterruptsOnly(cause),
+        () => Effect.succeed([] as ReadonlyArray<string>)
+      )
+    )
+    for (const line of logs) serverLogs.push(line)
+  }
+
+  const payload = serverLogs.length > 0 ? { ...diagnosticsPayload, serverLogs } : diagnosticsPayload
+  yield* writeArtifact(`${prefix}-diagnostics.json`, "application/json", JSON.stringify(payload, null, 2))
+})
+
+const runPropertyBody = Effect.fnUntraced(function*(
+  planned: Planner.PlannedTest,
+  cliSeed: number | undefined
+): Effect.fn.Return<void, unknown, unknown> {
+  const compiled = (planned.propInputs ?? []).map(compileArbitraryInput)
+  const combined = Arbitrary.all(compiled)
+  const propOpts = planned.propOptions
+  const checkOptions: Arbitrary.CheckOptions = {
+    ...(propOpts?.runs !== undefined ? { runs: propOpts.runs } : {}),
+    ...(propOpts?.seed !== undefined
+      ? { seed: propOpts.seed }
+      : cliSeed !== undefined
+      ? { seed: cliSeed }
+      : {}),
+    ...(propOpts?.maxShrinks !== undefined ? { maxShrinks: propOpts.maxShrinks } : {}),
+    ...(propOpts?.maxDiscards !== undefined ? { maxDiscards: propOpts.maxDiscards } : {}),
+    ...(propOpts?.size !== undefined ? { size: propOpts.size } : {}),
+    ...(propOpts?.replay !== undefined ? { replay: propOpts.replay } : {})
+  }
+
+  const result = yield* Arbitrary.checkEffect(
+    combined,
+    (values) => Effect.scoped(planned.propRun!(values)).pipe(Effect.as(true)),
+    checkOptions
+  )
+
+  if (result._tag === "Falsified") {
+    return yield* new Classify.PropertyFalsifiedError({
+      runs: result.runs,
+      shrinks: result.shrinks,
+      replay: result.replay,
+      message: Arbitrary.formatCheckFailure(result) ?? "Property falsified"
+    })
+  }
+  if (result._tag === "Exhausted") {
+    return yield* new Classify.PropertyFalsifiedError({
+      runs: result.runs,
+      shrinks: 0,
+      message: Arbitrary.formatCheckFailure(result) ?? "Property exhausted max discards"
+    })
+  }
+  if (result._tag === "ReplayMismatch") {
+    return yield* new Classify.PropertyFalsifiedError({
+      runs: 0,
+      shrinks: 0,
+      message: Arbitrary.formatCheckFailure(result) ?? "Property replay mismatch"
+    })
+  }
+})
+
+/** @internal */
+export const executeAttempt = Effect.fnUntraced(function*(
+  params: ExecuteAttemptParams
+): Effect.fn.Return<AttemptOutcome> {
+  const {
+    artifactsRoot,
+    attemptNumber,
+    buildEnv: baseBuildEnv,
+    cliSeed,
+    fsOption,
+    getOuterScopes,
+    planned,
+    stores,
+    teardownMs
+  } = params
+  const liveClock = baseBuildEnv.liveClock
+
+  const rootSteps: Array<Reporter.StepNode> = []
+  const artifacts: Array<Reporter.ArtifactRef> = []
+  let assertionCount = 0
+  let nextOpId = 0
+  const pendingOps = new Map<
+    number,
+    { readonly kind: "play-step"; readonly label: string; readonly callSite: string }
+  >()
+  // Refcounted map handles duplicate concurrent/nested step labels safely
+  const activeStepLabelCounts = new Map<string, number>()
+  const appServerSet = new Set<ServerHarness.AppServer["Service"]>()
+
+  const buildEnv: Stores.HarnessBuildEnv = {
+    ...baseBuildEnv,
+    onAppServer: (server) => {
+      appServerSet.add(server)
+    }
+  }
+
+  const writeArtifact = makeWriteArtifact(fsOption, artifactsRoot, planned, attemptNumber, artifacts)
+
+  const shouldCaptureOnFailure = (): boolean => {
+    const policy = planned.config.artifacts
+    return policy === "always" ||
+      policy === "on-failure" ||
+      (policy === "on-retry" && attemptNumber > 1)
+  }
+
+  // Fiber-local scoped RunnerHooks: every concurrent `Spec.step` receives its own
+  // bucket via `Effect.provideService(RunnerHooksRef, ...)` with zero shared mutable stack.
+  const makeScopedHooks = (bucket: Array<Reporter.StepNode>): Runtime.RunnerHooks => {
+    const hooks: Runtime.RunnerHooks = {
+      withStep: <A, E, R>(
+        meta: { readonly kind: Runtime.RunnerStepKind; readonly label: string; readonly callSite?: string | undefined },
+        effect: Effect.Effect<A, E, R>
+      ): Effect.Effect<A, E, R> =>
+        Effect.suspend(() => {
+          const children: Array<Reporter.StepNode> = []
+          const childHooks = makeScopedHooks(children)
+          const start = liveClock.currentTimeMillisUnsafe()
+          activeStepLabelCounts.set(meta.label, (activeStepLabelCounts.get(meta.label) ?? 0) + 1)
+          return Effect.provideService(effect, Runtime.RunnerHooksRef, childHooks).pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                const count = activeStepLabelCounts.get(meta.label) ?? 1
+                if (count <= 1) activeStepLabelCounts.delete(meta.label)
+                else activeStepLabelCounts.set(meta.label, count - 1)
+                const durationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - start)
+                const status: Reporter.StepNode["status"] = Exit.isSuccess(exit)
+                  ? "passed"
+                  : Cause.hasInterruptsOnly(exit.cause)
+                  ? "interrupted"
+                  : "failed"
+                bucket.push({
+                  kind: meta.kind,
+                  label: meta.label,
+                  status,
+                  durationMs,
+                  ...(meta.callSite !== undefined ? { callSite: meta.callSite } : {}),
+                  children
+                })
+              })
+            )
+          )
+        }),
+      onPlayStep: (record, callSite) => {
+        bucket.push({
+          kind: "play",
+          label: record.label,
+          status: record.status,
+          durationMs: record.durationMs,
+          ...(callSite !== undefined ? { callSite } : {}),
+          children: []
+        })
+      },
+      trackPendingOp: (kind, label, callSite) => {
+        const id = ++nextOpId
+        pendingOps.set(id, { kind, label, callSite })
+        return id
+      },
+      settlePendingOp: (id) => {
+        pendingOps.delete(id)
+      },
+      recordCheck: () => {
+        assertionCount += 1
+      },
+      onPlayFailure: Effect.fnUntraced(function*(ctx, page: Page.Page) {
+        if (!shouldCaptureOnFailure()) return
+        yield* capturePageDiagnostics(
+          page,
+          "failure",
+          {
+            stepIndex: ctx.stepIndex,
+            stepLabel: ctx.stepLabel,
+            transcript: ctx.transcript,
+            pendingRequests: ctx.pendingRequests,
+            pageErrors: ctx.pageErrors,
+            consoleErrors: ctx.consoleErrors
+          },
+          Array.from(appServerSet),
+          writeArtifact
+        )
+      })
+    }
+    return hooks
+  }
+
+  const rootHooks = makeScopedHooks(rootSteps)
+  const attemptHooksContext = Context.make(Runtime.RunnerHooksRef, rootHooks) as Context.Context<never>
+  const bodyScope = Scope.makeUnsafe()
+
+  let tierContexts = Stores.emptyTierContexts
+  let buildFailure: Reporter.TestFailure | undefined = undefined
+  let isBlocked = false
+  let bodyScopeClosed = false
+  let attemptScopeClosed = false
+  let bodyFiberRef: Fiber.Fiber<Exit.Exit<unknown, unknown>, never> | undefined = undefined
+
+  const closeBodyScopeOnce = (exit: Exit.Exit<unknown, unknown>) =>
+    Effect.suspend(() => {
+      if (bodyScopeClosed) return Effect.succeed(undefined)
+      bodyScopeClosed = true
+      return Stores.closeScopeWithLiveTimeout(bodyScope, exit, liveClock, teardownMs).pipe(
+        Effect.provideService(Runtime.RunnerHooksRef, rootHooks)
+      )
+    })
+
+  const closeAttemptScopeOnce = (exit: Exit.Exit<unknown, unknown>) =>
+    Effect.suspend(() => {
+      if (attemptScopeClosed) return Effect.succeed(undefined)
+      attemptScopeClosed = true
+      return Stores.closeScopeWithLiveTimeout(stores.attempt.scope, exit, liveClock, teardownMs).pipe(
+        Effect.provideService(Runtime.RunnerHooksRef, rootHooks)
+      )
+    })
+
+  const attemptWork = Effect.gen(function*() {
+    // Build harnesses in lexical outer-to-inner order while partitioning outputs into
+    // TierContexts: outer cross-tier provideMerge services remain visible to inner
+    // wider-tier consumers, while narrower-tier services never leak into wider tiers.
+    for (const entry of planned.harnesses) {
+      const res = yield* Stores.buildHarnessInStores(
+        entry.harness,
+        entry.matrixScopeKey,
+        stores,
+        tierContexts,
+        attemptHooksContext,
+        buildEnv
+      )
+      if (res.failure !== undefined) {
+        buildFailure = res.failure
+        isBlocked = res.blocked === true
+        break
+      }
+      tierContexts = Stores.mergeTierContexts(tierContexts, res.tierContexts)
+    }
+
+    const serviceContext = Stores.mergeTierContextsUpTo(tierContexts, "attempt")
+
+    if (buildFailure !== undefined) {
+      yield* closeBodyScopeOnce(Exit.fail(buildFailure))
+      yield* closeAttemptScopeOnce(Exit.fail(buildFailure))
+      return {
+        status: (isBlocked ? "blocked" : "failed") as Reporter.TestResult["status"],
+        failure: buildFailure,
+        steps: rootSteps,
+        artifacts,
+        assertionCount
+      }
+    }
+
+    const testClockKind = Planner.getTestClockKind(planned.harnesses, buildEnv.overridesById)
+    const activeClock = Context.get(serviceContext, Clock.Clock)
+    const activeTestClock: TestClock.TestClock | undefined = testClockKind !== "none" &&
+        Predicate.hasProperty(activeClock, "stateUnsafe") &&
+        Predicate.isFunction(activeClock.stateUnsafe)
+      ? (activeClock as TestClock.TestClock)
+      : undefined
+
+    const liveFibers = new Set<Fiber.Fiber<unknown, unknown>>()
+    const blockedMap = new Map<Fiber.Fiber<unknown, unknown>, unknown>()
+    let supervisedRootFiber: Fiber.Fiber<unknown, unknown> | undefined = undefined
+    let liveWaitFiberId: string | undefined = undefined
+
+    const supervisor: Supervisor.Supervisor = {
+      onStart: (fiber) => {
+        if (supervisedRootFiber === undefined) {
+          supervisedRootFiber = fiber
+        }
+        liveFibers.add(fiber)
+      },
+      onEnd: (fiber) => {
+        liveFibers.delete(fiber)
+        blockedMap.delete(fiber)
+      },
+      onBlock: (fiber, blockedOn) => {
+        blockedMap.set(fiber, blockedOn)
+        if (
+          testClockKind === "strict-virtual" &&
+          activeTestClock !== undefined &&
+          blockedOn === undefined &&
+          liveWaitFiberId === undefined &&
+          fiber.getRef(Clock.Clock) === activeTestClock
+        ) {
+          liveWaitFiberId = String(fiber.id)
+        }
+      },
+      onUnblock: (fiber) => {
+        blockedMap.delete(fiber)
+      }
+    }
+
+    const fullContext = Context.merge(
+      buildEnv.platformContext,
+      serviceContext.pipe(
+        Context.add(Runtime.RunnerHooksRef, rootHooks),
+        Context.add(Scope.Scope, bodyScope)
+      )
+    )
+
+    const runBodyEffect: Effect.Effect<unknown, unknown, unknown> = planned.kind === "test"
+      ? Effect.suspend(() => planned.runTest!())
+      : runPropertyBody(planned, cliSeed)
+
+    const supervisedBody = Effect.provideContext(
+      Effect.withSupervisor(runBodyEffect, supervisor),
+      fullContext
+    )
+
+    const timeoutMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.timeout))
+    // Fork detached atomically under uninterruptible so an uninterruptible test hang
+    // never deadlocks parent's fiberInterruptChildren, while Effect.onExit still bounds cleanup.
+    const bodyFiber = yield* Effect.uninterruptible(
+      Effect.tap(Effect.forkDetach(Effect.exit(supervisedBody)), (f) =>
+        Effect.sync(() => {
+          bodyFiberRef = f
+        }))
+    )
+
+    const allServers = Array.from(appServerSet)
+    const crashRace: Effect.Effect<{ readonly _tag: "Crash"; readonly error: ServerHarness.ServerStartupError }> =
+      allServers.length > 0
+        ? Effect.raceAll(
+          allServers.map((srv) => Effect.map(srv.awaitCrash, (error) => ({ _tag: "Crash" as const, error })))
+        )
+        : Effect.never
+
+    // Gate deadlock detection strictly on non-bridged virtual-clock tests,
+    // and never treat external waits (`blockedOn === undefined`) or liveClock fibers as deadlocked.
+    const deadlockRace: Effect.Effect<{
+      readonly _tag: "Deadlock"
+      readonly sleeps: ReadonlyArray<number>
+      readonly fibers: ReadonlyArray<string>
+    }> = testClockKind === "strict-virtual" && activeTestClock !== undefined
+      ? Effect.gen(function*() {
+        const isDeadlockedNow = (): ReadonlyArray<number> | undefined => {
+          if (liveFibers.size === 0 || blockedMap.size < liveFibers.size) return undefined
+          const state = activeTestClock.stateUnsafe()
+          if (state.sleeps.length === 0) return undefined
+          const sleepLatches = new Set<unknown>(state.sleeps.map(([_, latch]) => latch))
+          for (const f of liveFibers) {
+            if (!blockedMap.has(f) || blockedMap.get(f) === undefined) return undefined
+            if (f.getRef(Clock.Clock) !== activeTestClock) return undefined
+          }
+          const waitingOnSleep = Array.from(blockedMap.values()).some((b) => sleepLatches.has(b))
+          return waitingOnSleep ? state.sleeps.map(([t]) => t) : undefined
+        }
+
+        while (true) {
+          yield* liveClock.sleep(Duration.millis(DEADLOCK_POLL_INTERVAL_MS))
+          if (isDeadlockedNow() !== undefined) {
+            yield* liveClock.sleep(Duration.millis(DEADLOCK_CONFIRM_DELAY_MS))
+            const confirmedSleeps = isDeadlockedNow()
+            if (confirmedSleeps !== undefined) {
+              return {
+                _tag: "Deadlock" as const,
+                sleeps: confirmedSleeps,
+                fibers: Array.from(liveFibers).map((f) => String(f.id))
+              }
+            }
+          }
+        }
+      })
+      : Effect.never
+
+    const outcome = yield* Effect.raceFirst(
+      Effect.map(Fiber.join(bodyFiber), (exit) => ({ _tag: "Done" as const, exit })),
+      Effect.raceFirst(
+        Effect.map(liveClock.sleep(Duration.millis(timeoutMs)), () => ({ _tag: "Timeout" as const })),
+        Effect.raceFirst(crashRace, deadlockRace)
+      )
+    )
+
+    let attemptFailure: Reporter.TestFailure | undefined = undefined
+    let closeExit: Exit.Exit<unknown, unknown> = Exit.void
+    let bodyTimedOutOrAborted = false
+
+    if (outcome._tag === "Timeout") {
+      bodyTimedOutOrAborted = true
+      const liveIds = Array.from(liveFibers).map((f) => String(f.id))
+      const activeStep = activeStepLabelCounts.size > 0
+        ? Array.from(activeStepLabelCounts.keys()).join(", ")
+        : undefined
+      yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      bodyFiberRef = undefined
+      attemptFailure = {
+        _tag: "TimeoutFailure",
+        phase: "execution",
+        budgetMs: timeoutMs,
+        ...(activeStep !== undefined ? { activeStep } : {}),
+        liveFibers: liveIds,
+        message: `Test timed out after ${timeoutMs}ms${activeStep !== undefined ? ` during "${activeStep}"` : ""}`
+      }
+      closeExit = Exit.fail(attemptFailure)
+    } else if (outcome._tag === "Crash") {
+      bodyTimedOutOrAborted = true
+      yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      bodyFiberRef = undefined
+      attemptFailure = {
+        _tag: "HarnessCrashed",
+        phase: "execution",
+        harnessId: outcome.error.id,
+        message: outcome.error.message
+      }
+      closeExit = Exit.fail(attemptFailure)
+    } else if (outcome._tag === "Deadlock") {
+      bodyTimedOutOrAborted = true
+      yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      bodyFiberRef = undefined
+      const reasons: ReadonlyArray<Reporter.InvariantReason> = [{
+        _tag: "ClockDeadlock",
+        pendingSleepsMs: [...outcome.sleeps],
+        blockedFibers: [...outcome.fibers]
+      }]
+      attemptFailure = {
+        _tag: "InvariantViolation",
+        phase: "invariant-check",
+        reasons: [...reasons],
+        message: Classify.formatInvariantViolations(reasons)
+      }
+      closeExit = Exit.fail(attemptFailure)
+    } else {
+      bodyFiberRef = undefined
+      if (Exit.isFailure(outcome.exit)) {
+        closeExit = outcome.exit
+        attemptFailure = Classify.classifyCause(outcome.exit.cause, "execution")
+      }
+    }
+
+    // When ArtifactPolicy is `"always"` and a Play cursor succeeded, capture artifacts before teardown
+    if (attemptFailure === undefined && planned.config.artifacts === "always") {
+      const playOpt = Context.getOption(serviceContext, Play.Play)
+      if (Option.isSome(playOpt)) {
+        const play = playOpt.value
+        yield* capturePageDiagnostics(
+          play.page,
+          "pass",
+          {
+            transcript: play.transcript,
+            pageErrors: play.pageErrors.map((e) => e.message),
+            consoleErrors: play.consoleErrors.map((e) => e.text)
+          },
+          allServers,
+          writeArtifact
+        ).pipe(
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+        )
+      }
+    }
+
+    const bodyTeardownFailure = yield* closeBodyScopeOnce(closeExit)
+    const attemptCloseExit = bodyTeardownFailure !== undefined && Exit.isSuccess(closeExit)
+      ? Exit.fail(bodyTeardownFailure)
+      : closeExit
+    const attemptTeardownFailure = yield* closeAttemptScopeOnce(attemptCloseExit)
+
+    if (attemptFailure === undefined && bodyTeardownFailure !== undefined) {
+      attemptFailure = bodyTeardownFailure
+    }
+    if (attemptFailure === undefined && attemptTeardownFailure !== undefined) {
+      attemptFailure = attemptTeardownFailure
+    }
+
+    // Post-attempt invariant checks
+    const violations: Array<Reporter.InvariantReason> = []
+
+    if (attemptFailure === undefined) {
+      if (pendingOps.size > 0) {
+        violations.push({
+          _tag: "UnawaitedOperation",
+          operations: Array.from(pendingOps.values())
+        })
+      }
+      if (liveWaitFiberId !== undefined) {
+        violations.push({
+          _tag: "LiveWaitInVirtualClock",
+          fiberId: liveWaitFiberId
+        })
+      }
+      if (assertionCount === 0 && !planned.config.allowZeroAssertions) {
+        violations.push({
+          _tag: "VacuousTest",
+          testName: planned.name
+        })
+      }
+    }
+
+    if (planned.config.detectLeakedFibers) {
+      const outerScopes = getOuterScopes()
+      const leaked = Array.from(liveFibers).filter((f) => {
+        if (bodyTimedOutOrAborted && f === supervisedRootFiber) return false
+        return !Stores.isOwnedByOuterScope(f, outerScopes)
+      })
+      if (leaked.length > 0) {
+        if (attemptFailure === undefined) {
+          violations.push({
+            _tag: "LeakedFiber",
+            fibers: leaked.map((f) => ({
+              fiberId: String(f.id),
+              blockedOn: Classify.formatBlockedOn(blockedMap.get(f))
+            }))
+          })
+        }
+        yield* Effect.forEach(
+          leaked,
+          (f) => Stores.interruptWithLiveTimeout(f, liveClock, teardownMs),
+          { concurrency: "unbounded", discard: true }
+        ).pipe(
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+        )
+      }
+    }
+
+    if (attemptFailure === undefined && violations.length > 0) {
+      attemptFailure = {
+        _tag: "InvariantViolation",
+        phase: "invariant-check",
+        reasons: violations,
+        message: Classify.formatInvariantViolations(violations)
+      }
+    }
+
+    return {
+      status: (attemptFailure === undefined ? "passed" : "failed") as Reporter.TestResult["status"],
+      failure: attemptFailure,
+      steps: rootSteps,
+      artifacts,
+      assertionCount
+    } satisfies AttemptOutcome
+  })
+
+  // Guarantee cleanup with actual Exit (preserving interruption/failure semantics for Play
+  // and acquireRelease finalizers when the outer runner fiber is cancelled).
+  return yield* attemptWork.pipe(
+    Effect.onExit((exit) =>
+      Effect.gen(function*() {
+        if (bodyFiberRef !== undefined && bodyFiberRef.pollUnsafe() === undefined) {
+          const fiberToStop = bodyFiberRef
+          bodyFiberRef = undefined
+          yield* Stores.interruptWithLiveTimeout(fiberToStop, liveClock, teardownMs)
+        }
+        const scopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit) ? exit : Exit.void
+        yield* closeBodyScopeOnce(scopeExit)
+        yield* closeAttemptScopeOnce(scopeExit)
+      })
+    )
+  )
+})

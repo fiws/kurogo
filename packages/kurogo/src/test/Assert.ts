@@ -4,7 +4,8 @@
  * Every assertion returns an `Effect` failing with a structured
  * {@link AssertionFailure} (never throwing synchronously), pins call-site
  * location metadata, uses `Types.NoInfer` to prevent cross-type mismatches,
- * and registers itself with the runner's anti-vacuity tracker.
+ * preserves fiber interruption, and registers itself with the runner's
+ * anti-vacuity tracker.
  *
  * @stability experimental
  * @since 0.1.0
@@ -37,7 +38,9 @@ export const AssertionFailureTypeId = "~kurogo/test/Assert/AssertionFailure" as 
  * @category errors
  * @since 0.1.0
  */
-export class AssertionFailure extends Schema.TaggedError<AssertionFailure>()("AssertionFailure", {
+export class AssertionFailure extends Schema.TaggedError<AssertionFailure>(
+  "kurogo/test/Assert/AssertionFailure"
+)("AssertionFailure", {
   operator: Schema.String,
   label: Schema.optional(Schema.String),
   expected: Schema.String,
@@ -78,8 +81,8 @@ export const isAssertionFailure = (u: unknown): u is AssertionFailure =>
   Predicate.hasProperty(u, AssertionFailureTypeId)
 
 const formatValue = (value: unknown): string => {
-  if (typeof value === "string") return JSON.stringify(value)
-  if (typeof value === "number" || typeof value === "boolean" || value === null || value === undefined) {
+  if (Predicate.isString(value)) return JSON.stringify(value)
+  if (Predicate.isNumber(value) || Predicate.isBoolean(value) || value === null || value === undefined) {
     return String(value)
   }
   return Inspectable.toStringUnknown(value, 2)
@@ -109,15 +112,111 @@ const makeFailure = (
     site
   )
 
-const runCheck = <A>(
+const runCheck = <A, R = never>(
   operator: string,
   label: string | undefined,
-  fn: () => Effect.Effect<A, AssertionFailure>
-): Effect.Effect<A, AssertionFailure> =>
+  fn: () => Effect.Effect<A, AssertionFailure, R>
+): Effect.Effect<A, AssertionFailure, R> =>
   Effect.flatMap(
     Runtime.recordCheckEffect(label !== undefined ? `${operator}(${label})` : operator),
     fn
   )
+
+const checkBool = (
+  fn: globalThis.Function,
+  operator: string,
+  ok: boolean,
+  label: string | undefined,
+  expected: () => string,
+  actual: () => string
+): Effect.Effect<void, AssertionFailure> => {
+  const site = Runtime.callSite(fn)
+  return runCheck(operator, label, () =>
+    ok
+      ? Effect.void
+      : Effect.fail(makeFailure(site, { operator, label, expected: expected(), actual: actual() })))
+}
+
+const assertExitFails = <A, E>(
+  site: Error,
+  operator: string,
+  exit: Exit.Exit<A, E>,
+  label: string | undefined
+): Effect.Effect<E, AssertionFailure> => {
+  if (Exit.isSuccess(exit)) {
+    return Effect.fail(
+      makeFailure(site, {
+        operator,
+        label,
+        expected: "typed Failure",
+        actual: `Success(${formatValue(exit.value)})`
+      })
+    )
+  }
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    return Effect.failCause(exit.cause as Cause.Cause<never>)
+  }
+  const failOpt = Cause.findErrorOption(exit.cause)
+  if (Option.isNone(failOpt)) {
+    return Effect.fail(
+      makeFailure(site, {
+        operator,
+        label,
+        expected: "typed Failure",
+        actual: `non-typed Cause: ${Cause.pretty(exit.cause)}`
+      })
+    )
+  }
+  return Effect.succeed(failOpt.value)
+}
+
+const assertExitFailsWithTag = <A, E, const Tag extends Types.Tags<E>>(
+  site: Error,
+  operator: string,
+  exit: Exit.Exit<A, E>,
+  tag: Tag,
+  label: string | undefined
+): Effect.Effect<Types.ExtractTag<E, Tag>, AssertionFailure> => {
+  if (Exit.isSuccess(exit)) {
+    return Effect.fail(
+      makeFailure(site, {
+        operator,
+        label,
+        expected: `Failure(${tag})`,
+        actual: `Success(${formatValue(exit.value)})`
+      })
+    )
+  }
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    return Effect.failCause(exit.cause as Cause.Cause<never>)
+  }
+  const failOpt = Cause.findErrorOption(exit.cause)
+  if (Option.isNone(failOpt)) {
+    return Effect.fail(
+      makeFailure(site, {
+        operator,
+        label,
+        expected: `Failure(${tag})`,
+        actual: `non-typed Cause: ${Cause.pretty(exit.cause)}`
+      })
+    )
+  }
+  const err = failOpt.value
+  if (!Predicate.hasProperty(err, "_tag") || err._tag !== tag) {
+    const actualTag = Predicate.hasProperty(err, "_tag") && Predicate.isString(err._tag)
+      ? `Failure(${err._tag})`
+      : "untagged Failure"
+    return Effect.fail(
+      makeFailure(site, {
+        operator,
+        label,
+        expected: `Failure(${tag})`,
+        actual: `${actualTag}: ${formatValue(err)}`
+      })
+    )
+  }
+  return Effect.succeed(err as Types.ExtractTag<E, Tag>)
+}
 
 /**
  * Asserts strict identity (`Object.is`), anchoring `expected`'s type to `actual`.
@@ -130,20 +229,15 @@ export const strictEqual = <A>(
   actual: A,
   expected: Types.NoInfer<A>,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(strictEqual)
-  return runCheck("Assert.strictEqual", label, () =>
-    Object.is(actual, expected)
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.strictEqual",
-          label,
-          expected: formatValue(expected),
-          actual: formatValue(actual)
-        })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(
+    strictEqual,
+    "Assert.strictEqual",
+    Object.is(actual, expected),
+    label,
+    () => formatValue(expected),
+    () => formatValue(actual)
+  )
 
 /**
  * Asserts structural equality via Effect's `Equal.equals` (supports primitives,
@@ -157,20 +251,15 @@ export const equal = <A>(
   actual: A,
   expected: Types.NoInfer<A>,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(equal)
-  return runCheck("Assert.equal", label, () =>
-    Equal.equals(actual, expected)
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.equal",
-          label,
-          expected: formatValue(expected),
-          actual: formatValue(actual)
-        })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(
+    equal,
+    "Assert.equal",
+    Equal.equals(actual, expected),
+    label,
+    () => formatValue(expected),
+    () => formatValue(actual)
+  )
 
 /**
  * Asserts that `actual` is not structurally equal to `unexpected`.
@@ -183,20 +272,15 @@ export const notEqual = <A>(
   actual: A,
   unexpected: Types.NoInfer<A>,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(notEqual)
-  return runCheck("Assert.notEqual", label, () =>
-    !Equal.equals(actual, unexpected)
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.notEqual",
-          label,
-          expected: `not equal to ${formatValue(unexpected)}`,
-          actual: formatValue(actual)
-        })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(
+    notEqual,
+    "Assert.notEqual",
+    !Equal.equals(actual, unexpected),
+    label,
+    () => `not equal to ${formatValue(unexpected)}`,
+    () => formatValue(actual)
+  )
 
 /**
  * Asserts equality using a `Schema`-derived equivalence (`Schema.toEquivalence`).
@@ -241,22 +325,19 @@ export const decodes = <S extends Schema.Top>(
   label?: string | undefined
 ): Effect.Effect<S["Type"], AssertionFailure, S["DecodingServices"]> => {
   const site = Runtime.callSite(decodes)
-  return Effect.flatMap(
-    Runtime.recordCheckEffect(label !== undefined ? `Assert.decodes(${label})` : "Assert.decodes"),
-    () =>
-      Schema.decodeUnknownEffect(schema)(input).pipe(
-        Effect.mapError((err) =>
-          makeFailure(site, {
-            operator: "Assert.decodes",
-            label,
-            expected: "value matching schema",
-            actual: formatValue(input),
-            diff: err.message,
-            cause: err
-          })
-        )
+  return runCheck("Assert.decodes", label, () =>
+    Schema.decodeUnknownEffect(schema)(input).pipe(
+      Effect.mapError((err) =>
+        makeFailure(site, {
+          operator: "Assert.decodes",
+          label,
+          expected: "value matching schema",
+          actual: formatValue(input),
+          diff: err.message,
+          cause: err
+        })
       )
-  )
+    ))
 }
 
 /**
@@ -269,13 +350,8 @@ export const decodes = <S extends Schema.Top>(
 export const isTrue = (
   value: boolean,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(isTrue)
-  return runCheck("Assert.isTrue", label, () =>
-    value === true
-      ? Effect.void
-      : Effect.fail(makeFailure(site, { operator: "Assert.isTrue", label, expected: "true", actual: String(value) })))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(isTrue, "Assert.isTrue", value === true, label, () => "true", () => String(value))
 
 /**
  * Asserts `value === false`.
@@ -287,15 +363,8 @@ export const isTrue = (
 export const isFalse = (
   value: boolean,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(isFalse)
-  return runCheck("Assert.isFalse", label, () =>
-    value === false
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, { operator: "Assert.isFalse", label, expected: "false", actual: String(value) })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(isFalse, "Assert.isFalse", value === false, label, () => "false", () => String(value))
 
 /**
  * Asserts `value !== undefined` and narrows its return type.
@@ -305,13 +374,13 @@ export const isFalse = (
  * @since 0.1.0
  */
 export const isDefined = <A>(
-  value: A | undefined,
+  value: A,
   label?: string | undefined
-): Effect.Effect<A, AssertionFailure> => {
+): Effect.Effect<Exclude<A, undefined>, AssertionFailure> => {
   const site = Runtime.callSite(isDefined)
   return runCheck("Assert.isDefined", label, () =>
     value !== undefined
-      ? Effect.succeed(value)
+      ? Effect.succeed(value as Exclude<A, undefined>)
       : Effect.fail(
         makeFailure(site, { operator: "Assert.isDefined", label, expected: "defined value", actual: "undefined" })
       ))
@@ -327,20 +396,8 @@ export const isDefined = <A>(
 export const isUndefined = (
   value: unknown,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(isUndefined)
-  return runCheck("Assert.isUndefined", label, () =>
-    value === undefined
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.isUndefined",
-          label,
-          expected: "undefined",
-          actual: formatValue(value)
-        })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(isUndefined, "Assert.isUndefined", value === undefined, label, () => "undefined", () => formatValue(value))
 
 /**
  * Asserts `value === null`.
@@ -352,15 +409,8 @@ export const isUndefined = (
 export const isNull = (
   value: unknown,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(isNull)
-  return runCheck("Assert.isNull", label, () =>
-    value === null
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, { operator: "Assert.isNull", label, expected: "null", actual: formatValue(value) })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(isNull, "Assert.isNull", value === null, label, () => "null", () => formatValue(value))
 
 /**
  * Asserts `value !== null` and narrows its return type.
@@ -370,13 +420,13 @@ export const isNull = (
  * @since 0.1.0
  */
 export const isNotNull = <A>(
-  value: A | null,
+  value: A,
   label?: string | undefined
-): Effect.Effect<A, AssertionFailure> => {
+): Effect.Effect<Exclude<A, null>, AssertionFailure> => {
   const site = Runtime.callSite(isNotNull)
   return runCheck("Assert.isNotNull", label, () =>
     value !== null
-      ? Effect.succeed(value)
+      ? Effect.succeed(value as Exclude<A, null>)
       : Effect.fail(makeFailure(site, { operator: "Assert.isNotNull", label, expected: "non-null", actual: "null" })))
 }
 
@@ -391,15 +441,8 @@ export const gt = (
   actual: number,
   threshold: number,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(gt)
-  return runCheck("Assert.gt", label, () =>
-    actual > threshold
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, { operator: "Assert.gt", label, expected: `> ${threshold}`, actual: String(actual) })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(gt, "Assert.gt", actual > threshold, label, () => `> ${threshold}`, () => String(actual))
 
 /**
  * Asserts `actual >= threshold`.
@@ -412,15 +455,8 @@ export const gte = (
   actual: number,
   threshold: number,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(gte)
-  return runCheck("Assert.gte", label, () =>
-    actual >= threshold
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, { operator: "Assert.gte", label, expected: `>= ${threshold}`, actual: String(actual) })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(gte, "Assert.gte", actual >= threshold, label, () => `>= ${threshold}`, () => String(actual))
 
 /**
  * Asserts `actual < threshold`.
@@ -433,15 +469,8 @@ export const lt = (
   actual: number,
   threshold: number,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(lt)
-  return runCheck("Assert.lt", label, () =>
-    actual < threshold
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, { operator: "Assert.lt", label, expected: `< ${threshold}`, actual: String(actual) })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(lt, "Assert.lt", actual < threshold, label, () => `< ${threshold}`, () => String(actual))
 
 /**
  * Asserts `actual <= threshold`.
@@ -454,15 +483,8 @@ export const lte = (
   actual: number,
   threshold: number,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(lte)
-  return runCheck("Assert.lte", label, () =>
-    actual <= threshold
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, { operator: "Assert.lte", label, expected: `<= ${threshold}`, actual: String(actual) })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(lte, "Assert.lte", actual <= threshold, label, () => `<= ${threshold}`, () => String(actual))
 
 /**
  * Asserts that `haystack` (string or array) includes `needle`.
@@ -482,24 +504,17 @@ export const includes: {
   haystack: string | ReadonlyArray<unknown>,
   needle: unknown,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(includes)
-  return runCheck("Assert.includes", label, () => {
-    const found = typeof haystack === "string"
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(
+    includes,
+    "Assert.includes",
+    Predicate.isString(haystack)
       ? haystack.includes(String(needle))
-      : haystack.some((item) => Equal.equals(item, needle))
-    return found
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.includes",
-          label,
-          expected: `to include ${formatValue(needle)}`,
-          actual: formatValue(haystack)
-        })
-      )
-  })
-}
+      : haystack.some((item) => Equal.equals(item, needle)),
+    label,
+    () => `to include ${formatValue(needle)}`,
+    () => formatValue(haystack)
+  )
 
 /**
  * Asserts that `actual` matches `pattern`.
@@ -513,20 +528,15 @@ export const matches = (
   pattern: RegExp,
   label?: string | undefined
 ): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(matches)
-  return runCheck("Assert.matches", label, () => {
-    const safe = new RegExp(pattern.source, pattern.flags.replace("g", ""))
-    return safe.test(actual)
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.matches",
-          label,
-          expected: `string matching ${String(pattern)}`,
-          actual: formatValue(actual)
-        })
-      )
-  })
+  const safe = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ""))
+  return checkBool(
+    matches,
+    "Assert.matches",
+    safe.test(actual),
+    label,
+    () => `string matching ${String(pattern)}`,
+    () => formatValue(actual)
+  )
 }
 
 /**
@@ -595,20 +605,28 @@ export const isSome = <A>(
 export const isNone = (
   option: Option.Option<unknown>,
   label?: string | undefined
-): Effect.Effect<void, AssertionFailure> => {
-  const site = Runtime.callSite(isNone)
-  return runCheck("Assert.isNone", label, () =>
-    Option.isNone(option)
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.isNone",
-          label,
-          expected: "None",
-          actual: `Some(${formatValue(option.value)})`
-        })
-      ))
-}
+): Effect.Effect<void, AssertionFailure> =>
+  checkBool(
+    isNone,
+    "Assert.isNone",
+    Option.isNone(option),
+    label,
+    () => "None",
+    () => (Option.isSome(option) ? `Some(${formatValue(option.value)})` : "None")
+  )
+
+const dualWithCallSite = <Fn>(
+  isDataFirst: (args: IArguments) => boolean,
+  body: (site: Error, ...args: ReadonlyArray<any>) => any
+): Fn =>
+  function dualFn(): unknown {
+    const site = Runtime.callSite(dualFn)
+    if (isDataFirst(arguments)) {
+      return body(site, ...Array.prototype.slice.call(arguments))
+    }
+    const rest = Array.prototype.slice.call(arguments)
+    return (self: unknown) => body(site, self, ...rest)
+  } as unknown as Fn
 
 /**
  * Asserts an `Exit` succeeded and returns its value.
@@ -617,240 +635,167 @@ export const isNone = (
  * @category effect
  * @since 0.1.0
  */
-export const succeeds = <A, E>(
-  exit: Exit.Exit<A, E>,
-  label?: string | undefined
-): Effect.Effect<A, AssertionFailure> => {
-  const site = Runtime.callSite(succeeds)
-  return runCheck("Assert.succeeds", label, () =>
-    Exit.isSuccess(exit)
-      ? Effect.succeed(exit.value)
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.succeeds",
-          label,
-          expected: "Success",
-          actual: Cause.pretty(exit.cause)
-        })
-      ))
-}
+export const succeeds: {
+  (label?: string | undefined): <A, E>(exit: Exit.Exit<A, E>) => Effect.Effect<A, AssertionFailure>
+  <A, E>(exit: Exit.Exit<A, E>, label?: string | undefined): Effect.Effect<A, AssertionFailure>
+} = dualWithCallSite(
+  (args) => Exit.isExit(args[0]),
+  <A, E>(site: Error, exit: Exit.Exit<A, E>, label?: string | undefined): Effect.Effect<A, AssertionFailure> =>
+    runCheck("Assert.succeeds", label, () =>
+      Exit.isSuccess(exit)
+        ? Effect.succeed(exit.value)
+        : Effect.fail(
+          makeFailure(site, {
+            operator: "Assert.succeeds",
+            label,
+            expected: "Success",
+            actual: Cause.pretty(exit.cause)
+          })
+        ))
+)
 
 /**
- * Asserts an `Exit` failed with a typed error (rejecting successes and defects)
- * and returns `E`.
+ * Asserts an `Exit` failed with a typed error (rejecting successes and defects,
+ * preserving interruption) and returns `E`.
  *
  * @stability experimental
  * @category effect
  * @since 0.1.0
  */
-export const fails = <A, E>(
-  exit: Exit.Exit<A, E>,
-  label?: string | undefined
-): Effect.Effect<E, AssertionFailure> => {
-  const site = Runtime.callSite(fails)
-  return runCheck("Assert.fails", label, () => {
-    if (Exit.isSuccess(exit)) {
-      return Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.fails",
-          label,
-          expected: "typed Failure",
-          actual: `Success(${formatValue(exit.value)})`
-        })
-      )
-    }
-    const failOpt = Cause.findErrorOption(exit.cause)
-    if (Option.isNone(failOpt)) {
-      return Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.fails",
-          label,
-          expected: "typed Failure",
-          actual: `non-typed Cause: ${Cause.pretty(exit.cause)}`
-        })
-      )
-    }
-    return Effect.succeed(failOpt.value)
-  })
-}
+export const fails: {
+  (label?: string | undefined): <A, E>(exit: Exit.Exit<A, E>) => Effect.Effect<E, AssertionFailure>
+  <A, E>(exit: Exit.Exit<A, E>, label?: string | undefined): Effect.Effect<E, AssertionFailure>
+} = dualWithCallSite(
+  (args) => Exit.isExit(args[0]),
+  <A, E>(site: Error, exit: Exit.Exit<A, E>, label?: string | undefined): Effect.Effect<E, AssertionFailure> =>
+    runCheck("Assert.fails", label, () => assertExitFails(site, "Assert.fails", exit, label))
+)
 
 /**
- * Asserts an `Exit` failed with a tagged error matching `tag` and narrows the
- * returned error type.
+ * Asserts an `Exit` failed with a tagged error matching `tag` (supporting mixed
+ * tagged/untagged error unions) and narrows the returned error type.
  *
  * @stability experimental
  * @category effect
  * @since 0.1.0
  */
-export const failsWithTag = <
-  A,
-  E extends { readonly _tag: string },
-  const Tag extends E["_tag"]
->(
-  exit: Exit.Exit<A, E>,
-  tag: Tag,
-  label?: string | undefined
-): Effect.Effect<Extract<E, { readonly _tag: Tag }>, AssertionFailure> => {
-  const site = Runtime.callSite(failsWithTag)
-  return runCheck("Assert.failsWithTag", label, () => {
-    if (Exit.isSuccess(exit)) {
-      return Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.failsWithTag",
-          label,
-          expected: `Failure(${tag})`,
-          actual: `Success(${formatValue(exit.value)})`
-        })
-      )
-    }
-    const failOpt = Cause.findErrorOption(exit.cause)
-    if (Option.isNone(failOpt)) {
-      return Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.failsWithTag",
-          label,
-          expected: `Failure(${tag})`,
-          actual: `non-typed Cause: ${Cause.pretty(exit.cause)}`
-        })
-      )
-    }
-    const err = failOpt.value
-    if (err._tag !== tag) {
-      return Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.failsWithTag",
-          label,
-          expected: `Failure(${tag})`,
-          actual: `Failure(${err._tag}): ${formatValue(err)}`
-        })
-      )
-    }
-    return Effect.succeed(err as Extract<E, { readonly _tag: Tag }>)
-  })
-}
+export const failsWithTag: {
+  <const Tag extends string>(
+    tag: Tag,
+    label?: string | undefined
+  ): <A, E>(
+    exit:
+      & Exit.Exit<A, E>
+      & ([Tag] extends [Types.Tags<Types.NoInfer<E>>] ? unknown
+        : { readonly __tagError: `Tag '${Tag}' is not present in error union` })
+  ) => Effect.Effect<Types.ExtractTag<E, Tag>, AssertionFailure>
+  <A, E, const Tag extends Types.Tags<E>>(
+    exit: Exit.Exit<A, E>,
+    tag: Tag,
+    label?: string | undefined
+  ): Effect.Effect<Types.ExtractTag<E, Tag>, AssertionFailure>
+} = dualWithCallSite(
+  (args) => Exit.isExit(args[0]),
+  (
+    site: Error,
+    exit: Exit.Exit<unknown, unknown>,
+    tag: string,
+    label?: string | undefined
+  ): Effect.Effect<unknown, AssertionFailure> =>
+    runCheck(
+      "Assert.failsWithTag",
+      label,
+      () => assertExitFailsWithTag(site, "Assert.failsWithTag", exit, tag as never, label)
+    )
+)
 
 /**
  * Runs `effect`, asserting that it fails in the typed error channel `E` (rejecting
- * successes and defects), and returns `E`.
+ * successes and defects, preserving interruption), and returns `E`.
  *
  * @stability experimental
  * @category effect
  * @since 0.1.0
  */
-export const effectFails = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  label?: string | undefined
-): Effect.Effect<E, AssertionFailure, R> => {
-  const site = Runtime.callSite(effectFails)
-  return Effect.flatMap(Effect.exit(effect), (exit) =>
+export const effectFails: {
+  (label?: string | undefined): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<E, AssertionFailure, R>
+  <A, E, R>(effect: Effect.Effect<A, E, R>, label?: string | undefined): Effect.Effect<E, AssertionFailure, R>
+} = dualWithCallSite(
+  (args) => Effect.isEffect(args[0]),
+  <A, E, R>(
+    site: Error,
+    effect: Effect.Effect<A, E, R>,
+    label?: string | undefined
+  ): Effect.Effect<E, AssertionFailure, R> =>
     Effect.flatMap(
-      Runtime.recordCheckEffect(label !== undefined ? `Assert.effectFails(${label})` : "Assert.effectFails"),
-      () => {
-        if (Exit.isSuccess(exit)) {
-          return Effect.fail(
-            makeFailure(site, {
-              operator: "Assert.effectFails",
-              label,
-              expected: "typed Failure",
-              actual: `Success(${formatValue(exit.value)})`
-            })
-          )
-        }
-        const failOpt = Cause.findErrorOption(exit.cause)
-        if (Option.isNone(failOpt)) {
-          return Effect.fail(
-            makeFailure(site, {
-              operator: "Assert.effectFails",
-              label,
-              expected: "typed Failure",
-              actual: `non-typed Cause: ${Cause.pretty(exit.cause)}`
-            })
-          )
-        }
-        return Effect.succeed(failOpt.value)
-      }
-    ))
-}
+      Effect.exit(effect),
+      (exit) => runCheck("Assert.effectFails", label, () => assertExitFails(site, "Assert.effectFails", exit, label))
+    )
+)
 
 /**
- * Runs `effect`, asserting that it fails with a tagged error matching `tag`,
+ * Runs `effect`, asserting that it fails with a tagged error matching `tag`
+ * (supporting mixed tagged/untagged error unions, preserving interruption),
  * and returns the narrowed error.
  *
  * @stability experimental
  * @category effect
  * @since 0.1.0
  */
-export const effectFailsWithTag = <
-  A,
-  E extends { readonly _tag: string },
-  R,
-  const Tag extends E["_tag"]
->(
-  effect: Effect.Effect<A, E, R>,
-  tag: Tag,
-  label?: string | undefined
-): Effect.Effect<Extract<E, { readonly _tag: Tag }>, AssertionFailure, R> => {
-  const site = Runtime.callSite(effectFailsWithTag)
-  return Effect.flatMap(Effect.exit(effect), (exit) =>
+export const effectFailsWithTag: {
+  <const Tag extends string>(
+    tag: Tag,
+    label?: string | undefined
+  ): <A, E, R>(
+    effect:
+      & Effect.Effect<A, E, R>
+      & ([Tag] extends [Types.Tags<Types.NoInfer<E>>] ? unknown
+        : { readonly __tagError: `Tag '${Tag}' is not present in error union` })
+  ) => Effect.Effect<Types.ExtractTag<E, Tag>, AssertionFailure, R>
+  <A, E, R, const Tag extends Types.Tags<E>>(
+    effect: Effect.Effect<A, E, R>,
+    tag: Tag,
+    label?: string | undefined
+  ): Effect.Effect<Types.ExtractTag<E, Tag>, AssertionFailure, R>
+} = dualWithCallSite(
+  (args) => Effect.isEffect(args[0]),
+  (
+    site: Error,
+    effect: Effect.Effect<unknown, unknown, unknown>,
+    tag: string,
+    label?: string | undefined
+  ): Effect.Effect<unknown, AssertionFailure, unknown> =>
     Effect.flatMap(
-      Runtime.recordCheckEffect(
-        label !== undefined ? `Assert.effectFailsWithTag(${label})` : `Assert.effectFailsWithTag(${tag})`
-      ),
-      () => {
-        if (Exit.isSuccess(exit)) {
-          return Effect.fail(
-            makeFailure(site, {
-              operator: "Assert.effectFailsWithTag",
-              label,
-              expected: `Failure(${tag})`,
-              actual: `Success(${formatValue(exit.value)})`
-            })
-          )
-        }
-        const failOpt = Cause.findErrorOption(exit.cause)
-        if (Option.isNone(failOpt)) {
-          return Effect.fail(
-            makeFailure(site, {
-              operator: "Assert.effectFailsWithTag",
-              label,
-              expected: `Failure(${tag})`,
-              actual: `non-typed Cause: ${Cause.pretty(exit.cause)}`
-            })
-          )
-        }
-        const err = failOpt.value
-        if (err._tag !== tag) {
-          return Effect.fail(
-            makeFailure(site, {
-              operator: "Assert.effectFailsWithTag",
-              label,
-              expected: `Failure(${tag})`,
-              actual: `Failure(${err._tag}): ${formatValue(err)}`
-            })
-          )
-        }
-        return Effect.succeed(err as Extract<E, { readonly _tag: Tag }>)
-      }
-    ))
-}
+      Effect.exit(effect),
+      (exit) =>
+        runCheck(
+          "Assert.effectFailsWithTag",
+          label ?? tag,
+          () => assertExitFailsWithTag(site, "Assert.effectFailsWithTag", exit, tag as never, label)
+        )
+    )
+)
 
 /**
  * Runs `effect`, asserting that it terminates with a defect (`Cause.Die`) rather
- * than succeeding or failing in the typed error channel.
+ * than succeeding, failing in `E`, or being interrupted.
  *
  * @stability experimental
  * @category effect
  * @since 0.1.0
  */
-export const dies = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  label?: string | undefined
-): Effect.Effect<unknown, AssertionFailure, R> => {
-  const site = Runtime.callSite(dies)
-  return Effect.flatMap(Effect.exit(effect), (exit) =>
-    Effect.flatMap(
-      Runtime.recordCheckEffect(label !== undefined ? `Assert.dies(${label})` : "Assert.dies"),
-      () => {
+export const dies: {
+  (label?: string | undefined): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<unknown, AssertionFailure, R>
+  <A, E, R>(effect: Effect.Effect<A, E, R>, label?: string | undefined): Effect.Effect<unknown, AssertionFailure, R>
+} = dualWithCallSite(
+  (args) => Effect.isEffect(args[0]),
+  <A, E, R>(
+    site: Error,
+    effect: Effect.Effect<A, E, R>,
+    label?: string | undefined
+  ): Effect.Effect<unknown, AssertionFailure, R> =>
+    Effect.flatMap(Effect.exit(effect), (exit) =>
+      runCheck("Assert.dies", label, () => {
         if (Exit.isSuccess(exit)) {
           return Effect.fail(
             makeFailure(site, {
@@ -860,6 +805,9 @@ export const dies = <A, E, R>(
               actual: `Success(${formatValue(exit.value)})`
             })
           )
+        }
+        if (Cause.hasInterruptsOnly(exit.cause)) {
+          return Effect.failCause(exit.cause as Cause.Cause<never>)
         }
         const defectResult = Cause.findDefect(exit.cause)
         if (Result.isFailure(defectResult)) {
@@ -873,9 +821,8 @@ export const dies = <A, E, R>(
           )
         }
         return Effect.succeed(defectResult.success)
-      }
-    ))
-}
+      }))
+)
 
 /**
  * Runs every assertion effect sequentially, collecting ALL failures instead of

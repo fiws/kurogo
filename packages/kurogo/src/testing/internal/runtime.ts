@@ -1,5 +1,4 @@
 import * as Cause from "effect/Cause"
-import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
 import type * as Deferred from "effect/Deferred"
 import type * as Duration from "effect/Duration"
@@ -11,7 +10,6 @@ import type * as Option from "effect/Option"
 import type * as Scope from "effect/Scope"
 import type * as BrowserError from "../../BrowserError.ts"
 import * as Dialog from "../../Dialog.ts"
-import type * as Frame from "../../Frame.ts"
 import type * as Intercept from "../../Intercept.ts"
 import * as InternalJs from "../../internal/js.ts"
 import type * as Page from "../../Page.ts"
@@ -70,7 +68,7 @@ export const formatCallSite = (site: Error): string => {
 }
 
 /** @internal */
-export type RunnerStepKind = "given" | "step" | "play" | "assert"
+export type RunnerStepKind = "step" | "play"
 
 /** @internal */
 export interface RunnerHooks {
@@ -88,13 +86,7 @@ export interface RunnerHooks {
   readonly recordCheck: (label: string) => void
   readonly onPlayFailure: (
     ctx: FailureHookContext,
-    page: Page.Page,
-    frame: Frame.Frame
-  ) => Effect.Effect<void>
-  readonly attachArtifact: (
-    name: string,
-    mediaType: string,
-    data: Uint8Array | string
+    page: Page.Page
   ) => Effect.Effect<void>
 }
 
@@ -104,14 +96,6 @@ export const RunnerHooksRef: Context.Reference<RunnerHooks | undefined> = Contex
 >("kurogo/testing/internal/RunnerHooks", {
   defaultValue: () => undefined
 })
-
-/** @internal */
-export const LiveClockRef: Context.Reference<Clock.Clock> = Context.Reference<Clock.Clock>(
-  "kurogo/testing/internal/LiveClock",
-  {
-    defaultValue: () => Clock.Clock.defaultValue()
-  }
-)
 
 /** @internal */
 export const recordCheckEffect = (label: string): Effect.Effect<void> =>

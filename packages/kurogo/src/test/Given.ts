@@ -19,7 +19,7 @@ import type * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
 
 /**
- * Runtime symbol identifying a {@link GivenTag}'s literal name.
+ * Type identifier for a {@link GivenTag}'s tier-qualified literal name.
  *
  * @stability experimental
  * @category type IDs
@@ -28,7 +28,7 @@ import * as Ast from "./internal/ast.ts"
 export const GivenTagId = "~kurogo/test/Given/Tag" as const
 
 /**
- * Runtime symbol carrying an invariant type witness for a {@link GivenTag}'s
+ * Type identifier carrying an invariant type witness for a {@link GivenTag}'s
  * yielded value type.
  *
  * @stability experimental
@@ -38,16 +38,21 @@ export const GivenTagId = "~kurogo/test/Given/Tag" as const
 export const GivenValueId = "~kurogo/test/Given/Value" as const
 
 /**
- * Nominal service identifier for a named {@link Given} precondition token.
- * Invariant in `A` so accidental name collisions with incompatible types cannot
- * unify in `Exclude`.
+ * Nominal service identifier for a named, tier-qualified {@link Given}
+ * precondition token. Encodes both tier `T` and name `Name`, and is invariant
+ * in `A` so neither cross-tier collisions nor incompatible value types can
+ * falsely satisfy each other in `Exclude`.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface GivenTag<Name extends string, A> {
-  readonly [GivenTagId]: Name
+export interface GivenTag<
+  Name extends string,
+  A,
+  T extends Harness.Tier = Harness.Tier
+> {
+  readonly [GivenTagId]: `${T}/${Name}`
   readonly [GivenValueId]: Types.Invariant<A>
 }
 
@@ -65,9 +70,11 @@ export interface Given<
   A,
   out E = never,
   out In = never,
-  out T extends Harness.Tier = Harness.Tier,
+  T extends Harness.Tier = Harness.Tier,
   out C extends Harness.ClockMode = Harness.ClockMode
-> extends Harness.Harness<GivenTag<Name, A>, E, In, T, C>, Context.Service<GivenTag<Name, A>, A> {}
+> extends Harness.Harness<GivenTag<Name, A, T>, E, In, T, C>, Context.Service<GivenTag<Name, A, T>, A> {}
+
+let nextGivenId = 0
 
 const makeGiven = <const Name extends string, A, E, R, T extends Harness.Tier, C extends Harness.ClockMode>(
   tier: T,
@@ -75,19 +82,10 @@ const makeGiven = <const Name extends string, A, E, R, T extends Harness.Tier, C
   acquire: Effect.Effect<A, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
 ): Given<Name, A, E, Exclude<R, Scope.Scope>, T, C> => {
-  const serviceKey = `kurogo/test/Given/${tier}/${name}`
-  const tag = Context.Service<GivenTag<Name, A>, A>(serviceKey)
+  const serviceKey = `kurogo/test/Given/${tier}/${name}#${++nextGivenId}`
+  const tag = Context.Service<GivenTag<Name, A, T>, A>(serviceKey)
   const layer = Layer.effect(tag, acquire)
-  const internal: Ast.HarnessInternal = {
-    id: serviceKey,
-    tier,
-    clock: options?.clock ?? "any",
-    capacity: options?.capacity ?? { _tag: "Unbounded" },
-    ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
-    ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {}),
-    layer: layer as unknown as Layer.Layer<never, unknown, unknown>,
-    upstreams: []
-  }
+  const internal = Ast.makeTierHarnessInternal(tier, serviceKey, layer, options)
 
   return Object.assign(tag, {
     [Ast.HarnessTypeId]: Ast.HarnessVariance,
@@ -95,8 +93,7 @@ const makeGiven = <const Name extends string, A, E, R, T extends Harness.Tier, C
     id: internal.id,
     tier: internal.tier,
     clock: internal.clock,
-    capacity: internal.capacity,
-    layer
+    capacity: internal.capacity
   }) as unknown as Given<Name, A, E, Exclude<R, Scope.Scope>, T, C>
 }
 
@@ -108,7 +105,23 @@ const makeGiven = <const Name extends string, A, E, R, T extends Harness.Tier, C
  * @category constructors
  * @since 0.1.0
  */
-export const attempt = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+export const attempt: {
+  <const Name extends string, A, E, R>(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<never> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "attempt", "any">
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options: Harness.HarnessOptions<C> & { readonly clock: C }
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "attempt", C>
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<C> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "attempt", C | "any">
+} = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
   name: Name,
   acquire: Effect.Effect<A, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
@@ -121,7 +134,23 @@ export const attempt = <const Name extends string, A, E, R, C extends Harness.Cl
  * @category constructors
  * @since 0.1.0
  */
-export const test = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+export const test: {
+  <const Name extends string, A, E, R>(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<never> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "test", "any">
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options: Harness.HarnessOptions<C> & { readonly clock: C }
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "test", C>
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<C> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "test", C | "any">
+} = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
   name: Name,
   acquire: Effect.Effect<A, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
@@ -135,7 +164,23 @@ export const test = <const Name extends string, A, E, R, C extends Harness.Clock
  * @category constructors
  * @since 0.1.0
  */
-export const suite = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+export const suite: {
+  <const Name extends string, A, E, R>(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<never> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "suite", "any">
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options: Harness.HarnessOptions<C> & { readonly clock: C }
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "suite", C>
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<C> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "suite", C | "any">
+} = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
   name: Name,
   acquire: Effect.Effect<A, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
@@ -143,13 +188,29 @@ export const suite = <const Name extends string, A, E, R, C extends Harness.Cloc
 
 /**
  * Declares a `"run"`-tier yieldable precondition shared across all specs in the
- * test run under the given `name`.
+ * test run that provide the returned token.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const run = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+export const run: {
+  <const Name extends string, A, E, R>(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<never> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "run", "any">
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options: Harness.HarnessOptions<C> & { readonly clock: C }
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "run", C>
+  <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
+    name: Name,
+    acquire: Effect.Effect<A, E, R>,
+    options?: Harness.HarnessOptions<C> | undefined
+  ): Given<Name, A, E, Exclude<R, Scope.Scope>, "run", C | "any">
+} = <const Name extends string, A, E, R, C extends Harness.ClockMode = "any">(
   name: Name,
   acquire: Effect.Effect<A, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
@@ -163,18 +224,25 @@ export const run = <const Name extends string, A, E, R, C extends Harness.ClockM
  * @category constructors
  * @since 0.1.0
  */
-export const effect = <E, R, C extends Harness.ClockMode = "any">(
+export const effect: {
+  <E, R>(
+    name: string,
+    setup: Effect.Effect<void, E, R>,
+    options?: Harness.HarnessOptions<never> | undefined
+  ): Harness.Harness<never, E, Exclude<R, Scope.Scope>, "attempt", "any">
+  <E, R, C extends Harness.ClockMode = "any">(
+    name: string,
+    setup: Effect.Effect<void, E, R>,
+    options: Harness.HarnessOptions<C> & { readonly clock: C }
+  ): Harness.Harness<never, E, Exclude<R, Scope.Scope>, "attempt", C>
+  <E, R, C extends Harness.ClockMode = "any">(
+    name: string,
+    setup: Effect.Effect<void, E, R>,
+    options?: Harness.HarnessOptions<C> | undefined
+  ): Harness.Harness<never, E, Exclude<R, Scope.Scope>, "attempt", C | "any">
+} = <E, R, C extends Harness.ClockMode = "any">(
   name: string,
   setup: Effect.Effect<void, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
 ): Harness.Harness<never, E, Exclude<R, Scope.Scope>, "attempt", C> =>
-  Ast.makeHarnessObject<Harness.Harness<never, E, Exclude<R, Scope.Scope>, "attempt", C>>({
-    id: `kurogo/test/Given/effect/${name}`,
-    tier: "attempt",
-    clock: (options?.clock ?? "any") as C,
-    capacity: options?.capacity ?? { _tag: "Unbounded" },
-    ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
-    ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {}),
-    layer: Layer.effectDiscard(setup) as unknown as Layer.Layer<never, unknown, unknown>,
-    upstreams: []
-  })
+  Ast.makeTierHarness("attempt", `kurogo/test/Given/effect/${name}`, Layer.effectDiscard(setup), options)
