@@ -126,11 +126,13 @@ const truncateJson = (value: unknown, maxLen = 140): string => {
   }
 }
 
-const decodeBidiBody = (body: { readonly type?: string; readonly value?: string } | undefined): string => {
+export const decodeBidiBody = (body: { readonly type?: string; readonly value?: string } | undefined): string => {
   if (!body?.value) return "(empty)"
   if (body.type === "base64") {
     try {
-      return atob(body.value)
+      const binary = atob(body.value)
+      const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0))
+      return new TextDecoder().decode(bytes)
     } catch {
       return body.value
     }

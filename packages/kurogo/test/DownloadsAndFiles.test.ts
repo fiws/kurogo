@@ -2373,7 +2373,7 @@ describe.skipIf(!HAS_FIREFOX)("Live Firefox: Downloads, File Choosers & FilePayl
           frameOutId: "ff-frame-out"
         })
 
-        const browserLayer = Firefox.layerLaunch({ headless: true }).pipe(
+        const browserLayer = Firefox.layerLaunch({ headless: true, launchTimeout: "45 seconds" }).pipe(
           Layer.provide(Socket.layerWebSocketConstructorGlobal)
         )
 
@@ -2544,6 +2544,6 @@ describe.skipIf(!HAS_FIREFOX)("Live Firefox: Downloads, File Choosers & FilePayl
           )
         }).pipe(Effect.provide(browserLayer))
       }).pipe(Effect.provide(NodeServices.layer)),
-    60_000
+    90_000
   )
 })

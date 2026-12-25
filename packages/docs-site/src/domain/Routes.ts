@@ -35,3 +35,15 @@ export const referenceHref = (hash?: string | null): string => {
   const base = AppRoute.Reference.href()
   return hash ? `${base}#${hash}` : base
 }
+
+export const resolveSiteHref = (path: string, hash?: string | null): string => {
+  const hashIdx = path.indexOf("#")
+  const rawPath = hashIdx === -1 ? path : path.slice(0, hashIdx)
+  const resolvedHash = hash ?? (hashIdx === -1 ? null : path.slice(hashIdx + 1) || null)
+  if (rawPath === "/") return homeHref(resolvedHash)
+  if (rawPath === "/troubleshooting") return troubleshootingHref(resolvedHash)
+  if (rawPath === "/playground") return playgroundHref(resolvedHash)
+  if (rawPath === "/reference") return referenceHref(resolvedHash)
+  if (rawPath.startsWith("/modules/")) return moduleHref(rawPath.slice("/modules/".length), resolvedHash)
+  return resolvedHash ? `${rawPath}#${resolvedHash}` : rawPath
+}
