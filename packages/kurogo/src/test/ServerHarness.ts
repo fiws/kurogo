@@ -6,6 +6,32 @@
  * already-running endpoints ({@link external}) — provide the exact same
  * {@link AppServer} service so browser tests never hardcode URLs or ports.
  *
+ * **Example** (Spawning a managed Vite dev server or targeting an external URL)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Assert, ServerHarness, Spec } from "kurogo/test"
+ *
+ * const ViteServer = ServerHarness.command("app/Vite", {
+ *   command: "pnpm",
+ *   args: ["vite", "--port", "0"],
+ *   ready: { _tag: "LogUrl", pattern: /Local:\s+(https?:\/\/\S+)/ },
+ *   buildTimeout: "30 seconds"
+ * })
+ *
+ * const StagingServer = ServerHarness.external("app/Staging", "http://127.0.0.1:3000", {
+ *   healthPath: "/health"
+ * })
+ *
+ * export const serverSpec = Spec.test("reads dynamic server URL", () =>
+ *   Effect.gen(function*() {
+ *     const server = yield* ServerHarness.AppServer
+ *     yield* Assert.matches(server.url, /^https?:\/\//)
+ *   })).pipe(Spec.provide(ViteServer))
+ *
+ * void StagingServer
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */

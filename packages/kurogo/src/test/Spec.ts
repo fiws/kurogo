@@ -7,6 +7,32 @@
  * `Effect.gen` bodies + `Spec.step` grouping). Every `Spec` tracks its required
  * Effect services `R` and {@link Harness.ClockMode} `C` at compile time.
  *
+ * **Example** (Composing suites, tables, property tests, steps, and aspects)
+ *
+ * ```ts
+ * import { Effect, Schema } from "effect"
+ * import { Assert, Spec } from "kurogo/test"
+ *
+ * export const mathSpec = Spec.suite("math", [
+ *   Spec.test("tracks hierarchical steps", () =>
+ *     Effect.gen(function*() {
+ *       const sum = yield* Spec.step("add", Effect.succeed(2 + 2))
+ *       yield* Assert.strictEqual(sum, 4)
+ *     })),
+ *
+ *   Spec.each("rounding", { floor: 3.9, ceil: 3.1 }, (input, label) =>
+ *     Spec.test(label, () =>
+ *       Assert.strictEqual(Math.round(input), label === "floor" ? 4 : 3))),
+ *
+ *   Spec.prop("addition commutes", [Schema.Int, Schema.Int], (a, b) =>
+ *     Assert.strictEqual(a + b, b + a))
+ * ]).pipe(
+ *   Spec.timeout("5 seconds"),
+ *   Spec.retry(1),
+ *   Spec.tag("unit")
+ * )
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */
@@ -600,6 +626,32 @@ export const provideRun: {
  * `${tagPrefix}:${key}`, eliminating services provided by every entry
  * (supporting multi-service `Harness.provideMerge` entries), and enforcing
  * {@link Harness.ClockMode} compatibility statically.
+ *
+ * **Example** (Running a suite across Chromium and Firefox pools)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { PlayHarness, Spec } from "kurogo/test"
+ * import { Play } from "kurogo/testing"
+ *
+ * const smokeSpec = Spec.given("homepage", PlayHarness.open({ url: "http://127.0.0.1:3000" }), [
+ *   Spec.test("loads title", () =>
+ *     Effect.gen(function*() {
+ *       const play = yield* Play.Play
+ *       yield* play.expect.title("Shop")
+ *     })).pipe(Spec.skipForTag("browser:firefox", "tracked upstream"))
+ * ]).pipe(
+ *   Spec.matrix(
+ *     {
+ *       chromium: PlayHarness.chromium(),
+ *       firefox: PlayHarness.firefox()
+ *     },
+ *     { tagPrefix: "browser" }
+ *   )
+ * )
+ *
+ * void smokeSpec
+ * ```
  *
  * @stability experimental
  * @category layers

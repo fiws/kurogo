@@ -7,6 +7,33 @@
  * preserves fiber interruption, and registers itself with the runner's
  * anti-vacuity tracker.
  *
+ * **Example** (Asserting values, schemas, typed Effect errors, and aggregates)
+ *
+ * ```ts
+ * import { Effect, Schema } from "effect"
+ * import { Assert, Spec } from "kurogo/test"
+ *
+ * class NotFound extends Schema.TaggedError<NotFound>("app/NotFound")("NotFound", {
+ *   id: Schema.String
+ * }) {}
+ *
+ * const User = Schema.Struct({ id: Schema.String, active: Schema.Boolean })
+ *
+ * export const assertSpec = Spec.test("verifies values and failures", () =>
+ *   Effect.gen(function*() {
+ *     const user = yield* Assert.decodes(User, { id: "u1", active: true })
+ *     yield* Assert.all(
+ *       Assert.strictEqual(user.id, "u1"),
+ *       Assert.isTrue(user.active)
+ *     )
+ *
+ *     const err = yield* Effect.fail(new NotFound({ id: "u2" })).pipe(
+ *       Assert.effectFailsWithTag("NotFound")
+ *     )
+ *     yield* Assert.strictEqual(err.id, "u2")
+ *   }))
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */

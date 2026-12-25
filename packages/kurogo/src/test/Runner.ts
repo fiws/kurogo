@@ -8,6 +8,42 @@
  * {@link Harness.ClockMode}, then executes specs via {@link run},
  * {@link stream}, or {@link runCli}.
  *
+ * **Example** (Explicit multi-browser manifest with `Runner.profile`, `Runner.plan`, and `Runner.runCli`)
+ *
+ * ```ts
+ * import { NodeRuntime, NodeServices } from "@effect/platform-node"
+ * import { Effect } from "effect"
+ * import * as Socket from "effect/socket/Socket"
+ * import { PlayHarness, Runner, Spec } from "kurogo/test"
+ * import { Play } from "kurogo/testing"
+ *
+ * const homepageSpec = Spec.given("homepage", PlayHarness.open({ url: "http://127.0.0.1:3000" }), [
+ *   Spec.test("shows title", () =>
+ *     Effect.gen(function*() {
+ *       const play = yield* Play.Play
+ *       yield* play.expect.title("Shop")
+ *     }))
+ * ])
+ *
+ * const plan = Runner.plan({
+ *   specs: [homepageSpec],
+ *   profiles: [
+ *     Runner.profile("chromium", { harness: PlayHarness.chromium() }),
+ *     Runner.profile("firefox", { harness: PlayHarness.firefox() })
+ *   ],
+ *   defaultTimeout: "15 seconds"
+ * })
+ *
+ * const main = Runner.runCli(plan).pipe(
+ *   Effect.provide(NodeServices.layer),
+ *   Effect.provide(Socket.layerWebSocketConstructorGlobal),
+ *   Effect.asVoid
+ * )
+ *
+ * void NodeRuntime
+ * void main
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */

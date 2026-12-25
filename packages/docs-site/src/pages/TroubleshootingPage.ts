@@ -5,7 +5,7 @@ import * as HtmlHead from "effect/ui/html/HtmlHead"
 import { docsData } from "virtual:docs"
 import { ChevronLeftIcon, ChevronRightIcon } from "../components/Icons.ts"
 import { renderMarkdown } from "../components/MarkdownContent.ts"
-import { homeHref, playgroundHref } from "../domain/Routes.ts"
+import { playgroundHref, testRunnerHref } from "../domain/Routes.ts"
 
 export const TroubleshootingPage = Html.component({
   name: "TroubleshootingPage",
@@ -27,9 +27,9 @@ export const TroubleshootingPage = Html.component({
         headingIds: docsData.troubleshooting.headingIds
       }),
       h.nav.class("doc-pager").attr("aria-label", "Page navigation").children(
-        h.a.class("pager-link is-prev").attr("href", homeHref()).children(
+        h.a.class("pager-link is-prev").attr("href", testRunnerHref()).children(
           h.span.class("pager-label").children("Previous"),
-          h.span.class("pager-title").children(ChevronLeftIcon(h), "Guide")
+          h.span.class("pager-title").children(ChevronLeftIcon(h), "Test Runner")
         ),
         h.a.class("pager-link is-next").attr("href", playgroundHref()).children(
           h.span.class("pager-label").children("Next"),

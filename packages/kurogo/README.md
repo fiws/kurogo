@@ -262,6 +262,59 @@ layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
 
 You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.fromPool(pool, url)` without `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
 
+## Effect-native test runner (`kurogo/test`)
+
+For suites that outgrow Vitest hooks, `kurogo/test` provides an Effect v4-native test runner with explicit typed manifests (`Runner.plan`), four-tier monotonic `Layer` lifecycles (`run` ≺ `suite` ≺ `test` ≺ `attempt`), compile-time `ClockMode` isolation (preventing `TestClock` from mixing with live browsers), branching `Spec.given` trees with yieldable `Given` tokens, managed `ServerHarness` / `PlayHarness` resources, strict `NoInfer` assertions (`Assert`), built-in runtime invariants (non-vacuity, leaked detached fibers, unawaited `Play` steps, clock deadlocks), and `Schema`-backed terminal and JSON reporters.
+
+```ts
+import { NodeRuntime, NodeServices } from "@effect/platform-node"
+import { Effect } from "effect"
+import * as Socket from "effect/socket/Socket"
+import { Locator } from "kurogo"
+import { PlayHarness, Runner, ServerHarness, Spec } from "kurogo/test"
+import { Play } from "kurogo/testing"
+
+const appServer = ServerHarness.command("app/Vite", {
+  command: "pnpm",
+  args: ["vite", "--port", "0"],
+  ready: { _tag: "LogUrl", pattern: /Local:\s+(https?:\/\/\S+)/ }
+})
+
+const checkoutPlay = PlayHarness.open({
+  url: "/checkout",
+  failOnPageError: true,
+  viewport: { width: 1280, height: 800 }
+})
+
+const checkoutSpec = Spec.given("checkout", checkoutPlay, [
+  Spec.test("displays order button", () =>
+    Effect.gen(function*() {
+      const play = yield* Play.Play
+      yield* play.expect(Locator.role("button", { name: "Place order" })).toBeVisible()
+    }))
+]).pipe(Spec.provide(appServer))
+
+const plan = Runner.plan({
+  specs: [checkoutSpec],
+  profiles: [
+    Runner.profile("chromium", { harness: PlayHarness.chromium({ max: 2, maxPagesPerBrowser: 4 }) }),
+    Runner.profile("firefox", { harness: PlayHarness.firefox({ max: 2, maxPagesPerBrowser: 4 }) })
+  ],
+  artifactsDir: ".test-artifacts",
+  defaultArtifactPolicy: "on-failure"
+})
+
+NodeRuntime.runMain(
+  Runner.runCli(plan).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.provide(Socket.layerWebSocketConstructorGlobal),
+    Effect.asVoid
+  )
+)
+```
+
+Run the manifest directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--profile`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for harnesses, `Given` trees, `Spec.prop`, `Assert`, invariants, and CLI options.
+
 ## Browsers and raw protocol access
 
 Concrete browser launchers and connectors live under `kurogo/browsers` (or individual subpaths like `kurogo/browsers/Chromium`):
@@ -333,6 +386,19 @@ const setTokyoTimezone = (page: Page.Page) =>
 | `Chromium`    | Chromium/CDP launcher, remote connectors, pool, and raw CDP commands  |
 | `Firefox`     | Firefox/BiDi launcher, remote connectors, pool, and raw BiDi commands |
 | `TinyBrowser` | TinyBrowser daemon launcher, connectors, pool, and raw BiDi commands  |
+
+### `kurogo/test`
+
+| Module          | Purpose                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| `Harness`       | Four-tier monotonic `Layer` lifecycles (`run`, `suite`, `test`, `attempt`), clocks, and capacity |
+| `Given`         | Yieldable scoped precondition tokens for branching `Spec.given` trees                            |
+| `Spec`          | Immutable test AST (`test`, `prop`, `suite`, `given`, `each`, `matrix`, `step`, and aspects)     |
+| `Assert`        | Strict `NoInfer` Effect-native assertions, `Schema` decoding, typed failure checks, and `all`    |
+| `ServerHarness` | Managed `AppServer` harnesses (`inProcess`, `command`, `external`) with readiness and crash race |
+| `PlayHarness`   | Composable `PlayPreset`s, `Workbench` harnesses, and pool-aware Chromium/Firefox/TinyBrowser     |
+| `Reporter`      | `Schema`-backed failure taxonomy, `RunReport`, and `terminal` / `json` / `composite` reporters   |
+| `Runner`        | Explicit `Runner.plan`, `Runner.profile`, `Runner.run`, `Runner.stream`, and `Runner.runCli`     |
 
 ### `kurogo/testing`
 

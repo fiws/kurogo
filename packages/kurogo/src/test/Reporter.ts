@@ -7,6 +7,33 @@
  * ({@link terminal}) and coding agents ({@link json}) consume identical
  * structured telemetry.
  *
+ * **Example** (Composing terminal output with a custom event reporter)
+ *
+ * ```ts
+ * import { Effect, Layer } from "effect"
+ * import { Assert, Reporter, Runner, Spec } from "kurogo/test"
+ *
+ * const auditReporter = Layer.succeed(
+ *   Reporter.TestReporter,
+ *   Reporter.TestReporter.of({
+ *     onEvent: (event) =>
+ *       event._tag === "TestFinished" && event.result.status === "failed"
+ *         ? Effect.logWarning(`Failed: ${event.result.name}`)
+ *         : Effect.void
+ *   })
+ * )
+ *
+ * const plan = Runner.plan({
+ *   specs: [Spec.test("passes", () => Assert.strictEqual(1 + 1, 2))]
+ * })
+ *
+ * const program = Runner.run(plan).pipe(
+ *   Effect.provide(Reporter.composite(Reporter.terminal, auditReporter))
+ * )
+ *
+ * void program
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */
