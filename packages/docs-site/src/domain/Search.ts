@@ -1,6 +1,6 @@
 import type { SearchItem } from "./DocsData.ts"
 
-export interface SearchMatch {
+interface SearchMatch {
   readonly item: SearchItem
   readonly score: number
 }

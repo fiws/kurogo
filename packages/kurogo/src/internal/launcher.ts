@@ -14,6 +14,67 @@ import * as BrowserPool from "../BrowserPool.ts"
 import * as InternalErrors from "./errors.ts"
 import * as InternalFiles from "./files.ts"
 
+const MAX_DIAGNOSTIC_PATHS = 10
+
+const SANDBOX_ERROR_RE =
+  /no usable sandbox|without --no-sandbox|pass --no-sandbox|suid sandbox|landlock sandbox|sandbox not enforced|failed to move to new namespace|clone_newuser|unprivileged user namespaces?|sandbox_host_linux|zygote_host_impl_linux.*sandbox|sandbox.*(?:operation not permitted|eperm|permission denied)/i
+
+const MISSING_SHARED_LIB_RE =
+  /error while loading shared libraries|cannot open shared object file|xpcomglueload error|shared object ["']?[^"'\s]+\.so[^"'\s]*["']? not found/i
+
+/** @internal */
+export const formatMissingExecutableDescription = (options: {
+  readonly browserName: string
+  readonly defaultEnvKey: string
+  readonly envKeys?: ReadonlyArray<string> | undefined
+  readonly channels?: ReadonlyArray<string> | undefined
+  readonly paths: Iterable<string>
+  readonly maxPaths?: number | undefined
+}): string => {
+  const maxPaths = options.maxPaths ?? MAX_DIAGNOSTIC_PATHS
+  const details: Array<string> = []
+  if (options.envKeys !== undefined && options.envKeys.length > 0) {
+    details.push(`env: ${options.envKeys.join(", ")}`)
+  }
+  if (options.channels !== undefined && options.channels.length > 0) {
+    details.push(`channels: ${options.channels.join(", ")}`)
+  }
+  const allPaths = Array.from(options.paths)
+  if (allPaths.length > 0) {
+    const shown = allPaths.slice(0, maxPaths)
+    const omitted = allPaths.length - shown.length
+    const suffix = omitted > 0 ? ` (+${omitted} more)` : ""
+    details.push(`paths: ${shown.join(", ")}${suffix}`)
+  }
+  const base =
+    `Could not locate a ${options.browserName} executable; pass executablePath or set ${options.defaultEnvKey}`
+  return details.length > 0 ? `${base}. Checked ${details.join("; ")}` : base
+}
+
+/** @internal */
+export const formatStartupDiagnosticHint = (output: string): string | undefined => {
+  if (output.length === 0) return undefined
+  const hints: Array<string> = []
+  if (SANDBOX_ERROR_RE.test(output)) {
+    hints.push(
+      "Hint: Linux container or CI environments often restrict browser sandboxing. Try launching with `sandbox: false` (or `args: [\"--no-sandbox\"]`) or enable unprivileged user namespaces."
+    )
+  }
+  if (MISSING_SHARED_LIB_RE.test(output)) {
+    hints.push(
+      "Hint: Required Linux shared libraries appear to be missing. Install the browser's system dependencies (e.g. via your OS package manager or `npx playwright install-deps`)."
+    )
+  }
+  return hints.length > 0 ? hints.join(" ") : undefined
+}
+
+/** @internal */
+export const formatStartupErrorDescription = (baseMessage: string, output: string): string => {
+  const withOutput = output.length > 0 ? `${baseMessage}: ${output}` : baseMessage
+  const hint = formatStartupDiagnosticHint(output)
+  return hint !== undefined ? `${withOutput}. ${hint}` : withOutput
+}
+
 /** @internal */
 export const isWindowsPath = (p: string): boolean => p.includes("\\") || /^[A-Za-z]:[\\/]/.test(p)
 
@@ -150,8 +211,13 @@ export const resolveExecutable = <Channel extends string>(config: {
 
     return yield* InternalErrors.fromReason(
       new BrowserError.LaunchError({
-        description:
-          `Could not locate a ${config.browserName} executable; pass executablePath or set ${config.defaultEnvKey}`
+        description: formatMissingExecutableDescription({
+          browserName: config.browserName,
+          defaultEnvKey: config.defaultEnvKey,
+          envKeys: config.channel === undefined ? config.envKeys : undefined,
+          channels,
+          paths: candidates
+        })
       })
     )
   })
@@ -209,7 +275,7 @@ export const waitForProcessEndpoint = Effect.fnUntraced(function*(options: {
             executablePath: options.executablePath,
             exitCode,
             stderr: stderr.length > 0 ? stderr : undefined,
-            description: `${options.exitMessage}${tail.length > 0 ? `: ${tail}` : ""}`
+            description: formatStartupErrorDescription(options.exitMessage, tail)
           })
         )
       ).pipe(Effect.asVoid)
@@ -281,7 +347,7 @@ export const waitForProcessEndpoint = Effect.fnUntraced(function*(options: {
             new BrowserError.LaunchError({
               executablePath: options.executablePath,
               stderr: stderr.length > 0 ? stderr : undefined,
-              description: `${options.timeoutMessage}${tail.length > 0 ? `: ${tail}` : ""}`
+              description: formatStartupErrorDescription(options.timeoutMessage, tail)
             })
           )
         )

@@ -2470,6 +2470,12 @@ html[data-theme="dark"] .demo-hl-label {
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .demo-click-pulse {
+    animation: none;
+  }
+}
+
 /* Inspector Panel */
 .demo-inspector {
   display: flex;

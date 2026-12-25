@@ -971,7 +971,60 @@ describe("Firefox / BiDi backend", () => {
       assert.include(err.description, "exited before advertising")
       assert.strictEqual(err.exitCode, 42)
       assert.strictEqual(err.stderr, "Error: no DISPLAY environment variable")
+      assert.notInclude(err.description, "Hint:")
       assert.include(err.message, "(exit code 42)")
+    }))
+
+  it.effect("reports checked env vars, channels, bounded paths, and Linux shared-library hints on Firefox launch errors", () =>
+    Effect.gen(function*() {
+      const missingFs = makeMockExecutableFs(() => false)
+      const largePath = Array.from({ length: 14 }, (_, i) => `/ff/bin-${i}`).join(":")
+
+      const notFoundErr = yield* Firefox.resolveExecutable().pipe(
+        Effect.provideService(FileSystem.FileSystem, missingFs),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { PATH: largePath } })
+        ),
+        expectBrowserReason("LaunchError")
+      )
+      assert.include(notFoundErr.description, "FIREFOX_PATH, FIREFOX_BIN")
+      assert.include(notFoundErr.description, "channels: firefox, firefox-esr, firefox-beta, firefox-nightly")
+      assert.include(notFoundErr.description, "/ff/bin-0/firefox")
+      assert.match(notFoundErr.description, /\(\+\d+ more\)/)
+
+      const encoder = new TextEncoder()
+      const sharedLibStderr =
+        "XPCOMGlueLoad error for file /usr/lib/firefox/libxul.so: libgtk-3.so.0: cannot open shared object file"
+      const fs = makeMockExecutableFs((path) => path === "/usr/bin/firefox", {
+        makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-firefox-lib-err"),
+        writeFileString: () => Effect.void
+      })
+
+      const libErr = yield* Effect.scoped(
+        Firefox.launch({ executablePath: "/usr/bin/firefox" })
+      ).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeMockChildProcessHandle({
+                pid: 9201,
+                exitCode: 127,
+                isRunning: false,
+                stdout: Stream.empty,
+                stderr: Stream.succeed(encoder.encode(`${sharedLibStderr}\n`))
+              })
+            )
+          )
+        ),
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provide(makeBidiHandshakeWebSocketLayer({ sessionId: "ff-lib", userAgent: "Firefox/161.0" })),
+        expectBrowserReason("LaunchError")
+      )
+      assert.strictEqual(libErr.exitCode, 127)
+      assert.strictEqual(libErr.stderr, sharedLibStderr)
+      assert.include(libErr.description, "shared libraries")
     }))
 
   it.effect("BiDi waitForLoadState('networkidle') waits for overlapping requests and 500ms quiet window", () =>

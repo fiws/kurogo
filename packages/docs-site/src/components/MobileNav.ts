@@ -12,7 +12,7 @@ const MobileNavMessage = UiSchema.TaggedEnum({
   ClickedLink: {}
 })
 
-export const MobileNavEvents = UiSchema.TaggedEnum({
+const MobileNavEvents = UiSchema.TaggedEnum({
   Closed: {}
 })
 

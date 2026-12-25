@@ -1,8 +1,8 @@
 import type { SandboxAppId } from "./sandboxApps.ts"
 
-export type ScenarioId = "locators" | "intercept" | "play" | "strict-mode" | "bidi"
+type ScenarioId = "locators" | "intercept" | "play" | "strict-mode" | "bidi"
 
-export interface DemoScenario {
+interface DemoScenario {
   readonly id: ScenarioId
   readonly label: string
   readonly description: string

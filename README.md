@@ -23,16 +23,24 @@ Local launching works with an existing Chrome, Chromium, Edge, Firefox, or TinyB
 ```ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Schema } from "effect"
-import { Browser, Locator } from "kurogo"
+import { Browser, Intercept, Locator } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 
 const Summary = Schema.Struct({
   title: Schema.String,
-  links: Schema.Int
+  result: Schema.String
 })
 
 const searchInput = Locator.role("searchbox")
 const submitButton = Locator.role("button", { name: "Search" })
+
+const html = `<!doctype html>
+<title>Kurogo Quick Start</title>
+<form onsubmit="event.preventDefault(); document.querySelector('#out').textContent = 'Results for ' + document.querySelector('#q').value">
+  <input id="q" type="search" />
+  <button type="submit">Search</button>
+</form>
+<p id="out"></p>`
 
 const browserLayer = Layer.provide(Chromium.layerLaunch(), NodeServices.layer)
 
@@ -40,13 +48,14 @@ const program = Effect.gen(function*() {
   const browser = yield* Browser.Browser
   const page = yield* browser.newPage({ viewport: { width: 1280, height: 800 } })
 
-  yield* page.goto("https://example.com")
+  yield* page.addRoute(Intercept.mockHtml("https://example.com/", html))
+  yield* page.goto("https://example.com/")
   yield* page.fill(searchInput, "effect")
   yield* page.click(submitButton)
 
   const summary = yield* page.evaluate(Summary, () => ({
     title: document.title,
-    links: document.querySelectorAll("a").length
+    result: document.querySelector("#out")?.textContent ?? ""
   }))
 
   yield* Console.log(summary)
@@ -260,6 +269,27 @@ Concrete browser launchers and connectors live under `kurogo/browsers` (or indiv
 - **Chromium**: Launches over `--remote-debugging-pipe` (no open TCP port or WebSocket needed) via `Chromium.layerLaunch` or `Chromium.layerPool`. Connect directly to a WebSocket debugger URL with `Chromium.layerWebSocket` (requires `Socket.WebSocketConstructor`), or use `Chromium.layerConnect` for HTTP `/json/version` discovery (requires `HttpClient.HttpClient` and `Socket.WebSocketConstructor`).
 - **Firefox**: Launches with WebDriver BiDi over a loopback WebSocket via `Firefox.layerLaunch` or `Firefox.layerPool`, or connects remotely via `Firefox.layerConnect` / `Firefox.layerWebSocket`. Because BiDi uses WebSockets, provide `Socket.layerWebSocketConstructorGlobal` from `effect/socket` alongside your platform layer.
 - **TinyBrowser**: Launches a scoped `tinybrowser daemon serve` process over WebDriver BiDi via `TinyBrowser.layerLaunch` or `TinyBrowser.layerPool`, or connects to an existing daemon via `TinyBrowser.layerConnect` / `TinyBrowser.layerWebSocket`. Provide `Socket.layerWebSocketConstructorGlobal` alongside your platform layer. To connect to a running TinyBrowser daemon over CDP instead, use `Chromium.layerConnect`.
+
+### Linux containers and CI
+
+Containerized Linux environments (Docker, GitHub Actions, and remote VMs without unprivileged user namespaces) typically require disabling the renderer OS sandbox:
+
+- **TinyBrowser**: Pass `sandbox: false` to `TinyBrowser.layerLaunch` or `TinyBrowser.layerPool` (appends `--no-sandbox` to `tinybrowser daemon serve`).
+- **Chromium**: Pass `sandbox: false` to `Chromium.layerLaunch` or `Chromium.layerPool` (appends `--no-sandbox`; `--disable-dev-shm-usage` is already included by default).
+
+```ts
+import { Chromium, TinyBrowser } from "kurogo/browsers"
+
+const chromiumPool = Chromium.layerPool({
+  sandbox: !process.env.CI
+})
+
+const tinyBrowserPool = TinyBrowser.layerPool({
+  sandbox: !process.env.CI
+})
+```
+
+Minimal Linux container images may also lack shared libraries required by Chromium or Firefox (such as `libnss3`, `libgbm1`, `libatk-bridge2.0-0`, `libxkbcommon0`, and `libasound2t64` / `libasound2`). In `@effect/vitest`, pass `excludeTestServices: true` and an increased hook `timeout` (for example `timeout: "30 seconds"`) on `layer(...)` so cold-starting a browser in CI does not hit Vitest's default timeout. See the [CI & Troubleshooting guide](https://fiws.github.io/kurogo/troubleshooting) for GitHub Actions workflows, Dockerfiles, and common launch errors.
 
 When you need a protocol command that isn't wrapped at a high level, drop down to `kurogo/cdp-protocol` or `kurogo/bidi-protocol` directly on a `Page` or `Frame` handle:
 
