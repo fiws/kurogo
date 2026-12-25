@@ -174,6 +174,7 @@ export const makePlayDialogs = (
 
     during(trigger: Effect.Effect<any, any, any>, actionOrOptions: any): any {
       const site = Runtime.callSite(dialogs.during)
+      Runtime.settlePendingOpFor(trigger)
       const { matcher } = Runtime.parseDialogExpectation(actionOrOptions)
       const label = `Dialogs.during(${Runtime.formatDialogMatcher(matcher)})`
       return runStep(

@@ -1,15 +1,18 @@
-import type * as Arbitrary from "effect/Arbitrary"
 import type * as Duration from "effect/Duration"
 import type * as Effect from "effect/Effect"
-import * as Layer from "effect/Layer"
+import * as Inspectable from "effect/Inspectable"
+import type * as Layer from "effect/Layer"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
-import type * as Schema from "effect/Schema"
 import type * as BrowserContext from "../../BrowserContext.ts"
 import * as Intercept from "../../Intercept.ts"
 import type * as Network from "../../testing/Network.ts"
 import type * as Play from "../../testing/Play.ts"
+import type * as Harness from "../Harness.ts"
+import type * as PlayHarness from "../PlayHarness.ts"
+import type * as Reporter from "../Reporter.ts"
+import type * as Spec from "../Spec.ts"
 
 /** @internal */
 export const HarnessTypeId = "~kurogo/test/Harness" as const
@@ -23,51 +26,44 @@ export const PlayPresetTypeId = "~kurogo/test/PlayPreset" as const
 /** @internal */
 export const HarnessInternalSymbol = Symbol.for("kurogo/test/HarnessInternal")
 
-/** @internal */
-export const SpecNodeSymbol = Symbol.for("kurogo/test/SpecNode")
+const SpecNodeSymbol = Symbol.for("kurogo/test/SpecNode")
 
 /** @internal */
-export type Tier = "run" | "worker" | "suite" | "test" | "attempt"
-
-/** @internal */
-export type ClockMode = "any" | "live" | "virtual"
-
-/** @internal */
-export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
-
-/** @internal */
-export type ResourceCapacity =
-  | { readonly _tag: "Unbounded" }
-  | { readonly _tag: "Slots"; readonly permits: number }
-  | { readonly _tag: "Exclusive" }
-
-/** @internal */
-export const TierRank: Readonly<Record<Tier, number>> = {
+export const TierRank: Readonly<Record<Harness.Tier, number>> = {
   run: 0,
-  worker: 1,
-  suite: 2,
-  test: 3,
-  attempt: 4
+  suite: 1,
+  test: 2,
+  attempt: 3
 }
+
+/** @internal */
+export type PlayFailureHook = (context: Play.FailureContext) => Effect.Effect<void, unknown, unknown>
 
 /** @internal */
 export interface PlayPresetConfig {
   readonly options: Play.PlayOptions<unknown, unknown, unknown>
   readonly context?: BrowserContext.ContextOptions | undefined
-  readonly artifacts?: ArtifactPolicy | undefined
-  readonly onFailureHooks: ReadonlyArray<(context: Play.FailureContext) => Effect.Effect<void, unknown, unknown>>
+  readonly onFailureHooks: ReadonlyArray<PlayFailureHook>
+}
+
+/** @internal */
+export interface HarnessUpstreamEdge {
+  readonly harness: HarnessInternal
+  readonly merge: boolean
 }
 
 /** @internal */
 export interface HarnessInternal {
   readonly id: string
-  readonly tier: Tier
-  readonly clock: ClockMode
-  readonly capacity: ResourceCapacity
+  readonly explicitId: boolean
+  readonly tier: Harness.Tier
+  readonly clock: Harness.ClockMode
+  readonly capacity: Harness.ResourceCapacity
   readonly buildTimeout?: Duration.Input | undefined
+  readonly buildTimeoutGraceMs?: number | undefined
   readonly teardownTimeout?: Duration.Input | undefined
   readonly layer: Layer.Layer<never, unknown, unknown>
-  readonly upstreams: ReadonlyArray<HarnessInternal>
+  readonly upstreams: ReadonlyArray<HarnessUpstreamEdge>
   readonly playPreset?: PlayPresetConfig | undefined
   readonly isTestClock?: boolean | undefined
 }
@@ -79,51 +75,13 @@ export interface HarnessOverrideInternal {
 }
 
 /** @internal */
-export interface TestNodeOptions {
-  readonly timeout?: Duration.Input | undefined
-  readonly setupTimeout?: Duration.Input | undefined
-  readonly teardownTimeout?: Duration.Input | undefined
-  readonly retries?: number | undefined
-  readonly retrySchedule?: Schedule.Schedule<unknown, unknown, unknown> | undefined
-  readonly tags?: ReadonlyArray<string> | undefined
-  readonly artifacts?: ArtifactPolicy | undefined
-  readonly allowZeroAssertions?: boolean | undefined
-  readonly allowZeroAssertionsReason?: string | undefined
-  readonly detectLeakedFibers?: boolean | undefined
-  readonly skip?: string | undefined
-  readonly only?: boolean | undefined
-}
-
-/** @internal */
-export interface SuiteNodeOptions {
-  readonly timeout?: Duration.Input | undefined
-  readonly teardownTimeout?: Duration.Input | undefined
-  readonly retries?: number | undefined
-  readonly tags?: ReadonlyArray<string> | undefined
-  readonly concurrency?: number | "sequential" | "inherit" | undefined
-  readonly artifacts?: ArtifactPolicy | undefined
-  readonly skip?: string | undefined
-  readonly only?: boolean | undefined
-}
-
-/** @internal */
-export interface PropNodeOptions extends TestNodeOptions {
-  readonly runs?: number | undefined
-  readonly seed?: string | number | undefined
-  readonly maxShrinks?: number | undefined
-  readonly maxDiscards?: number | undefined
-  readonly size?: number | undefined
-  readonly replay?: Arbitrary.Replay | undefined
-}
-
-/** @internal */
 export type TransformKind =
   | { readonly _tag: "Timeout"; readonly duration: Duration.Input }
   | { readonly _tag: "TeardownTimeout"; readonly duration: Duration.Input }
   | {
     readonly _tag: "Retry"
     readonly count?: number | undefined
-    readonly schedule?: Schedule.Schedule<unknown, unknown, unknown> | undefined
+    readonly schedule?: Schedule.Schedule<unknown, Reporter.TestFailure, unknown> | undefined
   }
   | { readonly _tag: "Tag"; readonly tags: ReadonlyArray<string> }
   | { readonly _tag: "Only" }
@@ -131,12 +89,9 @@ export type TransformKind =
   | { readonly _tag: "SkipForTag"; readonly tag: string; readonly reason: string }
   | { readonly _tag: "SkipIf"; readonly predicate: () => boolean; readonly reason: string }
   | { readonly _tag: "Concurrency"; readonly mode: number | "sequential" }
-  | { readonly _tag: "Artifacts"; readonly policy: ArtifactPolicy }
+  | { readonly _tag: "Artifacts"; readonly policy: PlayHarness.ArtifactPolicy }
   | { readonly _tag: "AllowZeroAssertions"; readonly reason: string }
   | { readonly _tag: "DetectLeakedFibers"; readonly enabled: boolean }
-
-/** @internal */
-export type PropInputValue = Schema.Top | Arbitrary.Arbitrary<unknown>
 
 /** @internal */
 export type SpecNode =
@@ -145,21 +100,21 @@ export type SpecNode =
     readonly name: string
     readonly site: string
     readonly run: () => Effect.Effect<unknown, unknown, unknown>
-    readonly options?: TestNodeOptions | undefined
+    readonly options?: Spec.TestOptions | undefined
   }
   | {
     readonly _tag: "Prop"
     readonly name: string
     readonly site: string
-    readonly inputs: ReadonlyArray<PropInputValue>
+    readonly inputs: ReadonlyArray<Spec.PropInput>
     readonly run: (values: ReadonlyArray<unknown>) => Effect.Effect<unknown, unknown, unknown>
-    readonly options?: PropNodeOptions | undefined
+    readonly options?: Spec.PropOptions | undefined
   }
   | {
     readonly _tag: "Suite"
     readonly name: string
     readonly children: ReadonlyArray<SpecNode>
-    readonly options?: SuiteNodeOptions | undefined
+    readonly options?: Spec.SuiteOptions | undefined
   }
   | {
     readonly _tag: "Provide"
@@ -178,15 +133,13 @@ export type SpecNode =
     readonly child: SpecNode
   }
 
-/** @internal */
-export const mergeClockModes = (a: ClockMode, b: ClockMode): ClockMode => {
+const mergeClockModes = (a: Harness.ClockMode, b: Harness.ClockMode): Harness.ClockMode => {
   if (a === "any") return b
   if (b === "any") return a
   return a === b ? a : "live"
 }
 
-/** @internal */
-export const narrowerTier = (a: Tier, b: Tier): Tier => TierRank[a] <= TierRank[b] ? b : a
+const narrowerTier = (a: Harness.Tier, b: Harness.Tier): Harness.Tier => TierRank[a] <= TierRank[b] ? b : a
 
 const normalizeRoutes = (
   routes: Intercept.Route<unknown> | ReadonlyArray<Intercept.Route<unknown>> | undefined
@@ -201,24 +154,29 @@ export const mergePlayPresetConfig = (
   override: {
     readonly options?: Play.PlayOptions<unknown, unknown, unknown> | undefined
     readonly context?: BrowserContext.ContextOptions | undefined
-    readonly artifacts?: ArtifactPolicy | undefined
+    readonly onFailureHooks?: ReadonlyArray<PlayFailureHook> | undefined
   }
 ): PlayPresetConfig => {
   const b = base.options
   const o = override.options ?? {}
 
-  const mergedRoutes = [...normalizeRoutes(b.routes), ...normalizeRoutes(o.routes)]
-  const mergedHold: Array<Network.RequestDef<unknown, unknown, unknown, unknown>> = [
-    ...(b.hold ?? []),
-    ...(o.hold ?? [])
-  ]
+  // Prepend override routes & holds so inner / extended rules win under first-match-wins evaluation;
+  // deduplicate holds preserving override-first order so reverse LIFO registration honors override priority.
+  const mergedRoutes = [...normalizeRoutes(o.routes), ...normalizeRoutes(b.routes)]
+  const mergedHold: Array<Network.RequestDef<unknown, unknown, unknown, unknown>> = Array.from(
+    new Set([...(o.hold ?? []), ...(b.hold ?? [])])
+  )
   const mergedRecord: Array<Network.RequestDef<unknown, unknown, unknown, unknown>> = [
     ...(b.record ?? []),
     ...(o.record ?? [])
   ]
   const mergedCookies = [...(b.cookies ?? []), ...(o.cookies ?? [])]
-  const mergedOnFailure = o.onFailure !== undefined
-    ? [...base.onFailureHooks, o.onFailure]
+  const extraHooks: ReadonlyArray<PlayFailureHook> = [
+    ...(override.onFailureHooks ?? []),
+    ...(o.onFailure !== undefined ? [o.onFailure] : [])
+  ]
+  const mergedOnFailure: ReadonlyArray<PlayFailureHook> = extraHooks.length > 0
+    ? [...base.onFailureHooks, ...extraHooks]
     : base.onFailureHooks
 
   const hasOverrideNav = o.url !== undefined || o.html !== undefined
@@ -291,11 +249,6 @@ export const mergePlayPresetConfig = (
   return {
     options: mergedOptions,
     ...(mergedContext !== undefined ? { context: mergedContext } : {}),
-    ...(override.artifacts !== undefined
-      ? { artifacts: override.artifacts }
-      : base.artifacts !== undefined
-      ? { artifacts: base.artifacts }
-      : {}),
     onFailureHooks: mergedOnFailure
   }
 }
@@ -309,26 +262,107 @@ export const HarnessVariance = {
   _Clock: (_: never) => _
 }
 
-/** @internal */
-export const SpecVariance = {
+const SpecVariance = {
   _R: (_: never) => _,
   _C: (_: never) => _
 }
 
-/** @internal */
-export const makeHarnessObject = <H>(internal: HarnessInternal): H =>
-  ({
-    [HarnessTypeId]: HarnessVariance,
-    [HarnessInternalSymbol]: internal,
-    id: internal.id,
-    tier: internal.tier,
-    clock: internal.clock,
-    capacity: internal.capacity,
-    layer: internal.layer,
-    pipe() {
-      return Pipeable.pipeArguments(this, arguments)
+const HarnessProto = {
+  [HarnessTypeId]: HarnessVariance,
+  ...Inspectable.BaseProto,
+  toJSON(this: Harness.Harness.Any) {
+    return {
+      _id: "kurogo/test/Harness",
+      id: this.id,
+      tier: this.tier,
+      clock: this.clock
     }
-  }) as unknown as H
+  },
+  pipe(this: unknown) {
+    return Pipeable.pipeArguments(this, arguments)
+  }
+}
+
+const SpecProto = {
+  [SpecTypeId]: SpecVariance,
+  ...Inspectable.BaseProto,
+  toJSON(this: Spec.Spec.Any) {
+    return {
+      _id: "kurogo/test/Spec",
+      name: this.name
+    }
+  },
+  pipe(this: unknown) {
+    return Pipeable.pipeArguments(this, arguments)
+  }
+}
+
+/** @internal */
+export const makeHarnessObject = <H>(internal: HarnessInternal): H => {
+  const obj = Object.create(HarnessProto)
+  obj[HarnessInternalSymbol] = internal
+  obj.id = internal.id
+  obj.tier = internal.tier
+  obj.clock = internal.clock
+  obj.capacity = internal.capacity
+  return obj as H
+}
+
+/** @internal */
+export const makeTierHarnessInternal = <
+  Out,
+  E,
+  In,
+  T extends Harness.Tier,
+  C extends Harness.ClockMode
+>(
+  tier: T,
+  id: string,
+  layer: Layer.Layer<Out, E, In>,
+  options?: Harness.HarnessOptions<C> | undefined,
+  extra?: {
+    readonly explicitId?: boolean | undefined
+    readonly isTestClock?: boolean | undefined
+    readonly buildTimeoutGraceMs?: number | undefined
+    readonly upstreams?: ReadonlyArray<HarnessUpstreamEdge> | undefined
+    readonly playPreset?: PlayPresetConfig | undefined
+  } | undefined
+): HarnessInternal => ({
+  id,
+  explicitId: extra?.explicitId ?? true,
+  tier,
+  clock: (options?.clock ?? "any") as C,
+  capacity: options?.capacity ?? { _tag: "Unbounded" },
+  ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
+  ...(extra?.buildTimeoutGraceMs !== undefined ? { buildTimeoutGraceMs: extra.buildTimeoutGraceMs } : {}),
+  ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {}),
+  layer,
+  upstreams: extra?.upstreams ?? [],
+  ...(extra?.playPreset !== undefined ? { playPreset: extra.playPreset } : {}),
+  ...(extra?.isTestClock !== undefined ? { isTestClock: extra.isTestClock } : {})
+})
+
+/** @internal */
+export const makeTierHarness = <
+  Out,
+  E,
+  In,
+  T extends Harness.Tier,
+  C extends Harness.ClockMode
+>(
+  tier: T,
+  id: string,
+  layer: Layer.Layer<Out, E, In>,
+  options?: Harness.HarnessOptions<C> | undefined,
+  extra?: {
+    readonly explicitId?: boolean | undefined
+    readonly isTestClock?: boolean | undefined
+    readonly buildTimeoutGraceMs?: number | undefined
+    readonly upstreams?: ReadonlyArray<HarnessUpstreamEdge> | undefined
+    readonly playPreset?: PlayPresetConfig | undefined
+  } | undefined
+): Harness.Harness<Out, E, In, T, C> =>
+  makeHarnessObject<Harness.Harness<Out, E, In, T, C>>(makeTierHarnessInternal(tier, id, layer, options, extra))
 
 /** @internal */
 export const getHarnessInternal = (harness: unknown): HarnessInternal => {
@@ -339,15 +373,12 @@ export const getHarnessInternal = (harness: unknown): HarnessInternal => {
 }
 
 /** @internal */
-export const makeSpecObject = <S>(name: string, node: SpecNode): S =>
-  ({
-    [SpecTypeId]: SpecVariance,
-    [SpecNodeSymbol]: node,
-    name,
-    pipe() {
-      return Pipeable.pipeArguments(this, arguments)
-    }
-  }) as unknown as S
+export const makeSpecObject = <S>(name: string, node: SpecNode): S => {
+  const obj = Object.create(SpecProto)
+  obj[SpecNodeSymbol] = node
+  obj.name = name
+  return obj as S
+}
 
 /** @internal */
 export const getSpecNode = (spec: unknown): SpecNode => {
@@ -360,29 +391,13 @@ export const getSpecNode = (spec: unknown): SpecNode => {
 /** @internal */
 export const attachUpstream = (
   upstream: HarnessInternal,
-  downstream: HarnessInternal
+  downstream: HarnessInternal,
+  mergeUpstreams = false
 ): HarnessInternal => ({
   ...downstream,
+  id: `${downstream.id}${mergeUpstreams ? "<+" : "<-"}${upstream.id}`,
+  tier: mergeUpstreams ? narrowerTier(upstream.tier, downstream.tier) : downstream.tier,
   clock: mergeClockModes(upstream.clock, downstream.clock),
-  upstreams: [...downstream.upstreams, upstream]
-})
-
-/** @internal */
-export const mergeHarnesses = (
-  upstream: HarnessInternal,
-  downstream: HarnessInternal
-): HarnessInternal => ({
-  id: `${upstream.id}+${downstream.id}`,
-  tier: narrowerTier(upstream.tier, downstream.tier),
-  clock: mergeClockModes(upstream.clock, downstream.clock),
-  capacity: downstream.capacity._tag !== "Unbounded" ? downstream.capacity : upstream.capacity,
-  ...(downstream.buildTimeout !== undefined ? { buildTimeout: downstream.buildTimeout } : {}),
-  ...(downstream.teardownTimeout !== undefined ? { teardownTimeout: downstream.teardownTimeout } : {}),
-  layer: Layer.empty,
-  upstreams: [upstream, downstream],
-  ...(downstream.playPreset !== undefined
-    ? { playPreset: downstream.playPreset }
-    : upstream.playPreset !== undefined
-    ? { playPreset: upstream.playPreset }
-    : {})
+  // Prepend outer upstream so outer providers build before inner providers (matching Layer.provide)
+  upstreams: [{ harness: upstream, merge: mergeUpstreams }, ...downstream.upstreams]
 })

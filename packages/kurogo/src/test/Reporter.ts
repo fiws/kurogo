@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Schema from "effect/Schema"
 import * as Play from "../testing/Play.ts"
+import type * as Harness from "./Harness.ts"
 
 /**
  * Execution phase in which a failure occurred.
@@ -27,7 +28,6 @@ import * as Play from "../testing/Play.ts"
 export const FailurePhase = Schema.Literals([
   "pre-run",
   "harness-build",
-  "setup",
   "execution",
   "invariant-check",
   "teardown",
@@ -67,14 +67,14 @@ export const ArtifactRef = Schema.Struct({
 export type ArtifactRef = typeof ArtifactRef.Type
 
 /**
- * Hierarchical step entry streamed from `Spec.step`, `Play`, and `Assert`.
+ * Hierarchical step entry streamed from `Spec.step` and `Play`.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
 export interface StepNode {
-  readonly kind: "given" | "step" | "play" | "assert"
+  readonly kind: "step" | "play"
   readonly label: string
   readonly status: "passed" | "failed" | "interrupted"
   readonly durationMs: number
@@ -90,7 +90,7 @@ export interface StepNode {
  * @since 0.1.0
  */
 export const StepNode: Schema.Codec<StepNode> = Schema.Struct({
-  kind: Schema.Literals(["given", "step", "play", "assert"]),
+  kind: Schema.Literals(["step", "play"]),
   label: Schema.String,
   status: Schema.Literals(["passed", "failed", "interrupted"]),
   durationMs: Schema.Number,
@@ -166,7 +166,7 @@ export const TestFailure = Schema.Union([
     _tag: Schema.tag("HarnessBuildFailure"),
     phase: Schema.Literal("harness-build"),
     harnessId: Schema.String,
-    tier: Schema.Literals(["run", "worker", "suite", "test", "attempt"]),
+    tier: Schema.Literals(["run", "suite", "test", "attempt"]),
     message: Schema.String
   }),
   Schema.Struct({
@@ -273,6 +273,7 @@ export const TestResult = Schema.Struct({
   attempts: Schema.Int,
   durationMs: Schema.Number,
   assertionCount: Schema.Int,
+  zeroAssertionsReason: Schema.optional(Schema.String),
   skipReason: Schema.optional(Schema.String),
   failure: Schema.optional(TestFailure),
   steps: Schema.Array(StepNode),
@@ -331,7 +332,7 @@ export type RunnerEvent =
     readonly _tag: "HarnessBuilt"
     readonly profile: string
     readonly harnessId: string
-    readonly tier: string
+    readonly tier: Harness.Tier
     readonly durationMs: number
   }
   | {
@@ -347,7 +348,6 @@ export type RunnerEvent =
     readonly path: ReadonlyArray<string>
     readonly attempt: number
   }
-  | { readonly _tag: "PlayStepRecorded"; readonly testId: string; readonly record: Play.StepRecord }
   | { readonly _tag: "TestFinished"; readonly result: TestResult }
   | { readonly _tag: "RunFinished"; readonly report: RunReport }
 
@@ -443,6 +443,8 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
   })
 )
 
+const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(RunReport, { space: 2 }))
+
 /**
  * Machine-readable JSON reporter emitting the `Schema`-encoded {@link RunReport}
  * to stdout once the run finishes (ideal for coding agents and CI pipelines).
@@ -456,7 +458,7 @@ export const json: Layer.Layer<TestReporter> = Layer.succeed(
   TestReporter.of({
     onEvent: (event) =>
       event._tag === "RunFinished"
-        ? Console.log(JSON.stringify(event.report, null, 2))
+        ? Console.log(encodeReportJson(event.report))
         : Effect.void
   })
 )
@@ -476,15 +478,23 @@ export const silent: Layer.Layer<TestReporter> = Layer.succeed(
 )
 
 /**
- * Combines multiple {@link TestReporter} layers into a single fan-out reporter.
+ * Combines multiple {@link TestReporter} layers into a single fan-out reporter,
+ * preserving any error `E` or service requirements `R` of the constituent
+ * reporters.
  *
  * @stability experimental
  * @category reporters
  * @since 0.1.0
  */
-export const composite = (
-  ...reporters: ReadonlyArray<Layer.Layer<TestReporter>>
-): Layer.Layer<TestReporter> =>
+export const composite = <
+  const Reporters extends ReadonlyArray<Layer.Layer<TestReporter, unknown, unknown>>
+>(
+  ...reporters: Reporters
+): Layer.Layer<
+  TestReporter,
+  Layer.Error<Reporters[number]>,
+  Layer.Services<Reporters[number]>
+> =>
   Layer.effect(
     TestReporter,
     Effect.gen(function*() {
@@ -497,4 +507,8 @@ export const composite = (
         onEvent: (event) => Effect.forEach(built, (r) => r.onEvent(event), { discard: true })
       })
     })
-  )
+  ) as Layer.Layer<
+    TestReporter,
+    Layer.Error<Reporters[number]>,
+    Layer.Services<Reporters[number]>
+  >

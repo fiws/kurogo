@@ -1,5 +1,5 @@
 /**
- * Effect v4-native test runner with five-tier monotonic `Harness` lifecycles,
+ * Effect v4-native test runner with four-tier monotonic `Harness` lifecycles,
  * `Effect.gen` execution, recursive `Spec.given` branching, yieldable `Given`
  * tokens, strict `Assert` primitives, managed `ServerHarness` / `PlayHarness`,
  * and structured agent-readable reporting.

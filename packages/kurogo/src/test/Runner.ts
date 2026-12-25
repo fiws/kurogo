@@ -3,23 +3,27 @@
  * entrypoints for `kurogo/test`.
  *
  * Compiles explicit test manifests (`Runner.plan({ specs, profiles })`) with
- * compile-time completeness checking so every profile satisfies every spec's
- * service requirements `R`, then executes specs via {@link run}, {@link stream},
- * or {@link runCli}.
+ * compile-time completeness and clock-compatibility verification so every
+ * profile satisfies every spec's service requirements `R` and
+ * {@link Harness.ClockMode}, then executes specs via {@link run},
+ * {@link stream}, or {@link runCli}.
  *
  * @stability experimental
  * @since 0.1.0
  */
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import * as Fiber from "effect/Fiber"
+import * as Inspectable from "effect/Inspectable"
 import type * as Layer from "effect/Layer"
+import * as Pipeable from "effect/Pipeable"
+import * as Predicate from "effect/Predicate"
 import * as Queue from "effect/Queue"
 import * as Stream from "effect/Stream"
 import type * as Types from "effect/Types"
 import type * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
+import type * as Planner from "./internal/planner.ts"
 import type * as PlayHarness from "./PlayHarness.ts"
 import * as Reporter from "./Reporter.ts"
 import type * as Spec from "./Spec.ts"
@@ -34,34 +38,50 @@ import type * as Spec from "./Spec.ts"
 export const RunPlanTypeId = "~kurogo/test/Runner/RunPlan" as const
 
 /**
- * Named execution profile providing shared `"run"`/`"worker"` harnesses and
- * optional {@link Harness.HarnessOverride}s across all specs in a {@link RunPlan}.
+ * Runtime type identifier for {@link MatrixProfile} values created via
+ * {@link profile}.
+ *
+ * @stability experimental
+ * @category type IDs
+ * @since 0.1.0
+ */
+export const MatrixProfileTypeId = "~kurogo/test/Runner/MatrixProfile" as const
+
+const MatrixProfileVariance = {
+  _Provided: (_: unknown) => undefined,
+  _E: (_: never) => _,
+  _In: (_: never) => _,
+  _C: (_: never) => _
+}
+
+/**
+ * Named execution profile providing shared `"run"` harnesses and optional
+ * {@link Harness.HarnessOverride}s across all specs in a {@link RunPlan}.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface MatrixProfile<in Provided = never, out E = never, out In = never> {
+export interface MatrixProfile<
+  in Provided = never,
+  out E = never,
+  out In = never,
+  out C extends Harness.ClockMode = Harness.ClockMode
+> {
+  readonly [MatrixProfileTypeId]: {
+    readonly _Provided: Types.Contravariant<Provided>
+    readonly _E: Types.Covariant<E>
+    readonly _In: Types.Covariant<In>
+    readonly _C: Types.Covariant<C>
+  }
   readonly name: string
   readonly tags: ReadonlyArray<string>
-  readonly harness?: Harness.Harness<Provided, E, In, "run" | "worker", Harness.ClockMode> | undefined
-  readonly overrides: ReadonlyArray<Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>>
+  readonly harness?: Harness.Harness<Provided, E, In, "run", C> | undefined
+  readonly overrides: ReadonlyArray<
+    Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
+  >
   readonly concurrency?: number | undefined
 }
-
-/**
- * Compile-time verification ensuring a profile provides every service required
- * by all specs in a {@link RunPlan}.
- *
- * @stability experimental
- * @category utility types
- * @since 0.1.0
- */
-export type VerifyProfileSatisfies<Required, Provided> = [Exclude<Required, Provided>] extends [never] ? unknown
-  : {
-    readonly __error: "MissingHarnessServiceError: Profile does not provide all services required by specs"
-    readonly __missing: Exclude<Required, Provided>
-  }
 
 /**
  * Compiled, type-checked test execution plan returned by {@link plan}.
@@ -70,15 +90,42 @@ export type VerifyProfileSatisfies<Required, Provided> = [Exclude<Required, Prov
  * @category models
  * @since 0.1.0
  */
-export interface RunPlan<out RPlatform = never> {
+export interface RunPlan<out RPlatform = never> extends Pipeable.Pipeable, Inspectable.Inspectable {
   readonly [RunPlanTypeId]: {
     readonly _RPlatform: Types.Covariant<RPlatform>
   }
 }
 
-const RunPlanRegistry = new WeakMap<RunPlan<unknown>, Engine.RunPlanInternal>()
+/**
+ * Returns whether `u` is a {@link RunPlan}.
+ *
+ * @stability experimental
+ * @category guards
+ * @since 0.1.0
+ */
+export const isRunPlan = (u: unknown): u is RunPlan<unknown> => Predicate.hasProperty(u, RunPlanTypeId)
 
-const getPlanInternal = (runPlan: RunPlan<unknown>): Engine.RunPlanInternal => {
+const RunPlanRegistry = new WeakMap<RunPlan<unknown>, Planner.RunPlanInternal>()
+
+const RunPlanProto = {
+  [RunPlanTypeId]: {
+    _RPlatform: (_: never) => _
+  },
+  ...Inspectable.BaseProto,
+  toJSON(this: RunPlan<unknown>) {
+    const internal = RunPlanRegistry.get(this)
+    return {
+      _id: "kurogo/test/Runner/RunPlan",
+      specs: internal?.specs.length ?? 0,
+      profiles: internal?.profiles.map((p) => p.name) ?? []
+    }
+  },
+  pipe(this: unknown) {
+    return Pipeable.pipeArguments(this, arguments)
+  }
+}
+
+const getPlanInternal = (runPlan: RunPlan<unknown>): Planner.RunPlanInternal => {
   const internal = RunPlanRegistry.get(runPlan)
   if (internal === undefined) {
     throw new TypeError("Expected a RunPlan created by Runner.plan")
@@ -120,34 +167,124 @@ export interface RunOptions {
 export interface CliOptions extends RunOptions {
   /** Emit machine-readable JSON `RunReport` via {@link Reporter.json}. */
   readonly json: boolean
+  /** Unknown or malformed CLI arguments (surfaced as `PreRunViolation` by {@link runCli}). */
+  readonly errors: ReadonlyArray<string>
 }
 
+type OverrideIn<O> = O extends Harness.HarnessOverride<never, unknown, infer In, Harness.Tier, Harness.ClockMode> ? In
+  : never
+type OverrideError<O> = O extends Harness.HarnessOverride<never, infer E, unknown, Harness.Tier, Harness.ClockMode> ? E
+  : never
+
 /**
- * Declares a named {@link MatrixProfile} for {@link plan}.
+ * Declares a named {@link MatrixProfile} for {@link plan}, tracking both
+ * `harness` and `overrides` service requirements and {@link Harness.ClockMode}.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const profile = <Provided = never, E = never, In = never>(
+export const profile: {
+  <
+    const Overrides extends ReadonlyArray<
+      Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
+    > = readonly []
+  >(
+    name: string,
+    config?: {
+      readonly harness?: undefined
+      readonly overrides?: Overrides | undefined
+      readonly tags?: ReadonlyArray<string> | undefined
+      readonly concurrency?: number | undefined
+    } | undefined
+  ): MatrixProfile<
+    never,
+    OverrideError<Overrides[number]>,
+    OverrideIn<Overrides[number]>,
+    "any"
+  >
+  <
+    Provided,
+    E = never,
+    In = never,
+    C extends Harness.ClockMode = "any",
+    const Overrides extends ReadonlyArray<
+      Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
+    > = readonly []
+  >(
+    name: string,
+    config: {
+      readonly harness: Harness.Harness<Provided, E, In, "run", C>
+      readonly overrides?: Overrides | undefined
+      readonly tags?: ReadonlyArray<string> | undefined
+      readonly concurrency?: number | undefined
+    }
+  ): MatrixProfile<
+    Provided,
+    E | OverrideError<Overrides[number]>,
+    In | Exclude<OverrideIn<Overrides[number]>, Provided>,
+    C
+  >
+  <
+    Provided = never,
+    E = never,
+    In = never,
+    C extends Harness.ClockMode = "any",
+    const Overrides extends ReadonlyArray<
+      Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
+    > = readonly []
+  >(
+    name: string,
+    config?: {
+      readonly harness?: Harness.Harness<Provided, E, In, "run", C> | undefined
+      readonly overrides?: Overrides | undefined
+      readonly tags?: ReadonlyArray<string> | undefined
+      readonly concurrency?: number | undefined
+    } | undefined
+  ): MatrixProfile<
+    never,
+    E | OverrideError<Overrides[number]>,
+    In | OverrideIn<Overrides[number]>,
+    C | "any"
+  >
+} = ((
   name: string,
   config?: {
-    readonly harness?: Harness.Harness<Provided, E, In, "run" | "worker", Harness.ClockMode> | undefined
+    readonly harness?: Harness.Harness<never, unknown, unknown, "run", Harness.ClockMode> | undefined
     readonly overrides?:
       | ReadonlyArray<Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>>
       | undefined
     readonly tags?: ReadonlyArray<string> | undefined
     readonly concurrency?: number | undefined
   } | undefined
-): MatrixProfile<Provided, E, In> => ({
+): MatrixProfile<never, unknown, unknown, Harness.ClockMode> => ({
+  [MatrixProfileTypeId]: MatrixProfileVariance,
   name,
   tags: config?.tags ?? [],
   ...(config?.harness !== undefined ? { harness: config.harness } : {}),
   overrides: config?.overrides ?? [],
   ...(config?.concurrency !== undefined ? { concurrency: config.concurrency } : {})
-})
+})) as typeof profile
 
-type ProfileIn<P> = P extends MatrixProfile<never, unknown, infer In> ? In : never
+type ProfileIn<P> = P extends MatrixProfile<never, unknown, infer In, Harness.ClockMode> ? In : never
+
+type ProfileErrorsAgainstSpecs<Prof, Req, SpecClock extends Harness.ClockMode> = Prof extends
+  MatrixProfile<infer P, unknown, unknown, infer PC> ? (
+      | ([Exclude<Req, P>] extends [never] ? never : {
+        readonly __profileError: "MissingHarnessServiceError: Profile does not provide all services required by specs"
+        readonly __missing: Exclude<Req, P>
+      })
+      | ([Harness.MergeClock<SpecClock, PC>] extends [never] ? {
+          readonly __clockError:
+            "ClockModeConflict: cannot mix virtual TestClock with live browser/IO harnesses (use play.clock for browser fake timers)"
+        } :
+        never)
+    )
+  : never
+
+type CheckProfileAgainstSpecs<Prof, Req, SpecClock extends Harness.ClockMode> =
+  [ProfileErrorsAgainstSpecs<Prof, Req, SpecClock>] extends [never] ? unknown
+    : ProfileErrorsAgainstSpecs<Prof, Req, SpecClock>
 
 /**
  * Compiles explicit `specs` and optional matrix `profiles` into a typed
@@ -158,7 +295,8 @@ type ProfileIn<P> = P extends MatrixProfile<never, unknown, infer In> ? In : nev
  * - When `profiles` is omitted, every spec in `specs` must already satisfy
  *   `Spec<never, ClockMode>`.
  * - When `profiles` is provided, TypeScript verifies that **every** profile
- *   satisfies the union of all `Spec.Requirements<Specs[number]>`.
+ *   satisfies the union of all `Spec.Requirements<Specs[number]>` and is clock-
+ *   compatible with every spec's {@link Harness.ClockMode}.
  *
  * @stability experimental
  * @category constructors
@@ -177,17 +315,19 @@ export const plan: {
   <
     const Specs extends ReadonlyArray<Spec.Spec.Any>,
     const Profiles extends readonly [
-      MatrixProfile<never, unknown, unknown>,
-      ...ReadonlyArray<MatrixProfile<never, unknown, unknown>>
+      MatrixProfile<never, unknown, unknown, Harness.ClockMode>,
+      ...ReadonlyArray<MatrixProfile<never, unknown, unknown, Harness.ClockMode>>
     ]
   >(config: {
     readonly specs: Specs
     readonly profiles:
       & Profiles
       & {
-        readonly [K in keyof Profiles]: Profiles[K] extends MatrixProfile<infer P, unknown, unknown>
-          ? VerifyProfileSatisfies<Spec.Spec.Requirements<Specs[number]>, P>
-          : never
+        readonly [K in keyof Profiles]: CheckProfileAgainstSpecs<
+          Profiles[K],
+          Spec.Spec.Requirements<Specs[number]>,
+          Spec.Spec.ClockOf<Specs[number]>
+        >
       }
     readonly artifactsDir?: string | undefined
     readonly defaultArtifactPolicy?: PlayHarness.ArtifactPolicy | undefined
@@ -197,14 +337,14 @@ export const plan: {
   }): RunPlan<ProfileIn<Profiles[number]>>
 } = (config: {
   readonly specs: ReadonlyArray<Spec.Spec.Any>
-  readonly profiles?: ReadonlyArray<MatrixProfile<never, unknown, unknown>> | undefined
+  readonly profiles?: ReadonlyArray<MatrixProfile<never, unknown, unknown, Harness.ClockMode>> | undefined
   readonly artifactsDir?: string | undefined
   readonly defaultArtifactPolicy?: PlayHarness.ArtifactPolicy | undefined
   readonly defaultTimeout?: Duration.Input | undefined
   readonly defaultTeardownTimeout?: Duration.Input | undefined
   readonly concurrency?: number | undefined
 }): RunPlan<never> => {
-  const profiles: ReadonlyArray<Engine.ProfileConfigInternal> =
+  const profiles: ReadonlyArray<Planner.ProfileConfigInternal> =
     config.profiles !== undefined && config.profiles.length > 0
       ? config.profiles.map((p) => ({
         name: p.name,
@@ -218,11 +358,7 @@ export const plan: {
       }))
       : [{ name: "default", tags: [], overrides: [] }]
 
-  const runPlan: RunPlan<never> = {
-    [RunPlanTypeId]: {
-      _RPlatform: (_: never) => _
-    }
-  }
+  const runPlan = Object.create(RunPlanProto) as RunPlan<never>
   RunPlanRegistry.set(runPlan, {
     specs: config.specs.map((s) => Ast.getSpecNode(s)),
     profiles,
@@ -237,7 +373,8 @@ export const plan: {
 
 /**
  * Parses standard CLI arguments (`--filter`, `--tag`, `--profile`, `--seed`,
- * `--forbid-only`, `--json`, `--artifacts-dir`, `--concurrency`).
+ * `--forbid-only`, `--json`, `--artifacts-dir`, `--concurrency`), recording any
+ * unknown or malformed flags in {@link CliOptions.errors}.
  *
  * @stability experimental
  * @category cli
@@ -252,11 +389,20 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   let json = false
   let artifactsDir: string | undefined = undefined
   let concurrency: number | undefined = undefined
+  const errors: Array<string> = []
 
-  const readValue = (index: number, inline: string | undefined): readonly [string | undefined, number] => {
+  const readValue = (
+    index: number,
+    flag: string,
+    inline: string | undefined
+  ): readonly [string | undefined, number] => {
     if (inline !== undefined) return [inline, index]
     const next = argv[index + 1]
-    return next !== undefined && !next.startsWith("--") ? [next, index + 1] : [undefined, index]
+    if (next !== undefined && !next.startsWith("--")) {
+      return [next, index + 1]
+    }
+    errors.push(`Missing value for CLI flag "${flag}"`)
+    return [undefined, index]
   }
 
   for (let i = 0; i < argv.length; i++) {
@@ -268,61 +414,75 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
     switch (flag) {
       case "--filter":
       case "-f": {
-        const [val, next] = readValue(i, inline)
+        const [val, next] = readValue(i, flag, inline)
         filter = val
         i = next
         break
       }
       case "--tag":
       case "-t": {
-        const [val, next] = readValue(i, inline)
+        const [val, next] = readValue(i, flag, inline)
         tag = val
         i = next
         break
       }
       case "--profile":
       case "-p": {
-        const [val, next] = readValue(i, inline)
+        const [val, next] = readValue(i, flag, inline)
         profileName = val
         i = next
         break
       }
       case "--seed": {
-        const [val, next] = readValue(i, inline)
-        if (val !== undefined && Number.isFinite(Number(val))) {
-          seed = Number(val)
+        const [val, next] = readValue(i, flag, inline)
+        if (val !== undefined) {
+          const parsed = Number(val)
+          if (val.trim().length > 0 && Number.isFinite(parsed)) {
+            seed = parsed
+          } else {
+            errors.push(`Invalid --seed value: "${val}" (expected finite number)`)
+          }
         }
         i = next
         break
       }
       case "--artifacts-dir": {
-        const [val, next] = readValue(i, inline)
+        const [val, next] = readValue(i, flag, inline)
         artifactsDir = val
         i = next
         break
       }
       case "--concurrency":
       case "-c": {
-        const [val, next] = readValue(i, inline)
-        if (val !== undefined && Number.isInteger(Number(val)) && Number(val) > 0) {
-          concurrency = Number(val)
+        const [val, next] = readValue(i, flag, inline)
+        if (val !== undefined) {
+          const parsed = Number(val)
+          if (val.trim().length > 0 && Number.isInteger(parsed) && parsed > 0) {
+            concurrency = parsed
+          } else {
+            errors.push(`Invalid --concurrency value: "${val}" (expected positive integer)`)
+          }
         }
         i = next
         break
       }
       case "--forbid-only":
+        if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         forbidOnly = true
         break
       case "--json":
+        if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         json = true
         break
       default:
+        errors.push(`Unknown CLI argument: "${raw}"`)
         break
     }
   }
 
   return {
     json,
+    errors,
     ...(filter !== undefined ? { filter } : {}),
     ...(tag !== undefined ? { tag } : {}),
     ...(profileName !== undefined ? { profile: profileName } : {}),
@@ -346,15 +506,16 @@ export const run = <RPlatform>(
   options?: RunOptions | undefined
 ): Effect.Effect<Reporter.RunReport, never, RPlatform | Reporter.TestReporter> =>
   Effect.flatMap(Reporter.TestReporter, (reporter) =>
-    Engine.executePlan(
+    Engine.executePlan<RPlatform>(
       getPlanInternal(runPlan),
       options ?? {},
       (event) => reporter.onEvent(event)
-    ) as Effect.Effect<Reporter.RunReport, never, RPlatform>)
+    ))
 
 /**
  * Executes a {@link RunPlan} as a pull-based `Stream` of live
- * {@link Reporter.RunnerEvent}s.
+ * {@link Reporter.RunnerEvent}s backed by `Stream.callback` so early stream
+ * cancellation cleanly interrupts the run and closes all scopes.
  *
  * @stability experimental
  * @category execution
@@ -364,24 +525,15 @@ export const stream = <RPlatform>(
   runPlan: RunPlan<RPlatform>,
   options?: RunOptions | undefined
 ): Stream.Stream<Reporter.RunnerEvent, never, RPlatform> =>
-  Stream.unwrap(
-    Effect.gen(function*() {
-      const queue = yield* Queue.unbounded<Reporter.RunnerEvent | null>()
-      const fiber = yield* Effect.forkDetach(
-        Engine.executePlan(
-          getPlanInternal(runPlan),
-          options ?? {},
-          (event) => Queue.offer(queue, event).pipe(Effect.asVoid)
-        ).pipe(
-          Effect.ensuring(Queue.offer(queue, null).pipe(Effect.asVoid))
-        )
+  Stream.callback<Reporter.RunnerEvent, never, RPlatform>(
+    Effect.fnUntraced(function*(queue) {
+      yield* Engine.executePlan<RPlatform>(
+        getPlanInternal(runPlan),
+        options ?? {},
+        (event) => Queue.offer(queue, event).pipe(Effect.asVoid)
       )
-      return Stream.fromQueue(queue).pipe(
-        Stream.takeUntil((item) => item === null),
-        Stream.filter((item): item is Reporter.RunnerEvent => item !== null),
-        Stream.ensuring(Fiber.interrupt(fiber))
-      )
-    }) as Effect.Effect<Stream.Stream<Reporter.RunnerEvent, never, RPlatform>, never, RPlatform>
+      yield* Queue.end(queue)
+    })
   )
 
 const readRuntimeArgv = (): ReadonlyArray<string> => {
@@ -398,32 +550,42 @@ const setRuntimeExitCode = (code: number): void => {
 
 /**
  * Executes a {@link RunPlan} as a one-shot CLI entrypoint: parses CLI flags
- * (defaults to `process.argv.slice(2)`), selects {@link Reporter.json} or
- * {@link Reporter.terminal}, and sets `process.exitCode = 1` if any test
- * failed, was blocked, or triggered pre-run / teardown failures.
+ * (defaults to `process.argv.slice(2)`), reports unknown/invalid flags as
+ * `PreRunViolation`, selects {@link Reporter.json} or {@link Reporter.terminal},
+ * and sets `process.exitCode = 1` if any test failed, was blocked, or triggered
+ * pre-run / teardown failures.
  *
  * @stability experimental
  * @category cli
  * @since 0.1.0
  */
-export const runCli = <RPlatform>(
+export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep = never>(
   runPlan: RunPlan<RPlatform>,
   options?: {
     readonly argv?: ReadonlyArray<string> | undefined
-    readonly reporter?: Layer.Layer<Reporter.TestReporter> | undefined
+    readonly reporter?: Layer.Layer<Reporter.TestReporter, ERep, RRep> | undefined
     readonly setExitCode?: boolean | undefined
   } | undefined
-): Effect.Effect<Reporter.RunReport, never, RPlatform> =>
-  Effect.gen(function*() {
-    const cli = parseArgs(options?.argv ?? readRuntimeArgv())
-    const reporterLayer = options?.reporter ?? (cli.json ? Reporter.json : Reporter.terminal)
-    const report = yield* run(runPlan, cli).pipe(Effect.provide(reporterLayer))
-    const hasFailure = report.failed > 0 ||
-      report.blocked > 0 ||
-      report.preRunFailures.length > 0 ||
-      report.teardownFailures.length > 0
-    if (options?.setExitCode !== false && hasFailure) {
-      setRuntimeExitCode(1)
-    }
-    return report
-  })
+): Effect.fn.Return<Reporter.RunReport, ERep, RPlatform | RRep> {
+  const cli = parseArgs(options?.argv ?? readRuntimeArgv())
+  const reporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
+    ((cli.json ? Reporter.json : Reporter.terminal) as Layer.Layer<Reporter.TestReporter, ERep, RRep>)
+  const runOpts: Planner.RunOptionsInternal = {
+    ...cli,
+    ...(cli.errors.length > 0 ? { preRunErrors: cli.errors } : {})
+  }
+  const report = yield* Effect.flatMap(Reporter.TestReporter, (reporter) =>
+    Engine.executePlan<RPlatform>(
+      getPlanInternal(runPlan),
+      runOpts,
+      (event) => reporter.onEvent(event)
+    )).pipe(Effect.provide(reporterLayer))
+  const hasFailure = report.failed > 0 ||
+    report.blocked > 0 ||
+    report.preRunFailures.length > 0 ||
+    report.teardownFailures.length > 0
+  if (options?.setExitCode !== false && hasFailure) {
+    setRuntimeExitCode(1)
+  }
+  return report
+})

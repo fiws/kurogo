@@ -9,14 +9,17 @@
  * @stability experimental
  * @since 0.1.0
  */
+import * as Cause from "effect/Cause"
 import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import * as HttpServer from "effect/http/HttpServer"
 import * as Layer from "effect/Layer"
 import * as NetAddress from "effect/net/NetAddress"
+import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Redacted from "effect/Redacted"
@@ -24,9 +27,22 @@ import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Runtime from "../testing/internal/runtime.ts"
-import * as Harness from "./Harness.ts"
+import type * as Harness from "./Harness.ts"
+import * as Ast from "./internal/ast.ts"
 
 const MAX_LOG_LINES = 200
+const DEFAULT_HTTP_PROBE_INTERVAL: Duration.Input = "100 millis"
+const DRAIN_GRACE_TIMEOUT: Duration.Input = "250 millis"
+const OUTER_BUILD_TIMEOUT_GRACE_MS = 250
+
+/**
+ * Runtime type identifier for {@link ServerStartupError} instances.
+ *
+ * @stability experimental
+ * @category type IDs
+ * @since 0.1.0
+ */
+export const ServerStartupErrorTypeId = "~kurogo/test/ServerHarness/ServerStartupError" as const
 
 /**
  * Service exposing a running application server's resolved base URL, bounded
@@ -44,20 +60,24 @@ export class AppServer extends Context.Service<AppServer, {
 }>()("kurogo/test/AppServer") {}
 
 /**
- * Structured error raised when a {@link ServerHarness} fails to boot, exits
+ * Structured error raised when a `ServerHarness` fails to boot, exits
  * prematurely, or crashes mid-run.
  *
  * @stability experimental
  * @category errors
  * @since 0.1.0
  */
-export class ServerStartupError extends Schema.TaggedError<ServerStartupError>()("ServerStartupError", {
+export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
+  "kurogo/test/ServerHarness/ServerStartupError"
+)("ServerStartupError", {
   id: Schema.String,
-  reason: Schema.Literals(["exited-early", "crashed", "timeout", "probe-failed", "spawn-failed", "invalid-address"]),
+  reason: Schema.Literals(["exited-early", "crashed", "timeout", "spawn-failed", "invalid-address"]),
   exitCode: Schema.optional(Schema.Int),
   logs: Schema.Array(Schema.String),
   cause: Schema.optional(Schema.Defect())
 }) {
+  readonly [ServerStartupErrorTypeId] = ServerStartupErrorTypeId
+
   override get message(): string {
     const header = this.exitCode !== undefined
       ? `Server harness "${this.id}" failed (${this.reason}, exitCode=${this.exitCode})`
@@ -73,6 +93,16 @@ export class ServerStartupError extends Schema.TaggedError<ServerStartupError>()
     return parts.join("\n")
   }
 }
+
+/**
+ * Returns whether `u` is a {@link ServerStartupError}.
+ *
+ * @stability experimental
+ * @category guards
+ * @since 0.1.0
+ */
+export const isServerStartupError = (u: unknown): u is ServerStartupError =>
+  Predicate.hasProperty(u, ServerStartupErrorTypeId)
 
 /**
  * Readiness strategy used by {@link command} to detect when a spawned server
@@ -129,7 +159,6 @@ export interface CommandServerOptions<R = never, T extends Harness.Tier = "run">
 
 interface FetchResponseLike {
   readonly status: number
-  readonly ok: boolean
 }
 
 type FetchFn = (
@@ -139,7 +168,7 @@ type FetchFn = (
 
 const getGlobalFetch = (): FetchFn | undefined => {
   const g = globalThis as { readonly fetch?: unknown }
-  return typeof g.fetch === "function" ? (g.fetch as FetchFn) : undefined
+  return Predicate.isFunction(g.fetch) ? (g.fetch as FetchFn) : undefined
 }
 
 const probeHttpOnce = (
@@ -153,35 +182,23 @@ const probeHttpOnce = (
       try: async (signal) => {
         const res = await fetchFn(url, { signal })
         if (expectedStatus === undefined) return res.status >= 200 && res.status < 400
-        return typeof expectedStatus === "function" ? expectedStatus(res.status) : res.status === expectedStatus
+        return Predicate.isFunction(expectedStatus) ? expectedStatus(res.status) : res.status === expectedStatus
       },
       catch: () => false
     }).pipe(Effect.catch(() => Effect.succeed(false)))
   })
 
 const pollHttpUntilReady = (
-  id: string,
   url: string,
   expectedStatus: number | ((status: number) => boolean) | undefined,
-  interval: Duration.Input,
-  getLogs: () => ReadonlyArray<string>
-): Effect.Effect<string, ServerStartupError> =>
+  interval: Duration.Input
+): Effect.Effect<string> =>
   probeHttpOnce(url, expectedStatus).pipe(
     Effect.repeat({
       schedule: Schedule.spaced(interval),
       until: (ready) => ready
     }),
-    Effect.as(url),
-    Effect.catchCause((cause) =>
-      Effect.fail(
-        new ServerStartupError({
-          id,
-          reason: "probe-failed",
-          logs: [...getLogs()],
-          cause
-        })
-      )
-    )
+    Effect.as(url)
   )
 
 const pushLogLine = (ring: Array<string>, line: string): void => {
@@ -206,34 +223,6 @@ const formatHttpAddress = (address: HttpServer.HttpServer["Service"]["address"])
   return undefined
 }
 
-const buildTierHarness = <Out, E, In, T extends Harness.Tier>(
-  tier: T,
-  id: string,
-  layer: Layer.Layer<Out, E, In>,
-  options?: {
-    readonly buildTimeout?: Duration.Input | undefined
-    readonly teardownTimeout?: Duration.Input | undefined
-  }
-): Harness.Harness<Out, E, In, T, "live"> => {
-  const harnessOptions: Harness.HarnessOptions<"live"> = {
-    clock: "live",
-    ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
-    ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
-  }
-  switch (tier) {
-    case "run":
-      return Harness.run(id, layer, harnessOptions) as unknown as Harness.Harness<Out, E, In, T, "live">
-    case "worker":
-      return Harness.worker(id, layer, harnessOptions) as unknown as Harness.Harness<Out, E, In, T, "live">
-    case "suite":
-      return Harness.suite(id, layer, harnessOptions) as unknown as Harness.Harness<Out, E, In, T, "live">
-    case "test":
-      return Harness.test(id, layer, harnessOptions) as unknown as Harness.Harness<Out, E, In, T, "live">
-    case "attempt":
-      return Harness.attempt(id, layer, harnessOptions) as unknown as Harness.Harness<Out, E, In, T, "live">
-  }
-}
-
 /**
  * Wraps an in-process Effect `HttpServer` layer (such as `HttpRouter.serve(...)`
  * backed by `NodeHttpServer.layer(createServer, { port: 0 })`) as a typed
@@ -249,7 +238,35 @@ const buildTierHarness = <Out, E, In, T extends Harness.Tier>(
  * @category constructors
  * @since 0.1.0
  */
-export const inProcess = <E, R, T extends Harness.Tier = "run">(
+export const inProcess: {
+  <E, R>(
+    id: string,
+    serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
+    options?: {
+      readonly tier?: undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
+  ): Harness.Harness<AppServer, E | ServerStartupError, R, "run", "live">
+  <E, R, T extends Harness.Tier>(
+    id: string,
+    serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
+    options: {
+      readonly tier: T
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    }
+  ): Harness.Harness<AppServer, E | ServerStartupError, R, T, "live">
+  <E, R, T extends Harness.Tier = "run">(
+    id: string,
+    serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
+    options?: {
+      readonly tier?: T | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
+  ): Harness.Harness<AppServer, E | ServerStartupError, R, T | "run", "live">
+} = (<E, R, T extends Harness.Tier = "run">(
   id: string,
   serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
   options?: {
@@ -257,7 +274,7 @@ export const inProcess = <E, R, T extends Harness.Tier = "run">(
     readonly buildTimeout?: Duration.Input | undefined
     readonly teardownTimeout?: Duration.Input | undefined
   } | undefined
-): Harness.Harness<AppServer, E | ServerStartupError, R, T, "live"> => {
+): Harness.Harness<AppServer, E | ServerStartupError, R, Harness.Tier, "live"> => {
   const tier = (options?.tier ?? "run") as T
   const builtLayer: Layer.Layer<AppServer, E | ServerStartupError, R> = Layer.effect(
     AppServer,
@@ -279,8 +296,12 @@ export const inProcess = <E, R, T extends Harness.Tier = "run">(
     })
   ).pipe(Layer.provide(serverLayer))
 
-  return buildTierHarness(tier, id, builtLayer, options)
-}
+  return Ast.makeTierHarness(tier, id, builtLayer, {
+    clock: "live",
+    ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
+    ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
+  })
+}) as typeof inProcess
 
 /**
  * Spawns an external CLI server process (`vite`, `pnpm dev`, Go/Rust binary,
@@ -293,13 +314,48 @@ export const inProcess = <E, R, T extends Harness.Tier = "run">(
  * @category constructors
  * @since 0.1.0
  */
-export const command = <R = never, T extends Harness.Tier = "run">(
+export const command: {
+  <R = never>(
+    id: string,
+    options: Omit<CommandServerOptions<R, "run">, "tier"> & { readonly tier?: undefined }
+  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, "run", "live">
+  <R = never, T extends Harness.Tier = "run">(
+    id: string,
+    options: CommandServerOptions<R, T> & { readonly tier: T }
+  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T, "live">
+  <R = never, T extends Harness.Tier = "run">(
+    id: string,
+    options: CommandServerOptions<R, T>
+  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T | "run", "live">
+} = (<R = never, T extends Harness.Tier = "run">(
   id: string,
   options: CommandServerOptions<R, T>
-): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T, "live"> => {
+): Harness.Harness<
+  AppServer,
+  ServerStartupError,
+  ChildProcessSpawner.ChildProcessSpawner | R,
+  Harness.Tier,
+  "live"
+> => {
   const tier = (options.tier ?? "run") as T
   const buildTimeout = options.buildTimeout ?? "30 seconds"
   const teardownTimeout = options.teardownTimeout ?? "10 seconds"
+
+  const compiledPattern: RegExp | undefined = options.ready._tag === "LogUrl" || options.ready._tag === "LogMatch"
+    ? new RegExp(options.ready.pattern.source, options.ready.pattern.flags.replace(/[gy]/g, ""))
+    : undefined
+
+  const matchLine = (line: string): string | undefined => {
+    if (compiledPattern === undefined) return undefined
+    if (options.ready._tag === "LogUrl") {
+      const match = compiledPattern.exec(line)
+      return match !== null && Predicate.isString(match[1]) && match[1].length > 0 ? match[1] : undefined
+    }
+    if (options.ready._tag === "LogMatch") {
+      return compiledPattern.test(line) ? options.ready.url : undefined
+    }
+    return undefined
+  }
 
   const layer: Layer.Layer<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R> = Layer.effect(
     AppServer,
@@ -354,20 +410,6 @@ export const command = <R = never, T extends Harness.Tier = "run">(
       const logs: Array<string> = []
       const readyDeferred = yield* Deferred.make<string, ServerStartupError>()
       const crashDeferred = yield* Deferred.make<ServerStartupError>()
-      let isReady = false
-
-      const matchLine = (line: string): string | undefined => {
-        if (options.ready._tag === "LogUrl") {
-          const safe = new RegExp(options.ready.pattern.source, options.ready.pattern.flags.replace("g", ""))
-          const match = safe.exec(line)
-          return match !== null && typeof match[1] === "string" && match[1].length > 0 ? match[1] : undefined
-        }
-        if (options.ready._tag === "LogMatch") {
-          const safe = new RegExp(options.ready.pattern.source, options.ready.pattern.flags.replace("g", ""))
-          return safe.test(line) ? options.ready.url : undefined
-        }
-        return undefined
-      }
 
       const linesFrom = (stream: Stream.Stream<Uint8Array, unknown>) =>
         stream.pipe(
@@ -382,12 +424,9 @@ export const command = <R = never, T extends Harness.Tier = "run">(
         Stream.runForEach((line) =>
           Effect.suspend(() => {
             pushLogLine(logs, line)
-            if (!isReady) {
-              const matchedUrl = matchLine(line)
-              if (matchedUrl !== undefined) {
-                isReady = true
-                return Deferred.succeed(readyDeferred, matchedUrl).pipe(Effect.asVoid)
-              }
+            const matchedUrl = matchLine(line)
+            if (matchedUrl !== undefined) {
+              return Deferred.succeed(readyDeferred, matchedUrl).pipe(Effect.asVoid)
             }
             return Effect.void
           })
@@ -395,49 +434,59 @@ export const command = <R = never, T extends Harness.Tier = "run">(
         Effect.forkScoped
       )
 
-      // Monitor child process exit both during startup (fail readyDeferred fast)
-      // and after startup (signal crashDeferred for mid-run crash supervision).
-      const exitFiber = yield* handle.exitCode.pipe(
+      // Coordinate Http readiness atomically through `readyDeferred` so early exit
+      // and HTTP readiness can never both win.
+      if (options.ready._tag === "Http") {
+        const httpReady = options.ready
+        yield* pollHttpUntilReady(
+          httpReady.url,
+          httpReady.expectedStatus,
+          httpReady.interval ?? DEFAULT_HTTP_PROBE_INTERVAL
+        ).pipe(
+          Effect.flatMap((url) => Deferred.succeed(readyDeferred, url)),
+          Effect.asVoid,
+          Effect.forkScoped
+        )
+      }
+
+      // Monitor child process exit: ignore scope-teardown interruption, allow a brief
+      // grace window for final stderr lines to flush, and fail readyDeferred or signal crashDeferred.
+      yield* handle.exitCode.pipe(
         Effect.exit,
-        Effect.flatMap((exit) =>
-          Effect.suspend(() => {
-            const exitCode = exit._tag === "Success" ? Number(exit.value) : undefined
-            const err = new ServerStartupError({
+        Effect.flatMap((exit) => {
+          if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+            return Effect.void
+          }
+          return Effect.gen(function*() {
+            yield* Fiber.await(drainFiber).pipe(Effect.timeoutOption(DRAIN_GRACE_TIMEOUT))
+            const exitCode = Exit.isSuccess(exit) ? Number(exit.value) : undefined
+            const cause = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+            const earlyErr = new ServerStartupError({
               id,
-              reason: isReady ? "crashed" : "exited-early",
+              reason: "exited-early",
               ...(exitCode !== undefined ? { exitCode } : {}),
+              ...(cause !== undefined ? { cause } : {}),
               logs: [...logs]
             })
-            if (!isReady) {
-              return Deferred.fail(readyDeferred, err).pipe(Effect.asVoid)
+            const wonEarly = yield* Deferred.fail(readyDeferred, earlyErr)
+            if (!wonEarly) {
+              yield* Deferred.succeed(
+                crashDeferred,
+                new ServerStartupError({
+                  id,
+                  reason: "crashed",
+                  ...(exitCode !== undefined ? { exitCode } : {}),
+                  ...(cause !== undefined ? { cause } : {}),
+                  logs: [...logs]
+                })
+              )
             }
-            return Deferred.succeed(crashDeferred, err).pipe(Effect.asVoid)
           })
-        ),
+        }),
         Effect.forkScoped
       )
 
-      const waitForReady: Effect.Effect<string, ServerStartupError> = options.ready._tag === "Http"
-        ? Effect.raceFirst(
-          pollHttpUntilReady(
-            id,
-            options.ready.url,
-            options.ready.expectedStatus,
-            options.ready.interval ?? "100 millis",
-            () => logs
-          ).pipe(
-            Effect.tap((url) =>
-              Effect.sync(() => {
-                isReady = true
-                void url
-              })
-            )
-          ),
-          Deferred.await(readyDeferred)
-        )
-        : Deferred.await(readyDeferred)
-
-      const resolvedUrl = yield* waitForReady.pipe(
+      const resolvedUrl = yield* Deferred.await(readyDeferred).pipe(
         Effect.timeoutOrElse({
           duration: buildTimeout,
           orElse: () =>
@@ -448,8 +497,7 @@ export const command = <R = never, T extends Harness.Tier = "run">(
                 logs: [...logs]
               })
             )
-        }),
-        Effect.onError(() => Effect.all([Fiber.interrupt(drainFiber), Fiber.interrupt(exitFiber)], { discard: true }))
+        })
       )
 
       return AppServer.of({
@@ -460,11 +508,14 @@ export const command = <R = never, T extends Harness.Tier = "run">(
     })
   )
 
-  return buildTierHarness(tier, id, layer, {
-    buildTimeout,
-    teardownTimeout
-  })
-}
+  return Ast.makeTierHarness(
+    tier,
+    id,
+    layer,
+    { clock: "live", buildTimeout, teardownTimeout },
+    { buildTimeoutGraceMs: OUTER_BUILD_TIMEOUT_GRACE_MS }
+  )
+}) as typeof command
 
 /**
  * Connects to an already-running server at `url`, optionally verifying a health
@@ -490,7 +541,7 @@ export const external = (
     Effect.gen(function*() {
       if (options?.healthPath !== undefined) {
         const healthUrl = new URL(options.healthPath, url).toString()
-        yield* pollHttpUntilReady(id, healthUrl, options.expectedStatus, "150 millis", () => []).pipe(
+        yield* pollHttpUntilReady(healthUrl, options.expectedStatus, DEFAULT_HTTP_PROBE_INTERVAL).pipe(
           Effect.timeoutOrElse({
             duration: buildTimeout,
             orElse: () =>
@@ -512,8 +563,11 @@ export const external = (
     })
   )
 
-  return Harness.run(id, layer, {
-    clock: "live",
-    buildTimeout
-  })
+  return Ast.makeTierHarness(
+    "run",
+    id,
+    layer,
+    { clock: "live", buildTimeout },
+    { buildTimeoutGraceMs: OUTER_BUILD_TIMEOUT_GRACE_MS }
+  )
 }
