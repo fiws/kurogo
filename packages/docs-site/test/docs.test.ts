@@ -429,7 +429,7 @@ describe("buildDocsSiteData", () => {
     assert.isTrue(data.searchIndex.some((item) => item.path === "/playground"))
     assert.deepStrictEqual(
       data.groups.map((group) => group.label),
-      ["kurogo", "kurogo/browsers", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
+      ["kurogo", "kurogo/browsers", "kurogo/test", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
     )
 
     const cdpClient = data.modulesBySlug["cdp/CdpClient"]

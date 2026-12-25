@@ -932,6 +932,7 @@ export const makePlayNetwork = (
       return runStep(
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function*() {
+            yield* Runtime.recordCheckEffect(`Network.expect(${def.name})`)
             const entry = yield* rt.network.waitForNext(def, def.name, {
               page,
               timeout,
@@ -1016,6 +1017,7 @@ export const makePlayNetwork = (
 
         return runStep(
           Effect.gen(function*() {
+            yield* Runtime.recordCheckEffect(label)
             const waitResult = yield* rt.network.waitForPending(isReadyOrViolated, options?.timeout, undefined, page)
             if (Option.isNone(waitResult.timedOut) && defs.length > 0) {
               yield* Effect.yieldNow
@@ -1050,6 +1052,7 @@ export const makePlayNetwork = (
       return runStep(
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function*() {
+            yield* Runtime.recordCheckEffect(`Network.expectExact(${def.name})`)
             const waitResult = yield* rt.network.waitForPending(
               (entries) => {
                 const candidate = includeKept ? entries : entries.filter((entry) => !entry.kept)
@@ -1111,6 +1114,7 @@ export const makePlayNetwork = (
       return runStep(
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function*() {
+            yield* Runtime.recordCheckEffect(`Network.expectRecorded(${def.name})`)
             const waitResult = yield* rt.network.waitForNextRecorded(def, page, timeout, restore)
             if (waitResult._tag === "NotRecorded") {
               return yield* Effect.fail(
@@ -1257,7 +1261,7 @@ export const makePlayNetwork = (
       const site = Runtime.callSite(network.expectNone)
       const includeKept = options?.includeKept === true
       return runStep(
-        Effect.suspend(() => {
+        Effect.flatMap(Runtime.recordCheckEffect("Network.expectNone()"), () => {
           const { kept, visible } = partitionPending(rt.network.getPending(page), includeKept)
           if (visible.length === 0) return Effect.void
           return Effect.fail(
