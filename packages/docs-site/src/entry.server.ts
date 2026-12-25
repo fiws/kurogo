@@ -18,6 +18,7 @@ export default layerHttp(App, {
 
 export const prerender: ReadonlyArray<string> = [
   "/",
+  "/test-runner",
   "/troubleshooting",
   "/playground",
   "/reference",

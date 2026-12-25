@@ -7,6 +7,48 @@
  * `Workbench` case openers, and `"run"`-tier browser pool harnesses with
  * automatically derived {@link Harness.ResourceCapacity} permits.
  *
+ * **Example** (Composing a `PlayPreset`, `AppServer`, and `Workbench` harness)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Locator } from "kurogo"
+ * import { PlayHarness, ServerHarness, Spec } from "kurogo/test"
+ * import { Play } from "kurogo/testing"
+ *
+ * const BasePlay = PlayHarness.open({
+ *   failOnPageError: true,
+ *   viewport: { width: 1280, height: 800 }
+ * })
+ *
+ * const CheckoutPlay = BasePlay.extend({ url: "/checkout" })
+ *
+ * const App = ServerHarness.external("app/Server", "http://127.0.0.1:3000")
+ * const Wb = PlayHarness.workbenchFromServer(App)
+ *
+ * export const checkoutSpec = Spec.given("checkout page", CheckoutPlay, [
+ *   Spec.test("renders submit button", () =>
+ *     Effect.gen(function*() {
+ *       const play = yield* Play.Play
+ *       yield* play.expect(Locator.role("button", { name: "Pay" })).toBeVisible()
+ *     }))
+ * ]).pipe(
+ *   Spec.provide(App),
+ *   Spec.provide(PlayHarness.chromium({ max: 2, maxPagesPerBrowser: 4 }))
+ * )
+ *
+ * export const componentSpec = Spec.given(
+ *   "saved todo case",
+ *   PlayHarness.workbench("TodoItem/saved", { failOnPageError: true }),
+ *   [
+ *     Spec.test("shows saved label", () =>
+ *       Effect.gen(function*() {
+ *         const play = yield* Play.Play
+ *         yield* play.expect(Locator.role("button")).toHaveText("saved")
+ *       }))
+ *   ]
+ * ).pipe(Spec.provide(Wb))
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */

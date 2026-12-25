@@ -7,6 +7,42 @@
  * its own Effect `Scope` and `Layer.MemoMap`, enforcing compile-time tier
  * monotonicity and clock compatibility across composed graphs.
  *
+ * **Example** (Composing multi-tier harnesses and overriding in a profile)
+ *
+ * ```ts
+ * import { Context, Effect, Layer } from "effect"
+ * import { Harness } from "kurogo/test"
+ *
+ * class Database extends Context.Service<Database, {
+ *   readonly query: (sql: string) => Effect.Effect<ReadonlyArray<string>>
+ * }>()("app/Database") {}
+ *
+ * class RequestTx extends Context.Service<RequestTx, {
+ *   readonly db: Database["Service"]
+ * }>()("app/RequestTx") {}
+ *
+ * // Built once for the entire run
+ * const DbHarness = Harness.run(
+ *   "app/Database",
+ *   Layer.succeed(Database, { query: () => Effect.succeed(["row-1"]) })
+ * )
+ *
+ * // Built fresh on every test attempt, wired monotonically to the run-tier DB
+ * const TxHarness = Harness.attempt(
+ *   "app/RequestTx",
+ *   Layer.effect(RequestTx, Effect.map(Database, (db) => ({ db })))
+ * ).pipe(Harness.provide(DbHarness))
+ *
+ * // Typed replacement for a matrix profile
+ * const MemoryDbOverride = Harness.override(
+ *   DbHarness,
+ *   Layer.succeed(Database, { query: () => Effect.succeed(["fake-row"]) })
+ * )
+ *
+ * void TxHarness
+ * void MemoryDbOverride
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */
@@ -601,6 +637,15 @@ const downgradeVirtualClock = (node: Ast.HarnessInternal): Ast.HarnessInternal =
  * Explicit escape hatch permitting a `"virtual"`-clock harness to be composed
  * alongside `"live"` harnesses (for hybrid tests driving a real browser against
  * an in-process server with isolated virtual time).
+ *
+ * **Example** (Bridging virtual `TestClock` alongside a live harness)
+ *
+ * ```ts
+ * import { Harness } from "kurogo/test"
+ *
+ * const BridgedClock = Harness.bridgeLiveClock(Harness.testClock())
+ * void BridgedClock
+ * ```
  *
  * @stability experimental
  * @category combinators

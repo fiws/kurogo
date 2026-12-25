@@ -589,6 +589,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
   const pkgJsonPath = path.join(kurogoDir, "package.json")
   const docgenJsonPath = path.join(kurogoDir, "docgen.json")
   const readmePath = path.join(kurogoDir, "README.md")
+  const testRunnerPath = path.join(repoRoot, "packages/docs-site/content/test-runner.md")
   const troubleshootingPath = path.join(repoRoot, "packages/docs-site/content/troubleshooting.md")
 
   if (!fs.existsSync(modulesDir)) {
@@ -676,7 +677,15 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       prependToc: [{ id: "interactive-demo", text: "Interactive demo", depth: 2 }]
     })
 
-    // 1b. Parse CI & Troubleshooting guide
+    // 1b. Parse Test Runner guide
+    const testRunner = buildGuidePageData({
+      filePath: testRunnerPath,
+      defaultTitle: "Effect-Native Test Runner (kurogo/test)",
+      defaultDescription:
+        "Four-tier monotonic harnesses, branching Given specs, compile-time clock isolation, managed servers, Play/Workbench integration, and structured reporting."
+    })
+
+    // 1c. Parse CI & Troubleshooting guide
     const troubleshooting = buildGuidePageData({
       filePath: troubleshootingPath,
       defaultTitle: "CI & Troubleshooting",
@@ -705,6 +714,16 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         keywords: "playground demo interactive sandbox locator intercept dialog play strict mode live"
       },
       {
+        id: "guide:test-runner",
+        title: testRunner.title,
+        subtitle: "Guide · Harnesses, Spec, Given, Assert, ServerHarness, PlayHarness, Runner",
+        kind: "guide",
+        path: "/test-runner",
+        hash: null,
+        keywords:
+          "test runner kurogo/test harness spec given assert serverharness playharness reporter runner manifest matrix profile clock"
+      },
+      {
         id: "guide:troubleshooting",
         title: troubleshooting.title,
         subtitle: "Guide · GitHub Actions, Docker, Linux sandbox, and launch errors",
@@ -726,6 +745,20 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
           path: "/",
           hash: tocItem.id,
           keywords: `guide readme ${tocItem.text}`
+        })
+      }
+    }
+
+    for (const tocItem of testRunner.toc) {
+      if (tocItem.depth === 2) {
+        searchIndex.push({
+          id: `test-runner:${tocItem.id}`,
+          title: tocItem.text,
+          subtitle: testRunner.title,
+          kind: "guide",
+          path: "/test-runner",
+          hash: tocItem.id,
+          keywords: `test runner kurogo/test harness spec given assert ${tocItem.text}`
         })
       }
     }
@@ -1245,6 +1278,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       repoUrl,
       palette,
       guide,
+      testRunner,
       troubleshooting,
       groups,
       modules,
@@ -1273,9 +1307,11 @@ export const docsPlugin = (repoRoot: string): Plugin => {
       if (id !== RESOLVED_VIRTUAL_ID) return
       const kurogoDir = path.join(repoRoot, "packages/kurogo")
       const readmePath = path.join(kurogoDir, "README.md")
+      const testRunnerPath = path.join(repoRoot, "packages/docs-site/content/test-runner.md")
       const troubleshootingPath = path.join(repoRoot, "packages/docs-site/content/troubleshooting.md")
       const modulesDir = path.join(kurogoDir, "docs/modules")
       this.addWatchFile(readmePath)
+      this.addWatchFile(testRunnerPath)
       this.addWatchFile(troubleshootingPath)
       if (fs.existsSync(modulesDir)) {
         for (const rel of fs.globSync("**/*.ts.md", { cwd: modulesDir })) {

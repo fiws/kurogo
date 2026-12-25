@@ -7,6 +7,37 @@
  * (`yield* MyGiven` inside `Effect.gen`), enabling typed prefix sharing across
  * branching test subtrees without boilerplate service classes.
  *
+ * **Example** (Sharing scoped preconditions across a branching `Spec.given` tree)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Assert, Given, Spec } from "kurogo/test"
+ *
+ * const Account = Given.suite(
+ *   "Account",
+ *   Effect.succeed({ id: "acc_1", role: "admin" as const })
+ * )
+ *
+ * const Session = Given.attempt(
+ *   "Session",
+ *   Effect.gen(function*() {
+ *     const account = yield* Account
+ *     return { token: `tok_${account.id}` }
+ *   })
+ * )
+ *
+ * export const authSpec = Spec.given("with seeded account", Account, [
+ *   Spec.given("with active session", Session, [
+ *     Spec.test("derives token from account", () =>
+ *       Effect.gen(function*() {
+ *         const account = yield* Account
+ *         const session = yield* Session
+ *         yield* Assert.strictEqual(session.token, `tok_${account.id}`)
+ *       }))
+ *   ])
+ * ])
+ * ```
+ *
  * @stability experimental
  * @since 0.1.0
  */
