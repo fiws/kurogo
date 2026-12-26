@@ -505,6 +505,10 @@ export const executeAttempt = Effect.fnUntraced(function*(
     const serviceContext = Stores.mergeTierContextsUpTo(tierContexts, "attempt")
 
     if (buildFailure !== undefined) {
+      const bodyTd = yield* closeBodyScopeOnce(Exit.fail(buildFailure))
+      if (bodyTd !== undefined) onSecondaryTeardownFailure(bodyTd)
+      const attemptTd = yield* closeAttemptScopeOnce(Exit.fail(buildFailure))
+      if (attemptTd !== undefined) onSecondaryTeardownFailure(attemptTd)
       const allServers = Array.from(appServerSet)
       if (
         shouldCaptureOnFailure() &&
@@ -517,10 +521,6 @@ export const executeAttempt = Effect.fnUntraced(function*(
           Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
         )
       }
-      const bodyTd = yield* closeBodyScopeOnce(Exit.fail(buildFailure))
-      if (bodyTd !== undefined) onSecondaryTeardownFailure(bodyTd)
-      const attemptTd = yield* closeAttemptScopeOnce(Exit.fail(buildFailure))
-      if (attemptTd !== undefined) onSecondaryTeardownFailure(attemptTd)
       return {
         status: (isBlocked ? "blocked" : "failed") as Reporter.TestResult["status"],
         failure: buildFailure,
