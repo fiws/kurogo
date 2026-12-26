@@ -36,7 +36,7 @@ import {
 import type { BidiClient } from "kurogo/bidi"
 import type * as BidiBrowsingContext from "kurogo/bidi-protocol/BrowsingContext"
 import * as BidiSession from "kurogo/bidi-protocol/Session"
-import { Chromium, Firefox, TinyBrowser } from "kurogo/browsers"
+import { BloodBrowser, Chromium, Firefox, TinyBrowser } from "kurogo/browsers"
 import type { CdpClient } from "kurogo/cdp"
 import * as CdpPage from "kurogo/cdp-protocol/Page"
 import { describe, expect, it } from "tstyche"
@@ -1060,7 +1060,77 @@ describe("kurogo types", () => {
     }
   })
 
-  it("types TinyBrowser, Firefox, and Chromium symmetry and API contract refinements", () => {
+  it("types BloodBrowser, TinyBrowser, Firefox, and Chromium symmetry and API contract refinements", () => {
+    expect(BloodBrowser.launch({ processPerPage: true, env: { SECRET: Redacted.make("value") } })).type.toBe<
+      Effect.Effect<
+        Browser.Browser,
+        BrowserError.BrowserError,
+        Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+      >
+    >()
+    expect(BloodBrowser.launchCdp({ env: { SECRET: Redacted.make("value") } })).type.toBe<
+      Effect.Effect<
+        CdpClient.CdpClient,
+        BrowserError.BrowserError,
+        Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+      >
+    >()
+    expect(BloodBrowser.connect("http://127.0.0.1:9222", { token: Redacted.make("s3cret") })).type.toBe<
+      Effect.Effect<
+        Browser.Browser,
+        BrowserError.BrowserError,
+        Scope.Scope | HttpClient.HttpClient | Socket.WebSocketConstructor
+      >
+    >()
+    expect(BloodBrowser.makeWebSocket("ws://127.0.0.1:9222", { token: "s3cret" })).type.toBe<
+      Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope | Socket.WebSocketConstructor>
+    >()
+    expect(BloodBrowser.fromCdp(cdpClient)).type.toBe<
+      Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope>
+    >()
+    expect(BloodBrowser.layerFromCdp()).type.toBe<
+      Layer.Layer<Browser.Browser, BrowserError.BrowserError, CdpClient.CdpClient>
+    >()
+    expect(BloodBrowser.layerLaunch({ env: { SECRET: Redacted.make("value") } })).type.toBe<
+      Layer.Layer<
+        Browser.Browser,
+        BrowserError.BrowserError,
+        ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+      >
+    >()
+    expect(BloodBrowser.layerLaunchCdp()).type.toBe<
+      Layer.Layer<
+        CdpClient.CdpClient,
+        BrowserError.BrowserError,
+        ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+      >
+    >()
+    expect(BloodBrowser.layerConnect("http://127.0.0.1:9222", { token: Redacted.make("s3cret") })).type.toBe<
+      Layer.Layer<Browser.Browser, BrowserError.BrowserError, HttpClient.HttpClient | Socket.WebSocketConstructor>
+    >()
+    expect(BloodBrowser.layerWebSocket("ws://127.0.0.1:9222", { token: "s3cret" })).type.toBe<
+      Layer.Layer<Browser.Browser, BrowserError.BrowserError, Socket.WebSocketConstructor>
+    >()
+    expect(BloodBrowser.layerPool({ max: 2, processPerPage: true })).type.toBe<
+      Layer.Layer<
+        BrowserPool.BrowserPool,
+        never,
+        ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+      >
+    >()
+    expect(BloodBrowser.cdp).type.toBe<typeof Chromium.cdp>()
+    expect(BloodBrowser.cdpSession).type.toBe<typeof Chromium.cdpSession>()
+    expect(BloodBrowser.send).type.toBe<typeof Chromium.send>()
+    expect(BloodBrowser.cdp(browserHandle)).type.toBe<
+      Effect.Effect<CdpClient.CdpClient, BrowserError.BrowserError>
+    >()
+    expect(BloodBrowser.cdpSession(pageHandle)).type.toBe<
+      Effect.Effect<CdpClient.CdpSession, BrowserError.BrowserError>
+    >()
+    expect(BloodBrowser.send(pageHandle, CdpPage.bringToFront)).type.toBe<
+      Effect.Effect<void, BrowserError.BrowserError>
+    >()
+
     expect(TinyBrowser.launch({ env: { SECRET: Redacted.make("value") } })).type.toBe<
       Effect.Effect<
         Browser.Browser,

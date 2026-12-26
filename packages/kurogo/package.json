@@ -24,6 +24,7 @@
     "chromium",
     "firefox",
     "tinybrowser",
+    "blood-browser",
     "automation"
   ],
   "sideEffects": [],
@@ -78,6 +79,7 @@
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@context-dot-dev/blood-browser": "^0.1.1",
     "effect": "catalog:",
     "tinybrowser": "^0.0.17"
   }

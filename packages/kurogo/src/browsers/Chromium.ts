@@ -12,35 +12,24 @@
  * @stability experimental
  * @since 0.1.0
  */
-import * as EffectClock from "effect/Clock"
-import * as Duration from "effect/Duration"
+import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import * as Fiber from "effect/Fiber"
 import * as FileSystem from "effect/FileSystem"
-import * as HttpClient from "effect/http/HttpClient"
-import * as HttpClientRequest from "effect/http/HttpClientRequest"
+import type * as HttpClient from "effect/http/HttpClient"
 import * as Layer from "effect/Layer"
-import * as Option from "effect/Option"
-import * as ChildProcess from "effect/process/ChildProcess"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Redacted from "effect/Redacted"
 import type * as Scope from "effect/Scope"
 import type * as Socket from "effect/socket/Socket"
-import * as Stream from "effect/Stream"
 import * as Browser from "../Browser.ts"
-import * as BrowserError from "../BrowserError.ts"
+import type * as BrowserError from "../BrowserError.ts"
 import type * as BrowserPool from "../BrowserPool.ts"
 import * as CdpBrowser from "../cdp-protocol/Browser.ts"
 import type * as Cdp from "../cdp/Cdp.ts"
 import * as CdpClient from "../cdp/CdpClient.ts"
-import * as CdpDiscovery from "../cdp/CdpDiscovery.ts"
-import * as CdpTransport from "../cdp/CdpTransport.ts"
 import type * as Frame from "../Frame.ts"
 import * as InternalCdpBrowser from "../internal/cdp/browser.ts"
 import * as InternalCdpErrors from "../internal/cdp/errors.ts"
-import * as InternalDrivers from "../internal/drivers.ts"
-import * as InternalEncoding from "../internal/encoding.ts"
-import * as InternalErrors from "../internal/errors.ts"
 import * as InternalLauncher from "../internal/launcher.ts"
 import type * as Page from "../Page.ts"
 
@@ -316,21 +305,7 @@ export const makeWebSocket = (
   url: string | Effect.Effect<string>,
   options?: ConnectOptions | undefined
 ): Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope | Socket.WebSocketConstructor> =>
-  Effect.gen(function*() {
-    const transport = yield* CdpTransport.makeWebSocket(url, {
-      openTimeout: options?.openTimeout,
-      protocols: options?.protocols,
-      headers: InternalEncoding.headerRecordFromInput(options?.headers),
-      highWaterMark: options?.highWaterMark
-    }).pipe(InternalCdpErrors.mapCdpError)
-    const client = yield* CdpClient.make({ timeout: options?.cdpTimeout }).pipe(
-      Effect.provideService(CdpTransport.CdpTransport, transport)
-    )
-    return yield* fromCdp(client, {
-      defaultTimeout: options?.defaultTimeout,
-      downloadsPath: options?.downloadsPath
-    })
-  })
+  InternalCdpBrowser.connectCdpWebSocket(url, options)
 
 /**
  * Layer that connects a {@link Browser.Browser} directly to a CDP WebSocket
@@ -368,63 +343,7 @@ export const connect = (
   Browser.Browser,
   BrowserError.BrowserError,
   Scope.Scope | HttpClient.HttpClient | Socket.WebSocketConstructor
-> =>
-  Effect.gen(function*() {
-    const resolvedEndpoint = typeof endpoint === "string" ? endpoint : yield* endpoint
-    if (/^wss?:\/\//i.test(resolvedEndpoint)) {
-      return yield* makeWebSocket(resolvedEndpoint, options)
-    }
-
-    const discoveryHeaders = InternalEncoding.headerRecordFromInput(options?.headers)
-    let discovery = CdpDiscovery.getVersion(resolvedEndpoint).pipe(InternalCdpErrors.mapCdpError)
-    if (discoveryHeaders !== undefined && Object.keys(discoveryHeaders).length > 0) {
-      discovery = Effect.updateService(
-        discovery,
-        HttpClient.HttpClient,
-        HttpClient.mapRequest(HttpClientRequest.setHeaders(discoveryHeaders))
-      )
-    }
-    const openTimeout = options?.openTimeout !== undefined ? Duration.fromInputUnsafe(options.openTimeout) : undefined
-    const bounded = openTimeout !== undefined && !Duration.equals(openTimeout, Duration.infinity)
-    let startMs = 0
-    if (bounded) {
-      startMs = yield* EffectClock.currentTimeMillis
-      const formatted = Duration.format(openTimeout)
-      discovery = discovery.pipe(
-        Effect.timeoutOrElse({
-          duration: openTimeout,
-          orElse: () =>
-            Effect.fail(
-              InternalErrors.fromReason(
-                new BrowserError.TimeoutError({
-                  operation: "Chromium.connect",
-                  duration: formatted,
-                  description: `Timed out discovering CDP endpoint ${resolvedEndpoint} after ${formatted}`
-                })
-              )
-            )
-        })
-      )
-    }
-    const info = yield* discovery
-    if (info.webSocketDebuggerUrl === undefined) {
-      return yield* InternalErrors.fromReason(
-        new BrowserError.LaunchError({
-          description: `CDP endpoint ${resolvedEndpoint} did not return a webSocketDebuggerUrl`
-        })
-      )
-    }
-    const wsOptions = bounded
-      ? {
-        ...options,
-        openTimeout: Duration.subtract(
-          openTimeout,
-          Duration.millis(Math.max(0, (yield* EffectClock.currentTimeMillis) - startMs))
-        )
-      }
-      : options
-    return yield* makeWebSocket(info.webSocketDebuggerUrl, wsOptions)
-  })
+> => InternalCdpBrowser.connectCdp(endpoint, { ...options, operation: "Chromium.connect" })
 
 /**
  * Layer that connects a {@link Browser.Browser} to either a CDP HTTP discovery
@@ -482,109 +401,16 @@ const launchChromiumProcess = Effect.fnUntraced(function*(options?: LaunchOption
       description: "Failed to create temporary Chromium user-data-dir"
     })
 
-  const argv = buildLaunchArgs(userDataDir, options)
-  const command = ChildProcess.make(executablePath, argv, {
+  return yield* InternalCdpBrowser.launchCdpPipeProcess({
+    browserName: "Chromium",
+    executablePath,
+    argv: buildLaunchArgs(userDataDir, options),
     cwd: options?.cwd,
     env: options?.env,
-    extendEnv: true,
-    additionalFds: {
-      fd3: { type: "input" },
-      fd4: { type: "output" }
-    }
-  })
-
-  const handle = yield* command.pipe(
-    Effect.mapError((cause) =>
-      InternalErrors.fromReason(
-        new BrowserError.LaunchError({
-          executablePath,
-          description: "Failed to spawn Chromium process",
-          cause
-        })
-      )
-    )
-  )
-
-  const stderrLines: Array<string> = []
-  let stderrLen = 0
-  const stderrFiber = yield* handle.stderr.pipe(
-    Stream.decodeText(),
-    Stream.splitLines,
-    Stream.catch(() => Stream.empty),
-    Stream.runForEach((line) =>
-      Effect.sync(() => {
-        const trimmed = line.trim()
-        if (trimmed.length === 0) return
-        stderrLines.push(trimmed)
-        stderrLen += trimmed.length + 1
-        while (stderrLen > 2048 && stderrLines.length > 1) {
-          stderrLen -= stderrLines.shift()!.length + 1
-        }
-      })
-    ),
-    Effect.forkScoped
-  )
-
-  const transport = yield* CdpTransport.makeChildProcess(handle, {
+    cdpTimeout: options?.cdpTimeout,
     maxMessageBytes: options?.maxMessageBytes
   })
-
-  const cdp = yield* CdpClient.make({ timeout: options?.cdpTimeout }).pipe(
-    Effect.provideService(CdpTransport.CdpTransport, transport)
-  )
-
-  return {
-    cdp,
-    executablePath,
-    handle,
-    stderrFiber,
-    getStderrTail: (): string => stderrLines.join("\n").slice(-2048).trim()
-  }
 })
-
-interface LaunchedChromiumProcess {
-  readonly cdp: CdpClient.CdpClient
-  readonly executablePath: string
-  readonly handle: ChildProcessSpawner.ChildProcessHandle
-  readonly stderrFiber: Fiber.Fiber<void, never>
-  readonly getStderrTail: () => string
-}
-
-const enrichEarlyChromiumExit =
-  (launched: LaunchedChromiumProcess) =>
-  <A, R>(effect: Effect.Effect<A, BrowserError.BrowserError, R>): Effect.Effect<A, BrowserError.BrowserError, R> =>
-    effect.pipe(
-      Effect.catch((error) => {
-        if (error.reason._tag !== "TransportError" && error.reason._tag !== "ClosedError") {
-          return Effect.fail(error)
-        }
-        return Effect.gen(function*() {
-          const running = yield* launched.handle.isRunning.pipe(Effect.orElseSucceed(() => true))
-          if (running) return yield* Effect.fail(error)
-          yield* Fiber.await(launched.stderrFiber).pipe(Effect.timeoutOption("250 millis"))
-          const exitCode = yield* launched.handle.exitCode.pipe(
-            Effect.timeoutOption("1 second"),
-            Effect.orElseSucceed(() => Option.none()),
-            Effect.map(Option.getOrUndefined)
-          )
-          const stderr = launched.getStderrTail()
-          return yield* Effect.fail(
-            InternalErrors.fromReason(
-              new BrowserError.LaunchError({
-                executablePath: launched.executablePath,
-                exitCode: exitCode !== undefined ? Number(exitCode) : undefined,
-                stderr: stderr.length > 0 ? stderr : undefined,
-                description: InternalLauncher.formatStartupErrorDescription(
-                  "Chromium exited before completing startup",
-                  stderr
-                ),
-                cause: error
-              })
-            )
-          )
-        })
-      })
-    )
 
 /**
  * Launches a scoped Chromium process over `--remote-debugging-pipe` and returns
@@ -604,7 +430,7 @@ export const launchCdp: (
   const launched = yield* launchChromiumProcess(options)
   yield* launched.cdp.send(CdpBrowser.getVersion).pipe(
     InternalCdpErrors.mapCdpError,
-    enrichEarlyChromiumExit(launched)
+    InternalCdpBrowser.enrichEarlyCdpExit(launched, "Chromium")
   )
   return launched.cdp
 })
@@ -656,7 +482,7 @@ export const launch: (
     fs
   }).pipe(
     Effect.provideService(CdpClient.CdpClient, launched.cdp),
-    enrichEarlyChromiumExit(launched)
+    InternalCdpBrowser.enrichEarlyCdpExit(launched, "Chromium")
   )
 })
 
@@ -727,9 +553,6 @@ export const layerPool = (
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
 > => InternalLauncher.layerPoolFor(launch(options), options)
 
-const resolveCdpFrame = (target: Page.Page | Frame.Frame): Frame.Frame =>
-  "context" in target ? target.mainFrame : target
-
 /**
  * Extracts the underlying root {@link CdpClient.CdpClient} from a CDP-backed
  * {@link Browser.Browser}.
@@ -746,21 +569,9 @@ const resolveCdpFrame = (target: Page.Page | Frame.Frame): Frame.Frame =>
  * @category utils
  * @since 0.1.0
  */
-export const cdp = (
+export const cdp: (
   browser: Browser.Browser
-): Effect.Effect<CdpClient.CdpClient, BrowserError.BrowserError> => {
-  const client = InternalDrivers.getBrowserDriverOption(browser)?.cdpClient
-  return client !== undefined
-    ? Effect.succeed(client)
-    : Effect.fail(
-      InternalErrors.fromReason(
-        new BrowserError.UnsupportedError({
-          feature: "cdp",
-          description: "CDP client is not available on this browser backend"
-        })
-      )
-    )
-}
+) => Effect.Effect<CdpClient.CdpClient, BrowserError.BrowserError> = InternalCdpBrowser.getCdpClient
 
 /**
  * Extracts the underlying {@link CdpClient.CdpSession} from a CDP-backed
@@ -779,21 +590,9 @@ export const cdp = (
  * @category utils
  * @since 0.1.0
  */
-export const cdpSession = (
+export const cdpSession: (
   target: Page.Page | Frame.Frame
-): Effect.Effect<CdpClient.CdpSession, BrowserError.BrowserError> => {
-  const session = InternalDrivers.getFrameDriverOption(resolveCdpFrame(target))?.cdpSession
-  return session !== undefined
-    ? Effect.succeed(session)
-    : Effect.fail(
-      InternalErrors.fromReason(
-        new BrowserError.UnsupportedError({
-          feature: "cdpSession",
-          description: "CDP session is not available on this browser backend"
-        })
-      )
-    )
-}
+) => Effect.Effect<CdpClient.CdpSession, BrowserError.BrowserError> = InternalCdpBrowser.getCdpSession
 
 /**
  * Sends a typed Chrome DevTools Protocol {@link Cdp.Command} to `target`'s
@@ -829,9 +628,8 @@ export const cdpSession = (
  * @category utils
  * @since 0.1.0
  */
-export const send = <Method extends string, Params, Result>(
+export const send: <Method extends string, Params, Result>(
   target: Page.Page | Frame.Frame,
   command: Cdp.Command<Method, Params, Result>,
   ...args: CdpClient.CommandArgs<Params>
-): Effect.Effect<Result, BrowserError.BrowserError> =>
-  Effect.flatMap(cdpSession(target), (session) => session.send(command, ...args).pipe(InternalCdpErrors.mapCdpError))
+) => Effect.Effect<Result, BrowserError.BrowserError> = InternalCdpBrowser.sendCdpCommand

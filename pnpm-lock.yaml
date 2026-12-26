@@ -285,6 +285,9 @@ importers:
 
   packages/kurogo:
     devDependencies:
+      '@context-dot-dev/blood-browser':
+        specifier: ^0.1.1
+        version: 0.1.1
       effect:
         specifier: 'catalog:'
         version: 4.2.0
@@ -379,6 +382,28 @@ packages:
 
   '@cloudflare/workers-types@5.20261208.1':
     resolution: {integrity: sha512-ydbxtJZ76JPAYAOsziih9KRqm3V+e7/qdKwPu7hl3yaEbINqwM+QzdzT9Y1o5hhEgUEZANtF2BjCYrFJCZt38w==}
+
+  '@context-dot-dev/blood-browser-darwin-arm64@0.1.1':
+    resolution: {integrity: sha512-tExwWXNIxEKWxq2IKCABl1xjWPiBRr+1j6VIRy5WlddQuB0swLJ3T5IIHmpUzAkqKH9L7cIbtO8E7qZgwb1ldg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@context-dot-dev/blood-browser-linux-arm64@0.1.1':
+    resolution: {integrity: sha512-W3fTi34vIzHtMAQpoZQdE0oCp0LYKuKE4C7nsuFEXYIOTUYPGR/bFMOkHXoTq4TZdxJJmDILnBzJgBxSxp3SOg==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@context-dot-dev/blood-browser-linux-x64@0.1.1':
+    resolution: {integrity: sha512-iZpXRuTP2cfOpQEYf/rOqIfhX4/TDd3HyHScKVkmSz5DRrXEYS84hWYrYvZLKzbRy9oyV7wo/wVnZ2V+VWi2IA==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@context-dot-dev/blood-browser@0.1.1':
+    resolution: {integrity: sha512-8XnB/EmUKfCIiocG2M8QpaiOLNUz5aoyKZPz2gMNfGQr4sZsjIb55qy/SOauqE69dUFYKTwXEEDPZ0m5ULPiJw==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
@@ -2229,6 +2254,21 @@ snapshots:
     optional: true
 
   '@cloudflare/workers-types@5.20261208.1': {}
+
+  '@context-dot-dev/blood-browser-darwin-arm64@0.1.1':
+    optional: true
+
+  '@context-dot-dev/blood-browser-linux-arm64@0.1.1':
+    optional: true
+
+  '@context-dot-dev/blood-browser-linux-x64@0.1.1':
+    optional: true
+
+  '@context-dot-dev/blood-browser@0.1.1':
+    optionalDependencies:
+      '@context-dot-dev/blood-browser-darwin-arm64': 0.1.1
+      '@context-dot-dev/blood-browser-linux-arm64': 0.1.1
+      '@context-dot-dev/blood-browser-linux-x64': 0.1.1
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:

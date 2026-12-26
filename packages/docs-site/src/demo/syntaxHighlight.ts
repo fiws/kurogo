@@ -47,6 +47,7 @@ const MODULES = new Set([
   "Intercept",
   "Dialog",
   "BrowserError",
+  "BloodBrowser",
   "TinyBrowser",
   "Bidi",
   "Expect",
