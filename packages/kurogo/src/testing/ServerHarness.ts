@@ -58,6 +58,7 @@ import * as Runtime from "./internal/runtime.ts"
 
 const MAX_LOG_LINES = 200
 const DEFAULT_HTTP_PROBE_INTERVAL: Duration.Input = "100 millis"
+const HTTP_PROBE_TIMEOUT: Duration.Input = "2 seconds"
 const DRAIN_GRACE_TIMEOUT: Duration.Input = "250 millis"
 const OUTER_BUILD_TIMEOUT_GRACE_MS = 250
 const FORCE_KILL_REAP_HEADROOM_MS = 1250
@@ -186,6 +187,7 @@ export interface CommandServerOptions<R = never, T extends Harness.Tier = "run">
 
 interface FetchResponseLike {
   readonly status: number
+  readonly body?: { readonly cancel?: () => unknown } | null | undefined
 }
 
 type FetchFn = (
@@ -208,11 +210,26 @@ const probeHttpOnce = (
     return Effect.tryPromise({
       try: async (signal) => {
         const res = await fetchFn(url, { signal })
-        if (expectedStatus === undefined) return res.status >= 200 && res.status < 400
-        return Predicate.isFunction(expectedStatus) ? expectedStatus(res.status) : res.status === expectedStatus
+        const ok = expectedStatus === undefined
+          ? res.status >= 200 && res.status < 400
+          : Predicate.isFunction(expectedStatus)
+          ? expectedStatus(res.status)
+          : res.status === expectedStatus
+        try {
+          await res.body?.cancel?.()
+        } catch {
+          // ignore response body cancellation errors
+        }
+        return ok
       },
       catch: () => false
-    }).pipe(Effect.catch(() => Effect.succeed(false)))
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: HTTP_PROBE_TIMEOUT,
+        orElse: () => Effect.succeed(false)
+      }),
+      Effect.catch(() => Effect.succeed(false))
+    )
   })
 
 const pollHttpUntilReady = (

@@ -247,8 +247,7 @@ export interface HarnessContextResult {
 /** @internal */
 export interface TierStoreBundle {
   readonly run: TierStore
-  readonly suiteByHarness: ReadonlyMap<Ast.HarnessInternal, TierStore>
-  readonly suiteById: ReadonlyMap<string, TierStore>
+  readonly suiteByKey: ReadonlyMap<string, TierStore>
   readonly test: TierStore
   readonly attempt: TierStore
 }
@@ -260,10 +259,19 @@ export interface HarnessBuildEnv {
   readonly platformContext: Context.Context<unknown>
   readonly liveClock: Clock.Clock
   readonly defaultTeardownMs: number
+  readonly defaultTestTimeoutMs: number
   readonly inlineIds: WeakMap<Ast.HarnessInternal, number>
   readonly nextInlineId: () => number
   readonly emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>
-  readonly onAppServer: (server: ServerHarness.AppServer["Service"]) => void
+  readonly onAppServer: (server: ServerHarness.AppServer["Service"]) => Effect.Effect<void>
+}
+
+const firstLineOf = (message: string): string => {
+  for (const line of message.split("\n")) {
+    const trimmed = line.trim()
+    if (trimmed.length > 0) return trimmed
+  }
+  return message
 }
 
 const getCacheKey = (
@@ -308,19 +316,23 @@ export const buildHarnessInStores = (
   stores: TierStoreBundle,
   tierContexts: TierContexts,
   attemptHooksContext: Context.Context<never>,
-  env: HarnessBuildEnv
+  env: HarnessBuildEnv,
+  suiteBindingKey?: string | undefined,
+  suiteBindingKeys?: ReadonlyMap<Ast.HarnessInternal, string> | undefined
 ): Effect.Effect<HarnessContextResult> =>
   Effect.suspend(() => {
     const harness = env.overridesById.get(rawHarness.id) ?? rawHarness
+    const resolvedSuiteKey = suiteBindingKey ?? suiteBindingKeys?.get(harness)
     const store: TierStore = harness.tier === "run"
       ? stores.run
       : harness.tier === "suite"
-      ? stores.suiteByHarness.get(harness) ?? stores.suiteById.get(harness.id) ?? stores.test
+      ? (resolvedSuiteKey !== undefined ? stores.suiteByKey.get(resolvedSuiteKey) : undefined) ?? stores.test
       : harness.tier === "test"
       ? stores.test
       : stores.attempt
 
-    const canCache = harness.tier !== "attempt"
+    const isSharedTier = harness.tier === "run" || harness.tier === "suite"
+    const shouldDedupe = harness.tier !== "attempt" || (harness.explicitId && harness.playPreset === undefined)
     const upstreamKeyList = harness.upstreams.map((up) =>
       `${(env.overridesById.get(up.harness.id) ?? up.harness).id}${up.merge ? "+" : ""}`
     )
@@ -330,25 +342,37 @@ export const buildHarnessInStores = (
       Effect.gen(function*() {
         let deferred: Deferred.Deferred<TierBuildRecord> | undefined = undefined
 
-        if (canCache) {
+        if (shouldDedupe) {
           const existing = store.entries.get(cacheKey)
           if (existing !== undefined) {
             const record = yield* restore(Deferred.await(existing))
             if (record.failure !== undefined) {
+              if (isSharedTier) {
+                return {
+                  tierContexts: emptyTierContexts,
+                  appServers: [],
+                  failure: {
+                    _tag: "BlockedByHarness",
+                    phase: "harness-build",
+                    harnessId: harness.id,
+                    message: `Blocked by failed ${harness.tier} harness "${harness.id}": ${
+                      firstLineOf(record.failure.message)
+                    }`
+                  },
+                  blocked: true
+                } satisfies HarnessContextResult
+              }
               return {
                 tierContexts: emptyTierContexts,
                 appServers: [],
-                failure: {
-                  _tag: "BlockedByHarness",
-                  phase: "harness-build",
-                  harnessId: harness.id,
-                  message: `Blocked by failed ${harness.tier} harness "${harness.id}": ${record.failure.message}`
-                },
-                blocked: true
+                failure: record.failure,
+                blocked: false
               } satisfies HarnessContextResult
             }
             const cachedServers = record.appServers ?? []
-            for (const srv of cachedServers) env.onAppServer(srv)
+            for (const srv of cachedServers) {
+              yield* restore(env.onAppServer(srv))
+            }
             return {
               tierContexts: record.tierContexts ?? emptyTierContexts,
               appServers: cachedServers
@@ -357,6 +381,8 @@ export const buildHarnessInStores = (
           deferred = Deferred.makeUnsafe<TierBuildRecord>()
           store.entries.set(cacheKey, deferred)
         }
+
+        let newlyBuiltAppServer: ServerHarness.AppServer["Service"] | undefined = undefined
 
         const buildWork = Effect.gen(function*() {
           let mergedUpstreamTierContexts = emptyTierContexts
@@ -371,7 +397,9 @@ export const buildHarnessInStores = (
               stores,
               buildTierContexts,
               attemptHooksContext,
-              env
+              env,
+              undefined,
+              suiteBindingKeys
             )
             if (upResult.failure !== undefined) {
               return upResult
@@ -388,13 +416,15 @@ export const buildHarnessInStores = (
           const buildStartMs = env.liveClock.currentTimeMillisUnsafe()
           const rawBuildTimeoutMs = harness.buildTimeout !== undefined
             ? Duration.toMillis(Duration.fromInputUnsafe(harness.buildTimeout))
+            : harness.tier === "attempt" || harness.tier === "test"
+            ? env.defaultTestTimeoutMs
             : undefined
           const buildTimeoutMs = rawBuildTimeoutMs !== undefined
             ? rawBuildTimeoutMs + (harness.buildTimeoutGraceMs ?? 0)
             : undefined
           const buildTeardownMs = harness.teardownTimeout !== undefined
             ? Duration.toMillis(Duration.fromInputUnsafe(harness.teardownTimeout))
-            : env.defaultTeardownMs
+            : store.teardownBudgetMs
 
           // Ambient context includes ONLY tiers <= harness.tier plus declared upstream outputs,
           // so narrower-tier services can never leak into wider-tier builds.
@@ -404,9 +434,9 @@ export const buildHarnessInStores = (
           )
 
           // Only attempt-tier layers receive per-attempt RunnerHooksRef.
-          const effectiveServices = canCache
-            ? Context.merge(env.platformContext, ambientForTier)
-            : Context.merge(env.platformContext, Context.merge(attemptHooksContext, ambientForTier))
+          const effectiveServices = harness.tier === "attempt"
+            ? Context.merge(env.platformContext, Context.merge(attemptHooksContext, ambientForTier))
+            : Context.merge(env.platformContext, ambientForTier)
 
           const buildEffect = Layer.buildWithMemoMap(harness.layer, makeBuildMemoMap(store), store.scope).pipe(
             Effect.provideContext(effectiveServices)
@@ -457,7 +487,7 @@ export const buildHarnessInStores = (
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
               failure,
-              blocked: canCache
+              blocked: isSharedTier
             } satisfies HarnessContextResult
           }
 
@@ -477,14 +507,14 @@ export const buildHarnessInStores = (
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
               failure,
-              blocked: canCache
+              blocked: isSharedTier
             } satisfies HarnessContextResult
           }
 
           const ownAppServer = Context.getOption(buildExit.value, ServerHarness.AppServer)
           if (Option.isSome(ownAppServer)) {
             collectedServers.push(ownAppServer.value)
-            env.onAppServer(ownAppServer.value)
+            newlyBuiltAppServer = ownAppServer.value
           }
 
           const resultTierContexts = addToTierContexts(
@@ -493,7 +523,7 @@ export const buildHarnessInStores = (
             buildExit.value
           )
 
-          if (harness.tier === "run" || harness.tier === "suite") {
+          if (isSharedTier) {
             yield* env.emit({
               _tag: "HarnessBuilt",
               profile: env.profileName,
@@ -537,6 +567,9 @@ export const buildHarnessInStores = (
               ? { failure: result.failure }
               : { tierContexts: result.tierContexts, appServers: result.appServers }
           )
+        }
+        if (newlyBuiltAppServer !== undefined) {
+          yield* restore(env.onAppServer(newlyBuiltAppServer))
         }
         return result
       })

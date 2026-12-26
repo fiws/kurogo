@@ -2,6 +2,7 @@ import * as Arbitrary from "effect/Arbitrary"
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
+import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
@@ -27,8 +28,13 @@ const DEADLOCK_CONFIRM_DELAY_MS = 30
 const DIAGNOSTIC_PROBE_MAX_MS = 2000
 const textEncoder = new TextEncoder()
 
-const sanitizePathSegment = (value: string): string =>
-  value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "item"
+const sanitizePathSegment = (value: string): string => {
+  const cleaned = value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64)
+  if (cleaned.length === 0 || cleaned === "." || cleaned === ".." || /^\.+$/.test(cleaned)) {
+    return "item"
+  }
+  return cleaned
+}
 
 const joinFsPath = (...parts: ReadonlyArray<string>): string =>
   parts.filter((p) => p.length > 0).join("/").replace(/\/+/g, "/")
@@ -55,7 +61,9 @@ export interface ExecuteAttemptParams {
   readonly fsOption: Option.Option<FileSystem.FileSystem>
   readonly artifactsRoot: string | undefined
   readonly cliSeed: number | undefined
+  readonly cliReplay: string | undefined
   readonly teardownMs: number
+  readonly onSecondaryTeardownFailure: (failure: Reporter.TestFailure) => void
 }
 
 const makeWriteArtifact = (
@@ -78,6 +86,7 @@ const makeWriteArtifact = (
         artifactsRoot,
         sanitizePathSegment(planned.profile),
         ...planned.path.map(sanitizePathSegment),
+        sanitizePathSegment(planned.id),
         `attempt-${attemptNumber}`
       )
       const filePath = joinFsPath(dir, sanitizePathSegment(name))
@@ -193,11 +202,13 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
 
 const runPropertyBody = Effect.fnUntraced(function*(
   planned: Planner.PlannedTest,
-  cliSeed: number | undefined
+  cliSeed: number | undefined,
+  cliReplay: string | undefined
 ): Effect.fn.Return<void, unknown, unknown> {
   const compiled = (planned.propInputs ?? []).map(compileArbitraryInput)
   const combined = Arbitrary.all(compiled)
   const propOpts = planned.propOptions
+  const replay = cliReplay ?? propOpts?.replay
   const checkOptions: Arbitrary.CheckOptions = {
     ...(propOpts?.runs !== undefined ? { runs: propOpts.runs } : {}),
     ...(propOpts?.seed !== undefined
@@ -208,7 +219,7 @@ const runPropertyBody = Effect.fnUntraced(function*(
     ...(propOpts?.maxShrinks !== undefined ? { maxShrinks: propOpts.maxShrinks } : {}),
     ...(propOpts?.maxDiscards !== undefined ? { maxDiscards: propOpts.maxDiscards } : {}),
     ...(propOpts?.size !== undefined ? { size: propOpts.size } : {}),
-    ...(propOpts?.replay !== undefined ? { replay: propOpts.replay } : {})
+    ...(replay !== undefined ? { replay } : {})
   }
 
   const result = yield* Arbitrary.checkEffect(
@@ -249,9 +260,11 @@ export const executeAttempt = Effect.fnUntraced(function*(
     artifactsRoot,
     attemptNumber,
     buildEnv: baseBuildEnv,
+    cliReplay,
     cliSeed,
     fsOption,
     getOuterScopes,
+    onSecondaryTeardownFailure,
     planned,
     stores,
     teardownMs
@@ -269,12 +282,33 @@ export const executeAttempt = Effect.fnUntraced(function*(
   // Refcounted map handles duplicate concurrent/nested step labels safely
   const activeStepLabelCounts = new Map<string, number>()
   const appServerSet = new Set<ServerHarness.AppServer["Service"]>()
+  const serverCrashDeferred = Deferred.makeUnsafe<ServerHarness.ServerStartupError>()
+  const crashWatchScope = Scope.makeUnsafe()
 
   const buildEnv: Stores.HarnessBuildEnv = {
     ...baseBuildEnv,
-    onAppServer: (server) => {
-      appServerSet.add(server)
-    }
+    onAppServer: (server) =>
+      Effect.suspend(() => {
+        if (appServerSet.has(server)) return Effect.void
+        appServerSet.add(server)
+        return Effect.interruptible(
+          Effect.raceFirst(
+            Effect.map(server.awaitCrash, (err) => ({ _tag: "Crash" as const, err })),
+            Effect.yieldNow.pipe(Effect.as({ _tag: "Alive" as const }))
+          )
+        ).pipe(
+          Effect.flatMap((check) =>
+            check._tag === "Crash"
+              ? Deferred.succeed(serverCrashDeferred, check.err).pipe(Effect.andThen(Effect.yieldNow))
+              : Effect.interruptible(server.awaitCrash).pipe(
+                Effect.flatMap((err) => Deferred.succeed(serverCrashDeferred, err)),
+                Effect.asVoid,
+                Effect.forkIn(crashWatchScope),
+                Effect.asVoid
+              )
+          )
+        )
+      })
   }
 
   const writeArtifact = makeWriteArtifact(fsOption, artifactsRoot, planned, attemptNumber, artifacts)
@@ -404,19 +438,54 @@ export const executeAttempt = Effect.fnUntraced(function*(
       )
     })
 
+  const toCrashFailure = (error: ServerHarness.ServerStartupError): Reporter.TestFailure => ({
+    _tag: "HarnessCrashed",
+    phase: "execution",
+    harnessId: error.id,
+    message: error.message
+  })
+
+  const pollCrashedServer: Effect.Effect<Option.Option<ServerHarness.ServerStartupError>> = Effect.flatMap(
+    Deferred.poll(serverCrashDeferred),
+    (opt) => Option.isSome(opt) ? Effect.map(opt.value, Option.some) : Effect.succeed(Option.none())
+  )
+
   const attemptWork = Effect.gen(function*() {
     // Build harnesses in lexical outer-to-inner order while partitioning outputs into
     // TierContexts: outer cross-tier provideMerge services remain visible to inner
     // wider-tier consumers, while narrower-tier services never leak into wider tiers.
     for (const entry of planned.harnesses) {
-      const res = yield* Stores.buildHarnessInStores(
-        entry.harness,
-        entry.matrixScopeKey,
-        stores,
-        tierContexts,
-        attemptHooksContext,
-        buildEnv
+      const preCrash = yield* pollCrashedServer
+      if (Option.isSome(preCrash)) {
+        buildFailure = toCrashFailure(preCrash.value)
+        isBlocked = false
+        break
+      }
+      const buildRace = yield* Effect.raceFirst(
+        Effect.map(
+          Stores.buildHarnessInStores(
+            entry.harness,
+            entry.matrixScopeKey,
+            stores,
+            tierContexts,
+            attemptHooksContext,
+            buildEnv,
+            entry.suiteBindingKey,
+            entry.suiteBindingKeys
+          ),
+          (result) => ({ _tag: "Built" as const, result })
+        ),
+        Effect.map(
+          Deferred.await(serverCrashDeferred),
+          (error) => ({ _tag: "Crash" as const, error })
+        )
       )
+      if (buildRace._tag === "Crash") {
+        buildFailure = toCrashFailure(buildRace.error)
+        isBlocked = false
+        break
+      }
+      const res = buildRace.result
       if (res.failure !== undefined) {
         buildFailure = res.failure
         isBlocked = res.blocked === true
@@ -425,11 +494,33 @@ export const executeAttempt = Effect.fnUntraced(function*(
       tierContexts = Stores.mergeTierContexts(tierContexts, res.tierContexts)
     }
 
+    if (buildFailure === undefined) {
+      const postBuildCrash = yield* pollCrashedServer
+      if (Option.isSome(postBuildCrash)) {
+        buildFailure = toCrashFailure(postBuildCrash.value)
+        isBlocked = false
+      }
+    }
+
     const serviceContext = Stores.mergeTierContextsUpTo(tierContexts, "attempt")
 
     if (buildFailure !== undefined) {
-      yield* closeBodyScopeOnce(Exit.fail(buildFailure))
-      yield* closeAttemptScopeOnce(Exit.fail(buildFailure))
+      const allServers = Array.from(appServerSet)
+      if (
+        shouldCaptureOnFailure() &&
+        !diagnosticsCaptured &&
+        allServers.length > 0 &&
+        buildFailure._tag !== "BlockedByHarness"
+      ) {
+        diagnosticsCaptured = true
+        yield* captureServerLogsArtifact("failure", allServers, writeArtifact).pipe(
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+        )
+      }
+      const bodyTd = yield* closeBodyScopeOnce(Exit.fail(buildFailure))
+      if (bodyTd !== undefined) onSecondaryTeardownFailure(bodyTd)
+      const attemptTd = yield* closeAttemptScopeOnce(Exit.fail(buildFailure))
+      if (attemptTd !== undefined) onSecondaryTeardownFailure(attemptTd)
       return {
         status: (isBlocked ? "blocked" : "failed") as Reporter.TestResult["status"],
         failure: buildFailure,
@@ -490,7 +581,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
 
     const runBodyEffect: Effect.Effect<unknown, unknown, unknown> = planned.kind === "test"
       ? Effect.suspend(() => planned.runTest!())
-      : runPropertyBody(planned, cliSeed)
+      : runPropertyBody(planned, cliSeed, cliReplay)
 
     const supervisedBody = Effect.provideContext(
       Effect.withSupervisor(runBodyEffect, supervisor),
@@ -510,9 +601,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     const allServers = Array.from(appServerSet)
     const crashRace: Effect.Effect<{ readonly _tag: "Crash"; readonly error: ServerHarness.ServerStartupError }> =
       allServers.length > 0
-        ? Effect.raceAll(
-          allServers.map((srv) => Effect.map(srv.awaitCrash, (error) => ({ _tag: "Crash" as const, error })))
-        )
+        ? Effect.map(Deferred.await(serverCrashDeferred), (error) => ({ _tag: "Crash" as const, error }))
         : Effect.never
 
     // Gate deadlock detection strictly on non-bridged virtual-clock tests,
@@ -590,12 +679,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         : undefined
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
       bodyFiberRef = undefined
-      attemptFailure = {
-        _tag: "HarnessCrashed",
-        phase: "execution",
-        harnessId: outcome.error.id,
-        message: outcome.error.message
-      }
+      attemptFailure = toCrashFailure(outcome.error)
       closeExit = Exit.fail(attemptFailure)
     } else if (outcome._tag === "Deadlock") {
       bodyTimedOutOrAborted = true
@@ -711,11 +795,19 @@ export const executeAttempt = Effect.fnUntraced(function*(
       )
     }
 
-    if (attemptFailure === undefined && bodyTeardownFailure !== undefined) {
-      attemptFailure = bodyTeardownFailure
+    if (bodyTeardownFailure !== undefined) {
+      if (attemptFailure === undefined) {
+        attemptFailure = bodyTeardownFailure
+      } else {
+        onSecondaryTeardownFailure(bodyTeardownFailure)
+      }
     }
-    if (attemptFailure === undefined && attemptTeardownFailure !== undefined) {
-      attemptFailure = attemptTeardownFailure
+    if (attemptTeardownFailure !== undefined) {
+      if (attemptFailure === undefined) {
+        attemptFailure = attemptTeardownFailure
+      } else {
+        onSecondaryTeardownFailure(attemptTeardownFailure)
+      }
     }
 
     // Post-attempt invariant checks
@@ -791,14 +883,17 @@ export const executeAttempt = Effect.fnUntraced(function*(
   return yield* attemptWork.pipe(
     Effect.onExit((exit) =>
       Effect.gen(function*() {
+        yield* Scope.close(crashWatchScope, Exit.void)
         if (bodyFiberRef !== undefined && bodyFiberRef.pollUnsafe() === undefined) {
           const fiberToStop = bodyFiberRef
           bodyFiberRef = undefined
           yield* Stores.interruptWithLiveTimeout(fiberToStop, liveClock, teardownMs)
         }
         const scopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit) ? exit : Exit.void
-        yield* closeBodyScopeOnce(scopeExit)
-        yield* closeAttemptScopeOnce(scopeExit)
+        const bodyTd = yield* closeBodyScopeOnce(scopeExit)
+        if (bodyTd !== undefined) onSecondaryTeardownFailure(bodyTd)
+        const attemptTd = yield* closeAttemptScopeOnce(scopeExit)
+        if (attemptTd !== undefined) onSecondaryTeardownFailure(attemptTd)
       })
     )
   )
