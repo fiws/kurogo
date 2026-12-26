@@ -5,7 +5,7 @@ import type * as TestClock from "effect/testing/TestClock"
 import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
 import { BrowserPool } from "kurogo"
-import { Assert, Given, Harness, Play, PlayHarness, Runner, ServerHarness, Spec, type Workbench } from "kurogo/testing"
+import { Assert, Harness, Play, PlayHarness, Runner, ServerHarness, Spec, type Workbench } from "kurogo/testing"
 import { describe, expect, it } from "tstyche"
 
 class Db extends Context.Service<Db, { readonly query: () => Effect.Effect<string> }>()("typetest/Db") {}
@@ -34,6 +34,8 @@ declare const appServerHarness: Harness.Harness<ServerHarness.AppServer, never, 
 declare const anyAppServerHarness: Harness.Harness<ServerHarness.AppServer, never, never, "run", "any">
 declare const dbLayerNeedingFs: Layer.Layer<Db, never, FsDep>
 declare const cacheOnlyLayer: Layer.Layer<Cache>
+declare const outerAttemptFixture: Spec.Fixture<number, "attempt">
+declare const outerSuiteFixture: Spec.Fixture<number, "suite">
 declare const cond: boolean
 
 describe("kurogo/testing compile-time guarantees", () => {
@@ -163,26 +165,116 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(hybrid).type.toBe<Spec.Spec<never, "live">>()
   })
 
-  it("types yieldable Given tokens with tier-qualified invariant tags", () => {
-    const OrderId = Given.attempt("OrderId", Effect.succeed("ord_1"))
-    const OrderNum = Given.attempt("OrderId", Effect.succeed(123))
-    const SuiteOrderId = Given.suite("OrderId", Effect.succeed("ord_1"))
+  it("types lexical Spec.given fixtures, tier monotonicity, clock checks, and harness tuples", () => {
+    // Default attempt-tier lexical fixture discharges FixtureTier<"attempt">
+    const attemptTree = Spec.given("with order", Effect.succeed("ord_1"), (OrderId) => [
+      Spec.test("reads order id", () =>
+        Effect.gen(function*() {
+          const id = yield* OrderId
+          expect(id).type.toBe<string>()
+          yield* Assert.strictEqual(id, "ord_1")
+        }))
+    ])
+    expect(Spec.runnable(attemptTree)).type.toBe<Spec.Spec<never, "any">>()
 
-    const usesOrder = Spec.test("reads order id", () =>
-      Effect.gen(function*() {
-        const id = yield* OrderId
-        expect(id).type.toBe<string>()
-        yield* Assert.strictEqual(id, "ord_1")
-      }))
+    // Valid wider -> narrower nesting (suite -> attempt) and acquire R propagation
+    const tieredTree = Spec.given(
+      "with db account",
+      { tier: "suite", acquire: Effect.flatMap(Db, (db) => db.query()) },
+      (Account) => [
+        Spec.given("with session", Effect.map(Account, (a) => `tok_${a}`), (Session) => [
+          Spec.test("reads both", () =>
+            Effect.gen(function*() {
+              const a = yield* Account
+              const s = yield* Session
+              expect(a).type.toBe<string>()
+              expect(s).type.toBe<string>()
+              yield* Assert.strictEqual(s, `tok_${a}`)
+            }))
+        ])
+      ]
+    )
+    expect(tieredTree).type.toBe<Spec.Spec<Db, "any">>()
+    expect(Spec.runnable(tieredTree.pipe(Spec.provide(dbRunHarness)))).type.toBe<Spec.Spec<never, "any">>()
 
-    expect(Spec.runnable).type.not.toBeCallableWith(usesOrder)
-    // Wrong value type does not satisfy
-    expect(Spec.runnable).type.not.toBeCallableWith(Spec.given("wrong", OrderNum, [usesOrder]))
-    // Different tier with same name & type does NOT satisfy
-    expect(Spec.runnable).type.not.toBeCallableWith(Spec.given("wrong tier", SuiteOrderId, [usesOrder]))
+    // Tier inversion rejected at compile time: suite fixture cannot depend on attempt fixture
+    expect(Spec.given).type.not.toBeCallableWith(
+      "bad suite",
+      { tier: "suite", acquire: Effect.map(outerAttemptFixture, (n) => n + 1) },
+      () => []
+    )
+    expect(Spec.given).type.not.toBeCallableWith(
+      "bad run",
+      { tier: "run", acquire: Effect.map(outerSuiteFixture, (n) => n + 1) },
+      []
+    )
+    expect(Spec.given).type.not.toBeCallableWith(
+      "bad test",
+      { tier: "test", acquire: Effect.map(outerAttemptFixture, (n) => n + 1) },
+      () => []
+    )
 
-    const satisfied = Spec.given("with order", OrderId, [usesOrder])
-    expect(Spec.runnable(satisfied)).type.toBe<Spec.Spec<never, "any">>()
+    // Helper spec requiring FixtureTier<"suite"> cannot escape or be satisfied by an "attempt" fixture
+    const dangling = Spec.test("reads suite fixture", () =>
+      Effect.flatMap(outerSuiteFixture, (n) => Assert.strictEqual(n, 1)))
+    expect(Spec.runnable).type.not.toBeCallableWith(dangling)
+    expect(Spec.runnable).type.not.toBeCallableWith(
+      Spec.given("wrong tier", Effect.succeed("x"), () => [dangling])
+    )
+    // Conditional tier ("suite" | "attempt") does NOT falsely satisfy FixtureTier<"suite">
+    expect(Spec.runnable).type.not.toBeCallableWith(
+      Spec.given(
+        "maybe suite",
+        { tier: cond ? "suite" : undefined, acquire: Effect.succeed("x") },
+        () => [dangling]
+      )
+    )
+
+    // Clock conflicts on FixtureOptions rejected at compile time
+    const virtualChild = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Harness.testClock()))
+    expect(Spec.given).type.not.toBeCallableWith(
+      "live fixture",
+      { tier: "suite", clock: "live", acquire: Effect.succeed(1) },
+      () => [virtualChild]
+    )
+    expect(Spec.given).type.not.toBeCallableWith(
+      "live side effect",
+      { clock: "live", acquire: Effect.void },
+      [virtualChild]
+    )
+
+    // Conditional clock option preserves "live" | "any"
+    const maybeLiveSpec = Spec.given(
+      "maybe live",
+      { clock: cond ? "live" : undefined, acquire: Effect.succeed(1) },
+      (N) => [Spec.test("ok", () => Effect.flatMap(N, (n) => Assert.strictEqual(n, 1)))]
+    )
+    expect(maybeLiveSpec).type.toBe<Spec.Spec<never, "live" | "any">>()
+
+    // Side-effecting Spec.given propagates acquire R
+    const sideEffectSpec = Spec.given(
+      "logs with db",
+      Effect.flatMap(Db, (db) => Effect.asVoid(db.query())),
+      [Spec.test("ok", () => Assert.isTrue(true))]
+    )
+    expect(sideEffectSpec).type.toBe<Spec.Spec<Db, "any">>()
+
+    // Non-empty harness tuple wires outer-to-inner and checks clock conflicts
+    const tupleSatisfied = Spec.given("db + cache", [dbRunHarness, cacheSuiteNeedsDb], [
+      Spec.test("uses both", () =>
+        Effect.gen(function*() {
+          const db = yield* Db
+          const cache = yield* Cache
+          yield* Assert.strictEqual(yield* db.query(), yield* cache.get())
+        }))
+    ])
+    expect(Spec.runnable(tupleSatisfied)).type.toBe<Spec.Spec<never, "any">>()
+    expect(Spec.given).type.not.toBeCallableWith("empty", [], [Spec.test("ok", () => Assert.isTrue(true))])
+    expect(Spec.given).type.not.toBeCallableWith(
+      "mixed tuple clocks",
+      [poolHarness, Harness.testClock()],
+      [Spec.test("ok", () => Assert.isTrue(true))]
+    )
   })
 
   it("checks Assert NoInfer, mixed tagged unions, isDefined/isNotNull narrowing, and satisfies refinement", () => {
@@ -318,12 +410,10 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Assert.effectFailsWithTag("NonExistentTag")).type.not.toBeCallableWith(mixedEffect)
     expect(Assert.effectFailsWithTag("NonExistentTag")).type.not.toBeCallableWith(Effect.succeed(42))
 
-    // Harness.run and Given.attempt accept exported HarnessOptions<C> values
+    // Harness.run accepts exported HarnessOptions<C> values
     const opts: Harness.HarnessOptions<"live"> = { clock: "live" }
     const fromOpts = Harness.run("db-opts", Layer.empty, opts)
     expect(fromOpts).type.toBe<Harness.Harness<never, never, never, "run", "live" | "any">>()
-    const givenOpts = Given.attempt("tok-opts", Effect.succeed(1), { clock: cond ? "live" : undefined })
-    expect(givenOpts).type.toBe<Given.Given<"tok-opts", number, never, never, "attempt", "live" | "any">>()
   })
 
   it("checks Round 3 fixes: Harness.override unions & In, ServerHarness tier overloads, MergeClock unions, and PlayHarness.withAppServer any-clock pools", () => {

@@ -37,18 +37,19 @@
  * @since 0.1.0
  */
 import type * as Arbitrary from "effect/Arbitrary"
+import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Function from "effect/Function"
 import type * as Inspectable from "effect/Inspectable"
-import type * as Layer from "effect/Layer"
+import * as Layer from "effect/Layer"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
 import type * as Schema from "effect/Schema"
 import type * as Scope from "effect/Scope"
 import type * as Types from "effect/Types"
-import type * as Harness from "./Harness.ts"
+import * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Runtime from "./internal/runtime.ts"
 import type * as PlayHarness from "./PlayHarness.ts"
@@ -62,6 +63,66 @@ import type * as Reporter from "./Reporter.ts"
  * @since 0.1.0
  */
 export const SpecTypeId = Ast.SpecTypeId
+
+/**
+ * Type identifier for a lexically scoped {@link Fixture}'s tier marker.
+ *
+ * @stability experimental
+ * @category type IDs
+ * @since 0.1.0
+ */
+export const FixtureTierId = "~kurogo/testing/Spec/FixtureTier" as const
+
+/**
+ * Phantom service marker recording the lifecycle tier `T` of a lexically scoped
+ * {@link Fixture} created by {@link given}.
+ *
+ * Never looked up at runtime (each fixture reads its own unique internal
+ * `Context.Service`); exists solely in the `R` channel so enclosing
+ * {@link given} blocks discharge their own tier and wider-tier fixtures reject
+ * narrower-tier outer fixtures at compile time.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface FixtureTier<T extends Harness.Tier = Harness.Tier> {
+  readonly [FixtureTierId]: Types.Invariant<T>
+}
+
+/**
+ * Yieldable accessor passed to the callback of a lexical {@link given} block.
+ *
+ * `yield* fixture` inside descendant `Effect.gen` tests or nested {@link given}
+ * `acquire` effects to read the scoped value `A` built at lifecycle tier `T`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type Fixture<A, T extends Harness.Tier = "attempt"> = Effect.Effect<A, never, FixtureTier<T>>
+
+/**
+ * Tiered fixture descriptor accepted by {@link given} when configuring a
+ * lifecycle tier (`"run"`, `"suite"`, `"test"`, or `"attempt"`), clock domain,
+ * resource capacity, or build/teardown timeouts for a local fixture.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface FixtureOptions<
+  A = unknown,
+  E = unknown,
+  R = unknown,
+  T extends Harness.Tier = Harness.Tier,
+  C extends Harness.ClockMode = Harness.ClockMode
+> extends Harness.HarnessOptions<C> {
+  /** Scoped effect producing the fixture value (or performing setup). */
+  readonly acquire: Effect.Effect<A, E, R>
+  /** Lifecycle tier at which `acquire` runs. Defaults to `"attempt"`. */
+  readonly tier?: T | undefined
+}
 
 type CheckEffectSuccess<A> = 0 extends 1 & A ? { readonly __bodyError: "Test Effect must not succeed with `any`" }
   : [A] extends [void] ? unknown
@@ -232,9 +293,44 @@ type CheckChildrenClock<C extends Harness.ClockMode> = [CombineClockUnion<C>] ex
   }
   : unknown
 
+type CheckHarnessesClock<C extends Harness.ClockMode> = [CombineClockUnion<C>] extends [never] ? {
+    readonly __harnessesClockError:
+      "ClockModeConflict: cannot mix 'live' and 'virtual' harnesses in the same Spec.given"
+  }
+  : unknown
+
 type GateClockCompat<ChildClock extends Harness.ClockMode, HarnessClock extends Harness.ClockMode> =
   [CombineClockUnion<ChildClock>] extends [never] ? unknown
-    : Harness.ClockCompat<CombineClockUnion<ChildClock>, HarnessClock>
+    : [CombineClockUnion<HarnessClock>] extends [never] ? unknown
+    : Harness.ClockCompat<CombineClockUnion<ChildClock>, CombineClockUnion<HarnessClock>>
+
+type ProvideTupleR<
+  Harnesses extends ReadonlyArray<Harness.Harness.Any>,
+  R
+> = Harnesses extends readonly [
+  infer Head extends Harness.Harness.Any,
+  ...infer Tail extends ReadonlyArray<Harness.Harness.Any>
+] ? Exclude<ProvideTupleR<Tail, R>, Harness.Harness.Out<Head>> | Harness.Harness.In<Head>
+  : R
+
+type ExtractFixtureTier<R> = R extends FixtureTier<infer T> ? T : never
+
+type CheckAcquireFixtureTiers<R, TDown extends Harness.Tier> = [ExtractFixtureTier<R>] extends [never] ? unknown
+  : Harness.TierOrder<ExtractFixtureTier<R>, TDown>
+
+type FixtureTierOf<Config> = "tier" extends keyof Config
+  ? Config extends { readonly tier?: infer T } ? undefined extends T ? Exclude<T, undefined> | "attempt"
+    : [T] extends [Harness.Tier] ? T
+    : "attempt"
+  : "attempt"
+  : "attempt"
+
+type FixtureClockOf<Config> = "clock" extends keyof Config
+  ? Config extends { readonly clock?: infer C } ? undefined extends C ? Exclude<C, undefined> | "any"
+    : [C] extends [Harness.ClockMode] ? C
+    : "any"
+  : "any"
+  : "any"
 
 type ExcludeHarnessOut<R, H> = [H] extends [never] ? R
   : H extends Harness.Harness<infer O, unknown, unknown, Harness.Tier, Harness.ClockMode> ? Exclude<R, O>
@@ -352,38 +448,223 @@ export const merge = <const Children extends ReadonlyArray<Spec.Any>>(
     children: children.map((child) => Ast.getSpecNode(child))
   })
 
+let nextFixtureId = 0
+
 /**
- * Unified tree-level scoping and branching combinator: equivalent to
- * `Spec.suite(label, children, options).pipe(Spec.provide(harness))`.
+ * Unified top-down tree scoping and branching combinator.
  *
- * Accepts any {@link Harness.Harness}, {@link PlayHarness.PlayPreset}, or
- * yieldable `Given.Given` token, eliminating its provided services from
- * `children` and verifying {@link Harness.ClockMode} compatibility at compile
- * time.
+ * Accepts:
+ * - A {@link Harness.Harness} or {@link PlayHarness.PlayPreset} (or a non-empty
+ *   tuple of harnesses applied outer-to-inner under one suite label) with a
+ *   children array.
+ * - An inline `Effect` (default `"attempt"` tier) or {@link FixtureOptions}
+ *   object (`{ tier?, acquire, clock?, capacity?, buildTimeout?, teardownTimeout? }`)
+ *   with either a callback `(fixture) => children` yielding a lexically scoped
+ *   {@link Fixture} handle, or a plain children array for side-effecting setup.
+ *
+ * **Example** (Lexical branching fixtures with tier monotonicity)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Assert, Spec } from "kurogo/testing"
+ *
+ * export const authSpec = Spec.given(
+ *   "with seeded account",
+ *   { tier: "suite", acquire: Effect.succeed({ id: "acc_1", role: "admin" as const }) },
+ *   (Account) => [
+ *     Spec.given(
+ *       "with active session",
+ *       Effect.gen(function*() {
+ *         const account = yield* Account
+ *         return { token: `tok_${account.id}` }
+ *       }),
+ *       (Session) => [
+ *         Spec.test("derives token from account", () =>
+ *           Effect.gen(function*() {
+ *             const account = yield* Account
+ *             const session = yield* Session
+ *             yield* Assert.strictEqual(session.token, `tok_${account.id}`)
+ *           }))
+ *       ]
+ *     )
+ *   ]
+ * )
+ * ```
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const given = <
-  Out,
-  E,
-  In,
-  T extends Harness.Tier,
-  CH extends Harness.ClockMode,
-  const Children extends ReadonlyArray<Spec.Any>
->(
+export const given: {
+  <
+    Out,
+    E,
+    In,
+    T extends Harness.Tier,
+    CH extends Harness.ClockMode,
+    const Children extends ReadonlyArray<Spec.Any>
+  >(
+    label: string,
+    harness: Harness.Harness<Out, E, In, T, CH>,
+    children:
+      & Children
+      & CheckChildrenClock<Spec.ClockOf<Children[number]>>
+      & GateClockCompat<Spec.ClockOf<Children[number]>, CH>,
+    options?: SuiteOptions | undefined
+  ): Spec<
+    Exclude<Spec.Requirements<Children[number]>, Out> | In,
+    Harness.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, CH>
+  >
+
+  <
+    const Harnesses extends readonly [Harness.Harness.Any, ...ReadonlyArray<Harness.Harness.Any>],
+    const Children extends ReadonlyArray<Spec.Any>
+  >(
+    label: string,
+    harnesses: Harnesses & CheckHarnessesClock<Harness.Harness.ClockOf<Harnesses[number]>>,
+    children:
+      & Children
+      & CheckChildrenClock<Spec.ClockOf<Children[number]>>
+      & GateClockCompat<
+        Spec.ClockOf<Children[number]>,
+        CombineClockUnion<Harness.Harness.ClockOf<Harnesses[number]>>
+      >,
+    options?: SuiteOptions | undefined
+  ): Spec<
+    ProvideTupleR<Harnesses, Spec.Requirements<Children[number]>>,
+    Harness.MergeClock<
+      CombineClockUnion<Spec.ClockOf<Children[number]>>,
+      CombineClockUnion<Harness.Harness.ClockOf<Harnesses[number]>>
+    >
+  >
+
+  <A, E, R, const Children extends ReadonlyArray<Spec.Any>>(
+    label: string,
+    acquire: Effect.Effect<A, E, R>,
+    build: (
+      fixture: Fixture<A, "attempt">
+    ) => Children & CheckChildrenClock<Types.NoInfer<Spec.ClockOf<Children[number]>>>,
+    options?: SuiteOptions | undefined
+  ): Spec<
+    Exclude<Spec.Requirements<Children[number]>, FixtureTier<"attempt">> | Exclude<R, Scope.Scope>,
+    CombineClockUnion<Spec.ClockOf<Children[number]>>
+  >
+
+  <A, E, R, const Children extends ReadonlyArray<Spec.Any>>(
+    label: string,
+    setup: Effect.Effect<A, E, R>,
+    children: Children & CheckChildrenClock<Spec.ClockOf<Children[number]>>,
+    options?: SuiteOptions | undefined
+  ): Spec<
+    Spec.Requirements<Children[number]> | Exclude<R, Scope.Scope>,
+    CombineClockUnion<Spec.ClockOf<Children[number]>>
+  >
+
+  <
+    const Config extends FixtureOptions,
+    const Children extends ReadonlyArray<Spec.Any>
+  >(
+    label: string,
+    fixture: Config & CheckAcquireFixtureTiers<Effect.Services<Config["acquire"]>, FixtureTierOf<Config>>,
+    build: (
+      fixture: Fixture<Effect.Success<Config["acquire"]>, FixtureTierOf<Config>>
+    ) =>
+      & Children
+      & CheckChildrenClock<Types.NoInfer<Spec.ClockOf<Children[number]>>>
+      & GateClockCompat<Types.NoInfer<Spec.ClockOf<Children[number]>>, FixtureClockOf<Config>>,
+    options?: SuiteOptions | undefined
+  ): Spec<
+    | Exclude<Spec.Requirements<Children[number]>, FixtureTier<FixtureTierOf<Config>>>
+    | Exclude<Effect.Services<Config["acquire"]>, Scope.Scope>,
+    Harness.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, FixtureClockOf<Config>>
+  >
+
+  <
+    const Config extends FixtureOptions,
+    const Children extends ReadonlyArray<Spec.Any>
+  >(
+    label: string,
+    fixture: Config & CheckAcquireFixtureTiers<Effect.Services<Config["acquire"]>, FixtureTierOf<Config>>,
+    children:
+      & Children
+      & CheckChildrenClock<Spec.ClockOf<Children[number]>>
+      & GateClockCompat<Spec.ClockOf<Children[number]>, FixtureClockOf<Config>>,
+    options?: SuiteOptions | undefined
+  ): Spec<
+    Spec.Requirements<Children[number]> | Exclude<Effect.Services<Config["acquire"]>, Scope.Scope>,
+    Harness.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, FixtureClockOf<Config>>
+  >
+} = ((
   label: string,
-  harness: Harness.Harness<Out, E, In, T, CH>,
-  children:
-    & Children
-    & CheckChildrenClock<Spec.ClockOf<Children[number]>>
-    & GateClockCompat<Spec.ClockOf<Children[number]>, CH>,
+  source:
+    | Harness.Harness.Any
+    | ReadonlyArray<Harness.Harness.Any>
+    | Effect.Effect<unknown, unknown, unknown>
+    | FixtureOptions,
+  childrenOrBuild:
+    | ReadonlyArray<Spec.Any>
+    | ((fixture: Fixture<unknown, Harness.Tier>) => ReadonlyArray<Spec.Any>),
   options?: SuiteOptions | undefined
-): Spec<
-  Exclude<Spec.Requirements<Children[number]>, Out> | In,
-  Harness.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, CH>
-> => {
+): Spec.Any => {
+  if (Harness.isHarness(source)) {
+    const suiteNode: Ast.SpecNode = {
+      _tag: "Suite",
+      name: label,
+      children: (childrenOrBuild as ReadonlyArray<Spec.Any>).map((child) => Ast.getSpecNode(child)),
+      ...(options !== undefined ? { options } : {})
+    }
+    return Ast.makeSpecObject(label, {
+      _tag: "Provide",
+      harness: Ast.getHarnessInternal(source),
+      child: suiteNode
+    })
+  }
+
+  if (Array.isArray(source)) {
+    let node: Ast.SpecNode = {
+      _tag: "Suite",
+      name: label,
+      children: (childrenOrBuild as ReadonlyArray<Spec.Any>).map((child) => Ast.getSpecNode(child)),
+      ...(options !== undefined ? { options } : {})
+    }
+    for (let i = source.length - 1; i >= 0; i--) {
+      node = {
+        _tag: "Provide",
+        harness: Ast.getHarnessInternal(source[i]),
+        child: node
+      }
+    }
+    return Ast.makeSpecObject(label, node)
+  }
+
+  const fixtureSource = source as Effect.Effect<unknown, unknown, unknown> | FixtureOptions
+  const isDirectEffect = Effect.isEffect(fixtureSource)
+  const tier: Harness.Tier = isDirectEffect ? "attempt" : (fixtureSource.tier ?? "attempt")
+  const acquire = isDirectEffect ? fixtureSource : fixtureSource.acquire
+  const harnessOptions: Harness.HarnessOptions<Harness.ClockMode> | undefined = isDirectEffect
+    ? undefined
+    : {
+      ...(fixtureSource.clock !== undefined ? { clock: fixtureSource.clock } : {}),
+      ...(fixtureSource.capacity !== undefined ? { capacity: fixtureSource.capacity } : {}),
+      ...(fixtureSource.buildTimeout !== undefined ? { buildTimeout: fixtureSource.buildTimeout } : {}),
+      ...(fixtureSource.teardownTimeout !== undefined ? { teardownTimeout: fixtureSource.teardownTimeout } : {})
+    }
+
+  const id = `kurogo/testing/Spec/fixture/${tier}/${label}#${++nextFixtureId}`
+  let harness: Ast.HarnessInternal
+  let children: ReadonlyArray<Spec.Any>
+
+  if (typeof childrenOrBuild === "function") {
+    const tag = Context.Service<FixtureTier<Harness.Tier>, unknown>(id)
+    const layer = Layer.effect(tag, acquire)
+    harness = Ast.makeTierHarnessInternal(tier, id, layer, harnessOptions)
+    children = childrenOrBuild(tag as unknown as Fixture<unknown, Harness.Tier>)
+  } else {
+    const layer = Layer.effectDiscard(acquire)
+    harness = Ast.makeTierHarnessInternal(tier, id, layer, harnessOptions)
+    children = childrenOrBuild
+  }
+
   const suiteNode: Ast.SpecNode = {
     _tag: "Suite",
     name: label,
@@ -392,10 +673,10 @@ export const given = <
   }
   return Ast.makeSpecObject(label, {
     _tag: "Provide",
-    harness: Ast.getHarnessInternal(harness),
+    harness,
     child: suiteNode
   })
-}
+}) as typeof given
 
 /**
  * Expands a named table of rows into child specs under `name`, preserving full

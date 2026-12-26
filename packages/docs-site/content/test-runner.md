@@ -111,45 +111,46 @@ Attach `capacity` (`{ _tag: "Unbounded" }`, `{ _tag: "Slots", permits: N }`, or 
 
 `Spec.test` and `Spec.prop` enforce `TestBodyGuard` at compile time: test callbacks must return `Effect<void, E, R>` (`Scope.Scope` is supplied automatically per attempt). Async functions (`Promise`), `any`, non-`void` values, and nested `Effect<Effect<...>>` (forgotten `yield*`) are rejected at compile time.
 
-### Branching `Spec.given` trees and yieldable `Given` tokens
+### Branching `Spec.given` trees and lexical fixtures
 
-A `Given` token is simultaneously a tiered `Harness` (passed to `Spec.given`) and a `Context.Service` (`yield* Token` inside `Effect.gen`), allowing nested branching trees to share typed preconditions without boilerplate service classes:
+`Spec.given` scopes preconditions top-down across a subtree. Pass a `Harness` (or a non-empty tuple of harnesses applied outer-to-inner under one suite label), an inline `Effect` (default `"attempt"` tier), or a `FixtureOptions` object (`{ tier?, acquire, clock?, capacity?, buildTimeout?, teardownTimeout? }`):
+
+- **Callback form `(Fixture) => children`** — yields a lexically scoped `Spec.Fixture<A, T>` handle (`yield* Fixture` inside descendant tests or nested `acquire` effects) with compile-time tier monotonicity (`suite` fixtures cannot depend on outer `attempt` fixtures) and zero cross-subtree token collisions.
+- **Children array form `[...]`** — runs `acquire` for its scoped side effects (or provides a `Harness` / harness tuple) without allocating a token.
 
 ```ts
 import { Effect } from "effect"
-import { Assert, Given, Spec } from "kurogo/testing"
+import { Assert, Spec } from "kurogo/testing"
 
-const Account = Given.suite(
-  "Account",
-  Effect.succeed({ id: "acc_1", role: "admin" as const })
+export const authSpec = Spec.given(
+  "with seeded account",
+  {
+    tier: "suite",
+    acquire: Effect.succeed({ id: "acc_1", role: "admin" as const })
+  },
+  (Account) => [
+    Spec.given("with audit log", Effect.log("attempt started"), [
+      Spec.given(
+        "with active session",
+        Effect.gen(function*() {
+          const account = yield* Account
+          return { token: `tok_${account.id}` }
+        }),
+        (Session) => [
+          Spec.test("derives session token from account", () =>
+            Effect.gen(function*() {
+              const account = yield* Account
+              const session = yield* Session
+              yield* Assert.strictEqual(session.token, `tok_${account.id}`)
+            }))
+        ]
+      )
+    ])
+  ]
 )
-
-const Session = Given.attempt(
-  "Session",
-  Effect.gen(function*() {
-    const account = yield* Account
-    return { token: `tok_${account.id}` }
-  })
-)
-
-const AuditLog = Given.effect(
-  "AuditLog",
-  Effect.log("attempt started")
-)
-
-export const authSpec = Spec.given("with seeded account", Account, [
-  Spec.given("with active session", Session, [
-    Spec.test("derives session token from account", () =>
-      Effect.gen(function*() {
-        const account = yield* Account
-        const session = yield* Session
-        yield* Assert.strictEqual(session.token, `tok_${account.id}`)
-      }))
-  ]).pipe(Spec.provide(AuditLog))
-])
 ```
 
-Use `Given.run`, `Given.suite`, `Given.test`, `Given.attempt`, or `Given.effect` to pick the exact lifecycle tier.
+For reusable fixtures shared across multiple files, declare a `Harness` (`Harness.run`, `Harness.suite`, `Harness.test`, `Harness.attempt`) and pass it—or a tuple `[AppServer, CheckoutPlay]`—to `Spec.given`.
 
 ### Tables, property tests, steps, and aspects
 
@@ -160,7 +161,7 @@ Use `Given.run`, `Given.suite`, `Given.test`, `Given.attempt`, or `Given.effect`
 - **Boundary check** — `Spec.runnable(spec)` asserts `R = never` at any module boundary.
 - **Aspects** — pipe any `Spec` through `Spec.timeout`, `Spec.teardownTimeout`, `Spec.retry(count | schedule)`, `Spec.tag(...tags)`, `Spec.only`, `Spec.skip(reason)`, `Spec.skipForTag(tag, reason)`, `Spec.skipIf(predicate, reason)`, `Spec.sequential`, `Spec.concurrency(limit)`, `Spec.artifacts(policy)`, `Spec.allowZeroAssertions(reason)`, or `Spec.detectLeakedFibers(enabled)`.
 
-Test timeouts (`Spec.timeout`) measure only the test body on the runner's live clock. Teardown finalizers always run uninterruptibly under `Spec.teardownTimeout`, and retries cleanly tear down and rebuild every `"attempt"`-tier harness (`Play`, `TestClock`, `Given.attempt`) between attempts.
+Test timeouts (`Spec.timeout`) measure only the test body on the runner's live clock. Teardown finalizers always run uninterruptibly under `Spec.teardownTimeout`, and retries cleanly tear down and rebuild every `"attempt"`-tier harness (`Play`, `TestClock`, and `"attempt"`-tier `Spec.given` fixtures) between attempts.
 
 ## Compile-time clock isolation
 

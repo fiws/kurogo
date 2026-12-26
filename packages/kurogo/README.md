@@ -264,7 +264,7 @@ You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.f
 
 ## Effect-native test runner (`kurogo/testing`)
 
-For suites that outgrow Vitest hooks, `kurogo/testing` provides an Effect v4-native test runner with explicit typed manifests (`Runner.plan`), four-tier monotonic `Layer` lifecycles (`run` ≺ `suite` ≺ `test` ≺ `attempt`), compile-time `ClockMode` isolation (preventing `TestClock` from mixing with live browsers), branching `Spec.given` trees with yieldable `Given` tokens, managed `ServerHarness` / `PlayHarness` resources, strict `NoInfer` assertions (`Assert`), built-in runtime invariants (non-vacuity, leaked detached fibers, unawaited `Play` steps, clock deadlocks), and `Schema`-backed terminal and JSON reporters.
+For suites that outgrow Vitest hooks, `kurogo/testing` provides an Effect v4-native test runner with explicit typed manifests (`Runner.plan`), four-tier monotonic `Layer` lifecycles (`run` ≺ `suite` ≺ `test` ≺ `attempt`), compile-time `ClockMode` isolation (preventing `TestClock` from mixing with live browsers), branching `Spec.given` trees with lexically scoped fixtures, managed `ServerHarness` / `PlayHarness` resources, strict `NoInfer` assertions (`Assert`), built-in runtime invariants (non-vacuity, leaked detached fibers, unawaited `Play` steps, clock deadlocks), and `Schema`-backed terminal and JSON reporters.
 
 ```ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
@@ -312,7 +312,7 @@ NodeRuntime.runMain(
 )
 ```
 
-Run the manifest directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--profile`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for harnesses, `Given` trees, `Spec.prop`, `Assert`, invariants, and CLI options.
+Run the manifest directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--profile`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for harnesses, `Spec.given` fixtures, `Spec.prop`, `Assert`, invariants, and CLI options.
 
 ## Browsers and raw protocol access
 
@@ -398,7 +398,6 @@ const setTokyoTimezone = (page: Page.Page) =>
 | `Dialogs`       | Dialog matchers and actions for test expectations                                                |
 | `Workbench`     | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                           |
 | `Harness`       | Four-tier monotonic `Layer` lifecycles (`run`, `suite`, `test`, `attempt`), clocks, and capacity |
-| `Given`         | Yieldable scoped precondition tokens for branching `Spec.given` trees                            |
 | `Spec`          | Immutable test AST (`test`, `prop`, `suite`, `given`, `each`, `matrix`, `step`, and aspects)     |
 | `Assert`        | Strict `NoInfer` Effect-native assertions, `Schema` decoding, typed failure checks, and `all`    |
 | `ServerHarness` | Managed `AppServer` harnesses (`inProcess`, `command`, `external`) with readiness and crash race |

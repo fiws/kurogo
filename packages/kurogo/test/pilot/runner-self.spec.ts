@@ -4,7 +4,7 @@ import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as TestClock from "effect/testing/TestClock"
 import * as TestConsole from "effect/testing/TestConsole"
-import { Assert, Given, Harness, Reporter, Runner, ServerHarness, Spec } from "kurogo/testing"
+import { Assert, Harness, Reporter, Runner, ServerHarness, Spec } from "kurogo/testing"
 import * as NodeHttp from "node:http"
 
 class DomainFailure extends Schema.TaggedError<DomainFailure>()("DomainFailure", {
@@ -68,70 +68,73 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
 
-        const suiteHarness = Given.suite(
-          "SuiteToken",
-          Effect.acquireRelease(
-            Effect.sync(() => ++suiteBuilds),
-            (n) =>
-              Effect.sync(() => {
-                closeOrder.push(`suite:${n}`)
-              })
-          )
-        )
-
-        const testHarness = Given.test(
-          "TestToken",
-          Effect.acquireRelease(
-            Effect.sync(() => ++testBuilds),
-            (n) =>
-              Effect.sync(() => {
-                closeOrder.push(`test:${n}`)
-              })
-          )
-        )
-
-        const attemptHarness = Given.attempt(
-          "AttemptToken",
-          Effect.acquireRelease(
-            Effect.sync(() => ++attemptBuilds),
-            (n) =>
-              Effect.sync(() => {
-                closeOrder.push(`attempt:${n}`)
-              })
-          )
-        )
-
         let flakyRuns = 0
-        const inner = Spec.given("suite-a", suiteHarness, [
-          Spec.given("per-test", testHarness, [
-            Spec.given("per-attempt", attemptHarness, [
-              Spec.test("retries via Schedule with fresh attempt harness and preserved test harness", () =>
-                Effect.gen(function*() {
-                  const shared = yield* SharedTag
-                  const s = yield* suiteHarness
-                  const t = yield* testHarness
-                  const a = yield* attemptHarness
-                  flakyRuns += 1
-                  yield* Assert.strictEqual(shared.buildId, 1)
-                  yield* Assert.strictEqual(s, 1)
-                  yield* Assert.strictEqual(t, 1)
-                  if (flakyRuns === 1) {
-                    yield* Assert.strictEqual(a, 1)
-                    return yield* Assert.fail("transient failure on attempt 1")
-                  }
-                  yield* Assert.strictEqual(a, 2)
-                })).pipe(Spec.retry(Schedule.spaced("10 millis").pipe(Schedule.upTo({ times: 1 })))),
+        const inner = Spec.given(
+          "suite-a",
+          {
+            tier: "suite",
+            acquire: Effect.acquireRelease(
+              Effect.sync(() => ++suiteBuilds),
+              (n) =>
+                Effect.sync(() => {
+                  closeOrder.push(`suite:${n}`)
+                })
+            )
+          },
+          (SuiteToken) => [
+            Spec.given(
+              "per-test",
+              {
+                tier: "test",
+                acquire: Effect.acquireRelease(
+                  Effect.sync(() => ++testBuilds),
+                  (n) =>
+                    Effect.sync(() => {
+                      closeOrder.push(`test:${n}`)
+                    })
+                )
+              },
+              (TestToken) => [
+                Spec.given(
+                  "per-attempt",
+                  Effect.acquireRelease(
+                    Effect.sync(() => ++attemptBuilds),
+                    (n) =>
+                      Effect.sync(() => {
+                        closeOrder.push(`attempt:${n}`)
+                      })
+                  ),
+                  (AttemptToken) => [
+                    Spec.test("retries via Schedule with fresh attempt harness and preserved test harness", () =>
+                      Effect.gen(function*() {
+                        const shared = yield* SharedTag
+                        const s = yield* SuiteToken
+                        const t = yield* TestToken
+                        const a = yield* AttemptToken
+                        flakyRuns += 1
+                        yield* Assert.strictEqual(shared.buildId, 1)
+                        yield* Assert.strictEqual(s, 1)
+                        yield* Assert.strictEqual(t, 1)
+                        if (flakyRuns === 1) {
+                          yield* Assert.strictEqual(a, 1)
+                          return yield* Assert.fail("transient failure on attempt 1")
+                        }
+                        yield* Assert.strictEqual(a, 2)
+                      })).pipe(Spec.retry(Schedule.spaced("10 millis").pipe(Schedule.upTo({ times: 1 })))),
 
-              Spec.test("shares run & suite harnesses with sibling test", () =>
-                Effect.gen(function*() {
-                  const shared = yield* SharedTag
-                  const s = yield* suiteHarness
-                  yield* Assert.strictEqual(shared.buildId, 1)
-                  yield* Assert.strictEqual(s, 1)
-                }))
-            ])
-          ])
-        ]).pipe(Spec.provide(runHarness), Spec.sequential)
+                    Spec.test("shares run & suite harnesses with sibling test", () =>
+                      Effect.gen(function*() {
+                        const shared = yield* SharedTag
+                        const s = yield* SuiteToken
+                        yield* Assert.strictEqual(shared.buildId, 1)
+                        yield* Assert.strictEqual(s, 1)
+                      }))
+                  ]
+                )
+              ]
+            )
+          ]
+        ).pipe(Spec.provide(runHarness), Spec.sequential)
 
         const report = yield* runSubPlan([inner])
         yield* Assert.strictEqual(report.passed, 2)
@@ -152,7 +155,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         ])
       })),
 
-    Spec.test("supports Harness.provideMerge across run -> suite tiers and dependent Given.suite", () =>
+    Spec.test("supports Harness.provideMerge across run -> suite tiers and dependent suite-tier Spec.given", () =>
       Effect.gen(function*() {
         const runShared = Harness.run("test/merge/run", Layer.succeed(SharedTag, { buildId: 77 }))
         const suiteDependent = Harness.suite(
@@ -172,17 +175,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             yield* Assert.strictEqual(d.fromShared, 154)
           })).pipe(Spec.provide(merged))
 
-        const nestedSuiteGiven = Given.suite(
-          "DerivedSuite",
-          Effect.map(SharedTag, (s) => s.buildId + 1)
-        )
         const nested = Spec.given("outer-run", runShared, [
-          Spec.given("inner-suite", nestedSuiteGiven, [
-            Spec.test("dependent Given.suite receives outer run service", () =>
-              Effect.gen(function*() {
-                yield* Assert.strictEqual(yield* nestedSuiteGiven, 78)
-              }))
-          ])
+          Spec.given(
+            "inner-suite",
+            { tier: "suite", acquire: Effect.map(SharedTag, (s) => s.buildId + 1) },
+            (DerivedSuite) => [
+              Spec.test("dependent suite-tier fixture receives outer run service", () =>
+                Effect.gen(function*() {
+                  yield* Assert.strictEqual(yield* DerivedSuite, 78)
+                }))
+            ]
+          )
         ])
 
         const report = yield* runSubPlan([inner, nested])
@@ -190,21 +193,20 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.failed, 0)
       })),
 
-    Spec.test("supports recursive Spec.given branching with yieldable Given tokens", () =>
+    Spec.test("supports recursive lexical Spec.given branching, side-effect setup, and harness tuples", () =>
       Effect.gen(function*() {
-        const BaseValue = Given.attempt("BaseValue", Effect.succeed(10))
-        const Doubled = Given.attempt("Doubled", Effect.map(BaseValue, (n) => n * 2))
-        const Tripled = Given.attempt("Tripled", Effect.map(BaseValue, (n) => n * 3))
+        let suiteEffectRuns = 0
+        let attemptEffectRuns = 0
 
-        const tree = Spec.given("base 10", BaseValue, [
-          Spec.given("doubled branch", Doubled, [
+        const tree = Spec.given("base 10", Effect.succeed(10), (BaseValue) => [
+          Spec.given("doubled branch", Effect.map(BaseValue, (n) => n * 2), (Doubled) => [
             Spec.test("yields 20", () =>
               Effect.gen(function*() {
                 yield* Assert.strictEqual(yield* BaseValue, 10)
                 yield* Assert.strictEqual(yield* Doubled, 20)
               }))
           ]),
-          Spec.given("tripled branch", Tripled, [
+          Spec.given("tripled branch", Effect.map(BaseValue, (n) => n * 3), (Tripled) => [
             Spec.test("yields 30", () =>
               Effect.gen(function*() {
                 yield* Assert.strictEqual(yield* BaseValue, 10)
@@ -213,8 +215,49 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ])
         ])
 
-        const report = yield* runSubPlan([tree])
-        yield* Assert.strictEqual(report.passed, 2)
+        const sideEffectTree = Spec.given(
+          "suite side-effect",
+          {
+            tier: "suite",
+            acquire: Effect.sync(() => {
+              suiteEffectRuns += 1
+            })
+          },
+          [
+            Spec.given(
+              "attempt side-effect",
+              Effect.sync(() => {
+                attemptEffectRuns += 1
+              }),
+              [
+                Spec.test("t1", () => Assert.strictEqual(suiteEffectRuns, 1)),
+                Spec.test("t2", () => Assert.strictEqual(suiteEffectRuns, 1))
+              ]
+            )
+          ]
+        ).pipe(Spec.sequential)
+
+        const runShared = Harness.run("test/tuple/run", Layer.succeed(SharedTag, { buildId: 12 }))
+        const suiteDep = Harness.suite(
+          "test/tuple/suite",
+          Layer.effect(DependentTag, Effect.map(SharedTag, (s) => ({ fromShared: s.buildId * 3 })))
+        )
+        const tupleTree = Spec.given("combined", [runShared, suiteDep], [
+          Spec.test("wires outer-to-inner under one suite path segment", () =>
+            Effect.gen(function*() {
+              const s = yield* SharedTag
+              const d = yield* DependentTag
+              yield* Assert.strictEqual(s.buildId, 12)
+              yield* Assert.strictEqual(d.fromShared, 36)
+            }))
+        ])
+
+        const report = yield* runSubPlan([tree, sideEffectTree, tupleTree])
+        yield* Assert.strictEqual(report.passed, 5)
+        yield* Assert.strictEqual(suiteEffectRuns, 1)
+        yield* Assert.strictEqual(attemptEffectRuns, 2)
+        const tupleResult = report.results.find((r) => r.name === "wires outer-to-inner under one suite path segment")
+        yield* Assert.equal(tupleResult?.path, ["combined", "wires outer-to-inner under one suite path segment"])
       })),
 
     Spec.test("preserves typed HarnessBuildFailure, enforces buildTimeout, and marks dependents BlockedByHarness", () =>
@@ -352,19 +395,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.isTrue(closeExitInterrupted)
       })),
 
-    Spec.test("isolates distinct Given tokens with identical tier and name without Context or cache collisions", () =>
+    Spec.test("isolates distinct lexical Spec.given fixtures with identical tier, label, and value type", () =>
       Effect.gen(function*() {
-        const strToken = Given.suite("SameName", Effect.succeed("hello"))
-        const numToken = Given.suite("SameName", Effect.succeed(42))
-
-        const inner = Spec.given("str", strToken, [
-          Spec.given("num", numToken, [
+        const inner = Spec.given("SameName", { tier: "suite", acquire: Effect.succeed("first") }, (First) => [
+          Spec.given("SameName", { tier: "suite", acquire: Effect.succeed("second") }, (Second) => [
             Spec.test("reads both distinct values cleanly", () =>
               Effect.gen(function*() {
-                const s = yield* strToken
-                const n = yield* numToken
-                yield* Assert.strictEqual(s, "hello")
-                yield* Assert.strictEqual(n, 42)
+                const a = yield* First
+                const b = yield* Second
+                yield* Assert.strictEqual(a, "first")
+                yield* Assert.strictEqual(b, "second")
               }))
           ])
         ])

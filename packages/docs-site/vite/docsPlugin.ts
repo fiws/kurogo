@@ -682,7 +682,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       filePath: testRunnerPath,
       defaultTitle: "Effect-Native Test Runner (kurogo/testing)",
       defaultDescription:
-        "Four-tier monotonic harnesses, branching Given specs, compile-time clock isolation, managed servers, Play/Workbench integration, and structured reporting."
+        "Four-tier monotonic harnesses, lexical branching Spec.given fixtures, compile-time clock isolation, managed servers, Play/Workbench integration, and structured reporting."
     })
 
     // 1c. Parse CI & Troubleshooting guide
@@ -716,7 +716,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       {
         id: "guide:test-runner",
         title: testRunner.title,
-        subtitle: "Guide · Harnesses, Spec, Given, Assert, ServerHarness, PlayHarness, Runner",
+        subtitle: "Guide · Harnesses, Spec, Assert, ServerHarness, PlayHarness, Runner",
         kind: "guide",
         path: "/test-runner",
         hash: null,

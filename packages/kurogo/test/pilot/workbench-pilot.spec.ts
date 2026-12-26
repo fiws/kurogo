@@ -4,18 +4,7 @@ import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
 import { BrowserPool, Locator, Page } from "kurogo"
-import {
-  Assert,
-  Dialogs,
-  Given,
-  Harness,
-  Play,
-  PlayHarness,
-  Reporter,
-  Runner,
-  ServerHarness,
-  Spec
-} from "kurogo/testing"
+import { Assert, Dialogs, Harness, Play, PlayHarness, Reporter, Runner, ServerHarness, Spec } from "kurogo/testing"
 import {
   makeCdpDialogMock,
   makeCdpNavigationHandler,
@@ -106,14 +95,11 @@ const StatusPagePlay = BasePlay.extend({
   url: "http://127.0.0.1:3000/status"
 })
 
-const LoadedLabel = Given.attempt(
-  "LoadedLabel",
-  Effect.gen(function*() {
-    const play = yield* Play.Play
-    yield* play.expect(Locator.css(".status")).toBeVisible()
-    return "saved" as const
-  })
-)
+const loadStatusLabel = Effect.gen(function*() {
+  const play = yield* Play.Play
+  yield* play.expect(Locator.css(".status")).toBeVisible()
+  return "saved" as const
+})
 
 const SharedMockPool = makeMockPoolHarness("pilot/SharedMockBrowserPool")
 
@@ -167,8 +153,8 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       yield* Assert.isTrue(seenUrls.some((u) => u === "http://127.0.0.1:4567/dashboard"))
     })),
 
-  Spec.given("Deep-merged PlayPreset + yieldable Given branching", StatusPagePlay, [
-    Spec.given("after verifying status visible", LoadedLabel, [
+  Spec.given("Deep-merged PlayPreset + lexical Spec.given branching", StatusPagePlay, [
+    Spec.given("after verifying status visible", loadStatusLabel, (LoadedLabel) => [
       Spec.test("passes play.expect.all without false UnawaitedOperation errors", () =>
         Effect.gen(function*() {
           const play = yield* Play.Play
@@ -337,7 +323,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       yield* Assert.includes(passNames, "pass-diagnostics.json")
     })),
 
-  Spec.test("flags unconsumed Given.effect Dialogs.expect at Play scope end", () =>
+  Spec.test("flags unconsumed side-effecting Spec.given Dialogs.expect at Play scope end", () =>
     Effect.gen(function*() {
       const dialogMockHarness = Harness.run(
         "pilot/DialogMockPool",
@@ -350,17 +336,17 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         { clock: "live" }
       )
 
-      const withConfirm = Given.effect(
-        "expect confirm",
-        Effect.flatMap(Play.Play, (play) =>
-          play.dialogs.expect({ match: { type: "confirm", message: "Proceed?" }, action: Dialogs.accept() }))
-      )
-
       const inner = Spec.given("dialog page", PlayHarness.open(), [
-        Spec.given("with confirm handler", withConfirm, [
-          Spec.test("exits without triggering expected dialog", () =>
-            Assert.isTrue(true))
-        ])
+        Spec.given(
+          "with confirm handler",
+          Effect.flatMap(
+            Play.Play,
+            (play) => play.dialogs.expect({ match: { type: "confirm", message: "Proceed?" }, action: Dialogs.accept() })
+          ),
+          [
+            Spec.test("exits without triggering expected dialog", () => Assert.isTrue(true))
+          ]
+        )
       ]).pipe(Spec.provide(dialogMockHarness))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
