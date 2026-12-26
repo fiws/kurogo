@@ -181,9 +181,13 @@ export interface SuiteOptions {
   readonly timeout?: Duration.Input | undefined
   readonly teardownTimeout?: Duration.Input | undefined
   readonly retries?: number | undefined
+  readonly retrySchedule?: Schedule.Schedule<unknown, Reporter.TestFailure, unknown> | undefined
   readonly tags?: ReadonlyArray<string> | undefined
   readonly concurrency?: number | "sequential" | "inherit" | undefined
   readonly artifacts?: PlayHarness.ArtifactPolicy | undefined
+  readonly allowZeroAssertions?: boolean | undefined
+  readonly allowZeroAssertionsReason?: string | undefined
+  readonly detectLeakedFibers?: boolean | undefined
   readonly skip?: string | undefined
   readonly only?: boolean | undefined
 }
@@ -312,6 +316,50 @@ type ProvideTupleR<
   ...infer Tail extends ReadonlyArray<Harness.Harness.Any>
 ] ? Exclude<ProvideTupleR<Tail, R>, Harness.Harness.Out<Head>> | Harness.Harness.In<Head>
   : R
+
+type GuaranteedHarnessOut<H> = [H] extends [never] ? never
+  : [H] extends [Harness.Harness<infer O, unknown, unknown, Harness.Tier, Harness.ClockMode>] ? O
+  : never
+
+type HarnessPairTierError<
+  Up extends Harness.Harness.Any,
+  Down extends Harness.Harness.Any,
+  Shadowed
+> = Up extends infer U extends Harness.Harness.Any
+  ? Down extends infer D extends Harness.Harness.Any
+    ? [Extract<Exclude<Harness.Harness.In<D>, Shadowed>, Harness.Harness.Out<U>>] extends [never] ? never
+    : Harness.TierOrder<Harness.Harness.TierOf<U>, Harness.Harness.TierOf<D>> extends {
+      readonly __tierError: infer Msg extends string
+    } ? Msg
+    : never
+  : never
+  : never
+
+type HeadAgainstTailTierError<
+  Head extends Harness.Harness.Any,
+  Tail extends ReadonlyArray<Harness.Harness.Any>,
+  Shadowed = never
+> = Tail extends readonly [
+  infer Next extends Harness.Harness.Any,
+  ...infer Rest extends ReadonlyArray<Harness.Harness.Any>
+] ?
+    | HarnessPairTierError<Head, Next, Shadowed>
+    | HeadAgainstTailTierError<Head, Rest, Shadowed | GuaranteedHarnessOut<Next>>
+  : Tail extends readonly [] ? never
+  : HarnessPairTierError<Head, Tail[number], Shadowed>
+
+type HarnessesTierErrors<
+  Harnesses extends ReadonlyArray<Harness.Harness.Any>
+> = Harnesses extends readonly [
+  infer Head extends Harness.Harness.Any,
+  ...infer Tail extends ReadonlyArray<Harness.Harness.Any>
+] ? HeadAgainstTailTierError<Head, Tail> | HarnessesTierErrors<Tail>
+  : never
+
+type CheckHarnessesTierOrder<
+  Harnesses extends ReadonlyArray<Harness.Harness.Any>
+> = [HarnessesTierErrors<Harnesses>] extends [never] ? unknown
+  : { readonly __harnessesTierError: HarnessesTierErrors<Harnesses> }
 
 type ExtractFixtureTier<R> = R extends FixtureTier<infer T> ? T : never
 
@@ -521,7 +569,10 @@ export const given: {
     const Children extends ReadonlyArray<Spec.Any>
   >(
     label: string,
-    harnesses: Harnesses & CheckHarnessesClock<Harness.Harness.ClockOf<Harnesses[number]>>,
+    harnesses:
+      & Harnesses
+      & CheckHarnessesClock<Harness.Harness.ClockOf<Harnesses[number]>>
+      & CheckHarnessesTierOrder<Harnesses>,
     children:
       & Children
       & CheckChildrenClock<Spec.ClockOf<Children[number]>>
@@ -764,6 +815,8 @@ const wrapInlineLayer = (
     readonly id?: string | undefined
     readonly label?: string | undefined
     readonly clock?: Harness.ClockMode | undefined
+    readonly buildTimeout?: Duration.Input | undefined
+    readonly teardownTimeout?: Duration.Input | undefined
   } | undefined
 ): Spec.Any => {
   const explicitId = options?.id !== undefined
@@ -771,7 +824,11 @@ const wrapInlineLayer = (
     tier,
     options?.id ?? options?.label ?? `inline/${tier}`,
     layer,
-    { clock: options?.clock ?? "any" },
+    {
+      clock: options?.clock ?? "any",
+      ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
+      ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
+    },
     { explicitId }
   )
   return Ast.makeSpecObject(self.name, {
@@ -792,21 +849,36 @@ const wrapInlineLayer = (
 export const provideAttempt: {
   <Out, E, In, CH extends Harness.ClockMode = "any">(
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly label?: string | undefined; readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): <R, CS extends Harness.ClockMode>(
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
   ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
   <R, CS extends Harness.ClockMode, Out, E, In, CH extends Harness.ClockMode = "any">(
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly label?: string | undefined; readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
     self: Spec.Any,
     layer: Layer.Layer<never, unknown, unknown>,
-    options?: { readonly label?: string | undefined; readonly clock?: Harness.ClockMode | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: Harness.ClockMode | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): Spec.Any => wrapInlineLayer(self, "attempt", layer, options)
 )
 
@@ -821,21 +893,36 @@ export const provideAttempt: {
 export const provideTest: {
   <Out, E, In, CH extends Harness.ClockMode = "any">(
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly label?: string | undefined; readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): <R, CS extends Harness.ClockMode>(
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
   ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
   <R, CS extends Harness.ClockMode, Out, E, In, CH extends Harness.ClockMode = "any">(
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly label?: string | undefined; readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
     self: Spec.Any,
     layer: Layer.Layer<never, unknown, unknown>,
-    options?: { readonly label?: string | undefined; readonly clock?: Harness.ClockMode | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: Harness.ClockMode | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): Spec.Any => wrapInlineLayer(self, "test", layer, options)
 )
 
@@ -850,21 +937,36 @@ export const provideTest: {
 export const provideSuite: {
   <Out, E, In, CH extends Harness.ClockMode = "any">(
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly label?: string | undefined; readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): <R, CS extends Harness.ClockMode>(
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
   ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
   <R, CS extends Harness.ClockMode, Out, E, In, CH extends Harness.ClockMode = "any">(
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly label?: string | undefined; readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
     self: Spec.Any,
     layer: Layer.Layer<never, unknown, unknown>,
-    options?: { readonly label?: string | undefined; readonly clock?: Harness.ClockMode | undefined } | undefined
+    options?: {
+      readonly label?: string | undefined
+      readonly clock?: Harness.ClockMode | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): Spec.Any => wrapInlineLayer(self, "suite", layer, options)
 )
 
@@ -881,7 +983,11 @@ export const provideRun: {
   <Out, E, In, CH extends Harness.ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): <R, CS extends Harness.ClockMode>(
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
   ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
@@ -889,7 +995,11 @@ export const provideRun: {
     self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: { readonly clock?: CH | undefined } | undefined
+    options?: {
+      readonly clock?: CH | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
   ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
 } = Function.dual(
   (args) => isSpec(args[0]),
@@ -897,8 +1007,18 @@ export const provideRun: {
     self: Spec.Any,
     id: string,
     layer: Layer.Layer<never, unknown, unknown>,
-    options?: { readonly clock?: Harness.ClockMode | undefined } | undefined
-  ): Spec.Any => wrapInlineLayer(self, "run", layer, { id, clock: options?.clock })
+    options?: {
+      readonly clock?: Harness.ClockMode | undefined
+      readonly buildTimeout?: Duration.Input | undefined
+      readonly teardownTimeout?: Duration.Input | undefined
+    } | undefined
+  ): Spec.Any =>
+    wrapInlineLayer(self, "run", layer, {
+      id,
+      clock: options?.clock,
+      buildTimeout: options?.buildTimeout,
+      teardownTimeout: options?.teardownTimeout
+    })
 )
 
 /**
@@ -1061,8 +1181,14 @@ export const retry: {
  * @category aspects
  * @since 0.1.0
  */
-export const tag = (...tags: ReadonlyArray<string>) => <R, C extends Harness.ClockMode>(self: Spec<R, C>): Spec<R, C> =>
-  wrapTransform(self, { _tag: "Tag", tags })
+export const tag: {
+  (...tags: ReadonlyArray<string>): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Harness.ClockMode>(self: Spec<R, C>, ...tags: ReadonlyArray<string>): Spec<R, C>
+} = Function.dual(
+  (args) => isSpec(args[0]),
+  <R, C extends Harness.ClockMode>(self: Spec<R, C>, ...tags: ReadonlyArray<string>): Spec<R, C> =>
+    wrapTransform(self, { _tag: "Tag", tags })
+)
 
 /**
  * Marks tests in this `Spec` as focused (`--forbid-only` rejects runs

@@ -98,9 +98,9 @@ export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
 /**
  * Composable `"attempt"`-tier harness providing {@link Play.Play}.
  *
- * Calling {@link PlayPreset.extend} deep-merges `hold`, `record`, `routes`, `cookies`,
- * `onFailure`, and `context` options so derived presets still open a single
- * isolated browser page per attempt.
+ * Calling {@link PlayPreset.extend} deep-merges `extraHeaders`, `hold`, `record`,
+ * `routes`, `cookies`, `initScript`, `onFailure`, and `context` options so derived
+ * presets still open a single isolated browser page per attempt.
  *
  * @stability experimental
  * @category models

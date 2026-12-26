@@ -119,7 +119,10 @@ const DIFF_CONTEXT_LINES = 2
 
 const formatValue = (value: unknown): string => {
   if (Predicate.isString(value)) return JSON.stringify(value)
-  if (Predicate.isNumber(value) || Predicate.isBoolean(value) || value === null || value === undefined) {
+  if (Predicate.isNumber(value)) {
+    return Object.is(value, -0) ? "-0" : String(value)
+  }
+  if (Predicate.isBoolean(value) || value === null || value === undefined) {
     return String(value)
   }
   return Inspectable.toStringUnknown(value, 2)
@@ -999,6 +1002,7 @@ export const all = <
 ): Effect.Effect<void, AssertionFailure, Effect.Services<Effects[number]>> => {
   const site = Runtime.callSite(all)
   return Effect.gen(function*() {
+    yield* Runtime.recordCheckEffect("Assert.all")
     const failures: Array<string> = []
     for (let i = 0; i < effects.length; i++) {
       const exit = yield* Effect.exit(effects[i])
@@ -1006,8 +1010,17 @@ export const all = <
         if (Cause.hasInterruptsOnly(exit.cause)) {
           return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
         }
-        const err = Cause.squash(exit.cause)
-        failures.push(isAssertionFailure(err) ? err.message : Runtime.formatUnknown(err))
+        const failOpt = Cause.findErrorOption(exit.cause)
+        if (Option.isSome(failOpt)) {
+          const err = failOpt.value
+          failures.push(isAssertionFailure(err) ? err.message : Runtime.formatUnknown(err))
+        } else {
+          const defect = Cause.findDefect(exit.cause)
+          const detail = Result.isSuccess(defect)
+            ? Runtime.formatUnknown(defect.success)
+            : Cause.pretty(exit.cause)
+          failures.push(`[defect] ${detail}`)
+        }
       }
     }
     if (failures.length > 0) {

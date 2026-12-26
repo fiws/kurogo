@@ -8,6 +8,36 @@ import * as Play from "../Play.ts"
 import * as ServerHarness from "../ServerHarness.ts"
 import type * as Ast from "./ast.ts"
 
+const splitNavigationOptions = (
+  options: Play.PlayOptions<unknown, unknown, unknown>
+): {
+  readonly setupOptions: Play.PlayOptions<unknown, unknown, unknown>
+  readonly navOptions: Play.PlayOptions<unknown, unknown, unknown> | undefined
+} => {
+  const { html, referer, url, waitUntil, ...rest } = options
+  const setupOptions = rest as Play.PlayOptions<unknown, unknown, unknown>
+  if (url !== undefined) {
+    return {
+      setupOptions,
+      navOptions: {
+        url,
+        ...(waitUntil !== undefined ? { waitUntil } : {}),
+        ...(referer !== undefined ? { referer } : {})
+      }
+    }
+  }
+  if (html !== undefined) {
+    return {
+      setupOptions,
+      navOptions: {
+        html,
+        ...(waitUntil !== undefined ? { waitUntil } : {})
+      }
+    }
+  }
+  return { setupOptions, navOptions: undefined }
+}
+
 /** @internal */
 export const buildPlayPresetLayer = (
   config: Ast.PlayPresetConfig
@@ -34,13 +64,44 @@ export const buildPlayPresetLayer = (
           )
         : undefined
 
+      const initScripts: ReadonlyArray<Ast.PlayInitScript> =
+        config.initScripts !== undefined && config.initScripts.length > 0
+          ? config.initScripts
+          : config.options.initScript !== undefined
+          ? [config.options.initScript]
+          : []
+
       const playOptions: Play.PlayOptions<unknown, unknown, unknown> = {
         ...config.options,
+        ...(initScripts.length > 0 ? { initScript: initScripts[0] } : {}),
         ...(combinedOnFailure !== undefined ? { onFailure: combinedOnFailure } : {})
       }
 
       if (Option.isSome(existingPlay)) {
-        yield* existingPlay.value.given(playOptions)
+        if (config.context !== undefined) {
+          const ignoredKeys = Object.keys(config.context).filter(
+            (key) => (config.context as Readonly<Record<string, unknown>>)[key] !== undefined
+          )
+          if (ignoredKeys.length > 0) {
+            yield* Effect.logWarning(
+              `PlayPreset context options (${
+                ignoredKeys.join(", ")
+              }) ignored because a Play is already open; combine adjacent PlayPresets with .extend() or place context options on the outermost PlayPreset`
+            )
+          }
+        }
+        if (initScripts.length > 1) {
+          const { navOptions, setupOptions } = splitNavigationOptions(playOptions)
+          yield* existingPlay.value.given(setupOptions)
+          for (let i = 1; i < initScripts.length; i++) {
+            yield* existingPlay.value.given({ initScript: initScripts[i] })
+          }
+          if (navOptions !== undefined) {
+            yield* existingPlay.value.given(navOptions)
+          }
+        } else {
+          yield* existingPlay.value.given(playOptions)
+        }
         return existingPlay.value
       }
 
@@ -53,6 +114,21 @@ export const buildPlayPresetLayer = (
             ...(baseUrl !== undefined ? { baseUrl } : {})
           }
           : undefined
+
+      if (initScripts.length > 1) {
+        const { navOptions, setupOptions } = splitNavigationOptions(playOptions)
+        const play = yield* Play.open(pool, {
+          ...setupOptions,
+          ...(contextOptions !== undefined ? { context: contextOptions } : {})
+        })
+        for (let i = 1; i < initScripts.length; i++) {
+          yield* play.given({ initScript: initScripts[i] })
+        }
+        if (navOptions !== undefined) {
+          yield* play.given(navOptions)
+        }
+        return play
+      }
 
       return yield* Play.open(pool, {
         ...playOptions,

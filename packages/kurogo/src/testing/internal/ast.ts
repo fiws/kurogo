@@ -7,6 +7,8 @@ import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
 import type * as BrowserContext from "../../BrowserContext.ts"
 import * as Intercept from "../../Intercept.ts"
+import * as InternalEncoding from "../../internal/encoding.ts"
+import type * as Page from "../../Page.ts"
 import type * as Harness from "../Harness.ts"
 import type * as Network from "../Network.ts"
 import type * as Play from "../Play.ts"
@@ -40,10 +42,14 @@ export const TierRank: Readonly<Record<Harness.Tier, number>> = {
 export type PlayFailureHook = (context: Play.FailureContext) => Effect.Effect<void, unknown, unknown>
 
 /** @internal */
+export type PlayInitScript = NonNullable<Play.SetupOptions["initScript"]>
+
+/** @internal */
 export interface PlayPresetConfig {
   readonly options: Play.PlayOptions<unknown, unknown, unknown>
   readonly context?: BrowserContext.ContextOptions | undefined
   readonly onFailureHooks: ReadonlyArray<PlayFailureHook>
+  readonly initScripts?: ReadonlyArray<PlayInitScript> | undefined
 }
 
 /** @internal */
@@ -148,6 +154,18 @@ const normalizeRoutes = (
   return Intercept.isRoute(routes) ? [routes] : routes
 }
 
+const mergeHeadersInput = (
+  base: Page.HeadersInput | undefined,
+  override: Page.HeadersInput | undefined
+): Page.HeadersInput | undefined => {
+  if (base === undefined) return override
+  if (override === undefined) return base
+  return InternalEncoding.mergeHeaderEntries(
+    InternalEncoding.rawHeaderEntriesFromInput(base),
+    InternalEncoding.rawHeaderEntriesFromInput(override)
+  )
+}
+
 /** @internal */
 export const mergePlayPresetConfig = (
   base: PlayPresetConfig,
@@ -155,6 +173,7 @@ export const mergePlayPresetConfig = (
     readonly options?: Play.PlayOptions<unknown, unknown, unknown> | undefined
     readonly context?: BrowserContext.ContextOptions | undefined
     readonly onFailureHooks?: ReadonlyArray<PlayFailureHook> | undefined
+    readonly initScripts?: ReadonlyArray<PlayInitScript> | undefined
   }
 ): PlayPresetConfig => {
   const b = base.options
@@ -166,11 +185,26 @@ export const mergePlayPresetConfig = (
   const mergedHold: Array<Network.RequestDef<unknown, unknown, unknown, unknown>> = Array.from(
     new Set([...(o.hold ?? []), ...(b.hold ?? [])])
   )
-  const mergedRecord: Array<Network.RequestDef<unknown, unknown, unknown, unknown>> = [
-    ...(b.record ?? []),
-    ...(o.record ?? [])
-  ]
+  const mergedRecord: Array<Network.RequestDef<unknown, unknown, unknown, unknown>> = Array.from(
+    new Set([...(b.record ?? []), ...(o.record ?? [])])
+  )
   const mergedCookies = [...(b.cookies ?? []), ...(o.cookies ?? [])]
+  const mergedExtraHeaders = mergeHeadersInput(b.extraHeaders, o.extraHeaders)
+  const baseInitScripts: ReadonlyArray<PlayInitScript> = base.initScripts !== undefined && base.initScripts.length > 0
+    ? base.initScripts
+    : b.initScript !== undefined
+    ? [b.initScript]
+    : []
+  const overrideInitScripts: ReadonlyArray<PlayInitScript> =
+    override.initScripts !== undefined && override.initScripts.length > 0
+      ? override.initScripts
+      : o.initScript !== undefined
+      ? [o.initScript]
+      : []
+  const mergedInitScripts: ReadonlyArray<PlayInitScript> = [
+    ...baseInitScripts,
+    ...overrideInitScripts
+  ]
   const extraHooks: ReadonlyArray<PlayFailureHook> = [
     ...(override.onFailureHooks ?? []),
     ...(o.onFailure !== undefined ? [o.onFailure] : [])
@@ -179,38 +213,35 @@ export const mergePlayPresetConfig = (
     ? [...base.onFailureHooks, ...extraHooks]
     : base.onFailureHooks
 
+  const mergedWaitUntil = o.waitUntil ?? b.waitUntil
   const hasOverrideNav = o.url !== undefined || o.html !== undefined
   const navFields = hasOverrideNav
     ? o.url !== undefined
       ? {
         url: o.url,
-        ...(o.waitUntil !== undefined ? { waitUntil: o.waitUntil } : {}),
+        ...(mergedWaitUntil !== undefined ? { waitUntil: mergedWaitUntil } : {}),
         ...(o.referer !== undefined ? { referer: o.referer } : {})
       }
       : {
         html: o.html!,
-        ...(o.waitUntil !== undefined ? { waitUntil: o.waitUntil } : {})
+        ...(mergedWaitUntil !== undefined ? { waitUntil: mergedWaitUntil } : {})
       }
     : b.url !== undefined
     ? {
       url: b.url,
-      ...(b.waitUntil !== undefined ? { waitUntil: b.waitUntil } : {}),
+      ...(mergedWaitUntil !== undefined ? { waitUntil: mergedWaitUntil } : {}),
       ...(b.referer !== undefined ? { referer: b.referer } : {})
     }
     : b.html !== undefined
     ? {
       html: b.html,
-      ...(b.waitUntil !== undefined ? { waitUntil: b.waitUntil } : {})
+      ...(mergedWaitUntil !== undefined ? { waitUntil: mergedWaitUntil } : {})
     }
     : {}
 
   const mergedOptions: Play.PlayOptions<unknown, unknown, unknown> = {
     ...(o.viewport !== undefined ? { viewport: o.viewport } : b.viewport !== undefined ? { viewport: b.viewport } : {}),
-    ...(o.extraHeaders !== undefined
-      ? { extraHeaders: o.extraHeaders }
-      : b.extraHeaders !== undefined
-      ? { extraHeaders: b.extraHeaders }
-      : {}),
+    ...(mergedExtraHeaders !== undefined ? { extraHeaders: mergedExtraHeaders } : {}),
     ...(mergedCookies.length > 0 ? { cookies: mergedCookies } : {}),
     ...(o.storageState !== undefined
       ? { storageState: o.storageState }
@@ -222,11 +253,7 @@ export const mergePlayPresetConfig = (
     ...(mergedHold.length > 0 ? { hold: mergedHold } : {}),
     ...(mergedRecord.length > 0 ? { record: mergedRecord } : {}),
     ...(o.dialogs !== undefined ? { dialogs: o.dialogs } : b.dialogs !== undefined ? { dialogs: b.dialogs } : {}),
-    ...(o.initScript !== undefined
-      ? { initScript: o.initScript }
-      : b.initScript !== undefined
-      ? { initScript: b.initScript }
-      : {}),
+    ...(mergedInitScripts.length > 0 ? { initScript: mergedInitScripts[0] } : {}),
     ...(o.failOnPageError !== undefined
       ? { failOnPageError: o.failOnPageError }
       : b.failOnPageError !== undefined
@@ -241,15 +268,21 @@ export const mergePlayPresetConfig = (
     ...navFields
   }
 
+  const mergedContextExtraHeaders = mergeHeadersInput(base.context?.extraHeaders, override.context?.extraHeaders)
   const mergedContext: BrowserContext.ContextOptions | undefined =
     base.context !== undefined || override.context !== undefined
-      ? { ...base.context, ...override.context }
+      ? {
+        ...base.context,
+        ...override.context,
+        ...(mergedContextExtraHeaders !== undefined ? { extraHeaders: mergedContextExtraHeaders } : {})
+      }
       : undefined
 
   return {
     options: mergedOptions,
     ...(mergedContext !== undefined ? { context: mergedContext } : {}),
-    onFailureHooks: mergedOnFailure
+    onFailureHooks: mergedOnFailure,
+    ...(mergedInitScripts.length > 0 ? { initScripts: mergedInitScripts } : {})
   }
 }
 
