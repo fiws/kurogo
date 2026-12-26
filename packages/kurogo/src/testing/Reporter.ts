@@ -548,6 +548,25 @@ const formatFailureBlock = (result: TestResult): string => {
   return lines.join("\n")
 }
 
+const firstLineOf = (text: string): string => text.split(/\r?\n/, 1)[0]?.trim() ?? ""
+
+const formatHarnessFailureBlock = (
+  profile: string,
+  harnessId: string,
+  failure: TestFailure
+): string => {
+  const prefix = profile === "default" ? "" : `[${profile}] `
+  const tierPart = failure._tag === "HarnessBuildFailure" ? ` [${failure.tier}]` : ""
+  const lines: Array<string> = [
+    `  HARNESS FAIL ${prefix}${harnessId}${tierPart}`,
+    `    [${failure._tag} @ ${failure.phase}]`
+  ]
+  for (const line of failure.message.split(/\r?\n/)) {
+    lines.push(`    ${line}`)
+  }
+  return lines.join("\n")
+}
+
 /**
  * Human-readable terminal reporter printing test progress, failure details,
  * captured artifacts, and a final summary via Effect `Console`.
@@ -565,6 +584,17 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
           return Console.log(
             `kurogo/testing: running ${event.totalTests} test(s) across [${event.profiles.join(", ")}]`
           )
+        case "HarnessBuilt": {
+          if (event.tier !== "run" && event.tier !== "suite") {
+            return Effect.void
+          }
+          const prefix = event.profile === "default" ? "" : `[${event.profile}] `
+          return Console.log(
+            `  READY ${prefix}${event.harnessId} [${event.tier}] (${Math.round(event.durationMs)}ms)`
+          )
+        }
+        case "HarnessFailed":
+          return Console.error(formatHarnessFailureBlock(event.profile, event.harnessId, event.failure))
         case "TestFinished": {
           const r = event.result
           if (r.status === "passed") {
@@ -575,7 +605,7 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
                 }ms) [flaky: passed on attempt ${r.attempts}]`
               ]
               for (const pf of r.priorFailures ?? []) {
-                const firstLine = pf.failure.message.split("\n")[0] ?? pf.failure._tag
+                const firstLine = firstLineOf(pf.failure.message) || pf.failure._tag
                 lines.push(
                   `    Prior failure (attempt ${pf.attempt}, ${
                     Math.round(pf.durationMs)
@@ -592,8 +622,9 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
             )
           }
           if (r.status === "blocked") {
+            const reason = r.failure !== undefined ? firstLineOf(r.failure.message) : ""
             return Console.log(
-              `  BLCK ${formatPath(r.profile, r.path)}${r.failure !== undefined ? ` (${r.failure.message})` : ""}`
+              `  BLCK ${formatPath(r.profile, r.path)}${reason.length > 0 ? ` (${reason})` : ""}`
             )
           }
           return Console.error(formatFailureBlock(r))
@@ -607,11 +638,15 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
           for (const td of rep.teardownFailures) {
             lines.push(`TEARDOWN ERROR [${td._tag}]: ${td.message}`)
           }
+          if (rep.total === 0 && rep.preRunFailures.length === 0) {
+            lines.push("No tests matched.")
+          }
           const flakyPart = rep.flaky > 0 ? ` (${rep.flaky} flaky)` : ""
+          const seedPart = rep.seed !== undefined ? `, seed=${rep.seed}` : ""
           lines.push(
             `Summary: ${rep.passed} passed${flakyPart}, ${rep.failed} failed, ${rep.blocked} blocked, ${rep.skipped} skipped (${rep.total} total) in ${
               Math.round(rep.durationMs)
-            }ms`
+            }ms${seedPart}`
           )
           return rep.failed + rep.blocked + rep.preRunFailures.length + rep.teardownFailures.length > 0
             ? Console.error(lines.join("\n"))

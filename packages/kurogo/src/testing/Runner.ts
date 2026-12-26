@@ -46,6 +46,7 @@
  * @stability experimental
  * @since 0.1.0
  */
+import * as Console from "effect/Console"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Inspectable from "effect/Inspectable"
@@ -53,12 +54,13 @@ import type * as Layer from "effect/Layer"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import * as Queue from "effect/Queue"
+import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import type * as Types from "effect/Types"
 import type * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
-import type * as Planner from "./internal/planner.ts"
+import * as Planner from "./internal/planner.ts"
 import type * as PlayHarness from "./PlayHarness.ts"
 import * as Reporter from "./Reporter.ts"
 import type * as Spec from "./Spec.ts"
@@ -169,23 +171,28 @@ const getPlanInternal = (runPlan: RunPlan<unknown>): Planner.RunPlanInternal => 
 }
 
 /**
- * Runtime options accepted by {@link run}, {@link stream}, and {@link runCli}.
+ * Runtime options accepted by {@link run}, {@link stream}, {@link list}, and
+ * {@link runCli}.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
 export interface RunOptions {
-  /** Case-insensitive substring filter matched against `"<profile> <Suite > Test>"`. */
-  readonly filter?: string | undefined
-  /** Only execute tests carrying this tag. */
-  readonly tag?: string | undefined
-  /** Only execute a single named {@link MatrixProfile}. */
-  readonly profile?: string | undefined
+  /** Case-insensitive substring filter(s) matched against `"<profile> <Suite > Test>"` (OR when multiple). */
+  readonly filter?: string | ReadonlyArray<string> | undefined
+  /** Only execute tests carrying this tag (OR when multiple). */
+  readonly tag?: string | ReadonlyArray<string> | undefined
+  /** Only execute the named {@link MatrixProfile}(s) (OR when multiple). */
+  readonly profile?: string | ReadonlyArray<string> | undefined
   /** Deterministic seed forwarded to `Spec.prop` property tests. */
   readonly seed?: number | undefined
+  /** Replay token from a previous `PropertyFalsified` failure, forwarded to `Spec.prop`. */
+  readonly replay?: string | undefined
   /** Reject runs containing `Spec.only` before building any harness (recommended in CI). */
   readonly forbidOnly?: boolean | undefined
+  /** Stop scheduling new tests after the first failed or blocked test. */
+  readonly bail?: boolean | undefined
   /** Directory path where failure screenshots, DOM snapshots, and diagnostics are written. */
   readonly artifactsDir?: string | undefined
   /** Maximum concurrent tests per profile (overrides plan default). */
@@ -200,11 +207,67 @@ export interface RunOptions {
  * @since 0.1.0
  */
 export interface CliOptions extends RunOptions {
-  /** Emit machine-readable JSON `RunReport` via {@link Reporter.json}. */
+  /** Emit machine-readable JSON output (`RunReport` or `ListReport`). */
   readonly json: boolean
+  /** Print CLI usage help and exit without running tests. */
+  readonly help?: boolean | undefined
+  /** List matched tests without building harnesses or running tests. */
+  readonly list?: boolean | undefined
   /** Unknown or malformed CLI arguments (surfaced as `PreRunViolation` by {@link runCli}). */
   readonly errors: ReadonlyArray<string>
 }
+
+/**
+ * Metadata for a single matched test returned by {@link list}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const ListedTest = Schema.Struct({
+  id: Schema.String,
+  profile: Schema.String,
+  path: Schema.Array(Schema.String),
+  name: Schema.String,
+  tags: Schema.Array(Schema.String),
+  site: Schema.String,
+  skipped: Schema.Boolean,
+  skipReason: Schema.optional(Schema.String)
+})
+
+/**
+ * Type of {@link ListedTest}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type ListedTest = typeof ListedTest.Type
+
+/**
+ * Structured dry-run test inventory returned by {@link list} without building
+ * harnesses or executing tests.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const ListReport = Schema.Struct({
+  total: Schema.Int,
+  skipped: Schema.Int,
+  profiles: Schema.Array(Schema.String),
+  preRunFailures: Schema.Array(Reporter.TestFailure),
+  tests: Schema.Array(ListedTest)
+})
+
+/**
+ * Type of {@link ListReport}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type ListReport = typeof ListReport.Type
 
 type OverrideIn<O> = O extends Harness.HarnessOverride<never, unknown, infer In, Harness.Tier, Harness.ClockMode> ? In
   : never
@@ -406,22 +469,59 @@ export const plan: {
   return runPlan
 }
 
+const isFlagToken = (token: string): boolean => token.startsWith("--") || /^-[A-Za-z?]/.test(token)
+
+const collapseMulti = (values: ReadonlyArray<string>): string | ReadonlyArray<string> | undefined =>
+  values.length === 0 ? undefined : values.length === 1 ? values[0] : values
+
 /**
- * Parses standard CLI arguments (`--filter`, `--tag`, `--profile`, `--seed`,
- * `--forbid-only`, `--json`, `--artifacts-dir`, `--concurrency`), recording any
- * unknown or malformed flags in {@link CliOptions.errors}.
+ * Formats CLI usage help covering all flags supported by {@link parseArgs} and
+ * {@link runCli}.
+ *
+ * @stability experimental
+ * @category cli
+ * @since 0.1.0
+ */
+export const formatHelp = (): string =>
+  [
+    "Usage: <runner> [options]",
+    "",
+    "Options:",
+    "  -f, --filter <pattern>     Case-insensitive substring filter on test path (repeatable, OR)",
+    "  -t, --tag <tag>            Run only tests with tag (repeatable, OR)",
+    "  -p, --profile <name>       Run only tests in named profile (repeatable, OR)",
+    "  -c, --concurrency <n>      Maximum concurrent tests per profile (positive integer)",
+    "      --seed <number>        Deterministic seed for Spec.prop property tests",
+    "      --replay <token>       Replay token from a prior PropertyFalsified failure",
+    "      --forbid-only          Fail before running if any Spec.only marker is present",
+    "  -x, --bail                 Stop scheduling new tests after the first failure",
+    "      --artifacts-dir <dir>  Directory where failure artifacts are written",
+    "      --list                 List matched tests without building harnesses or running tests",
+    "      --json                 Emit machine-readable JSON output",
+    "  -h, --help                 Show this help message and exit"
+  ].join("\n")
+
+/**
+ * Parses standard CLI arguments (`--filter`/`-f`, `--tag`/`-t`,
+ * `--profile`/`-p`, `--seed`, `--replay`, `--forbid-only`, `--bail`/`-x`,
+ * `--json`, `--list`, `--help`/`-h`, `--artifacts-dir`, `--concurrency`/`-c`),
+ * recording any unknown or malformed flags in {@link CliOptions.errors}.
  *
  * @stability experimental
  * @category cli
  * @since 0.1.0
  */
 export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
-  let filter: string | undefined = undefined
-  let tag: string | undefined = undefined
-  let profileName: string | undefined = undefined
+  const filters: Array<string> = []
+  const tags: Array<string> = []
+  const profiles: Array<string> = []
   let seed: number | undefined = undefined
+  let replay: string | undefined = undefined
   let forbidOnly = false
+  let bail = false
   let json = false
+  let listMode = false
+  let help = false
   let artifactsDir: string | undefined = undefined
   let concurrency: number | undefined = undefined
   const errors: Array<string> = []
@@ -431,9 +531,19 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
     flag: string,
     inline: string | undefined
   ): readonly [string | undefined, number] => {
-    if (inline !== undefined) return [inline, index]
+    if (inline !== undefined) {
+      if (inline.trim().length === 0) {
+        errors.push(`Missing value for CLI flag "${flag}"`)
+        return [undefined, index]
+      }
+      return [inline, index]
+    }
     const next = argv[index + 1]
-    if (next !== undefined && !next.startsWith("--")) {
+    if (next !== undefined && !isFlagToken(next)) {
+      if (next.trim().length === 0) {
+        errors.push(`Missing value for CLI flag "${flag}"`)
+        return [undefined, index + 1]
+      }
       return [next, index + 1]
     }
     errors.push(`Missing value for CLI flag "${flag}"`)
@@ -450,21 +560,21 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
       case "--filter":
       case "-f": {
         const [val, next] = readValue(i, flag, inline)
-        filter = val
+        if (val !== undefined) filters.push(val)
         i = next
         break
       }
       case "--tag":
       case "-t": {
         const [val, next] = readValue(i, flag, inline)
-        tag = val
+        if (val !== undefined) tags.push(val)
         i = next
         break
       }
       case "--profile":
       case "-p": {
         const [val, next] = readValue(i, flag, inline)
-        profileName = val
+        if (val !== undefined) profiles.push(val)
         i = next
         break
       }
@@ -481,9 +591,15 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
         i = next
         break
       }
+      case "--replay": {
+        const [val, next] = readValue(i, flag, inline)
+        if (val !== undefined) replay = val
+        i = next
+        break
+      }
       case "--artifacts-dir": {
         const [val, next] = readValue(i, flag, inline)
-        artifactsDir = val
+        if (val !== undefined) artifactsDir = val
         i = next
         break
       }
@@ -505,15 +621,33 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
         if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         forbidOnly = true
         break
+      case "--bail":
+      case "-x":
+        if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
+        bail = true
+        break
       case "--json":
         if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         json = true
+        break
+      case "--list":
+        if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
+        listMode = true
+        break
+      case "--help":
+      case "-h":
+        if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
+        help = true
         break
       default:
         errors.push(`Unknown CLI argument: "${raw}"`)
         break
     }
   }
+
+  const filter = collapseMulti(filters)
+  const tag = collapseMulti(tags)
+  const profileName = collapseMulti(profiles)
 
   return {
     json,
@@ -522,11 +656,55 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
     ...(tag !== undefined ? { tag } : {}),
     ...(profileName !== undefined ? { profile: profileName } : {}),
     ...(seed !== undefined ? { seed } : {}),
+    ...(replay !== undefined ? { replay } : {}),
     ...(forbidOnly ? { forbidOnly: true } : {}),
+    ...(bail ? { bail: true } : {}),
+    ...(help ? { help: true } : {}),
+    ...(listMode ? { list: true } : {}),
     ...(artifactsDir !== undefined ? { artifactsDir } : {}),
     ...(concurrency !== undefined ? { concurrency } : {})
   }
 }
+
+const listPlanInternal = (
+  plan: Planner.RunPlanInternal,
+  options: Planner.RunOptionsInternal
+): ListReport => {
+  const planned = Planner.planTests(plan, options)
+  if (planned.preRunFailures.length > 0) {
+    return {
+      total: 0,
+      skipped: 0,
+      profiles: planned.profileNames,
+      preRunFailures: planned.preRunFailures,
+      tests: []
+    }
+  }
+  let skipped = 0
+  for (const t of planned.tests) {
+    if (t.skipped) skipped += 1
+  }
+  return {
+    total: planned.tests.length,
+    skipped,
+    profiles: planned.profileNames,
+    preRunFailures: [],
+    tests: planned.tests
+  }
+}
+
+/**
+ * Evaluates test selection and pre-run validations for a {@link RunPlan}
+ * without building any harnesses or executing any tests.
+ *
+ * @stability experimental
+ * @category execution
+ * @since 0.1.0
+ */
+export const list = <RPlatform>(
+  runPlan: RunPlan<RPlatform>,
+  options?: RunOptions | undefined
+): ListReport => listPlanInternal(getPlanInternal(runPlan), options ?? {})
 
 /**
  * Executes a {@link RunPlan} and returns its structured {@link Reporter.RunReport},
@@ -571,6 +749,24 @@ export const stream = <RPlatform>(
     })
   )
 
+const encodeListReportJson = Schema.encodeSync(Schema.fromJsonString(ListReport, { space: 2 }))
+
+const formatListTerminal = (listed: ListReport): string => {
+  if (listed.tests.length === 0) {
+    return "No tests matched."
+  }
+  const lines: Array<string> = []
+  for (const t of listed.tests) {
+    const pathStr = t.profile === "default" ? t.path.join(" > ") : `[${t.profile}] ${t.path.join(" > ")}`
+    const tagsPart = t.tags.length > 0 ? ` [${t.tags.join(", ")}]` : ""
+    const skipPart = t.skipped ? ` (skipped${t.skipReason !== undefined ? `: ${t.skipReason}` : ""})` : ""
+    lines.push(`  ${pathStr}${tagsPart}${skipPart}`)
+  }
+  const skippedPart = listed.skipped > 0 ? ` (${listed.skipped} skipped)` : ""
+  lines.push(`Listed ${listed.total} test(s)${skippedPart} across [${listed.profiles.join(", ")}]`)
+  return lines.join("\n")
+}
+
 const readRuntimeArgv = (): ReadonlyArray<string> => {
   const proc = (globalThis as { readonly process?: { readonly argv?: ReadonlyArray<string> } }).process
   return proc?.argv !== undefined ? proc.argv.slice(2) : []
@@ -585,10 +781,11 @@ const setRuntimeExitCode = (code: number): void => {
 
 /**
  * Executes a {@link RunPlan} as a one-shot CLI entrypoint: parses CLI flags
- * (defaults to `process.argv.slice(2)`), reports unknown/invalid flags as
- * `PreRunViolation`, selects {@link Reporter.json} or {@link Reporter.terminal},
- * and sets `process.exitCode = 1` if any test failed, was blocked, or triggered
- * pre-run / teardown failures.
+ * (defaults to `process.argv.slice(2)`), handles `--help`/`-h` and `--list`
+ * without building harnesses or running tests, reports unknown/invalid flags
+ * as `PreRunViolation`, selects {@link Reporter.json} or
+ * {@link Reporter.terminal}, and sets `process.exitCode = 1` if any test
+ * failed, was blocked, or triggered pre-run / teardown failures.
  *
  * @stability experimental
  * @category cli
@@ -603,6 +800,55 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
   } | undefined
 ): Effect.fn.Return<Reporter.RunReport, ERep, RPlatform | RRep> {
   const cli = parseArgs(options?.argv ?? readRuntimeArgv())
+
+  if (cli.help === true && cli.errors.length === 0) {
+    yield* Console.log(formatHelp())
+    return {
+      passed: 0,
+      flaky: 0,
+      failed: 0,
+      skipped: 0,
+      blocked: 0,
+      total: 0,
+      durationMs: 0,
+      preRunFailures: [],
+      teardownFailures: [],
+      results: []
+    }
+  }
+
+  if (cli.list === true) {
+    const listed = listPlanInternal(getPlanInternal(runPlan), {
+      ...cli,
+      ...(cli.errors.length > 0 ? { preRunErrors: cli.errors } : {})
+    })
+    if (cli.json) {
+      yield* Console.log(encodeListReportJson(listed))
+    } else if (listed.preRunFailures.length > 0) {
+      yield* Console.error(
+        listed.preRunFailures.map((pre) => `PRE-RUN ERROR [${pre._tag}]: ${pre.message}`).join("\n")
+      )
+    } else {
+      yield* Console.log(formatListTerminal(listed))
+    }
+    if (options?.setExitCode !== false && listed.preRunFailures.length > 0) {
+      setRuntimeExitCode(1)
+    }
+    return {
+      passed: 0,
+      flaky: 0,
+      failed: 0,
+      skipped: listed.skipped,
+      blocked: 0,
+      total: listed.total,
+      durationMs: 0,
+      ...(cli.seed !== undefined ? { seed: cli.seed } : {}),
+      preRunFailures: listed.preRunFailures,
+      teardownFailures: [],
+      results: []
+    }
+  }
+
   const reporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
     ((cli.json ? Reporter.json : Reporter.terminal) as Layer.Layer<Reporter.TestReporter, ERep, RRep>)
   const runOpts: Planner.RunOptionsInternal = {
