@@ -23,7 +23,7 @@ export interface NoneSourceActions {
   readonly actions: ReadonlyArray<NoneSourceAction>
 }
 
-export type NoneSourceAction = PauseAction
+export type NoneSourceAction = PauseAction | ScrollIntoViewAction
 
 export interface KeySourceActions {
   readonly type: "key"
@@ -59,6 +59,16 @@ export type WheelSourceAction = PauseAction | WheelScrollAction
 export interface PauseAction {
   readonly type: "pause"
   readonly duration?: number | undefined
+}
+
+export type ScrollIntoViewAlignment = "start" | "center" | "end" | "nearest"
+
+export interface ScrollIntoViewAction {
+  readonly type: "scrollIntoView"
+  readonly element: ElementOrigin
+  readonly onlyIfNecessary?: boolean | undefined
+  readonly block?: ScrollIntoViewAlignment | undefined
+  readonly inline?: ScrollIntoViewAlignment | undefined
 }
 
 export interface KeyDownAction {

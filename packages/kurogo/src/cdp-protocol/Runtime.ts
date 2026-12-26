@@ -62,11 +62,14 @@ export interface RemoteObject {
   readonly subtype?: "array" | "null" | "node" | "regexp" | "date" | "map" | "set" | "weakmap" | "weakset" | "iterator" | "generator" | "error" | "proxy" | "promise" | "typedarray" | "arraybuffer" | "dataview" | "webassemblymemory" | "wasmvalue" | "deferredmodule" | "trustedtype" | undefined
   /** Object class (constructor) name. Specified for `object` type values only. */
   readonly className?: string | undefined
-  /** Remote object value in case of primitive values or JSON values (if it was requested). */
+  /**
+   * Remote object value in case of primitive values or JSON values (if it was requested).
+   * Not set in `deep` serialization mode, see `deepSerializedValue`.
+   */
   readonly value?: unknown | undefined
   /**
    * Primitive value which can not be JSON-stringified does not have `value`, but gets this
-   * property.
+   * property. Not set in `deep` serialization mode, see `deepSerializedValue`.
    */
   readonly unserializableValue?: UnserializableValue | undefined
   /** String representation of the object. */

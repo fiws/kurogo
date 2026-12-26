@@ -320,23 +320,6 @@ export interface SetSafeAreaInsetsOverrideParams {
  */
 export const setSafeAreaInsetsOverride: Cdp.Command<"Emulation.setSafeAreaInsetsOverride", SetSafeAreaInsetsOverrideParams, void> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<SetSafeAreaInsetsOverrideParams, void>())("Emulation.setSafeAreaInsetsOverride")
 
-/** Parameters for `Emulation.setVirtualKeyboardGeometryOverride`. */
-export interface SetVirtualKeyboardGeometryOverrideParams {
-  readonly keyboardRect?: DOM.Rect | undefined
-}
-
-/**
- * Overrides virtual keyboard geometry in CSS pixels, relative to the top-level viewport. The
- * provided rect is used for navigator.virtualKeyboard.boundingRect, geometrychange events, and
- * env(keyboard-inset-*) values on the inspected frame. The override applies independently of
- * navigator.virtualKeyboard.overlaysContent so clients can preview overlay geometry without
- * mutating page state. Values are rounded to the nearest CSS pixel. Omitting the rect clears the
- * override.
- *
- * Experimental CDP API.
- */
-export const setVirtualKeyboardGeometryOverride: Cdp.Command<"Emulation.setVirtualKeyboardGeometryOverride", SetVirtualKeyboardGeometryOverrideParams, void> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<SetVirtualKeyboardGeometryOverrideParams, void>())("Emulation.setVirtualKeyboardGeometryOverride")
-
 /** Parameters for `Emulation.setDeviceMetricsOverride`. */
 export interface SetDeviceMetricsOverrideParams {
   /** Overriding width value in pixels (minimum 0, maximum 10000000). 0 disables the override. */
@@ -420,7 +403,7 @@ export interface SetDeviceMetricsOverrideParams {
    *
    * Experimental CDP API.
    */
-  readonly scrollbarType?: "overlay" | "default" | undefined
+  readonly scrollbarType?: "overlay" | "classic" | "default" | undefined
   /**
    * If set to true, enables screen orientation lock emulation, which
    * intercepts screen.orientation.lock() calls from the page and reports
@@ -913,17 +896,29 @@ export const getScreenInfos: Cdp.Command<"Emulation.getScreenInfos", void, GetSc
 
 /** Parameters for `Emulation.addScreen`. */
 export interface AddScreenParams {
-  /** Offset of the left edge of the screen in pixels. */
+  /**
+   * Offset of the left edge of the screen in pixels.
+   * Must be between -10000000 and 10000000.
+   */
   readonly left: number
-  /** Offset of the top edge of the screen in pixels. */
+  /**
+   * Offset of the top edge of the screen in pixels.
+   * Must be between -10000000 and 10000000.
+   */
   readonly top: number
-  /** The width of the screen in pixels. */
+  /** The width of the screen in pixels. Must be between 1 and 16384. */
   readonly width: number
-  /** The height of the screen in pixels. */
+  /** The height of the screen in pixels. Must be between 1 and 16384. */
   readonly height: number
-  /** Specifies the screen's work area. Default is entire screen. */
+  /**
+   * Specifies the screen's work area. Default is entire screen.
+   * Inset values must be between 0 and 16384 and leave a non-empty work area.
+   */
   readonly workAreaInsets?: WorkAreaInsets | undefined
-  /** Specifies the screen's device pixel ratio. Default is 1. */
+  /**
+   * Specifies the screen's device pixel ratio. Default is 1.
+   * Must be between 0.5 and 100 (integral on macOS).
+   */
   readonly devicePixelRatio?: number | undefined
   /** Specifies the screen's rotation angle. Available values are 0, 90, 180 and 270. Default is 0. */
   readonly rotation?: number | undefined
@@ -951,17 +946,29 @@ export const addScreen: Cdp.Command<"Emulation.addScreen", AddScreenParams, AddS
 export interface UpdateScreenParams {
   /** Target screen identifier. */
   readonly screenId: ScreenId
-  /** Offset of the left edge of the screen in pixels. */
+  /**
+   * Offset of the left edge of the screen in pixels.
+   * Must be between -10000000 and 10000000.
+   */
   readonly left?: number | undefined
-  /** Offset of the top edge of the screen in pixels. */
+  /**
+   * Offset of the top edge of the screen in pixels.
+   * Must be between -10000000 and 10000000.
+   */
   readonly top?: number | undefined
-  /** The width of the screen in pixels. */
+  /** The width of the screen in pixels. Must be between 1 and 16384. */
   readonly width?: number | undefined
-  /** The height of the screen in pixels. */
+  /** The height of the screen in pixels. Must be between 1 and 16384. */
   readonly height?: number | undefined
-  /** Specifies the screen's work area. */
+  /**
+   * Specifies the screen's work area.
+   * Inset values must be between 0 and 16384 and leave a non-empty work area.
+   */
   readonly workAreaInsets?: WorkAreaInsets | undefined
-  /** Specifies the screen's device pixel ratio. */
+  /**
+   * Specifies the screen's device pixel ratio.
+   * Must be between 0.5 and 100 (integral on macOS).
+   */
   readonly devicePixelRatio?: number | undefined
   /** Specifies the screen's rotation angle. Available values are 0, 90, 180 and 270. */
   readonly rotation?: number | undefined

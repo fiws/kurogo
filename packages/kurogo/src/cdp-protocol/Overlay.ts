@@ -657,6 +657,11 @@ export const setShowWindowControlsOverlay: Cdp.Command<"Overlay.setShowWindowCon
 export interface InspectNodeRequestedEvent {
   /** Id of the node to inspect. */
   readonly backendNodeId: DOM.BackendNodeId
+  /**
+   * Bit field representing pressed modifier keys. Alt=1, Ctrl=2, Meta/Command=4, Shift=8.
+   * Omitted when inspection is not triggered by an input event.
+   */
+  readonly modifiers?: number | undefined
 }
 
 /**

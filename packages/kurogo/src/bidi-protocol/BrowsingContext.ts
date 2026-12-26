@@ -208,6 +208,7 @@ export interface BaseInfo {
   readonly url: string
   readonly userContext: Browser.UserContext
   readonly parent?: BrowsingContext | null | undefined
+  readonly title?: string | undefined
 }
 
 export interface Info {
@@ -218,6 +219,7 @@ export interface Info {
   readonly url: string
   readonly userContext: Browser.UserContext
   readonly parent?: BrowsingContext | null | undefined
+  readonly title?: string | undefined
 }
 
 export interface BaseNavigationInfo {
@@ -282,6 +284,7 @@ export interface ContextCreatedParameters {
   readonly url: string
   readonly userContext: Browser.UserContext
   readonly parent?: BrowsingContext | null | undefined
+  readonly title?: string | undefined
   readonly hasPlannedNavigation: boolean
 }
 

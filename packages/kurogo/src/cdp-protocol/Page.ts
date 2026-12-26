@@ -61,7 +61,7 @@ export type GatedAPIFeatures = "SharedArrayBuffers" | "SharedArrayBuffersTransfe
  *
  * Experimental CDP API.
  */
-export type PermissionsPolicyFeature = "accelerometer" | "all-screens-capture" | "ambient-light-sensor" | "aria-notify" | "autofill" | "autoplay" | "bluetooth" | "camera" | "captured-surface-control" | "ch-dpr" | "ch-device-memory" | "ch-downlink" | "ch-ect" | "ch-prefers-color-scheme" | "ch-prefers-reduced-motion" | "ch-prefers-reduced-transparency" | "ch-rtt" | "ch-save-data" | "ch-ua" | "ch-ua-arch" | "ch-ua-bitness" | "ch-ua-high-entropy-values" | "ch-ua-platform" | "ch-ua-model" | "ch-ua-mobile" | "ch-ua-form-factors" | "ch-ua-full-version" | "ch-ua-full-version-list" | "ch-ua-platform-version" | "ch-ua-wow64" | "ch-viewport-height" | "ch-viewport-width" | "ch-width" | "clipboard-read" | "clipboard-write" | "compute-pressure" | "controlled-frame" | "cross-origin-isolated" | "deferred-fetch" | "deferred-fetch-minimal" | "device-attributes" | "digital-credentials-create" | "digital-credentials-get" | "direct-sockets" | "direct-sockets-multicast" | "display-capture" | "document-domain" | "encrypted-media" | "execution-while-out-of-viewport" | "execution-while-not-rendered" | "focus-without-user-activation" | "fullscreen" | "frobulate" | "gamepad" | "geolocation" | "gyroscope" | "haptics" | "hid" | "identity-credentials-get" | "idle-detection" | "keyboard-map" | "language-detector" | "language-model" | "local-fonts" | "local-network" | "local-network-access" | "loopback-network" | "magnetometer" | "manual-text" | "media-playback-while-not-visible" | "microphone" | "midi" | "on-device-speech-recognition" | "otp-credentials" | "payment" | "picture-in-picture" | "private-state-token-issuance" | "private-state-token-redemption" | "publickey-credentials-create" | "publickey-credentials-get" | "publickey-credentials-remote-client-data-json" | "rewriter" | "screen-wake-lock" | "semantic-embedder" | "serial" | "smart-card" | "speaker-selection" | "storage-access" | "sub-apps" | "summarizer" | "sync-xhr" | "tools" | "translator" | "unbounded-element" | "unload" | "usb" | "usb-unrestricted" | "vertical-scroll" | "web-app-installation" | "webnn" | "web-printing" | "web-share" | "window-management" | "writer" | "xr-spatial-tracking"
+export type PermissionsPolicyFeature = "accelerometer" | "all-screens-capture" | "ambient-light-sensor" | "aria-notify" | "autofill" | "autoplay" | "bluetooth" | "camera" | "captured-surface-control" | "ch-dpr" | "ch-device-memory" | "ch-downlink" | "ch-ect" | "ch-prefers-color-scheme" | "ch-prefers-reduced-motion" | "ch-prefers-reduced-transparency" | "ch-rtt" | "ch-save-data" | "ch-ua" | "ch-ua-arch" | "ch-ua-bitness" | "ch-ua-high-entropy-values" | "ch-ua-platform" | "ch-ua-model" | "ch-ua-mobile" | "ch-ua-form-factors" | "ch-ua-full-version" | "ch-ua-full-version-list" | "ch-ua-platform-version" | "ch-ua-wow64" | "ch-viewport-height" | "ch-viewport-width" | "ch-width" | "clipboard-read" | "clipboard-write" | "compute-pressure" | "controlled-frame" | "cross-origin-isolated" | "cross-origin-storage" | "deferred-fetch" | "deferred-fetch-minimal" | "device-attributes" | "digital-credentials-create" | "digital-credentials-get" | "direct-sockets" | "direct-sockets-multicast" | "display-capture" | "document-domain" | "encrypted-media" | "execution-while-out-of-viewport" | "execution-while-not-rendered" | "focus-without-user-activation" | "fullscreen" | "frobulate" | "gamepad" | "geolocation" | "gyroscope" | "haptics" | "hid" | "identity-credentials-get" | "idle-detection" | "keyboard-map" | "language-detector" | "language-model" | "local-fonts" | "local-network" | "local-network-access" | "loopback-network" | "magnetometer" | "manual-text" | "media-playback-while-not-visible" | "microphone" | "midi" | "monetization" | "on-device-speech-recognition" | "otp-credentials" | "payment" | "picture-in-picture" | "private-state-token-issuance" | "private-state-token-redemption" | "publickey-credentials-create" | "publickey-credentials-get" | "publickey-credentials-remote-client-data-json" | "rewriter" | "screen-wake-lock" | "semantic-embedder" | "serial" | "smart-card" | "speaker-selection" | "storage-access" | "sub-apps" | "summarizer" | "sync-xhr" | "tool-composition" | "translator" | "unbounded-element" | "unload" | "usb" | "usb-unrestricted" | "vertical-scroll" | "web-app-installation" | "webnn" | "web-printing" | "web-share" | "window-management" | "writer" | "xr-spatial-tracking"
 
 /**
  * Reason for a permissions policy feature to be disabled.
@@ -828,6 +828,23 @@ export interface CreateIsolatedWorldParams {
    * navigations when a new window context is created.
    */
   readonly contentSecurityPolicy?: string | undefined
+  /**
+   * If true, creates a sandbox world instead of a regular isolated world.
+   * This parameter is a prototype.
+   * The global object of a sandbox world is a plain object. It has the
+   * ECMAScript built-ins, `console`, and a `document` property. `document` is
+   * a read-only view of the DOM of the main world. The world has no `window`,
+   * no other Web API, and no network access.
+   * Each call creates a new world. The command fails if `grantUniveralAccess`
+   * is true or if `contentSecurityPolicy` is set.
+   * `Runtime.executionContextCreated` reports the world with `auxData.type`
+   * equal to `sandbox`.
+   * A navigation that creates a new window destroys the world. The client
+   * must then create the world again.
+   *
+   * Experimental CDP API.
+   */
+  readonly sandboxWorld?: boolean | undefined
 }
 
 /** Result for `Page.createIsolatedWorld`. */
@@ -1006,9 +1023,10 @@ export interface GetSpellCheckCustomDictionaryResult {
 
 /**
  * Returns the words that the frame's document added to its spell check custom
- * dictionary with `document.spellCheckCustomDictionary.addWords()`, sorted.
- * Page script cannot read the dictionary back; this lets developers inspect
- * it.
+ * dictionary with `document.spellCheckCustomDictionary.addWords()`, sorted,
+ * in the form the browser stores them, which can differ from the strings the
+ * page supplied (e.g. normalized). Page script cannot read the dictionary
+ * back; this lets developers inspect it.
  *
  * Experimental CDP API.
  */
@@ -1271,6 +1289,15 @@ export interface ReloadParams {
    * Experimental CDP API.
    */
   readonly loaderId?: Network.LoaderId | undefined
+  /**
+   * If true and the page has POST data, the browser shows the form
+   * resubmission dialog before the reload. The command returns after the
+   * user responds to the dialog. If the user cancels the dialog, the
+   * command returns an error. The default value is false.
+   *
+   * Experimental CDP API.
+   */
+  readonly checkForRepost?: boolean | undefined
 }
 
 /** Reloads given page optionally ignoring the cache. */
@@ -1776,13 +1803,43 @@ export const waitForDebugger: Cdp.Command<"Page.waitForDebugger", void, void> = 
 export interface SetInterceptFileChooserDialogParams {
   readonly enabled: boolean
   /**
-   * If true, cancels the dialog by emitting relevant events (if any)
-   * in addition to not showing it if the interception is enabled
-   * (default: false).
+   * Deprecated: use `mode: "cancel"` instead. If true, cancels the dialog
+   * by emitting relevant events (if any) in addition to not showing it if
+   * the interception is enabled (default: false). Cannot be specified
+   * together with `mode`.
+   *
+   * Experimental CDP API.
+   *
+   * @deprecated
+   */
+  readonly cancel?: boolean | undefined
+  /**
+   * Intercepts file chooser requests in the browser process instead of the
+   * renderer, allowing both `<input type="file">` and File System Access
+   * pickers (`showOpenFilePicker`, `showSaveFilePicker`,
+   * `showDirectoryPicker`) to be intercepted. `Page.fileChooserOpened` omits
+   * `backendNodeId` when `mode` is specified.
+   * - `handle`: emits `Page.fileChooserOpened` with `requestId` and waits
+   *   for `Page.handleFileChooser` to accept or cancel the dialog.
+   * - `cancel`: emits `Page.fileChooserOpened` without `requestId` and
+   *   cancels the dialog immediately.
+   * When omitted, falls back to legacy renderer-side interception. When
+   * multiple sessions on the same target specify `mode`,
+   * `Page.fileChooserOpened` is broadcast to all of them; if any session
+   * uses `mode: "cancel"`, `Page.fileChooserOpened` is emitted without
+   * `requestId` and the dialog is canceled immediately; otherwise the first
+   * `Page.handleFileChooser` response wins and the chooser is canceled once
+   * all participating sessions disable interception, call `Page.disable`, or
+   * disconnect. Mixing `mode` with legacy interception across different
+   * sessions on the same target is rejected with an error. If another
+   * intercepted chooser opens while one is pending, the earlier pending
+   * chooser is canceled (concurrent `<input type="file">` requests are
+   * instead rejected before interception). `mode: "handle"` requires local
+   * file access permissions. Ignored when `enabled` is false.
    *
    * Experimental CDP API.
    */
-  readonly cancel?: boolean | undefined
+  readonly mode?: "handle" | "cancel" | undefined
 }
 
 /**
@@ -1791,6 +1848,41 @@ export interface SetInterceptFileChooserDialogParams {
  * Instead, a protocol event `Page.fileChooserOpened` is emitted.
  */
 export const setInterceptFileChooserDialog: Cdp.Command<"Page.setInterceptFileChooserDialog", SetInterceptFileChooserDialogParams, void> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<SetInterceptFileChooserDialogParams, void>())("Page.setInterceptFileChooserDialog")
+
+/** Parameters for `Page.handleFileChooser`. */
+export interface HandleFileChooserParams {
+  /**
+   * Identifier from `Page.fileChooserOpened` for the file chooser request
+   * to handle.
+   */
+  readonly requestId: string
+  /**
+   * Action to take: 'accept' to select `paths` (canceling the dialog if the
+   * paths cannot be selected for the requested dialog type) or 'cancel' to
+   * dismiss the dialog.
+   */
+  readonly action: "accept" | "cancel"
+  /**
+   * Non-empty array of absolute file or directory paths to select when
+   * action is 'accept'. The paths must not contain '.' or '..' components
+   * or null characters. On Windows, their components must not end with a
+   * dot or a space, a colon is only allowed in the drive letter, and the
+   * Win32 file and device namespace prefixes are not allowed. Required for
+   * `accept` and ignored for `cancel`.
+   */
+  readonly paths?: ReadonlyArray<string> | undefined
+}
+
+/**
+ * Accepts or cancels a file chooser dialog that was intercepted via
+ * `Page.setInterceptFileChooserDialog` with `mode: "handle"`. When
+ * `action` is `accept` for a directory picker, the follow-up directory
+ * confirmation prompt is also accepted. Restricted-directory dialogs and
+ * permission requests made later by the page are not affected.
+ *
+ * Experimental CDP API.
+ */
+export const handleFileChooser: Cdp.Command<"Page.handleFileChooser", HandleFileChooserParams, void> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<HandleFileChooserParams, void>())("Page.handleFileChooser")
 
 /** Parameters for `Page.setPrerenderingAllowed`. */
 export interface SetPrerenderingAllowedParams {
@@ -1870,6 +1962,22 @@ export interface FileChooserOpenedEvent {
    * Experimental CDP API.
    */
   readonly backendNodeId?: DOM.BackendNodeId | undefined
+  /**
+   * File chooser dialog type. Only present when intercepted in the browser
+   * via `Page.setInterceptFileChooserDialog` with `mode`.
+   *
+   * Experimental CDP API.
+   */
+  readonly type?: "openFile" | "saveFile" | "directory" | undefined
+  /**
+   * Identifier for this file chooser request, to be passed back to
+   * `Page.handleFileChooser`. Only present when intercepted in the browser
+   * via `Page.setInterceptFileChooserDialog` with `mode: "handle"` (and no
+   * session on the target uses `mode: "cancel"`).
+   *
+   * Experimental CDP API.
+   */
+  readonly requestId?: string | undefined
 }
 
 /** Emitted only when `page.interceptFileChooser` is enabled. */

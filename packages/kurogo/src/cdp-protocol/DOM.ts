@@ -413,6 +413,47 @@ export interface GetContentQuadsResult {
  */
 export const getContentQuads: Cdp.Command<"DOM.getContentQuads", GetContentQuadsParams, GetContentQuadsResult> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<GetContentQuadsParams, GetContentQuadsResult>())("DOM.getContentQuads")
 
+/** Parameters for `DOM.getVisibleContentQuads`. */
+export interface GetVisibleContentQuadsParams {
+  /** Identifier of the node. */
+  readonly nodeId?: NodeId | undefined
+  /** Identifier of the backend node. */
+  readonly backendNodeId?: BackendNodeId | undefined
+  /** JavaScript object id of the node wrapper. */
+  readonly objectId?: Runtime.RemoteObjectId | undefined
+}
+
+/** Result for `DOM.getVisibleContentQuads`. */
+export interface GetVisibleContentQuadsResult {
+  /**
+   * Quads that describe the visible part of the element relative to
+   * viewport. Quads that are not visible or have no area are omitted. A
+   * partly visible quad that is not axis-aligned (for example, of a rotated
+   * element) is replaced with its bounding box clipped to the visible area.
+   * Empty for an element without a box of its own, such as one with
+   * `display: contents`.
+   */
+  readonly quads: ReadonlyArray<Quad>
+  /**
+   * Visible fraction of the element's border box, from 0 to 1, as
+   * IntersectionObserverEntry.intersectionRatio reports it for the implicit
+   * root. For an element without area, it is 1 if the element is inside the
+   * visible area and 0 otherwise.
+   */
+  readonly intersectionRatio: number
+}
+
+/**
+ * Returns quads that describe the visible part of an element, along with the
+ * visible fraction of the element. Visibility is computed as for an
+ * IntersectionObserver with the implicit root, so it accounts for overflow
+ * clips of ancestors, clip-path, iframes and the viewport, but not for other
+ * elements covering the element. Works for elements only, not for other nodes.
+ *
+ * Experimental CDP API.
+ */
+export const getVisibleContentQuads: Cdp.Command<"DOM.getVisibleContentQuads", GetVisibleContentQuadsParams, GetVisibleContentQuadsResult> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<GetVisibleContentQuadsParams, GetVisibleContentQuadsResult>())("DOM.getVisibleContentQuads")
+
 /** Parameters for `DOM.getDocument`. */
 export interface GetDocumentParams {
   /**

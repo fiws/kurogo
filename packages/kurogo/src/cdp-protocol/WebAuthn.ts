@@ -94,6 +94,12 @@ export interface VirtualAuthenticatorOptions {
    * https://w3c.github.io/webauthn/#sctn-credential-backup
    */
   readonly defaultBackupState?: boolean | undefined
+  /**
+   * Maximum number of resident credentials stored per (RP ID, user ID) pair.
+   * Must be at least 1. Defaults to 1.
+   * https://github.com/w3c/webauthn/pull/2475
+   */
+  readonly maximumCredentialCountPerRpAndUser?: number | undefined
 }
 
 export interface Credential {

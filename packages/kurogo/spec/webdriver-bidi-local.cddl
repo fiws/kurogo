@@ -1,5 +1,5 @@
-; Extracted from https://raw.githubusercontent.com/w3c/webdriver-bidi/5931e506984a03207b8c1e9829643cb9aa6b6b15/index.bs
-; Source SHA-256: 7ac1e1f504c17b56e452b62d546c5af951354c5c9101ecdf7fbacd0ef71fc163
+; Extracted from https://raw.githubusercontent.com/w3c/webdriver-bidi/486647fd48cd5544aa62553814913d41443a572a/index.bs
+; Source SHA-256: 5f4347960217b6dc4a725d109a1ef6231ba1549b9b232ddccceca3b0225b684b
 
 Message = (
   CommandResponse /
@@ -206,7 +206,8 @@ BrowserResult = (
   browser.GetUserContextsResult /
   browser.RemoveUserContextResult /
   browser.SetClientWindowStateResult /
-  browser.SetDownloadBehaviorResult
+  browser.SetDownloadBehaviorResult /
+  browser.SetFileDialogBehaviorResult
 )
 
 browser.ClientWindow = text;
@@ -244,6 +245,8 @@ browser.RemoveUserContextResult = EmptyResult
 browser.SetClientWindowStateResult = browser.ClientWindowInfo
 
 browser.SetDownloadBehaviorResult = EmptyResult
+
+browser.SetFileDialogBehaviorResult = EmptyResult
 
 BrowsingContextResult = (
   browsingContext.ActivateResult /
@@ -292,6 +295,7 @@ browsingContext.BaseInfo = (
   url: text,
   userContext: browser.UserContext,
   ? parent: browsingContext.BrowsingContext / null,
+  ? title: text,
 )
 
 browsingContext.Info = {
