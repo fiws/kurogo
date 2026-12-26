@@ -164,8 +164,9 @@ export type StepRecord = typeof StepRecord.Type
 
 /**
  * Error produced when a {@link Play} step or end-of-scope check fails,
- * including a formatted step-by-step transcript, pending held network requests,
- * and captured console or uncaught page errors.
+ * including the current page URL (when available), a formatted step-by-step
+ * transcript, pending held network requests, and captured console or uncaught
+ * page errors.
  *
  * @see {@link isPlayError} to test whether an error is a {@link PlayError}
  * @see {@link StepRecord} for transcript entry shape
@@ -181,6 +182,7 @@ export class PlayError extends Schema.Error<PlayError>(
   _tag: Schema.tag("PlayError"),
   stepIndex: Schema.Int,
   stepLabel: Schema.String,
+  pageUrl: Schema.optional(Schema.String),
   transcript: Schema.Array(StepRecord),
   pendingRequests: Schema.Array(Schema.String),
   pageErrors: Schema.Array(Schema.String),
@@ -193,6 +195,10 @@ export class PlayError extends Schema.Error<PlayError>(
     const lines: Array<string> = [
       `Play failed at step ${this.stepIndex}: ${this.stepLabel}`
     ]
+
+    if (this.pageUrl !== undefined && this.pageUrl.length > 0) {
+      lines.push(`Page URL: ${this.pageUrl}`)
+    }
 
     for (const entry of this.transcript) {
       const icon = entry.status === "passed" ? "✓" : "✗"
@@ -257,9 +263,9 @@ export const isPlay = (u: unknown): u is Play => Predicate.hasProperty(u, PlayTy
  * (such as `context.page.screenshot()` or `context.frame.url`). If a hook was
  * registered on a nested popup or tab that has already closed before teardown,
  * `page` and `frame` fall back to the root play page and its main frame.
- * `pendingRequests`, `pageErrors`, and `consoleErrors` are formatted snapshots
- * matching {@link PlayError}, captured before held network requests are
- * released so hooks can inspect in-flight requests even though
+ * `pageUrl`, `pendingRequests`, `pageErrors`, and `consoleErrors` are formatted
+ * snapshots matching {@link PlayError}, captured before held network requests
+ * are released so hooks can inspect in-flight requests even though
  * {@link PlayNetwork.pending} is already empty when the hook runs.
  *
  * @stability experimental
@@ -271,6 +277,7 @@ export interface FailureContext {
   readonly frame: Frame.Frame
   readonly stepIndex: number
   readonly stepLabel: string
+  readonly pageUrl?: string | undefined
   readonly transcript: ReadonlyArray<StepRecord>
   readonly pendingRequests: ReadonlyArray<string>
   readonly pageErrors: ReadonlyArray<string>

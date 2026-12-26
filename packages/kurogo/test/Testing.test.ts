@@ -12,7 +12,8 @@ import {
   Option,
   Redacted,
   Schema,
-  SchemaTransformation
+  SchemaTransformation,
+  Scope
 } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { Browser, BrowserError, BrowserPool, Dialog, Intercept, Locator, Page } from "kurogo"
@@ -4412,6 +4413,164 @@ describe("Play cursor isolation and fatal-error consumption", () => {
           if (Exit.isFailure(innerPageErrExit)) {
             assert.include(String(Cause.squash(innerPageErrExit.cause)), "must-not-be-swallowed")
           }
+        })
+      ).pipe(Effect.provide(mock.layer))
+    }))
+
+  it.effect("includes current pageUrl in PlayError transcripts and FailureContext across step, popup, end-check, body, and closed-page failures", () =>
+    Effect.gen(function*() {
+      const mock = yield* makeMockBrowser(makeNavAndContentHandler())
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const page = yield* ctx.newPage
+          const ctxId = ctx.id
+          const mainId = page.id
+          const mainSession = mock.sessionForTarget(mainId)
+
+          // 1. Step failure after an unexpected redirect reports the redirected URL
+          const redirectHooks: Array<string | undefined> = []
+          const redirectErr = yield* Effect.scoped(
+            Effect.gen(function*() {
+              const play = yield* Play.make(page, {
+                url: "http://127.0.0.1:54321/start",
+                onFailure: (fctx) =>
+                  Effect.sync(() => {
+                    redirectHooks.push(fctx.pageUrl)
+                  })
+              })
+              yield* play.run(
+                Effect.sync(() => {
+                  mock.pushEvent(
+                    "Page.frameNavigated",
+                    {
+                      frame: {
+                        id: mainId,
+                        loaderId: "loader-redirect",
+                        url: "http://127.0.0.1:3000/wrong-port"
+                      }
+                    },
+                    mainSession
+                  )
+                }).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(Effect.yieldNow)),
+                "Locator.click \"Continue\""
+              )
+              return yield* play.run(Effect.fail("element-not-visible"), "Expect.visible \"role=main\"")
+            })
+          ).pipe(Effect.flip)
+
+          assert.isTrue(Play.isPlayError(redirectErr))
+          assert.strictEqual(redirectErr.pageUrl, "http://127.0.0.1:3000/wrong-port")
+          const msgLines = redirectErr.message.split("\n")
+          assert.strictEqual(msgLines[0], "Play failed at step 3: Expect.visible \"role=main\"")
+          assert.strictEqual(msgLines[1], "Page URL: http://127.0.0.1:3000/wrong-port")
+          assert.include(redirectErr.message, "✓ 1. given.url \"http://127.0.0.1:54321/start\"")
+          assert.include(redirectErr.message, "✓ 2. Locator.click \"Continue\"")
+          assert.include(redirectErr.message, "✗ 3. Expect.visible \"role=main\"")
+          assert.deepStrictEqual(redirectHooks, ["http://127.0.0.1:3000/wrong-port"])
+
+          // 2. Popup failure reports the popup's page URL rather than the opener's URL
+          const popupErr = yield* Effect.scoped(
+            Effect.gen(function*() {
+              const play = yield* Play.make(page, { url: "https://app.test/opener" })
+              return yield* play.inPopup(
+                pushPopup(mock.pushEvent, "pop-url", mainId, ctxId),
+                (popup) =>
+                  Effect.gen(function*() {
+                    yield* popup.goto("https://app.test/popup-redirect")
+                    return yield* popup.run(Effect.fail("popup-boom"), "popup step")
+                  })
+              )
+            })
+          ).pipe(Effect.flip)
+
+          assert.isTrue(Play.isPlayError(popupErr))
+          assert.strictEqual(popupErr.pageUrl, "https://app.test/popup-redirect")
+          assert.include(popupErr.message, "Page URL: https://app.test/popup-redirect")
+
+          // 3. End-of-play check failure captures current page URL on PlayError and FailureContext
+          const endCheckHooks: Array<string | undefined> = []
+          const endCheckExit = yield* Effect.exit(
+            Effect.scoped(
+              Effect.gen(function*() {
+                const play = yield* Play.make(page, {
+                  url: "https://app.test/checkout",
+                  onFailure: (fctx) =>
+                    Effect.sync(() => {
+                      endCheckHooks.push(fctx.pageUrl)
+                    })
+                })
+                yield* play.dialogs.expect({ match: { type: "alert", message: "confirm" }, action: Dialogs.accept() })
+              })
+            )
+          )
+          assert.isTrue(Exit.isFailure(endCheckExit))
+          if (Exit.isFailure(endCheckExit)) {
+            const squashed = Cause.squash(endCheckExit.cause)
+            assert.isTrue(Play.isPlayError(squashed))
+            if (Play.isPlayError(squashed)) {
+              assert.strictEqual(squashed.pageUrl, "https://app.test/checkout")
+              assert.include(squashed.message, "Page URL: https://app.test/checkout")
+            }
+          }
+          assert.deepStrictEqual(endCheckHooks, ["https://app.test/checkout"])
+
+          // 4. Direct test body failure captures current page URL in FailureContext
+          const bodyHooks: Array<string | undefined> = []
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* Play.make(page, {
+                url: "https://app.test/body-fail",
+                onFailure: (fctx) =>
+                  Effect.sync(() => {
+                    bodyHooks.push(fctx.pageUrl)
+                  })
+              })
+              return yield* Effect.fail("body-boom")
+            })
+          ).pipe(Effect.flip)
+          assert.deepStrictEqual(bodyHooks, ["https://app.test/body-fail"])
+
+          // 5. Closed page omits pageUrl cleanly without masking the underlying failure
+          const closedPageScope = yield* Scope.make()
+          const closedPage = yield* ctx.newPage.pipe(Scope.provide(closedPageScope))
+          const closedErr = yield* Effect.scoped(
+            Effect.gen(function*() {
+              const play = yield* Play.make(closedPage, { url: "https://app.test/closing" })
+              yield* Scope.close(closedPageScope, Exit.void)
+              return yield* play.run(Effect.fail("after-close"), "step after close")
+            })
+          ).pipe(Effect.flip)
+          assert.isTrue(Play.isPlayError(closedErr))
+          assert.isUndefined(closedErr.pageUrl)
+          assert.notInclude(closedErr.message, "Page URL:")
+          assert.include(closedErr.message, "after-close")
+
+          // 6. Manual PlayError without pageUrl or with empty pageUrl omits Page URL line
+          const noUrlErr = new Play.PlayError({
+            stepIndex: 1,
+            stepLabel: "manual",
+            transcript: [],
+            pendingRequests: [],
+            pageErrors: [],
+            consoleErrors: [],
+            cause: "manual-cause"
+          })
+          assert.isUndefined(noUrlErr.pageUrl)
+          assert.notInclude(noUrlErr.message, "Page URL:")
+
+          const emptyUrlErr = new Play.PlayError({
+            stepIndex: 1,
+            stepLabel: "manual-empty",
+            pageUrl: "",
+            transcript: [],
+            pendingRequests: [],
+            pageErrors: [],
+            consoleErrors: [],
+            cause: "manual-cause"
+          })
+          assert.notInclude(emptyUrlErr.message, "Page URL:")
         })
       ).pipe(Effect.provide(mock.layer))
     }))
