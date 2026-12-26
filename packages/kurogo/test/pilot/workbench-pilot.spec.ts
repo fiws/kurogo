@@ -1,8 +1,9 @@
-import { Effect, Layer, Schema } from "effect"
+import { NodeServices } from "@effect/platform-node"
+import { Effect, FileSystem, Layer, Schema } from "effect"
 import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
-import { BrowserPool, Locator } from "kurogo"
+import { BrowserPool, Locator, Page } from "kurogo"
 import {
   Assert,
   Dialogs,
@@ -18,6 +19,7 @@ import {
 import {
   makeCdpDialogMock,
   makeCdpNavigationHandler,
+  makeControllableCdpBrowser,
   makeMockBrowser,
   okNum,
   okObj,
@@ -365,5 +367,134 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       yield* Assert.strictEqual(report.failed, 1)
       yield* Assert.strictEqual(report.results[0]?.failure?._tag, "PlayStepFailure")
       yield* Assert.includes(report.results[0]?.failure?.message ?? "", "unconsumed")
+    })),
+
+  Spec.test("bounds hung diagnostic probes on timeout and still records activeSteps and DOM without TeardownFailure", () =>
+    Effect.gen(function*() {
+      const baseNav = makeCdpNavigationHandler({
+        handleSetContent: true,
+        extra: (cmd) => {
+          if (cmd.method !== "Runtime.callFunctionOn") return undefined
+          const decl = String(cmd.params?.functionDeclaration ?? "")
+          if (decl.includes("doctype") || decl.includes("outerHTML")) {
+            return okStr("<html><body><main>Stuck</main></body></html>")
+          }
+          return undefined
+        }
+      })
+
+      const hungScreenshotPool = Harness.run(
+        "pilot/HungScreenshotPool",
+        Layer.unwrap(
+          Effect.map(
+            makeControllableCdpBrowser((cmd, helpers) => {
+              if (cmd.method === "Page.captureScreenshot") {
+                helpers.hold()
+                return true
+              }
+              const custom = baseNav(cmd, helpers.pushEvent)
+              if (custom === undefined) return false
+              if ("error" in custom) {
+                helpers.error(custom.error)
+              } else {
+                helpers.reply(custom.result)
+              }
+              return true
+            }),
+            (mock) => BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+          )
+        ),
+        { clock: "live" }
+      )
+
+      const inner = Spec.given("slow page", PlayHarness.open({ url: "http://127.0.0.1:3000/slow" }), [
+        Spec.test("hangs inside a named step", () =>
+          Spec.step(
+            "waiting on stuck UI",
+            Effect.sleep("5 seconds").pipe(Effect.andThen(Assert.isTrue(true)))
+          ))
+      ]).pipe(
+        Spec.provide(hungScreenshotPool),
+        Spec.timeout("80 millis"),
+        Spec.teardownTimeout("1200 millis"),
+        Spec.artifacts("on-failure")
+      )
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const fs = yield* FileSystem.FileSystem
+          const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-diag-" })
+          const report = yield* Runner.run(Runner.plan({ specs: [inner], artifactsDir: tmpDir })).pipe(
+            Effect.provide(Reporter.silent)
+          )
+          yield* Assert.strictEqual(report.failed, 1)
+          yield* Assert.strictEqual(report.teardownFailures.length, 0)
+          yield* Assert.strictEqual(report.results[0]?.failure?._tag, "TimeoutFailure")
+
+          const arts = report.results[0]?.artifacts ?? []
+          const names = arts.map((a) => a.name)
+          yield* Assert.includes(names, "failure-dom.html")
+          yield* Assert.includes(names, "failure-diagnostics.json")
+
+          const diagArt = arts.find((a) => a.name === "failure-diagnostics.json")
+          yield* Assert.isDefined(diagArt?.path)
+          const raw = yield* fs.readFileString(diagArt!.path!)
+          const parsed = JSON.parse(raw) as {
+            readonly screenshotTimedOut?: boolean
+            readonly activeSteps?: ReadonlyArray<string>
+          }
+          yield* Assert.strictEqual(parsed.screenshotTimedOut, true)
+          yield* Assert.equal(parsed.activeSteps, ["waiting on stuck UI"])
+        })
+      ).pipe(Effect.provide(NodeServices.layer))
+    })),
+
+  Spec.test("captures screenshot, DOM, and diagnostics for raw PlayHarness.page() on failure, timeout, and always", () =>
+    Effect.gen(function*() {
+      const failingPageSpec = Spec.given("raw page fail", PlayHarness.page(), [
+        Spec.test("fails assertion on raw page", () =>
+          Effect.gen(function*() {
+            const page = yield* Page.Page
+            yield* page.goto("http://127.0.0.1:3000/status")
+            return yield* Assert.fail("raw page assertion failure")
+          }))
+      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
+
+      const timeoutPageSpec = Spec.given("raw page timeout", PlayHarness.page(), [
+        Spec.test("times out on raw page", () =>
+          Effect.gen(function*() {
+            const page = yield* Page.Page
+            yield* page.goto("http://127.0.0.1:3000/status")
+            yield* Effect.sleep("5 seconds")
+            yield* Assert.isTrue(true)
+          }))
+      ]).pipe(Spec.provide(SharedMockPool), Spec.timeout("60 millis"), Spec.artifacts("on-failure"))
+
+      const alwaysPageSpec = Spec.given("raw page always", PlayHarness.page(), [
+        Spec.test("passes on raw page with always policy", () =>
+          Effect.gen(function*() {
+            const page = yield* Page.Page
+            yield* page.goto("http://127.0.0.1:3000/status")
+            yield* Assert.isTrue(true)
+          }))
+      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("always"))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [failingPageSpec, timeoutPageSpec, alwaysPageSpec] })).pipe(
+        Effect.provide(Reporter.silent)
+      )
+      yield* Assert.strictEqual(report.failed, 2)
+      yield* Assert.strictEqual(report.passed, 1)
+
+      for (const idx of [0, 1]) {
+        const names = (report.results[idx]?.artifacts ?? []).map((a) => a.name)
+        yield* Assert.includes(names, "failure-screenshot.png")
+        yield* Assert.includes(names, "failure-dom.html")
+        yield* Assert.includes(names, "failure-diagnostics.json")
+      }
+
+      const passNames = (report.results[2]?.artifacts ?? []).map((a) => a.name)
+      yield* Assert.includes(passNames, "pass-screenshot.png")
+      yield* Assert.includes(passNames, "pass-dom.html")
+      yield* Assert.includes(passNames, "pass-diagnostics.json")
     }))
 ])

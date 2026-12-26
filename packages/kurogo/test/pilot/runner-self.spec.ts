@@ -1043,6 +1043,58 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(cliBadReport.preRunFailures.length, 2)
       })),
 
+    Spec.test("reports unknown --profile as PreRunViolation and scopes .only after --filter/--tag and skips", () =>
+      Effect.gen(function*() {
+        const alpha = Spec.test("alpha focused", () => Assert.isTrue(true)).pipe(Spec.only, Spec.tag("unit"))
+        const beta = Spec.test("beta normal", () => Assert.isTrue(true)).pipe(Spec.tag("e2e"))
+
+        // Unknown --profile fails fast as PreRunViolation instead of silently running 0 tests
+        const badProfilePlan = Runner.plan({
+          specs: [beta],
+          profiles: [Runner.profile("chromium"), Runner.profile("firefox")]
+        })
+        const badProfileReport = yield* Runner.run(badProfilePlan, { profile: "safari" }).pipe(
+          Effect.provide(Reporter.silent)
+        )
+        yield* Assert.strictEqual(badProfileReport.preRunFailures.length, 1)
+        yield* Assert.strictEqual(badProfileReport.preRunFailures[0]?._tag, "PreRunViolation")
+        yield* Assert.includes(badProfileReport.preRunFailures[0]?.message ?? "", "safari")
+        yield* Assert.includes(badProfileReport.preRunFailures[0]?.message ?? "", "chromium, firefox")
+
+        // Without filters, active .only focuses exclusively on alpha
+        const onlyReport = yield* runSubPlan([alpha, beta])
+        yield* Assert.strictEqual(onlyReport.total, 1)
+        yield* Assert.strictEqual(onlyReport.passed, 1)
+        yield* Assert.strictEqual(onlyReport.results[0]?.name, "alpha focused")
+
+        // Explicit --filter or --tag excluding alpha still runs matching beta
+        const filteredReport = yield* runSubPlan([alpha, beta], { filter: "beta" })
+        yield* Assert.strictEqual(filteredReport.total, 1)
+        yield* Assert.strictEqual(filteredReport.passed, 1)
+        yield* Assert.strictEqual(filteredReport.results[0]?.name, "beta normal")
+
+        const taggedReport = yield* runSubPlan([alpha, beta], { tag: "e2e" })
+        yield* Assert.strictEqual(taggedReport.total, 1)
+        yield* Assert.strictEqual(taggedReport.passed, 1)
+        yield* Assert.strictEqual(taggedReport.results[0]?.name, "beta normal")
+
+        // A skipped suite with leftover .only or an empty .only suite does not drop sibling tests,
+        // while --forbid-only still rejects skipped .only markers in CI
+        const skippedOnlySuite = Spec.suite("wip", [
+          Spec.test("leftover focused", () => Assert.fail("must not run")).pipe(Spec.only)
+        ]).pipe(Spec.skip("wip"))
+        const emptyOnlySuite = Spec.suite("empty", []).pipe(Spec.only)
+
+        const skippedOnlyReport = yield* runSubPlan([skippedOnlySuite, emptyOnlySuite, beta])
+        yield* Assert.strictEqual(skippedOnlyReport.passed, 1)
+        yield* Assert.strictEqual(skippedOnlyReport.skipped, 1)
+        yield* Assert.strictEqual(skippedOnlyReport.total, 2)
+
+        const forbidSkippedOnly = yield* runSubPlan([skippedOnlySuite, beta], { forbidOnly: true })
+        yield* Assert.strictEqual(forbidSkippedOnly.preRunFailures.length, 1)
+        yield* Assert.strictEqual(forbidSkippedOnly.preRunFailures[0]?._tag, "PreRunViolation")
+      })),
+
     Spec.test("isolates concurrent Spec.step trees without corruption and streams Runner.stream events", () =>
       Effect.gen(function*() {
         const inner = Spec.test("concurrent steps", () =>
@@ -1333,6 +1385,84 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.failed, 1)
         yield* Assert.strictEqual(report.results[0]?.failure?._tag, "HarnessCrashed")
         yield* Assert.includes(report.results[0]?.failure?.message ?? "", "upstream fatal")
+      })),
+
+    Spec.test("escalates to SIGKILL for SIGTERM-ignoring command servers and cleans up grandchild processes", () =>
+      Effect.gen(function*() {
+        const script = [
+          "const http = require('node:http');",
+          "const cp = require('node:child_process');",
+          "process.on('SIGTERM', () => {});",
+          "const child = cp.spawn(process.execPath, ['-e', \"process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);\"], { stdio: 'ignore' });",
+          "const srv = http.createServer((req, res) => { res.end('ok'); });",
+          "srv.listen(0, '127.0.0.1', () => {",
+          "  console.log('GRANDCHILD ' + child.pid);",
+          "  console.log('READY http://127.0.0.1:' + srv.address().port);",
+          "});"
+        ].join(" ")
+
+        let grandchildPid: number | undefined = undefined
+        const stubbornServer = ServerHarness.command("test/stubborn-server", {
+          command: process.execPath,
+          args: ["-e", script],
+          ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
+          buildTimeout: "10 seconds",
+          teardownTimeout: "900 millis"
+        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+
+        const inner = Spec.test("records grandchild pid before teardown", () =>
+          Effect.gen(function*() {
+            const app = yield* ServerHarness.AppServer
+            const logs = yield* app.recentLogs
+            const match = logs.map((l) => /GRANDCHILD\s+(\d+)/.exec(l)).find((m) => m !== null)
+            grandchildPid = match !== undefined && match !== null ? Number(match[1]) : undefined
+            yield* Assert.isDefined(grandchildPid)
+          })).pipe(Spec.provide(stubbornServer))
+
+        const report = yield* runSubPlan([inner])
+        yield* Assert.strictEqual(report.passed, 1)
+        yield* Assert.strictEqual(report.failed, 0)
+        yield* Assert.strictEqual(report.teardownFailures.length, 0)
+
+        if (process.platform !== "win32" && grandchildPid !== undefined) {
+          let alive = true
+          try {
+            process.kill(grandchildPid, 0)
+          } catch {
+            alive = false
+          }
+          yield* Assert.isFalse(alive)
+        }
+      })),
+
+    Spec.test("attaches failure-server-logs.txt on AppServer-only failures without Play in scope", () =>
+      Effect.gen(function*() {
+        const script = [
+          "const http = require('node:http');",
+          "const srv = http.createServer((req, res) => { console.log('REQ ' + req.url); res.end('ok'); });",
+          "srv.listen(0, '127.0.0.1', () => { console.log('READY http://127.0.0.1:' + srv.address().port); });",
+          "process.on('SIGTERM', () => { srv.close(() => process.exit(0)); });"
+        ].join(" ")
+
+        const appServer = ServerHarness.command("test/logs-only-server", {
+          command: process.execPath,
+          args: ["-e", script],
+          ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
+          buildTimeout: "10 seconds",
+          teardownTimeout: "5 seconds"
+        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+
+        const inner = Spec.test("fails after hitting server", () =>
+          Effect.gen(function*() {
+            const app = yield* ServerHarness.AppServer
+            yield* Effect.tryPromise(() => fetch(`${app.url}/boom`).then((r) => r.text()))
+            return yield* Assert.fail("expected failure")
+          })).pipe(Spec.provide(appServer), Spec.artifacts("on-failure"))
+
+        const report = yield* runSubPlan([inner])
+        yield* Assert.strictEqual(report.failed, 1)
+        const artNames = (report.results[0]?.artifacts ?? []).map((a) => a.name)
+        yield* Assert.includes(artNames, "failure-server-logs.txt")
       }))
   ])
 ])

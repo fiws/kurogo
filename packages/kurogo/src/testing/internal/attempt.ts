@@ -12,7 +12,7 @@ import * as Predicate from "effect/Predicate"
 import * as Scope from "effect/Scope"
 import type * as Supervisor from "effect/Supervisor"
 import type * as TestClock from "effect/testing/TestClock"
-import type * as Page from "../../Page.ts"
+import * as Page from "../../Page.ts"
 import * as Play from "../Play.ts"
 import type * as Reporter from "../Reporter.ts"
 import type * as ServerHarness from "../ServerHarness.ts"
@@ -24,6 +24,7 @@ import * as Stores from "./stores.ts"
 
 const DEADLOCK_POLL_INTERVAL_MS = 40
 const DEADLOCK_CONFIRM_DELAY_MS = 30
+const DIAGNOSTIC_PROBE_MAX_MS = 2000
 const textEncoder = new TextEncoder()
 
 const sanitizePathSegment = (value: string): string =>
@@ -106,29 +107,9 @@ const makeWriteArtifact = (
     })
   })
 
-const capturePageDiagnostics = Effect.fnUntraced(function*(
-  page: Page.Page,
-  prefix: string,
-  diagnosticsPayload: Record<string, unknown>,
-  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>,
-  writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
-) {
-  const shotExit = yield* Effect.exit(page.screenshot())
-  if (Exit.isFailure(shotExit) && Cause.hasInterruptsOnly(shotExit.cause)) {
-    return yield* Effect.failCause(shotExit.cause as Cause.Cause<never>)
-  }
-  if (Exit.isSuccess(shotExit) && shotExit.value instanceof Uint8Array) {
-    yield* writeArtifact(`${prefix}-screenshot.png`, "image/png", shotExit.value)
-  }
-
-  const domExit = yield* Effect.exit(page.content)
-  if (Exit.isFailure(domExit) && Cause.hasInterruptsOnly(domExit.cause)) {
-    return yield* Effect.failCause(domExit.cause as Cause.Cause<never>)
-  }
-  if (Exit.isSuccess(domExit) && Predicate.isString(domExit.value)) {
-    yield* writeArtifact(`${prefix}-dom.html`, "text/html", domExit.value)
-  }
-
+const collectServerLogs = Effect.fnUntraced(function*(
+  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>
+): Effect.fn.Return<Array<string>> {
   const serverLogs: Array<string> = []
   for (const srv of appServers) {
     const logs = yield* srv.recentLogs.pipe(
@@ -139,8 +120,74 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
     )
     for (const line of logs) serverLogs.push(line)
   }
+  return serverLogs
+})
 
-  const payload = serverLogs.length > 0 ? { ...diagnosticsPayload, serverLogs } : diagnosticsPayload
+const captureServerLogsArtifact = Effect.fnUntraced(function*(
+  prefix: string,
+  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>,
+  writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
+) {
+  if (appServers.length === 0) return
+  const serverLogs = yield* collectServerLogs(appServers)
+  if (serverLogs.length > 0) {
+    yield* writeArtifact(`${prefix}-server-logs.txt`, "text/plain", serverLogs.join("\n"))
+  }
+})
+
+const capturePageDiagnostics = Effect.fnUntraced(function*(
+  page: Page.Page,
+  prefix: string,
+  diagnosticsPayload: Record<string, unknown>,
+  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>,
+  liveClock: Clock.Clock,
+  probeBudgetMs: number,
+  writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
+) {
+  const boundedBudget = Duration.millis(Math.max(50, probeBudgetMs))
+  let screenshotTimedOut = false
+  const shotExit = yield* Effect.exit(
+    Effect.raceFirst(
+      Effect.map(page.screenshot(), Option.some),
+      Effect.as(liveClock.sleep(boundedBudget), Option.none<Uint8Array>())
+    )
+  )
+  if (Exit.isFailure(shotExit) && Cause.hasInterruptsOnly(shotExit.cause)) {
+    return yield* Effect.failCause(shotExit.cause as Cause.Cause<never>)
+  }
+  if (Exit.isSuccess(shotExit)) {
+    if (Option.isSome(shotExit.value) && shotExit.value.value instanceof Uint8Array) {
+      yield* writeArtifact(`${prefix}-screenshot.png`, "image/png", shotExit.value.value)
+    } else if (Option.isNone(shotExit.value)) {
+      screenshotTimedOut = true
+    }
+  }
+
+  let domTimedOut = false
+  const domExit = yield* Effect.exit(
+    Effect.raceFirst(
+      Effect.map(page.content, Option.some),
+      Effect.as(liveClock.sleep(boundedBudget), Option.none<string>())
+    )
+  )
+  if (Exit.isFailure(domExit) && Cause.hasInterruptsOnly(domExit.cause)) {
+    return yield* Effect.failCause(domExit.cause as Cause.Cause<never>)
+  }
+  if (Exit.isSuccess(domExit)) {
+    if (Option.isSome(domExit.value) && Predicate.isString(domExit.value.value)) {
+      yield* writeArtifact(`${prefix}-dom.html`, "text/html", domExit.value.value)
+    } else if (Option.isNone(domExit.value)) {
+      domTimedOut = true
+    }
+  }
+
+  const serverLogs = yield* collectServerLogs(appServers)
+  const payload = {
+    ...diagnosticsPayload,
+    ...(screenshotTimedOut ? { screenshotTimedOut: true } : {}),
+    ...(domTimedOut ? { domTimedOut: true } : {}),
+    ...(serverLogs.length > 0 ? { serverLogs } : {})
+  }
   yield* writeArtifact(`${prefix}-diagnostics.json`, "application/json", JSON.stringify(payload, null, 2))
 })
 
@@ -231,6 +278,9 @@ export const executeAttempt = Effect.fnUntraced(function*(
   }
 
   const writeArtifact = makeWriteArtifact(fsOption, artifactsRoot, planned, attemptNumber, artifacts)
+  const probeBudgetMs = Math.min(DIAGNOSTIC_PROBE_MAX_MS, Math.max(250, Math.floor(teardownMs / 3)))
+  let diagnosticsCaptured = false
+  let abortedActiveSteps: ReadonlyArray<string> | undefined = undefined
 
   const shouldCaptureOnFailure = (): boolean => {
     const policy = planned.config.artifacts
@@ -298,19 +348,26 @@ export const executeAttempt = Effect.fnUntraced(function*(
         assertionCount += 1
       },
       onPlayFailure: Effect.fnUntraced(function*(ctx, page: Page.Page) {
-        if (!shouldCaptureOnFailure()) return
+        if (!shouldCaptureOnFailure() || diagnosticsCaptured) return
+        diagnosticsCaptured = true
+        const activeSteps = activeStepLabelCounts.size > 0
+          ? Array.from(activeStepLabelCounts.keys())
+          : abortedActiveSteps
         yield* capturePageDiagnostics(
           page,
           "failure",
           {
             stepIndex: ctx.stepIndex,
             stepLabel: ctx.stepLabel,
+            ...(activeSteps !== undefined && activeSteps.length > 0 ? { activeSteps } : {}),
             transcript: ctx.transcript,
             pendingRequests: ctx.pendingRequests,
             pageErrors: ctx.pageErrors,
             consoleErrors: ctx.consoleErrors
           },
           Array.from(appServerSet),
+          liveClock,
+          probeBudgetMs,
           writeArtifact
         )
       })
@@ -511,9 +568,10 @@ export const executeAttempt = Effect.fnUntraced(function*(
     if (outcome._tag === "Timeout") {
       bodyTimedOutOrAborted = true
       const liveIds = Array.from(liveFibers).map((f) => String(f.id))
-      const activeStep = activeStepLabelCounts.size > 0
-        ? Array.from(activeStepLabelCounts.keys()).join(", ")
+      abortedActiveSteps = activeStepLabelCounts.size > 0
+        ? Array.from(activeStepLabelCounts.keys())
         : undefined
+      const activeStep = abortedActiveSteps !== undefined ? abortedActiveSteps.join(", ") : undefined
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
       bodyFiberRef = undefined
       attemptFailure = {
@@ -527,6 +585,9 @@ export const executeAttempt = Effect.fnUntraced(function*(
       closeExit = Exit.fail(attemptFailure)
     } else if (outcome._tag === "Crash") {
       bodyTimedOutOrAborted = true
+      abortedActiveSteps = activeStepLabelCounts.size > 0
+        ? Array.from(activeStepLabelCounts.keys())
+        : undefined
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
       bodyFiberRef = undefined
       attemptFailure = {
@@ -538,6 +599,9 @@ export const executeAttempt = Effect.fnUntraced(function*(
       closeExit = Exit.fail(attemptFailure)
     } else if (outcome._tag === "Deadlock") {
       bodyTimedOutOrAborted = true
+      abortedActiveSteps = activeStepLabelCounts.size > 0
+        ? Array.from(activeStepLabelCounts.keys())
+        : undefined
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
       bodyFiberRef = undefined
       const reasons: ReadonlyArray<Reporter.InvariantReason> = [{
@@ -560,9 +624,42 @@ export const executeAttempt = Effect.fnUntraced(function*(
       }
     }
 
-    // When ArtifactPolicy is `"always"` and a Play cursor succeeded, capture artifacts before teardown
+    const playOpt = Context.getOption(serviceContext, Play.Play)
+    const pageOpt = Context.getOption(serviceContext, Page.Page)
+
+    // When a test fails without Play.Play in attempt scope (e.g. raw PlayHarness.page(),
+    // Play.open scoped inside the body, or AppServer-only tests), capture diagnostics before teardown.
+    if (attemptFailure !== undefined && shouldCaptureOnFailure() && !diagnosticsCaptured && Option.isNone(playOpt)) {
+      if (Option.isSome(pageOpt)) {
+        diagnosticsCaptured = true
+        yield* capturePageDiagnostics(
+          pageOpt.value,
+          "failure",
+          {
+            failureTag: attemptFailure._tag,
+            phase: attemptFailure.phase,
+            message: attemptFailure.message,
+            ...(abortedActiveSteps !== undefined && abortedActiveSteps.length > 0
+              ? { activeSteps: abortedActiveSteps }
+              : {})
+          },
+          allServers,
+          liveClock,
+          probeBudgetMs,
+          writeArtifact
+        ).pipe(
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+        )
+      } else if (allServers.length > 0) {
+        diagnosticsCaptured = true
+        yield* captureServerLogsArtifact("failure", allServers, writeArtifact).pipe(
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+        )
+      }
+    }
+
+    // When ArtifactPolicy is `"always"` and the test succeeded, capture artifacts before teardown
     if (attemptFailure === undefined && planned.config.artifacts === "always") {
-      const playOpt = Context.getOption(serviceContext, Play.Play)
       if (Option.isSome(playOpt)) {
         const play = playOpt.value
         yield* capturePageDiagnostics(
@@ -574,8 +671,26 @@ export const executeAttempt = Effect.fnUntraced(function*(
             consoleErrors: play.consoleErrors.map((e) => e.text)
           },
           allServers,
+          liveClock,
+          probeBudgetMs,
           writeArtifact
         ).pipe(
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+        )
+      } else if (Option.isSome(pageOpt)) {
+        yield* capturePageDiagnostics(
+          pageOpt.value,
+          "pass",
+          {},
+          allServers,
+          liveClock,
+          probeBudgetMs,
+          writeArtifact
+        ).pipe(
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+        )
+      } else if (allServers.length > 0) {
+        yield* captureServerLogsArtifact("pass", allServers, writeArtifact).pipe(
           Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
         )
       }
@@ -586,6 +701,15 @@ export const executeAttempt = Effect.fnUntraced(function*(
       ? Exit.fail(bodyTeardownFailure)
       : closeExit
     const attemptTeardownFailure = yield* closeAttemptScopeOnce(attemptCloseExit)
+
+    // Fallback: if Play.Play was in scope and failed/aborted, yet Play's teardown finalizer
+    // did not capture diagnostics (e.g. teardown failure), still save recent AppServer logs.
+    if (attemptFailure !== undefined && shouldCaptureOnFailure() && !diagnosticsCaptured && allServers.length > 0) {
+      diagnosticsCaptured = true
+      yield* captureServerLogsArtifact("failure", allServers, writeArtifact).pipe(
+        Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+      )
+    }
 
     if (attemptFailure === undefined && bodyTeardownFailure !== undefined) {
       attemptFailure = bodyTeardownFailure

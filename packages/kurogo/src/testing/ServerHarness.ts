@@ -38,7 +38,7 @@
 import * as Cause from "effect/Cause"
 import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
-import type * as Duration from "effect/Duration"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
@@ -60,6 +60,7 @@ const MAX_LOG_LINES = 200
 const DEFAULT_HTTP_PROBE_INTERVAL: Duration.Input = "100 millis"
 const DRAIN_GRACE_TIMEOUT: Duration.Input = "250 millis"
 const OUTER_BUILD_TIMEOUT_GRACE_MS = 250
+const FORCE_KILL_REAP_HEADROOM_MS = 1250
 
 /**
  * Runtime type identifier for {@link ServerStartupError} instances.
@@ -366,6 +367,14 @@ export const command: {
   const tier = (options.tier ?? "run") as T
   const buildTimeout = options.buildTimeout ?? "30 seconds"
   const teardownTimeout = options.teardownTimeout ?? "10 seconds"
+  const teardownMs = Math.max(100, Duration.toMillis(Duration.fromInputUnsafe(teardownTimeout)))
+  // Reserve headroom inside `teardownTimeout` for NodeChildProcessSpawner's SIGKILL escalation
+  // and POSIX process-group reaping so SIGTERM-ignoring trees terminate before scope teardown times out.
+  const forceKillAfter = Duration.millis(
+    teardownMs > FORCE_KILL_REAP_HEADROOM_MS + 250
+      ? teardownMs - FORCE_KILL_REAP_HEADROOM_MS
+      : Math.max(50, Math.floor(teardownMs * 0.5))
+  )
 
   const compiledPattern: RegExp | undefined = options.ready._tag === "LogUrl" || options.ready._tag === "LogMatch"
     ? new RegExp(options.ready.pattern.source, options.ready.pattern.flags.replace(/[gy]/g, ""))
@@ -419,7 +428,7 @@ export const command: {
         stdout: "pipe",
         stderr: "pipe",
         killSignal: "SIGTERM",
-        forceKillAfter: teardownTimeout
+        forceKillAfter
       })
 
       const handle = yield* spawner.spawn(cmd).pipe(

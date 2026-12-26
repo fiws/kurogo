@@ -184,7 +184,6 @@ export const flattenSpecs = (
   overridesById: ReadonlyMap<string, Ast.HarnessInternal>
 ): { readonly tests: Array<PlannedTest>; readonly hasOnly: boolean } => {
   const tests: Array<PlannedTest> = []
-  let hasOnly = false
   let suiteProvideCounter = 0
   let concurrencyCounter = 0
   let testCounter = 0
@@ -226,7 +225,6 @@ export const flattenSpecs = (
         let nextCfg = cfg
         let nextConcurrencyBindings = concurrencyBindings
         if (opts !== undefined) {
-          if (opts.only === true) hasOnly = true
           if (Predicate.isNumber(opts.concurrency) && opts.concurrency > 0) {
             nextConcurrencyBindings = [
               ...concurrencyBindings,
@@ -301,7 +299,6 @@ export const flattenSpecs = (
             nextCfg = { ...cfg, tags: [...cfg.tags, ...t.tags] }
             break
           case "Only":
-            hasOnly = true
             nextCfg = { ...cfg, only: true }
             break
           case "Skip":
@@ -341,7 +338,6 @@ export const flattenSpecs = (
       case "Test":
       case "Prop": {
         const opts = node.options
-        if (opts?.only === true) hasOnly = true
         const combinedTags = [...cfg.tags, ...(opts?.tags ?? [])]
         const tagSkip = cfg.skipForTags.find((entry) => combinedTags.includes(entry.tag))
         const skipReason = cfg.skipReason ?? opts?.skip ?? tagSkip?.reason
@@ -419,7 +415,7 @@ export const flattenSpecs = (
     visit(node, [], "", rootHarnesses, [], [], profileBaseConfig)
   }
 
-  return { tests, hasOnly }
+  return { tests, hasOnly: tests.some((t) => t.config.only) }
 }
 
 /** @internal */

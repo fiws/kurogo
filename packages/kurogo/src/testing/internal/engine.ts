@@ -71,44 +71,66 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
   }
 
+  if (options.profile !== undefined && activeProfiles.length === 0) {
+    preRunFailures.push({
+      _tag: "PreRunViolation",
+      phase: "pre-run",
+      message: `Unknown profile "${options.profile}". Available profiles: ${
+        plan.profiles.map((p) => p.name).join(", ")
+      }`
+    })
+  }
+
   const allPlannedByProfile: Array<{
     readonly profile: Planner.ProfileConfigInternal
     readonly overridesById: ReadonlyMap<string, Ast.HarnessInternal>
     readonly tests: ReadonlyArray<Planner.PlannedTest>
   }> = []
 
-  let anyOnly = false
   for (const profile of activeProfiles) {
     const overridesById = new Map<string, Ast.HarnessInternal>()
     for (const ov of profile.overrides) {
       overridesById.set(ov.targetId, ov.replacement)
     }
     const flattened = Planner.flattenSpecs(profile, plan.specs, baseConfig, overridesById)
-    if (flattened.hasOnly) anyOnly = true
     allPlannedByProfile.push({ profile, overridesById, tests: flattened.tests })
   }
 
-  if (options.forbidOnly === true && anyOnly) {
+  if (options.forbidOnly === true) {
     const focused = allPlannedByProfile.flatMap((entry) =>
       entry.tests.filter((t) => t.config.only).map((t) => `${t.profile}: ${t.path.join(" > ")} (${t.site})`)
     )
-    preRunFailures.push({
-      _tag: "PreRunViolation",
-      phase: "pre-run",
-      message: `--forbid-only rejected ${focused.length} focused test(s):\n${focused.map((f) => `  - ${f}`).join("\n")}`
-    })
+    if (focused.length > 0) {
+      preRunFailures.push({
+        _tag: "PreRunViolation",
+        phase: "pre-run",
+        message: `--forbid-only rejected ${focused.length} focused test(s):\n${
+          focused.map((f) => `  - ${f}`).join("\n")
+        }`
+      })
+    }
   }
 
-  const filteredByProfile = allPlannedByProfile.map(({ overridesById, profile, tests }) => ({
+  const matchedByProfile = allPlannedByProfile.map(({ overridesById, profile, tests }) => ({
     profile,
     overridesById,
-    tests: tests.filter((t) => {
-      if (anyOnly && !t.config.only) return false
-      if (!Planner.matchesFilter(t, options.filter)) return false
-      if (!Planner.matchesTag(t, options.tag)) return false
-      return true
-    })
+    tests: tests.filter((t) =>
+      Planner.matchesFilter(t, options.filter) &&
+      Planner.matchesTag(t, options.tag)
+    )
   }))
+
+  const hasActiveOnly = matchedByProfile.some(({ tests }) =>
+    tests.some((t) => t.config.only && t.config.skipReason === undefined)
+  )
+
+  const filteredByProfile = hasActiveOnly
+    ? matchedByProfile.map(({ overridesById, profile, tests }) => ({
+      profile,
+      overridesById,
+      tests: tests.filter((t) => t.config.only)
+    }))
+    : matchedByProfile
 
   const totalTests = filteredByProfile.reduce((sum, entry) => sum + entry.tests.length, 0)
   const profileNames = filteredByProfile.map((entry) => entry.profile.name)
