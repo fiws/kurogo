@@ -140,6 +140,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   if (preRunFailures.length > 0) {
     const report: Reporter.RunReport = {
       passed: 0,
+      flaky: 0,
       failed: 0,
       skipped: 0,
       blocked: 0,
@@ -326,6 +327,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         let finalSteps: Array<Reporter.StepNode> = []
         let finalArtifacts: Array<Reporter.ArtifactRef> = []
         let finalAssertions = 0
+        const priorFailures: Array<Reporter.FailedAttempt> = []
 
         const retrySchedule = planned.config.retrySchedule ??
           (planned.config.retries > 0 ? Schedule.recurs(planned.config.retries) : undefined)
@@ -340,6 +342,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         const attemptLoop = Effect.gen(function*() {
           while (true) {
             attemptNumber += 1
+            const attemptStartMs = liveClock.currentTimeMillisUnsafe()
             yield* emit({
               _tag: "TestStarted",
               id: planned.id,
@@ -369,6 +372,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               })
             )
 
+            const attemptDurationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - attemptStartMs)
             finalStatus = outcome.status
             finalFailure = outcome.failure
             finalSteps = outcome.steps
@@ -395,9 +399,24 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               if (Cause.hasInterruptsOnly(stepExit.cause)) {
                 return yield* Effect.failCause(stepExit.cause as Cause.Cause<never>)
               }
+              priorFailures.push({
+                attempt: attemptNumber,
+                durationMs: attemptDurationMs,
+                failure: finalFailure,
+                steps: finalSteps,
+                artifacts: finalArtifacts
+              })
               finalFailure = Classify.classifyCause(stepExit.cause, "execution")
               break
             }
+
+            priorFailures.push({
+              attempt: attemptNumber,
+              durationMs: attemptDurationMs,
+              failure: finalFailure,
+              steps: finalSteps,
+              artifacts: finalArtifacts
+            })
           }
         })
 
@@ -445,6 +464,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
           )
         )
 
+        const isFlaky = (finalStatus as Reporter.TestResult["status"]) === "passed" && attemptNumber > 1
         const result: Reporter.TestResult = {
           id: planned.id,
           profile: planned.profile,
@@ -454,12 +474,14 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
           site: planned.site,
           status: finalStatus,
           attempts: attemptNumber,
+          ...(isFlaky ? { flaky: true } : {}),
           durationMs: Math.max(0, liveClock.currentTimeMillisUnsafe() - testStartMs),
           assertionCount: finalAssertions,
           ...(finalAssertions === 0 && planned.config.allowZeroAssertionsReason !== undefined
             ? { zeroAssertionsReason: planned.config.allowZeroAssertionsReason }
             : {}),
           ...(finalFailure !== undefined ? { failure: finalFailure } : {}),
+          ...(priorFailures.length > 0 ? { priorFailures } : {}),
           steps: finalSteps,
           artifacts: finalArtifacts
         }
@@ -525,18 +547,22 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   }
 
   let passed = 0
+  let flaky = 0
   let failed = 0
   let skipped = 0
   let blocked = 0
   for (const r of allResults) {
-    if (r.status === "passed") passed += 1
-    else if (r.status === "failed") failed += 1
+    if (r.status === "passed") {
+      passed += 1
+      if (r.flaky === true) flaky += 1
+    } else if (r.status === "failed") failed += 1
     else if (r.status === "skipped") skipped += 1
     else blocked += 1
   }
 
   const report: Reporter.RunReport = {
     passed,
+    flaky,
     failed,
     skipped,
     blocked,

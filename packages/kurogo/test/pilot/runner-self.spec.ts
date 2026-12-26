@@ -1222,6 +1222,180 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.passed, 1)
         const stepLabels = report.results[0]?.steps.map((s) => s.label) ?? []
         yield* Assert.equal(stepLabels, ["direct-step", "piped-step"])
+      })),
+
+    Spec.test("populates structural and reference-identity diffs on Assert equality failures", () =>
+      Effect.gen(function*() {
+        const objErr = yield* Assert.equal(
+          { user: { name: "Bob", role: "viewer" }, count: 2 },
+          { user: { name: "Alice", role: "viewer" }, count: 2 }
+        ).pipe(Assert.effectFailsWithTag("AssertionFailure"))
+        yield* Assert.isDefined(objErr.diff)
+        yield* Assert.includes(objErr.diff!, "--- expected")
+        yield* Assert.includes(objErr.diff!, "+++ actual")
+        yield* Assert.includes(objErr.diff!, "-     \"name\": \"Alice\"")
+        yield* Assert.includes(objErr.diff!, "+     \"name\": \"Bob\"")
+        yield* Assert.includes(objErr.message, "  Diff:\n    --- expected")
+
+        const multilineErr = yield* Assert.equal("line-1\nactual-2\nline-3", "line-1\nexpected-2\nline-3").pipe(
+          Assert.effectFailsWithTag("AssertionFailure")
+        )
+        yield* Assert.isDefined(multilineErr.diff)
+        yield* Assert.includes(multilineErr.diff!, "- expected-2")
+        yield* Assert.includes(multilineErr.diff!, "+ actual-2")
+
+        const refErr = yield* Assert.strictEqual({ id: 1 }, { id: 1 }).pipe(
+          Assert.effectFailsWithTag("AssertionFailure")
+        )
+        yield* Assert.isDefined(refErr.diff)
+        yield* Assert.includes(refErr.diff!, "Assert.equal")
+
+        const User = Schema.Struct({ id: Schema.Int, active: Schema.Boolean })
+        const schemaErr = yield* Assert.schemaEqual(User, { id: 1, active: false }, { id: 1, active: true }).pipe(
+          Assert.effectFailsWithTag("AssertionFailure")
+        )
+        yield* Assert.isDefined(schemaErr.diff)
+        yield* Assert.includes(schemaErr.diff!, "-   \"active\": true")
+        yield* Assert.includes(schemaErr.diff!, "+   \"active\": false")
+
+        const primitiveErr = yield* Assert.strictEqual(1, 2).pipe(
+          Assert.effectFailsWithTag("AssertionFailure")
+        )
+        yield* Assert.isUndefined(primitiveErr.diff)
+      })),
+
+    Spec.test("preserves priorFailures and flaky status across retries and JSON round-trips", () =>
+      Effect.gen(function*() {
+        let flakyCount = 0
+        const flakySpec = Spec.test("passes on second try", () =>
+          Effect.gen(function*() {
+            flakyCount += 1
+            yield* Spec.step(
+              `attempt-${flakyCount}`,
+              Effect.gen(function*() {
+                if (flakyCount === 1) {
+                  return yield* Assert.strictEqual(flakyCount, 2, "first try fails")
+                }
+                yield* Assert.strictEqual(flakyCount, 2)
+              })
+            )
+          })).pipe(Spec.retry(2))
+
+        let permCount = 0
+        const permFailSpec = Spec.test("exhausts all retries", () =>
+          Effect.gen(function*() {
+            permCount += 1
+            return yield* Assert.fail(`boom #${permCount}`)
+          })).pipe(Spec.retry(2))
+
+        const plan = Runner.plan({ specs: [flakySpec, permFailSpec] })
+        const { lines, report } = yield* Effect.gen(function*() {
+          const r = yield* Runner.run(plan).pipe(Effect.provide(Reporter.json))
+          const l = yield* TestConsole.logLines
+          return { report: r, lines: l }
+        }).pipe(Effect.provide(TestConsole.layer))
+
+        yield* Assert.strictEqual(report.passed, 1)
+        yield* Assert.strictEqual(report.flaky, 1)
+        yield* Assert.strictEqual(report.failed, 1)
+
+        const flakyResult = report.results[0]
+        yield* Assert.strictEqual(flakyResult?.flaky, true)
+        yield* Assert.strictEqual(flakyResult?.attempts, 2)
+        yield* Assert.strictEqual(flakyResult?.priorFailures?.length, 1)
+        yield* Assert.strictEqual(flakyResult?.priorFailures?.[0]?.attempt, 1)
+        yield* Assert.strictEqual(flakyResult?.priorFailures?.[0]?.failure._tag, "AssertionFailure")
+        yield* Assert.equal(
+          flakyResult?.priorFailures?.[0]?.steps.map((s) => s.label),
+          ["attempt-1"]
+        )
+
+        const permResult = report.results[1]
+        yield* Assert.isUndefined(permResult?.flaky)
+        yield* Assert.strictEqual(permResult?.attempts, 3)
+        yield* Assert.strictEqual(permResult?.priorFailures?.length, 2)
+        yield* Assert.strictEqual(permResult?.priorFailures?.[0]?.attempt, 1)
+        yield* Assert.strictEqual(permResult?.priorFailures?.[1]?.attempt, 2)
+        yield* Assert.includes(permResult?.failure?.message ?? "", "boom #3")
+
+        const decoded = yield* Assert.decodes(Schema.fromJsonString(Reporter.RunReport), String(lines[0]))
+        yield* Assert.strictEqual(decoded.flaky, 1)
+        yield* Assert.strictEqual(decoded.results[0]?.flaky, true)
+        yield* Assert.strictEqual(decoded.results[0]?.priorFailures?.length, 1)
+      })),
+
+    Spec.test("renders diffs, step trees, live fibers, property info, and flaky history in Reporter.terminal", () =>
+      Effect.gen(function*() {
+        let flakyTry = 0
+        const flakySpec = Spec.test("flaky pass", () =>
+          Effect.gen(function*() {
+            flakyTry += 1
+            if (flakyTry === 1) return yield* Assert.fail("transient glitch")
+            yield* Assert.isTrue(true)
+          })).pipe(Spec.retry(1))
+
+        const diffSpec = Spec.test("nested step diff failure", () =>
+          Spec.step(
+            "compare payload",
+            Assert.equal({ status: "error", code: 500 }, { status: "ok", code: 200 })
+          ))
+
+        const timeoutSpec = Spec.test("timed out with step", () =>
+          Spec.step(
+            "await backend",
+            Effect.sleep("5 seconds").pipe(Effect.andThen(Assert.isTrue(true)))
+          )).pipe(Spec.timeout("40 millis"))
+
+        const propSpec = Spec.prop(
+          "always positive",
+          [Schema.Int],
+          (n) => Assert.gt(n, 0),
+          { runs: 25, seed: 42 }
+        )
+
+        let retriedTry = 0
+        const retriedFailSpec = Spec.test("retried permanent failure", () =>
+          Effect.gen(function*() {
+            retriedTry += 1
+            return yield* Assert.fail(`failed attempt ${retriedTry}`)
+          })).pipe(Spec.retry(1))
+
+        const plan = Runner.plan({
+          specs: [flakySpec, diffSpec, timeoutSpec, propSpec, retriedFailSpec]
+        })
+
+        const { errText, logText } = yield* Effect.gen(function*() {
+          yield* Runner.run(plan).pipe(Effect.provide(Reporter.terminal))
+          const logs = yield* TestConsole.logLines
+          const errs = yield* TestConsole.errorLines
+          return {
+            logText: logs.map(String).join("\n"),
+            errText: errs.map(String).join("\n")
+          }
+        }).pipe(Effect.provide(TestConsole.layer))
+
+        // Flaky pass + prior failure summary in logs; summary includes flaky count in error stream
+        yield* Assert.includes(logText, "[flaky: passed on attempt 2]")
+        yield* Assert.includes(logText, "Prior failure (attempt 1")
+        yield* Assert.includes(logText, "transient glitch")
+        yield* Assert.includes(errText, "1 passed (1 flaky)")
+
+        // Diff + step tree
+        yield* Assert.includes(errText, "--- expected")
+        yield* Assert.includes(errText, "+++ actual")
+        yield* Assert.includes(errText, "Steps:")
+        yield* Assert.includes(errText, "compare payload")
+
+        // Timeout live fibers + active step
+        yield* Assert.includes(errText, "Live fibers (")
+        yield* Assert.includes(errText, "await backend")
+
+        // Property runs/shrinks
+        yield* Assert.includes(errText, "Property:")
+
+        // Prior attempts on permanently failing retried test
+        yield* Assert.includes(errText, "Prior attempts:")
+        yield* Assert.includes(errText, "failed attempt 1")
       }))
   ]),
 

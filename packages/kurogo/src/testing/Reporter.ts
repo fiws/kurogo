@@ -282,8 +282,32 @@ export const TestFailure = Schema.Union([
 export type TestFailure = typeof TestFailure.Type
 
 /**
- * Result of executing a single test (including retry attempt count, steps, and
- * captured artifacts).
+ * Recorded summary of an earlier failed attempt before a retry.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const FailedAttempt = Schema.Struct({
+  attempt: Schema.Int,
+  durationMs: Schema.Number,
+  failure: TestFailure,
+  steps: Schema.Array(StepNode),
+  artifacts: Schema.Array(ArtifactRef)
+})
+
+/**
+ * Type of {@link FailedAttempt}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type FailedAttempt = typeof FailedAttempt.Type
+
+/**
+ * Result of executing a single test (including retry attempt count, flake
+ * status, prior failed attempts, steps, and captured artifacts).
  *
  * @stability experimental
  * @category schemas
@@ -298,11 +322,13 @@ export const TestResult = Schema.Struct({
   site: Schema.String,
   status: Schema.Literals(["passed", "failed", "skipped", "blocked"]),
   attempts: Schema.Int,
+  flaky: Schema.optional(Schema.Boolean),
   durationMs: Schema.Number,
   assertionCount: Schema.Int,
   zeroAssertionsReason: Schema.optional(Schema.String),
   skipReason: Schema.optional(Schema.String),
   failure: Schema.optional(TestFailure),
+  priorFailures: Schema.optional(Schema.Array(FailedAttempt)),
   steps: Schema.Array(StepNode),
   artifacts: Schema.Array(ArtifactRef)
 })
@@ -325,6 +351,7 @@ export type TestResult = typeof TestResult.Type
  */
 export const RunReport = Schema.Struct({
   passed: Schema.Int,
+  flaky: Schema.Int,
   failed: Schema.Int,
   skipped: Schema.Int,
   blocked: Schema.Int,
@@ -392,16 +419,124 @@ export class TestReporter extends Context.Service<TestReporter, {
 const formatPath = (profile: string, path: ReadonlyArray<string>): string =>
   profile === "default" ? path.join(" > ") : `[${profile}] ${path.join(" > ")}`
 
-const formatFailureBlock = (result: TestResult): string => {
-  const lines: Array<string> = [
-    `  FAIL ${formatPath(result.profile, result.path)} (${Math.round(result.durationMs)}ms)`
-  ]
-  if (result.failure !== undefined) {
-    lines.push(`    [${result.failure._tag} @ ${result.failure.phase}]`)
-    for (const line of result.failure.message.split("\n")) {
-      lines.push(`    ${line}`)
+const MAX_STEP_LINES = 24
+const MAX_LIST_ITEMS = 10
+
+const appendStepTree = (
+  steps: ReadonlyArray<StepNode>,
+  depth: number,
+  out: Array<string>
+): void => {
+  for (const step of steps) {
+    if (out.length >= MAX_STEP_LINES) return
+    const icon = step.status === "passed" ? "✓" : step.status === "interrupted" ? "⊘" : "✗"
+    const indent = "  ".repeat(depth)
+    const loc = step.status !== "passed" && step.callSite !== undefined ? ` @ ${step.callSite}` : ""
+    out.push(`${indent}${icon} ${step.label} (${Math.round(step.durationMs)}ms)${loc}`)
+    if (step.children.length > 0) {
+      appendStepTree(step.children, depth + 1, out)
     }
   }
+}
+
+const appendCappedList = (
+  lines: Array<string>,
+  heading: string,
+  items: ReadonlyArray<string>
+): void => {
+  lines.push(`    ${heading} (${items.length}):`)
+  const visible = items.slice(0, MAX_LIST_ITEMS)
+  for (const item of visible) {
+    lines.push(`      - ${item}`)
+  }
+  if (items.length > MAX_LIST_ITEMS) {
+    lines.push(`      ... (+${items.length - MAX_LIST_ITEMS} more)`)
+  }
+}
+
+const formatFailureBlock = (result: TestResult): string => {
+  const attemptsSuffix = result.attempts > 1 ? `, ${result.attempts} attempts` : ""
+  const lines: Array<string> = [
+    `  FAIL ${formatPath(result.profile, result.path)} (${Math.round(result.durationMs)}ms${attemptsSuffix})`
+  ]
+  const failure = result.failure
+  if (failure !== undefined) {
+    lines.push(`    [${failure._tag} @ ${failure.phase}]`)
+    if (
+      failure._tag === "AssertionFailure" &&
+      failure.callSite !== undefined &&
+      !failure.message.includes(failure.callSite)
+    ) {
+      lines.push(`    At: ${failure.callSite}`)
+    } else if (result.site.length > 0 && !failure.message.includes(result.site)) {
+      lines.push(`    Test: ${result.site}`)
+    }
+    for (const line of failure.message.split("\n")) {
+      lines.push(`    ${line}`)
+    }
+
+    switch (failure._tag) {
+      case "AssertionFailure": {
+        if (failure.diff !== undefined && failure.diff.length > 0 && !failure.message.includes(failure.diff)) {
+          lines.push("    Diff:")
+          for (const line of failure.diff.split("\n")) {
+            lines.push(`      ${line}`)
+          }
+        }
+        break
+      }
+      case "PlayStepFailure": {
+        if (failure.pendingRequests.length > 0 && !failure.message.includes("Pending held requests:")) {
+          appendCappedList(lines, "Pending requests", failure.pendingRequests)
+        }
+        if (failure.pageErrors.length > 0 && !failure.message.includes("Uncaught page errors:")) {
+          appendCappedList(lines, "Page errors", failure.pageErrors)
+        }
+        if (failure.consoleErrors.length > 0 && !failure.message.includes("Console errors:")) {
+          appendCappedList(lines, "Console errors", failure.consoleErrors)
+        }
+        break
+      }
+      case "PropertyFalsified": {
+        lines.push(`    Property: ${failure.runs} run(s), ${failure.shrinks} shrink(s)`)
+        if (failure.replay !== undefined && !failure.message.includes(failure.replay)) {
+          lines.push(`    Replay: ${failure.replay}`)
+        }
+        break
+      }
+      case "TimeoutFailure": {
+        if (failure.activeStep !== undefined && !failure.message.includes(failure.activeStep)) {
+          lines.push(`    Active step: ${failure.activeStep}`)
+        }
+        if (failure.liveFibers.length > 0) {
+          const shown = failure.liveFibers.slice(0, MAX_LIST_ITEMS).map((id) => `#${id}`).join(", ")
+          const extra = failure.liveFibers.length > MAX_LIST_ITEMS
+            ? ` (+${failure.liveFibers.length - MAX_LIST_ITEMS} more)`
+            : ""
+          lines.push(`    Live fibers (${failure.liveFibers.length}): ${shown}${extra}`)
+        }
+        break
+      }
+    }
+  }
+
+  if (result.steps.length > 0) {
+    const stepLines: Array<string> = []
+    appendStepTree(result.steps, 0, stepLines)
+    lines.push("    Steps:")
+    for (const sl of stepLines) {
+      lines.push(`      ${sl}`)
+    }
+  }
+
+  if (result.priorFailures !== undefined && result.priorFailures.length > 0) {
+    lines.push("    Prior attempts:")
+    for (const pf of result.priorFailures) {
+      const firstLine = pf.failure.message.split("\n")[0] ?? pf.failure._tag
+      lines.push(`      - attempt ${pf.attempt} (${Math.round(pf.durationMs)}ms): [${pf.failure._tag}] ${firstLine}`)
+    }
+  }
+
   if (result.artifacts.length > 0) {
     lines.push("    Artifacts:")
     for (const art of result.artifacts) {
@@ -433,6 +568,22 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
         case "TestFinished": {
           const r = event.result
           if (r.status === "passed") {
+            if (r.flaky === true) {
+              const lines = [
+                `  PASS ${formatPath(r.profile, r.path)} (${
+                  Math.round(r.durationMs)
+                }ms) [flaky: passed on attempt ${r.attempts}]`
+              ]
+              for (const pf of r.priorFailures ?? []) {
+                const firstLine = pf.failure.message.split("\n")[0] ?? pf.failure._tag
+                lines.push(
+                  `    Prior failure (attempt ${pf.attempt}, ${
+                    Math.round(pf.durationMs)
+                  }ms): [${pf.failure._tag}] ${firstLine}`
+                )
+              }
+              return Console.log(lines.join("\n"))
+            }
             return Console.log(`  PASS ${formatPath(r.profile, r.path)} (${Math.round(r.durationMs)}ms)`)
           }
           if (r.status === "skipped") {
@@ -456,8 +607,9 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
           for (const td of rep.teardownFailures) {
             lines.push(`TEARDOWN ERROR [${td._tag}]: ${td.message}`)
           }
+          const flakyPart = rep.flaky > 0 ? ` (${rep.flaky} flaky)` : ""
           lines.push(
-            `Summary: ${rep.passed} passed, ${rep.failed} failed, ${rep.blocked} blocked, ${rep.skipped} skipped (${rep.total} total) in ${
+            `Summary: ${rep.passed} passed${flakyPart}, ${rep.failed} failed, ${rep.blocked} blocked, ${rep.skipped} skipped (${rep.total} total) in ${
               Math.round(rep.durationMs)
             }ms`
           )

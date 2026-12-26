@@ -88,7 +88,14 @@ export class AssertionFailure extends Schema.TaggedError<AssertionFailure>(
       `  Actual:   ${this.actual}`
     ]
     if (this.diff !== undefined && this.diff.length > 0) {
-      lines.push(`  Diff:     ${this.diff}`)
+      if (this.diff.includes("\n")) {
+        lines.push("  Diff:")
+        for (const line of this.diff.split("\n")) {
+          lines.push(`    ${line}`)
+        }
+      } else {
+        lines.push(`  Diff:     ${this.diff}`)
+      }
     }
     if (this.callSite !== undefined) {
       lines.push(`  At:       ${this.callSite}`)
@@ -107,12 +114,122 @@ export class AssertionFailure extends Schema.TaggedError<AssertionFailure>(
 export const isAssertionFailure = (u: unknown): u is AssertionFailure =>
   Predicate.hasProperty(u, AssertionFailureTypeId)
 
+const MAX_DIFF_LINES = 150
+const DIFF_CONTEXT_LINES = 2
+
 const formatValue = (value: unknown): string => {
   if (Predicate.isString(value)) return JSON.stringify(value)
   if (Predicate.isNumber(value) || Predicate.isBoolean(value) || value === null || value === undefined) {
     return String(value)
   }
   return Inspectable.toStringUnknown(value, 2)
+}
+
+const formatLineDiff = (
+  expectedLines: ReadonlyArray<string>,
+  actualLines: ReadonlyArray<string>
+): string | undefined => {
+  const truncated = expectedLines.length > MAX_DIFF_LINES || actualLines.length > MAX_DIFF_LINES
+  const left = truncated ? expectedLines.slice(0, MAX_DIFF_LINES) : expectedLines
+  const right = truncated ? actualLines.slice(0, MAX_DIFF_LINES) : actualLines
+  const m = left.length
+  const n = right.length
+  const stride = n + 1
+  const table = new Uint16Array((m + 1) * stride)
+
+  for (let i = m - 1; i >= 0; i--) {
+    const rowOffset = i * stride
+    const nextRowOffset = (i + 1) * stride
+    for (let j = n - 1; j >= 0; j--) {
+      if (left[i] === right[j]) {
+        table[rowOffset + j] = table[nextRowOffset + j + 1] + 1
+      } else {
+        const down = table[nextRowOffset + j]
+        const across = table[rowOffset + j + 1]
+        table[rowOffset + j] = down >= across ? down : across
+      }
+    }
+  }
+
+  const ops: Array<{ readonly kind: "same" | "del" | "add"; readonly line: string }> = []
+  let i = 0
+  let j = 0
+  let hasChange = false
+  while (i < m && j < n) {
+    if (left[i] === right[j]) {
+      ops.push({ kind: "same", line: left[i] })
+      i += 1
+      j += 1
+    } else if (table[(i + 1) * stride + j] >= table[i * stride + j + 1]) {
+      ops.push({ kind: "del", line: left[i] })
+      hasChange = true
+      i += 1
+    } else {
+      ops.push({ kind: "add", line: right[j] })
+      hasChange = true
+      j += 1
+    }
+  }
+  while (i < m) {
+    ops.push({ kind: "del", line: left[i] })
+    hasChange = true
+    i += 1
+  }
+  while (j < n) {
+    ops.push({ kind: "add", line: right[j] })
+    hasChange = true
+    j += 1
+  }
+
+  if (!hasChange) return truncated ? "... (diff truncated beyond first 150 lines)" : undefined
+
+  const keep = new Uint8Array(ops.length)
+  for (let idx = 0; idx < ops.length; idx++) {
+    if (ops[idx].kind !== "same") {
+      const start = Math.max(0, idx - DIFF_CONTEXT_LINES)
+      const end = Math.min(ops.length - 1, idx + DIFF_CONTEXT_LINES)
+      for (let k = start; k <= end; k++) keep[k] = 1
+    }
+  }
+
+  const out: Array<string> = ["--- expected", "+++ actual"]
+  let skipping = false
+  for (let idx = 0; idx < ops.length; idx++) {
+    if (keep[idx] === 0) {
+      if (!skipping) {
+        out.push("  ...")
+        skipping = true
+      }
+      continue
+    }
+    skipping = false
+    const op = ops[idx]
+    const prefix = op.kind === "del" ? "- " : op.kind === "add" ? "+ " : "  "
+    out.push(`${prefix}${op.line}`)
+  }
+  if (truncated) {
+    out.push("... (diff truncated)")
+  }
+  return out.join("\n")
+}
+
+const computeValueDiff = (
+  expected: unknown,
+  actual: unknown,
+  strict = false
+): string | undefined => {
+  if (strict && Equal.equals(actual, expected)) {
+    return "Values are structurally equal (different references); use Assert.equal for deep equality"
+  }
+  if (Predicate.isString(expected) && Predicate.isString(actual)) {
+    if (!expected.includes("\n") && !actual.includes("\n")) return undefined
+    return formatLineDiff(expected.split("\n"), actual.split("\n"))
+  }
+  const expText = formatValue(expected)
+  const actText = formatValue(actual)
+  if (expText === actText) return undefined
+  if (!expText.includes("\n") && !actText.includes("\n")) return undefined
+  return formatLineDiff(expText.split("\n"), actText.split("\n"))
 }
 
 const makeFailure = (
@@ -155,13 +272,23 @@ const checkBool = (
   ok: boolean,
   label: string | undefined,
   expected: () => string,
-  actual: () => string
+  actual: () => string,
+  diff?: () => string | undefined
 ): Effect.Effect<void, AssertionFailure> => {
   const site = Runtime.callSite(fn)
-  return runCheck(operator, label, () =>
-    ok
-      ? Effect.void
-      : Effect.fail(makeFailure(site, { operator, label, expected: expected(), actual: actual() })))
+  return runCheck(operator, label, () => {
+    if (ok) return Effect.void
+    const computedDiff = diff?.()
+    return Effect.fail(
+      makeFailure(site, {
+        operator,
+        label,
+        expected: expected(),
+        actual: actual(),
+        ...(computedDiff !== undefined ? { diff: computedDiff } : {})
+      })
+    )
+  })
 }
 
 const assertExitFails = <A, E>(
@@ -263,7 +390,8 @@ export const strictEqual = <A>(
     Object.is(actual, expected),
     label,
     () => formatValue(expected),
-    () => formatValue(actual)
+    () => formatValue(actual),
+    () => computeValueDiff(expected, actual, true)
   )
 
 /**
@@ -285,7 +413,8 @@ export const equal = <A>(
     Equal.equals(actual, expected),
     label,
     () => formatValue(expected),
-    () => formatValue(actual)
+    () => formatValue(actual),
+    () => computeValueDiff(expected, actual, false)
   )
 
 /**
@@ -325,16 +454,17 @@ export const schemaEqual = <S extends Schema.Top>(
   const site = Runtime.callSite(schemaEqual)
   return runCheck("Assert.schemaEqual", label, () => {
     const eq = Schema.toEquivalence(schema)
-    return eq(actual, expected)
-      ? Effect.void
-      : Effect.fail(
-        makeFailure(site, {
-          operator: "Assert.schemaEqual",
-          label,
-          expected: formatValue(expected),
-          actual: formatValue(actual)
-        })
-      )
+    if (eq(actual, expected)) return Effect.void
+    const computedDiff = computeValueDiff(expected, actual, false)
+    return Effect.fail(
+      makeFailure(site, {
+        operator: "Assert.schemaEqual",
+        label,
+        expected: formatValue(expected),
+        actual: formatValue(actual),
+        ...(computedDiff !== undefined ? { diff: computedDiff } : {})
+      })
+    )
   })
 }
 
