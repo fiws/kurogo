@@ -2229,7 +2229,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           command: process.execPath,
           args: ["-e", "console.error('booting-slowly'); setTimeout(() => {}, 5000);"],
           ready: { _tag: "LogUrl", pattern: /NEVER_MATCHES\s+(\S+)/ },
-          buildTimeout: "150 millis",
+          buildTimeout: "600 millis",
           teardownTimeout: "2 seconds"
         }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
 
