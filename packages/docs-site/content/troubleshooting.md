@@ -170,13 +170,16 @@ ENV CI=true
 
 ## Executable discovery and environment variables
 
-Kurogo discovers browser executables automatically from `PATH`, standard OS install paths, and (for TinyBrowser) local `node_modules/.bin/tinybrowser`. If your container or CI image installs a browser in a non-standard location, pass `executablePath` in launch options or set one of the supported environment variables:
+Kurogo discovers browser executables automatically from `PATH`, standard OS install paths, and local `node_modules` binaries (for Blood Browser and TinyBrowser). If your container or CI image installs a browser in a non-standard location, pass `executablePath` in launch options or set one of the supported environment variables:
 
-| Browser     | Environment variables                                                                  |
-| ----------- | -------------------------------------------------------------------------------------- |
-| Chromium    | `CHROME_PATH`, `CHROMIUM_PATH`, `GOOGLE_CHROME_BIN`                                    |
-| Firefox     | `FIREFOX_PATH`, `FIREFOX_BIN`                                                          |
-| TinyBrowser | `TINYBROWSER_PATH`, `TINYBROWSER_BINARY`, `TINYBROWSER_BIN`, `TINYBROWSER_INSTALL_DIR` |
+| Browser       | Environment variables                                                                          |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| Blood Browser | `BLOOD_BROWSER_PATH`, `BLOOD_BROWSER_BINARY`, `BLOOD_BROWSER_BIN`, `BLOOD_BROWSER_INSTALL_DIR` |
+| Chromium      | `CHROME_PATH`, `CHROMIUM_PATH`, `GOOGLE_CHROME_BIN`                                            |
+| Firefox       | `FIREFOX_PATH`, `FIREFOX_BIN`                                                                  |
+| TinyBrowser   | `TINYBROWSER_PATH`, `TINYBROWSER_BINARY`, `TINYBROWSER_BIN`, `TINYBROWSER_INSTALL_DIR`         |
+
+Blood Browser does not require `--no-sandbox`, extra Linux capabilities, or a larger `/dev/shm` in containers; it runs as an unprivileged user on Linux x86-64 (AVX2, glibc 2.28+), Linux Arm64, and Apple silicon macOS.
 
 ## Common launch and runtime errors
 
@@ -196,7 +199,7 @@ Kurogo discovers browser executables automatically from `PATH`, standard OS inst
 
 **Cause**: No matching browser binary was found in `PATH` or standard OS install directories.
 
-**Fix**: Install Chromium, Firefox, or TinyBrowser in the image, pass `executablePath` explicitly in launch options, or export `CHROME_PATH` / `CHROMIUM_PATH` / `FIREFOX_PATH` / `TINYBROWSER_PATH`.
+**Fix**: Install Blood Browser, Chromium, Firefox, or TinyBrowser in the image, pass `executablePath` explicitly in launch options, or export `BLOOD_BROWSER_PATH` / `CHROME_PATH` / `CHROMIUM_PATH` / `FIREFOX_PATH` / `TINYBROWSER_PATH`.
 
 ### Tests hang indefinitely in `@effect/vitest`
 

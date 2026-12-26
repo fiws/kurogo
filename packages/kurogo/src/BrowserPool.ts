@@ -38,8 +38,8 @@ export const TypeId = InternalServices.BrowserPoolTypeId
 
 /**
  * Sizing, lifetime, and default context configuration shared by {@link make},
- * {@link layer}, `Chromium.layerPool`, `Firefox.layerPool`, and
- * `TinyBrowser.layerPool`.
+ * {@link layer}, `BloodBrowser.layerPool`, `Chromium.layerPool`,
+ * `Firefox.layerPool`, and `TinyBrowser.layerPool`.
  *
  * @stability experimental
  * @category models

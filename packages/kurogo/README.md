@@ -1,6 +1,6 @@
 # kurogo
 
-Effect-native browser automation and end-to-end testing for Chromium (CDP), Firefox (WebDriver BiDi), and TinyBrowser (WebDriver BiDi). It drives a local or remote browser directly (no Playwright or Puppeteer required) with `Scope`-managed lifecycles, reusable locators, and `Schema`-validated evaluation.
+Effect-native browser automation and end-to-end testing for Chromium (CDP), Blood Browser (CDP), Firefox (WebDriver BiDi), and TinyBrowser (WebDriver BiDi). It drives a local or remote browser directly (no Playwright or Puppeteer required) with `Scope`-managed lifecycles, reusable locators, and `Schema`-validated evaluation.
 
 [API Documentation](https://fiws.github.io/kurogo/)
 
@@ -18,7 +18,7 @@ pnpm add @effect/platform-node
 
 ## Quick start
 
-Local launching works with an existing Chrome, Chromium, Edge, Firefox, or TinyBrowser installation and a platform layer such as `NodeServices.layer` from `@effect/platform-node`.
+Local launching works with an existing Chrome, Chromium, Edge, Blood Browser, Firefox, or TinyBrowser installation and a platform layer such as `NodeServices.layer` from `@effect/platform-node`.
 
 ```ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
@@ -68,7 +68,7 @@ const program = Effect.gen(function*() {
 NodeRuntime.runMain(program)
 ```
 
-Executables are discovered automatically from `PATH`, standard OS locations, and (for TinyBrowser) local `node_modules/.bin/tinybrowser`. Override discovery with `executablePath`, `channel`, or environment variables (`CHROME_PATH`, `CHROMIUM_PATH`, `GOOGLE_CHROME_BIN` for Chromium; `FIREFOX_PATH`, `FIREFOX_BIN` for Firefox; `TINYBROWSER_PATH`, `TINYBROWSER_BINARY`, `TINYBROWSER_BIN`, `TINYBROWSER_INSTALL_DIR` for TinyBrowser).
+Executables are discovered automatically from `PATH`, standard OS locations, and local `node_modules` binaries (for Blood Browser and TinyBrowser). Override discovery with `executablePath`, `channel`, or environment variables (`BLOOD_BROWSER_PATH`, `BLOOD_BROWSER_BINARY`, `BLOOD_BROWSER_BIN`, `BLOOD_BROWSER_INSTALL_DIR` for Blood Browser; `CHROME_PATH`, `CHROMIUM_PATH`, `GOOGLE_CHROME_BIN` for Chromium; `FIREFOX_PATH`, `FIREFOX_BIN` for Firefox; `TINYBROWSER_PATH`, `TINYBROWSER_BINARY`, `TINYBROWSER_BIN`, `TINYBROWSER_INSTALL_DIR` for TinyBrowser).
 
 ## How it works
 
@@ -141,7 +141,7 @@ layer(poolLayer, { excludeTestServices: true, concurrent: true })("checkout", (i
 })
 ```
 
-Notes when running against real Chromium, Firefox, or TinyBrowser:
+Notes when running against real Blood Browser, Chromium, Firefox, or TinyBrowser:
 
 - Pass `excludeTestServices: true` on `layer(...)` (or use `it.live`) so polling, timeouts, and pool idle timers use the live Effect clock instead of Vitest's `TestClock`.
 - Pass `timeout` (for example `timeout: "30 seconds"`) on `layer(...)` if cold-starting the browser in CI can exceed Vitest's default hook timeout.
@@ -266,6 +266,7 @@ You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.f
 
 Concrete browser launchers and connectors live under `kurogo/browsers` (or individual subpaths like `kurogo/browsers/Chromium`):
 
+- **BloodBrowser**: Launches local `blood-browser` over `--remote-debugging-pipe` (no open TCP port or WebSocket needed) via `BloodBrowser.layerLaunch` or `BloodBrowser.layerPool`. Connect to a running `blood-browser serve --cdp` server via `BloodBrowser.layerConnect` or `BloodBrowser.layerWebSocket` (with optional `token` bearer authentication; use `NodeSocket.layerWebSocketConstructor` from `@effect/platform-node` when passing `token` or custom handshake `headers`). To connect to `blood-browser serve --webdriver` over WebDriver BiDi instead, use `Firefox.layerConnect`.
 - **Chromium**: Launches over `--remote-debugging-pipe` (no open TCP port or WebSocket needed) via `Chromium.layerLaunch` or `Chromium.layerPool`. Connect directly to a WebSocket debugger URL with `Chromium.layerWebSocket` (requires `Socket.WebSocketConstructor`), or use `Chromium.layerConnect` for HTTP `/json/version` discovery (requires `HttpClient.HttpClient` and `Socket.WebSocketConstructor`).
 - **Firefox**: Launches with WebDriver BiDi over a loopback WebSocket via `Firefox.layerLaunch` or `Firefox.layerPool`, or connects remotely via `Firefox.layerConnect` / `Firefox.layerWebSocket`. Because BiDi uses WebSockets, provide `Socket.layerWebSocketConstructorGlobal` from `effect/socket` alongside your platform layer.
 - **TinyBrowser**: Launches a scoped `tinybrowser daemon serve` process over WebDriver BiDi via `TinyBrowser.layerLaunch` or `TinyBrowser.layerPool`, or connects to an existing daemon via `TinyBrowser.layerConnect` / `TinyBrowser.layerWebSocket`. Provide `Socket.layerWebSocketConstructorGlobal` alongside your platform layer. To connect to a running TinyBrowser daemon over CDP instead, use `Chromium.layerConnect`.
@@ -304,7 +305,7 @@ const setTokyoTimezone = (page: Page.Page) =>
   })
 ```
 
-`Firefox.send` and `TinyBrowser.send` work the same way for WebDriver BiDi commands. All three modules also expose helpers for the underlying client (`cdp(browser)` / `bidi(browser)`) and frame session/context (`cdpSession(page)` / `bidiContext(pageOrFrame)`).
+`BloodBrowser.send` works the same way for CDP commands (including `Blood.*` extensions defined with `Cdp.command`), and `Firefox.send` and `TinyBrowser.send` work the same way for WebDriver BiDi commands. All four modules also expose helpers for the underlying client (`cdp(browser)` / `bidi(browser)`) and frame session/context (`cdpSession(page)` / `bidiContext(pageOrFrame)`).
 
 ## Modules
 
@@ -328,11 +329,12 @@ const setTokyoTimezone = (page: Page.Page) =>
 
 ### `kurogo/browsers`
 
-| Module        | Purpose                                                               |
-| ------------- | --------------------------------------------------------------------- |
-| `Chromium`    | Chromium/CDP launcher, remote connectors, pool, and raw CDP commands  |
-| `Firefox`     | Firefox/BiDi launcher, remote connectors, pool, and raw BiDi commands |
-| `TinyBrowser` | TinyBrowser daemon launcher, connectors, pool, and raw BiDi commands  |
+| Module         | Purpose                                                                   |
+| -------------- | ------------------------------------------------------------------------- |
+| `BloodBrowser` | Blood Browser/CDP launcher, remote connectors, pool, and raw CDP commands |
+| `Chromium`     | Chromium/CDP launcher, remote connectors, pool, and raw CDP commands      |
+| `Firefox`      | Firefox/BiDi launcher, remote connectors, pool, and raw BiDi commands     |
+| `TinyBrowser`  | TinyBrowser daemon launcher, connectors, pool, and raw BiDi commands      |
 
 ### `kurogo/testing`
 

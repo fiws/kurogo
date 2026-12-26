@@ -10,6 +10,12 @@
  * @stability experimental
  * @since 0.1.0
  */
+export * as BloodBrowser from "./BloodBrowser.ts"
+
+/**
+ * @stability experimental
+ * @since 0.1.0
+ */
 export * as Chromium from "./Chromium.ts"
 
 /**
