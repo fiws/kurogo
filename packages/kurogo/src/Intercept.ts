@@ -89,6 +89,7 @@ export type ResourceType =
   | "cspviolationreport"
   | "preflight"
   | "fedcm"
+  | "emailverification"
   | "other"
 
 /**

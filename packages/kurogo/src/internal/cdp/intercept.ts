@@ -34,6 +34,7 @@ const RESOURCE_TYPE_TO_CDP: Readonly<Record<Intercept.ResourceType, Network.Reso
   cspviolationreport: "CSPViolationReport",
   preflight: "Preflight",
   fedcm: "FedCM",
+  emailverification: "EmailVerification",
   other: "Other"
 }
 
@@ -56,6 +57,7 @@ const RESOURCE_TYPE_FROM_CDP: Readonly<Record<Network.ResourceType, Intercept.Re
   CSPViolationReport: "cspviolationreport",
   Preflight: "preflight",
   FedCM: "fedcm",
+  EmailVerification: "emailverification",
   Other: "other"
 }
 

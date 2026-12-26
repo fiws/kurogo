@@ -50,7 +50,13 @@ export interface TargetInfo {
   readonly browserContextId?: Browser.BrowserContextID | undefined
   /**
    * Provides additional details for specific target types. For example, for
-   * the type of "page", this may be set to "prerender".
+   * the type of "page", this may be set to "prerender", and for "tab", this
+   * may be set to "unloaded". An unloaded tab has a history entry, but no
+   * document for it: for example, after the tab was discarded, after
+   * session restore without load, or after the renderer crashed. The tab
+   * stays unloaded until a new document commits. A new tab that has not
+   * navigated is not unloaded. Target.targetInfoChanged reports changes of
+   * this value for tabs.
    *
    * Experimental CDP API.
    */
@@ -108,6 +114,20 @@ export interface ActivateTargetParams {
 
 /** Activates (focuses) the target. */
 export const activateTarget: Cdp.Command<"Target.activateTarget", ActivateTargetParams, void> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<ActivateTargetParams, void>())("Target.activateTarget")
+
+/** Parameters for `Target.loadTarget`. */
+export interface LoadTargetParams {
+  readonly targetId: TargetID
+}
+
+/**
+ * Starts loading an unloaded tab target without focusing it and returns
+ * without waiting for the load to finish. Does nothing if the tab is already
+ * loaded, is loading, or crashed.
+ *
+ * Experimental CDP API.
+ */
+export const loadTarget: Cdp.Command<"Target.loadTarget", LoadTargetParams, void> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<LoadTargetParams, void>())("Target.loadTarget")
 
 /** Parameters for `Target.attachToTarget`. */
 export interface AttachToTargetParams {
@@ -245,19 +265,27 @@ export interface CreateTargetParams {
   readonly url: string
   /**
    * Frame left origin in DIP (requires newWindow to be true or headless shell).
+   * Must be between -10000000 and 10000000.
    *
    * Experimental CDP API.
    */
   readonly left?: number | undefined
   /**
    * Frame top origin in DIP (requires newWindow to be true or headless shell).
+   * Must be between -10000000 and 10000000.
    *
    * Experimental CDP API.
    */
   readonly top?: number | undefined
-  /** Frame width in DIP (requires newWindow to be true or headless shell). */
+  /**
+   * Frame width in DIP (requires newWindow to be true or headless shell).
+   * Must be between 0 and 131072, and width * height must not exceed 268435456.
+   */
   readonly width?: number | undefined
-  /** Frame height in DIP (requires newWindow to be true or headless shell). */
+  /**
+   * Frame height in DIP (requires newWindow to be true or headless shell).
+   * Must be between 0 and 131072, and width * height must not exceed 268435456.
+   */
   readonly height?: number | undefined
   /**
    * Frame window state (requires newWindow to be true or headless shell).

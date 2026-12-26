@@ -16,7 +16,7 @@ import type * as Emulation from "./Emulation.ts"
 import type * as Page from "./Page.ts"
 
 /** Resource type as it was perceived by the rendering engine. */
-export type ResourceType = "Document" | "Stylesheet" | "Image" | "Media" | "Font" | "Script" | "TextTrack" | "XHR" | "Fetch" | "Prefetch" | "EventSource" | "WebSocket" | "Manifest" | "SignedExchange" | "Ping" | "CSPViolationReport" | "Preflight" | "FedCM" | "Other"
+export type ResourceType = "Document" | "Stylesheet" | "Image" | "Media" | "Font" | "Script" | "TextTrack" | "XHR" | "Fetch" | "Prefetch" | "EventSource" | "WebSocket" | "Manifest" | "SignedExchange" | "Ping" | "CSPViolationReport" | "Preflight" | "FedCM" | "EmailVerification" | "Other"
 
 /** Unique loader identifier. */
 export type LoaderId = string
@@ -219,6 +219,13 @@ export interface Request {
    * Experimental CDP API.
    */
   readonly isAdRelated?: boolean | undefined
+  /**
+   * The provenance of an ad resource request, if it is ad-related and
+   * provenance is available.
+   *
+   * Experimental CDP API.
+   */
+  readonly adProvenance?: AdProvenance | undefined
 }
 
 /** Details of a signed certificate timestamp (SCT). */
@@ -477,7 +484,7 @@ export interface CachedResource {
 /** Information about the request initiator. */
 export interface Initiator {
   /** Type of this initiator. */
-  readonly type: "parser" | "script" | "preload" | "SignedExchange" | "preflight" | "FedCM" | "other"
+  readonly type: "parser" | "script" | "preload" | "SignedExchange" | "preflight" | "FedCM" | "EmailVerification" | "other"
   /**
    * Initiator JavaScript stack trace, set for Script only.
    * Requires the Debugger domain to be enabled.
@@ -528,8 +535,8 @@ export interface Cookie {
   /**
    * Cookie expiration date as the number of seconds since the UNIX epoch.
    * The value is set to -1 if the expiry date is not set.
-   * The value can be null for values that cannot be represented in
-   * JSON (±Inf).
+   * The value is set to 0 for cookies with the earliest representable
+   * expiration time (e.g. Max-Age <= 0).
    */
   readonly expires: number
   /** Cookie size. */
@@ -1191,7 +1198,7 @@ export type DeviceBoundSessionEventId = string
  *
  * Experimental CDP API.
  */
-export type DeviceBoundSessionFetchResult = "Success" | "SigningKeyGenerationError" | "AttestationKeyGenerationError" | "SigningError" | "TransientSigningError" | "ServerRequestedTermination" | "InvalidSessionId" | "InvalidChallenge" | "TooManyChallenges" | "InvalidFetcherUrl" | "InvalidRefreshUrl" | "TransientHttpError" | "ScopeOriginSameSiteMismatch" | "RefreshUrlSameSiteMismatch" | "MismatchedSessionId" | "MissingScope" | "NoCredentials" | "SubdomainRegistrationWellKnownUnavailable" | "SubdomainRegistrationUnauthorized" | "SubdomainRegistrationWellKnownMalformed" | "SessionProviderWellKnownUnavailable" | "RelyingPartyWellKnownUnavailable" | "FederatedKeyThumbprintMismatch" | "InvalidFederatedSessionUrl" | "InvalidFederatedKey" | "TooManyRelyingOriginLabels" | "BoundCookieSetForbidden" | "NetError" | "ProxyError" | "EmptySessionConfig" | "InvalidCredentialsConfig" | "InvalidCredentialsType" | "InvalidCredentialsEmptyName" | "InvalidCredentialsCookie" | "PersistentHttpError" | "RegistrationAttemptedChallenge" | "InvalidScopeOrigin" | "ScopeOriginContainsPath" | "RefreshInitiatorNotString" | "RefreshInitiatorInvalidHostPattern" | "InvalidScopeSpecification" | "MissingScopeSpecificationType" | "EmptyScopeSpecificationDomain" | "EmptyScopeSpecificationPath" | "InvalidScopeSpecificationType" | "InvalidScopeIncludeSite" | "MissingScopeIncludeSite" | "FederatedNotAuthorizedByProvider" | "FederatedNotAuthorizedByRelyingParty" | "SessionProviderWellKnownMalformed" | "SessionProviderWellKnownHasProviderOrigin" | "RelyingPartyWellKnownMalformed" | "RelyingPartyWellKnownHasRelyingOrigins" | "InvalidFederatedSessionProviderSessionMissing" | "InvalidFederatedSessionWrongProviderOrigin" | "InvalidCredentialsCookieCreationTime" | "InvalidCredentialsCookieName" | "InvalidCredentialsCookieParsing" | "InvalidCredentialsCookieUnpermittedAttribute" | "InvalidCredentialsCookieInvalidDomain" | "InvalidCredentialsCookiePrefix" | "InvalidScopeRulePath" | "InvalidScopeRuleHostPattern" | "ScopeRuleOriginScopedHostPatternMismatch" | "ScopeRuleSiteScopedHostPatternMismatch" | "SigningQuotaExceeded" | "InvalidConfigJson" | "InvalidFederatedSessionProviderFailedToRestoreKey" | "FailedToUnwrapKey" | "SessionDeletedDuringRefresh" | "CrossOriginRegistrationSiteNotIncluded" | "InvalidPreProvisionedKeyInitiatorMissing" | "PreProvisionedKeyAccessNotGranted" | "PreProvisionedKeyNotFound" | "AttestationCertificationError" | "AttestationSigningError" | "FederatedRegistrationRedirected"
+export type DeviceBoundSessionFetchResult = "Success" | "SigningKeyGenerationError" | "AttestationKeyGenerationError" | "SigningError" | "TransientSigningError" | "ServerRequestedTermination" | "InvalidSessionId" | "InvalidChallenge" | "TooManyChallenges" | "InvalidFetcherUrl" | "InvalidRefreshUrl" | "TransientHttpError" | "ScopeOriginSameSiteMismatch" | "RefreshUrlSameSiteMismatch" | "MismatchedSessionId" | "MissingScope" | "NoCredentials" | "SubdomainRegistrationWellKnownUnavailable" | "SubdomainRegistrationUnauthorized" | "SubdomainRegistrationWellKnownMalformed" | "SessionProviderWellKnownUnavailable" | "RelyingPartyWellKnownUnavailable" | "FederatedKeyThumbprintMismatch" | "InvalidFederatedSessionUrl" | "InvalidFederatedKey" | "TooManyRelyingOriginLabels" | "BoundCookieSetForbidden" | "NetError" | "ProxyError" | "EmptySessionConfig" | "InvalidCredentialsConfig" | "InvalidCredentialsType" | "InvalidCredentialsEmptyName" | "InvalidCredentialsCookie" | "PersistentHttpError" | "RegistrationAttemptedChallenge" | "InvalidScopeOrigin" | "ScopeOriginContainsPath" | "RefreshInitiatorNotString" | "RefreshInitiatorInvalidHostPattern" | "InvalidScopeSpecification" | "MissingScopeSpecificationType" | "EmptyScopeSpecificationDomain" | "EmptyScopeSpecificationPath" | "InvalidScopeSpecificationType" | "InvalidScopeIncludeSite" | "MissingScopeIncludeSite" | "FederatedNotAuthorizedByProvider" | "FederatedNotAuthorizedByRelyingParty" | "SessionProviderWellKnownMalformed" | "SessionProviderWellKnownHasProviderOrigin" | "RelyingPartyWellKnownMalformed" | "RelyingPartyWellKnownHasRelyingOrigins" | "InvalidFederatedSessionProviderSessionMissing" | "InvalidFederatedSessionWrongProviderOrigin" | "InvalidCredentialsCookieCreationTime" | "InvalidCredentialsCookieName" | "InvalidCredentialsCookieParsing" | "InvalidCredentialsCookieUnpermittedAttribute" | "InvalidCredentialsCookieInvalidDomain" | "InvalidCredentialsCookiePrefix" | "InvalidScopeRulePath" | "InvalidScopeRuleHostPattern" | "ScopeRuleOriginScopedHostPatternMismatch" | "ScopeRuleSiteScopedHostPatternMismatch" | "SigningQuotaExceeded" | "InvalidConfigJson" | "InvalidFederatedSessionProviderFailedToRestoreKey" | "FailedToUnwrapKey" | "SessionDeletedDuringRefresh" | "CrossOriginRegistrationSiteNotIncluded" | "PreProvisionedKeyAccessNotGranted" | "PreProvisionedKeyNotFound" | "AttestationCertificationError" | "AttestationSigningError" | "FederatedRegistrationRedirected" | "CrossSiteRefreshSessionConfig" | "PreProvisionedKeyInUse" | "PreProvisionedKeyDeletedDuringRegistration" | "CrossSiteRegistrationSessionConfig"
 
 /**
  * Details about a failed device bound session network request.
@@ -1313,6 +1320,13 @@ export interface LoadNetworkResourcePageResult {
 export interface LoadNetworkResourceOptions {
   readonly disableCache: boolean
   readonly includeCredentials: boolean
+  /**
+   * Loader id of the document to get the resource for. If specified, the
+   * command fails unless that document is still the current document of
+   * the frame. If omitted, the resource is fetched on behalf of whichever
+   * document is current in the frame. Ignored for worker targets.
+   */
+  readonly loaderId?: LoaderId | undefined
 }
 
 /** Result for `Network.canClearBrowserCache`. */
@@ -1445,6 +1459,8 @@ export interface EmulateNetworkConditionsByRuleParams {
    * also applied for throttling of p2p connections.
    */
   readonly matchedNetworkConditions: ReadonlyArray<NetworkConditions>
+  /** True to block P2P/WebRTC traffic (e.g. ICE/STUN/TURN). */
+  readonly blockP2P?: boolean | undefined
 }
 
 /** Result for `Network.emulateNetworkConditionsByRule`. */

@@ -63,6 +63,22 @@ export interface DownloadBehaviorDenied {
   readonly type: "denied"
 }
 
+export interface SetFileDialogBehaviorParameters {
+  readonly fileDialogBehavior: FileDialogBehavior | null
+  readonly userContexts?: ReadonlyArray<UserContext> | undefined
+}
+
+export type FileDialogBehavior = FileDialogBehaviorAccept | FileDialogBehaviorDismiss
+
+export interface FileDialogBehaviorAccept {
+  readonly type: "accept"
+  readonly paths: ReadonlyArray<string>
+}
+
+export interface FileDialogBehaviorDismiss {
+  readonly type: "dismiss"
+}
+
 export type CreateUserContextResult = UserContextInfo
 
 export interface GetClientWindowsResult {
@@ -95,3 +111,6 @@ export const setClientWindowState: Bidi.Command<"browser.setClientWindowState", 
 
 /** Command `browser.setDownloadBehavior`. */
 export const setDownloadBehavior: Bidi.Command<"browser.setDownloadBehavior", SetDownloadBehaviorParameters, void> = /*#__PURE__*/ (/*#__PURE__*/ Bidi.command<SetDownloadBehaviorParameters, void>())("browser.setDownloadBehavior")
+
+/** Command `browser.setFileDialogBehavior`. */
+export const setFileDialogBehavior: Bidi.Command<"browser.setFileDialogBehavior", SetFileDialogBehaviorParameters, void> = /*#__PURE__*/ (/*#__PURE__*/ Bidi.command<SetFileDialogBehaviorParameters, void>())("browser.setFileDialogBehavior")

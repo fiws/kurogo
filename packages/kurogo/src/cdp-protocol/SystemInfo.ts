@@ -104,6 +104,9 @@ export interface ProcessInfo {
   readonly cpuTime: number
 }
 
+/** Scrollbar type of `Emulation.setDeviceMetricsOverride`. */
+export type ScrollbarType = "overlay" | "classic" | "default"
+
 /** Result for `SystemInfo.getInfo`. */
 export interface GetInfoResult {
   /** Information about the GPUs on the system. */
@@ -140,6 +143,17 @@ export interface GetFeatureStateResult {
 
 /** Returns information about the feature state. */
 export const getFeatureState: Cdp.Command<"SystemInfo.getFeatureState", GetFeatureStateParams, GetFeatureStateResult> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<GetFeatureStateParams, GetFeatureStateResult>())("SystemInfo.getFeatureState")
+
+/** Result for `SystemInfo.getSupportedScrollbarTypes`. */
+export interface GetSupportedScrollbarTypesResult {
+  readonly scrollbarTypes: ReadonlyArray<ScrollbarType>
+}
+
+/**
+ * Returns the scrollbar types that `Emulation.setDeviceMetricsOverride`
+ * supports on this platform.
+ */
+export const getSupportedScrollbarTypes: Cdp.Command<"SystemInfo.getSupportedScrollbarTypes", void, GetSupportedScrollbarTypesResult> = /*#__PURE__*/ (/*#__PURE__*/ Cdp.command<void, GetSupportedScrollbarTypesResult>())("SystemInfo.getSupportedScrollbarTypes")
 
 /** Result for `SystemInfo.getProcessInfo`. */
 export interface GetProcessInfoResult {

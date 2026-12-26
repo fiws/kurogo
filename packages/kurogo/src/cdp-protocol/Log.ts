@@ -18,7 +18,7 @@ export interface LogEntry {
   readonly level: "verbose" | "info" | "warning" | "error"
   /** Logged text. */
   readonly text: string
-  readonly category?: "cors" | undefined
+  readonly category?: "cors" | "fetch-4xx" | "xhr-4xx" | undefined
   /** Timestamp when this entry was added. */
   readonly timestamp: Runtime.Timestamp
   /** URL of the resource if known. */

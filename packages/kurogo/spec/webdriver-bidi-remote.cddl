@@ -1,5 +1,5 @@
-; Extracted from https://raw.githubusercontent.com/w3c/webdriver-bidi/5931e506984a03207b8c1e9829643cb9aa6b6b15/index.bs
-; Source SHA-256: 7ac1e1f504c17b56e452b62d546c5af951354c5c9101ecdf7fbacd0ef71fc163
+; Extracted from https://raw.githubusercontent.com/w3c/webdriver-bidi/486647fd48cd5544aa62553814913d41443a572a/index.bs
+; Source SHA-256: 5f4347960217b6dc4a725d109a1ef6231ba1549b9b232ddccceca3b0225b684b
 
 Command = {
   id: js-uint,
@@ -172,7 +172,8 @@ BrowserCommand = (
   browser.GetUserContexts //
   browser.RemoveUserContext //
   browser.SetClientWindowState //
-  browser.SetDownloadBehavior
+  browser.SetDownloadBehavior //
+  browser.SetFileDialogBehavior
 )
 
 browser.ClientWindow = text;
@@ -274,6 +275,32 @@ browser.DownloadBehaviorAllowed = (
 
 browser.DownloadBehaviorDenied = (
   type: "denied"
+)
+
+browser.SetFileDialogBehavior = (
+  method: "browser.setFileDialogBehavior",
+  params: browser.SetFileDialogBehaviorParameters
+)
+
+browser.SetFileDialogBehaviorParameters = {
+  fileDialogBehavior: browser.FileDialogBehavior / null,
+  ? userContexts: [+browser.UserContext]
+}
+
+browser.FileDialogBehavior = {
+  (
+    browser.FileDialogBehaviorAccept //
+    browser.FileDialogBehaviorDismiss
+  )
+}
+
+browser.FileDialogBehaviorAccept = (
+  type: "accept",
+  paths: [+text]
+)
+
+browser.FileDialogBehaviorDismiss = (
+  type: "dismiss"
 )
 
 BrowsingContextCommand = (
@@ -1644,7 +1671,10 @@ input.NoneSourceActions = {
   actions: [*input.NoneSourceAction]
 }
 
-input.NoneSourceAction = input.PauseAction
+input.NoneSourceAction = (
+  input.PauseAction /
+  input.ScrollIntoViewAction
+)
 
 input.KeySourceActions = {
   type: "key",
@@ -1692,6 +1722,16 @@ input.WheelSourceAction = (
 input.PauseAction = {
   type: "pause",
   ? duration: js-uint
+}
+
+input.ScrollIntoViewAlignment = "start" / "center" / "end" / "nearest"
+
+input.ScrollIntoViewAction = {
+  type: "scrollIntoView",
+  element: input.ElementOrigin,
+  ? onlyIfNecessary: bool .default true,
+  ? block: input.ScrollIntoViewAlignment .default "end",
+  ? inline: input.ScrollIntoViewAlignment .default "nearest"
 }
 
 input.KeyDownAction = {

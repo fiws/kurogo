@@ -129,6 +129,16 @@ export interface GetPartialAXTreeParams {
   readonly nodeId?: DOM.NodeId | undefined
   /** Identifier of the backend node to get the partial accessibility tree for. */
   readonly backendNodeId?: DOM.BackendNodeId | undefined
+  /**
+   * Identifier of the AXNode to get the partial accessibility tree for. Requires
+   * `Accessibility.enable`.
+   */
+  readonly axNodeId?: AXNodeId | undefined
+  /**
+   * The frame in whose document the AXNode for `axNodeId` resides.
+   * If omitted, the root frame is used. Only used with `axNodeId`.
+   */
+  readonly frameId?: Page.FrameId | undefined
   /** JavaScript object id of the node wrapper to get the partial accessibility tree for. */
   readonly objectId?: Runtime.RemoteObjectId | undefined
   /** Whether to fetch this node's ancestors, siblings and children. Defaults to true. */
@@ -138,14 +148,15 @@ export interface GetPartialAXTreeParams {
 /** Result for `Accessibility.getPartialAXTree`. */
 export interface GetPartialAXTreeResult {
   /**
-   * The `Accessibility.AXNode` for this DOM node, if it exists, plus its ancestors, siblings and
-   * children, if requested.
+   * The `Accessibility.AXNode` for either the AXNode or DOM node, if it exists, plus its
+   * ancestors, siblings and children, if requested.
    */
   readonly nodes: ReadonlyArray<AXNode>
 }
 
 /**
- * Fetches the accessibility node and partial accessibility tree for this DOM node, if it exists.
+ * Fetches the accessibility node and partial accessibility tree for either the AXNode or
+ * DOM node, if it exists.
  *
  * Experimental CDP API.
  */

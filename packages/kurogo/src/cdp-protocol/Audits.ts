@@ -243,7 +243,7 @@ export interface ConnectionAllowlistIssueDetails {
   readonly request: AffectedRequest
 }
 
-export type GenericIssueErrorType = "FormLabelForNameError" | "FormDuplicateIdForInputError" | "FormInputWithNoLabelError" | "FormAutocompleteAttributeEmptyError" | "FormEmptyIdAndNameAttributesForInputError" | "FormAriaLabelledByToNonExistingIdError" | "FormInputAssignedAutocompleteValueToIdOrNameAttributeError" | "FormLabelHasNeitherForNorNestedInputError" | "FormLabelForMatchesNonExistingIdError" | "FormInputHasWrongButWellIntendedAutocompleteValueError" | "ResponseWasBlockedByORB" | "NavigationEntryMarkedSkippable" | "BackUINavigationWouldSkipAd" | "AutofillAndManualTextPolicyControlledFeaturesInfo" | "AutofillPolicyControlledFeatureInfo" | "ManualTextPolicyControlledFeatureInfo" | "FormModelContextParameterMissingTitleAndDescription" | "FormModelContextMissingToolName" | "FormModelContextMissingToolDescription" | "FormModelContextRequiredParameterMissingName" | "FormModelContextParameterMissingName" | "GeolocationPromptWithoutUserGesture"
+export type GenericIssueErrorType = "FormLabelForNameError" | "FormDuplicateIdForInputError" | "FormInputWithNoLabelError" | "FormAutocompleteAttributeEmptyError" | "FormEmptyIdAndNameAttributesForInputError" | "FormAriaLabelledByToNonExistingIdError" | "FormInputAssignedAutocompleteValueToIdOrNameAttributeError" | "FormLabelHasNeitherForNorNestedInputError" | "FormLabelForMatchesNonExistingIdError" | "FormInputHasWrongButWellIntendedAutocompleteValueError" | "ResponseWasBlockedByORB" | "NavigationEntryMarkedSkippable" | "BackUINavigationWouldSkipAd" | "AdScriptMainFrameNavigationWithoutUserGesture" | "AutofillAndManualTextPolicyControlledFeaturesInfo" | "AutofillPolicyControlledFeatureInfo" | "ManualTextPolicyControlledFeatureInfo" | "FormModelContextParameterMissingTitleAndDescription" | "FormModelContextMissingToolName" | "FormModelContextMissingToolDescription" | "FormModelContextRequiredParameterMissingName" | "FormModelContextParameterMissingName" | "GeolocationPromptWithoutUserGesture" | "InterestForOnPopoverInvoker"
 
 /** Depending on the concrete errorType, different properties are set. */
 export interface GenericIssueDetails {
@@ -253,6 +253,7 @@ export interface GenericIssueDetails {
   readonly violatingNodeId?: DOM.BackendNodeId | undefined
   readonly violatingNodeAttribute?: string | undefined
   readonly request?: AffectedRequest | undefined
+  readonly sourceCodeLocation?: SourceCodeLocation | undefined
 }
 
 /**
@@ -353,9 +354,9 @@ export interface PartitioningBlobURLIssueDetails {
   readonly partitioningBlobURLInfo: PartitioningBlobURLInfo
 }
 
-export type ElementAccessibilityIssueReason = "DisallowedSelectChild" | "DisallowedOptGroupChild" | "NonPhrasingContentOptionChild" | "InteractiveContentOptionChild" | "InteractiveContentLegendChild" | "InteractiveContentSummaryDescendant"
+export type ElementAccessibilityIssueReason = "DisallowedSelectChild" | "DisallowedOptGroupChild" | "NonPhrasingContentOptionChild" | "InteractiveContentOptionChild" | "InteractiveContentLegendChild" | "InteractiveContentSummaryDescendant" | "AnchorMenuDescendant" | "InteractiveContentMenuDescendant" | "TextMenuDescendant"
 
-/** This issue warns about errors in the select or summary element content model. */
+/** This issue warns about errors in the select, summary, or menu element content model. */
 export interface ElementAccessibilityIssueDetails {
   readonly nodeId: DOM.BackendNodeId
   readonly elementAccessibilityIssueReason: ElementAccessibilityIssueReason
@@ -389,20 +390,6 @@ export interface PropertyRuleIssueDetails {
   readonly propertyValue?: string | undefined
 }
 
-export type UserReidentificationIssueType = "BlockedFrameNavigation" | "BlockedSubresource" | "NoisedCanvasReadback"
-
-/**
- * This issue warns about uses of APIs that may be considered misuse to
- * re-identify users.
- */
-export interface UserReidentificationIssueDetails {
-  readonly type: UserReidentificationIssueType
-  /** Applies to BlockedFrameNavigation and BlockedSubresource issue types. */
-  readonly request?: AffectedRequest | undefined
-  /** Applies to NoisedCanvasReadback issue type. */
-  readonly sourceCodeLocation?: SourceCodeLocation | undefined
-}
-
 export type PermissionElementIssueType = "InvalidType" | "FencedFrameDisallowed" | "CspFrameAncestorsMissing" | "PermissionsPolicyBlocked" | "PaddingRightUnsupported" | "PaddingBottomUnsupported" | "InsetBoxShadowUnsupported" | "RequestInProgress" | "UntrustedEvent" | "RegistrationFailed" | "TypeNotSupported" | "InvalidTypeActivation" | "SecurityChecksFailed" | "ActivationDisabled" | "GeolocationDeprecated" | "InvalidDisplayStyle" | "NonOpaqueColor" | "LowContrast" | "FontSizeTooSmall" | "FontSizeTooLarge" | "InvalidSizeValue" | "NonSecureContext" | "MissingTransientUserActivation"
 
 /** This issue warns about improper usage of the <permission> element. */
@@ -427,7 +414,7 @@ export interface PermissionElementIssueDetails {
   readonly disableReason?: string | undefined
 }
 
-export type WebInstallIssueReason = "ManifestParsingOrNetworkError" | "StartUrlInvalid" | "ManifestMissingNameOrShortName" | "ManifestMissingId" | "NoManifest"
+export type WebInstallIssueReason = "ManifestParsingOrNetworkError" | "StartUrlInvalid" | "ManifestMissingNameOrShortName" | "ManifestMissingId" | "NoManifest" | "ManifestNetworkError" | "ManifestParsingError" | "ManifestInvalidContentType" | "ManifestRedirectNotAllowed"
 
 /**
  * This issue reports a failure involving a web app manifest used by a Web
@@ -436,6 +423,17 @@ export type WebInstallIssueReason = "ManifestParsingOrNetworkError" | "StartUrlI
 export interface WebInstallIssueDetails {
   readonly manifestUrl?: string | undefined
   readonly reason: WebInstallIssueReason
+}
+
+/** Why a Web Haptics request was rejected. */
+export type HapticsIssueReason = "PermissionsPolicyBlocked" | "UserActivationRequired"
+
+/** Reports why a web Haptics request was rejected. */
+export interface HapticsIssueDetails {
+  readonly reason: HapticsIssueReason
+  readonly frame: AffectedFrame
+  /** Supplied for renderer-side rejections. */
+  readonly sourceCodeLocation?: SourceCodeLocation | undefined
 }
 
 /**
@@ -462,11 +460,68 @@ export interface LazyLoadImageIssueDetails {
 }
 
 /**
+ * Details for issues about a page that declares viewport-fit=cover, receives
+ * a non-zero top safe-area inset (e.g. a device cutout or system status bar),
+ * but does not consume env(safe-area-inset-top) anywhere in its CSS while
+ * having DOM content likely to be occluded by that inset.
+ */
+export interface ViewportFitCoverMissingSafeAreaInsetTopIssueDetails {
+  /** The frame that triggered the issue. */
+  readonly frameId: Page.FrameId
+}
+
+/** Represents the reason a set of WebMCP script tools was rejected. */
+export type WebMCPToolRejectionReason = "Unspecified" | "Security" | "Throttling" | "Quality" | "ScanPending"
+
+/**
+ * Details for issues about WebMCP script tools that were rejected and not
+ * exposed to an agent.
+ */
+export interface WebMCPToolRejectionIssueDetails {
+  /** Reason why the tool set was rejected. */
+  readonly reason: WebMCPToolRejectionReason
+  /** Names of the rejected tools. */
+  readonly toolNames: ReadonlyArray<string>
+  /** The frame that declared the rejected tools. */
+  readonly frameId: Page.FrameId
+}
+
+/** Identifies which Built-in AI API reported a BuiltInAIIssue. */
+export type BuiltInAIApi = "Translator" | "LanguageDetector" | "LanguageModel" | "Summarizer" | "Writer" | "Rewriter" | "Proofreader"
+
+/** Represents the reason a Built-in AI API operation failed. */
+export type BuiltInAIIssueReason = "UnsupportedLanguage" | "UnsupportedDevice" | "DisallowedByPolicy" | "InvalidStoragePartition" | "Offline" | "DataSaverEnabled" | "MeteredConnectionBlocked" | "DownloadFailed" | "InsufficientDiskSpace" | "LanguagePackLimitExceeded" | "ServiceLimitExceeded" | "InitializationFailed" | "DisabledByUserSetting" | "ModelNotAvailable"
+
+/** This issue reports a failure from a Built-in AI API. */
+export interface BuiltInAIIssueDetails {
+  /** The Built-in AI API that reported this issue. */
+  readonly api: BuiltInAIApi
+  /** Specific failure category for the Built-in AI operation. */
+  readonly reason: BuiltInAIIssueReason
+  /**
+   * The requested BCP 47 source language tag. Omitted for APIs without
+   * language pairs or when empty.
+   */
+  readonly sourceLanguage?: string | undefined
+  /**
+   * The requested BCP 47 target language tag. Omitted for APIs without
+   * language pairs or when empty.
+   */
+  readonly targetLanguage?: string | undefined
+  /**
+   * The JavaScript source location where the Built-in AI call originated.
+   * Omitted when the call stack location is unavailable or incomplete
+   * (no valid 1-based line and column).
+   */
+  readonly sourceCodeLocation?: SourceCodeLocation | undefined
+}
+
+/**
  * A unique identifier for the type of issue. Each type may use one of the
  * optional fields in InspectorIssueDetails to convey more specific
  * information about the kind of issue.
  */
-export type InspectorIssueCode = "CookieIssue" | "MixedContentIssue" | "BlockedByResponseIssue" | "HeavyAdIssue" | "ContentSecurityPolicyIssue" | "SharedArrayBufferIssue" | "CorsIssue" | "QuirksModeIssue" | "PartitioningBlobURLIssue" | "NavigatorUserAgentIssue" | "GenericIssue" | "DeprecationIssue" | "ClientHintIssue" | "FederatedAuthRequestIssue" | "BounceTrackingIssue" | "CookieDeprecationMetadataIssue" | "StylesheetLoadingIssue" | "FederatedAuthUserInfoRequestIssue" | "PropertyRuleIssue" | "SharedDictionaryIssue" | "ElementAccessibilityIssue" | "SRIMessageSignatureIssue" | "UnencodedDigestIssue" | "ConnectionAllowlistIssue" | "UserReidentificationIssue" | "PermissionElementIssue" | "PerformanceIssue" | "SelectivePermissionsInterventionIssue" | "EmailVerificationRequestIssue" | "LazyLoadImageIssue" | "WebInstallIssue"
+export type InspectorIssueCode = "CookieIssue" | "MixedContentIssue" | "BlockedByResponseIssue" | "HeavyAdIssue" | "ContentSecurityPolicyIssue" | "SharedArrayBufferIssue" | "CorsIssue" | "QuirksModeIssue" | "PartitioningBlobURLIssue" | "NavigatorUserAgentIssue" | "GenericIssue" | "DeprecationIssue" | "ClientHintIssue" | "FederatedAuthRequestIssue" | "BounceTrackingIssue" | "CookieDeprecationMetadataIssue" | "StylesheetLoadingIssue" | "FederatedAuthUserInfoRequestIssue" | "PropertyRuleIssue" | "SharedDictionaryIssue" | "ElementAccessibilityIssue" | "SRIMessageSignatureIssue" | "UnencodedDigestIssue" | "ConnectionAllowlistIssue" | "PermissionElementIssue" | "PerformanceIssue" | "SelectivePermissionsInterventionIssue" | "EmailVerificationRequestIssue" | "LazyLoadImageIssue" | "WebInstallIssue" | "ViewportFitCoverMissingSafeAreaInsetTopIssue" | "WebMCPToolRejectionIssue" | "BuiltInAIIssue" | "HapticsIssue"
 
 /**
  * This struct holds a list of optional fields with additional information
@@ -499,13 +554,16 @@ export interface InspectorIssueDetails {
   readonly sriMessageSignatureIssueDetails?: SRIMessageSignatureIssueDetails | undefined
   readonly unencodedDigestIssueDetails?: UnencodedDigestIssueDetails | undefined
   readonly connectionAllowlistIssueDetails?: ConnectionAllowlistIssueDetails | undefined
-  readonly userReidentificationIssueDetails?: UserReidentificationIssueDetails | undefined
   readonly permissionElementIssueDetails?: PermissionElementIssueDetails | undefined
   readonly performanceIssueDetails?: PerformanceIssueDetails | undefined
   readonly selectivePermissionsInterventionIssueDetails?: SelectivePermissionsInterventionIssueDetails | undefined
   readonly emailVerificationRequestIssueDetails?: EmailVerificationRequestIssueDetails | undefined
   readonly lazyLoadImageIssueDetails?: LazyLoadImageIssueDetails | undefined
   readonly webInstallIssueDetails?: WebInstallIssueDetails | undefined
+  readonly viewportFitCoverMissingSafeAreaInsetTopIssueDetails?: ViewportFitCoverMissingSafeAreaInsetTopIssueDetails | undefined
+  readonly webMCPToolRejectionIssueDetails?: WebMCPToolRejectionIssueDetails | undefined
+  readonly builtInAIIssueDetails?: BuiltInAIIssueDetails | undefined
+  readonly hapticsIssueDetails?: HapticsIssueDetails | undefined
 }
 
 /**

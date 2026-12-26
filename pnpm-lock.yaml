@@ -225,8 +225,8 @@ importers:
         specifier: ^26.6.6
         version: 26.6.11
       devtools-protocol:
-        specifier: 0.0.1744848
-        version: 0.0.1744848
+        specifier: 0.0.1781925
+        version: 0.0.1781925
       dprint:
         specifier: ^0.65.0
         version: 0.65.0
@@ -1484,8 +1484,8 @@ packages:
   devlop@1.1.0:
     resolution: {integrity: sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==}
 
-  devtools-protocol@0.0.1744848:
-    resolution: {integrity: sha512-+z0N2dvljlKe+++tRFF0gOLoetJMfy9pvjI4l4VaEV37UdnnTJS6PXMbNKE7ExncMLA0WiTSZ04ZMGtXLifqpA==}
+  devtools-protocol@0.0.1781925:
+    resolution: {integrity: sha512-W5pzUwkaiwSNQ+6/dESUT2lCgwS0J32XrTVFC1D8ak4p4ARtw3ZkE9IhGsy1RjpqXfc5rNyHnZcVNliq4n66Dg==}
 
   diacritics-map@0.1.0:
     resolution: {integrity: sha512-3omnDTYrGigU0i4cJjvaKwD52B8aoqyX/NEIkukFFkogBemsIbhSa1O414fpTp5nuszJG6lvQ5vBvDVNCbSsaQ==}
@@ -2967,7 +2967,7 @@ snapshots:
     dependencies:
       dequal: 2.0.3
 
-  devtools-protocol@0.0.1744848: {}
+  devtools-protocol@0.0.1781925: {}
 
   diacritics-map@0.1.0: {}
 
