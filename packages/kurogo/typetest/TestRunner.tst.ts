@@ -1,11 +1,22 @@
-import { Context, Effect, Exit, Layer, Schema } from "effect"
+import { Context, Effect, Exit, Layer, pipe, Schedule, Schema } from "effect"
 import type * as HttpServer from "effect/http/HttpServer"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
+import type * as Stream from "effect/Stream"
 import type * as TestClock from "effect/testing/TestClock"
 import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
 import { BrowserPool } from "kurogo"
-import { Assert, Harness, Play, PlayHarness, Runner, ServerHarness, Spec, type Workbench } from "kurogo/testing"
+import {
+  Assert,
+  Harness,
+  Play,
+  PlayHarness,
+  type Reporter,
+  Runner,
+  ServerHarness,
+  Spec,
+  type Workbench
+} from "kurogo/testing"
 import { describe, expect, it } from "tstyche"
 
 class Db extends Context.Service<Db, { readonly query: () => Effect.Effect<string> }>()("typetest/Db") {}
@@ -494,5 +505,218 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Runner.profile).type.not.toBeCallableWith("bad-override", {
       overrides: [{ targetId: dbRunHarness.id, replacement: cacheRunHarness }]
     })
+  })
+
+  it("enforces Spec.given harness-tuple tier monotonicity while permitting independent mixed-tier tuples", () => {
+    const dbSuiteHarness = Harness.suite("db-suite", Layer.empty as unknown as Layer.Layer<Db>)
+    const dbTestHarness = Harness.test("db-test", Layer.empty as unknown as Layer.Layer<Db>)
+    const cacheSuiteHarness = Harness.suite("cache-suite", Layer.empty as unknown as Layer.Layer<Cache>)
+    const fsRunHarness = Harness.run("fs-run", Layer.empty as unknown as Layer.Layer<FsDep>)
+    const usesDbAndCache = Spec.test("uses db + cache", () =>
+      Effect.gen(function*() {
+        const db = yield* Db
+        const cache = yield* Cache
+        yield* Assert.strictEqual(yield* db.query(), yield* cache.get())
+      }))
+    const leaf = Spec.test("ok", () => Assert.isTrue(true))
+
+    // Adjacent tier inversions: shorter-lived outer providing service required by longer-lived inner
+    expect(Spec.given).type.not.toBeCallableWith("attempt -> suite", [dbAttemptHarness, cacheSuiteNeedsDb], [leaf])
+    expect(Spec.given).type.not.toBeCallableWith("attempt -> run", [dbAttemptHarness, cacheRunNeedsDb], [leaf])
+    expect(Spec.given).type.not.toBeCallableWith("suite -> run", [dbSuiteHarness, cacheRunNeedsDb], [leaf])
+    expect(Spec.given).type.not.toBeCallableWith("test -> suite", [dbTestHarness, cacheSuiteNeedsDb], [leaf])
+
+    // Non-adjacent tier inversions (intervening unrelated harness does not mask the violation)
+    expect(Spec.given).type.not.toBeCallableWith(
+      "attempt -> unrelated -> suite",
+      [dbAttemptHarness, fsRunHarness, cacheSuiteNeedsDb],
+      [leaf]
+    )
+    expect(Spec.given).type.not.toBeCallableWith(
+      "suite -> unrelated -> run",
+      [dbSuiteHarness, fsRunHarness, cacheRunNeedsDb],
+      [leaf]
+    )
+
+    // Union outer harness containing a shorter-lived branch is also rejected
+    const maybeAttemptDb = cond ? dbAttemptHarness : dbRunHarness
+    expect(Spec.given).type.not.toBeCallableWith(
+      "union outer -> suite",
+      [maybeAttemptDb, cacheSuiteNeedsDb],
+      [leaf]
+    )
+
+    // Shadowing by an intervening longer-lived harness makes inner dependency valid
+    const shadowedValid = Spec.given(
+      "shadowed db",
+      [dbAttemptHarness, dbRunHarness, cacheSuiteNeedsDb],
+      [usesDbAndCache]
+    )
+    expect(Spec.runnable(shadowedValid)).type.toBe<Spec.Spec<never, "any">>()
+
+    // Independent mixed-tier tuples (shorter-lived outer + longer-lived inner with no dependency) are accepted
+    const independentRun = Spec.given("attempt + independent run", [dbAttemptHarness, cacheRunHarness], [
+      usesDbAndCache
+    ])
+    expect(independentRun).type.toBe<Spec.Spec<never, "any">>()
+    expect(Spec.runnable(independentRun)).type.toBe<Spec.Spec<never, "any">>()
+
+    const independentSuite = Spec.given("attempt + independent suite", [dbAttemptHarness, cacheSuiteHarness], [
+      usesDbAndCache
+    ])
+    expect(independentSuite).type.toBe<Spec.Spec<never, "any">>()
+    expect(Spec.runnable(independentSuite)).type.toBe<Spec.Spec<never, "any">>()
+  })
+
+  it("supports dual Spec.tag, new SuiteOptions fields, and Spec.provide* buildTimeout/teardownTimeout options", () => {
+    const needsDb = Spec.test("uses db", () =>
+      Effect.gen(function*() {
+        const db = yield* Db
+        yield* Assert.strictEqual(yield* db.query(), "ok")
+      }))
+    const liveSpec = Spec.test("live", () => Assert.isTrue(true)).pipe(Spec.provide(poolHarness))
+
+    // Dual Spec.tag: data-first and data-last (both .pipe and pipe())
+    const taggedDataFirst = Spec.tag(needsDb, "unit", "fast")
+    const taggedPipeFn = pipe(needsDb, Spec.tag("unit", "fast"))
+    const taggedDotPipe = liveSpec.pipe(Spec.tag("browser"))
+    expect(taggedDataFirst).type.toBe<Spec.Spec<Db, "any">>()
+    expect(taggedPipeFn).type.toBe<Spec.Spec<Db, "any">>()
+    expect(taggedDotPipe).type.toBe<Spec.Spec<never, "live">>()
+
+    // SuiteOptions new optional fields
+    const failureSchedule: Schedule.Schedule<number, Reporter.TestFailure> = Schedule.recurs(2)
+    const suiteOpts: Spec.SuiteOptions = {
+      retrySchedule: failureSchedule,
+      allowZeroAssertions: true,
+      allowZeroAssertionsReason: "smoke check",
+      detectLeakedFibers: false,
+      concurrency: "sequential"
+    }
+    const inheritedSuiteOpts: Spec.SuiteOptions = {
+      concurrency: "inherit",
+      retrySchedule: Schedule.recurs(1)
+    }
+    const configuredSuite = Spec.suite("configured", [needsDb], suiteOpts)
+    const inheritedSuite = Spec.suite("inherited", [needsDb], inheritedSuiteOpts)
+    expect(configuredSuite).type.toBe<Spec.Spec<Db, "any">>()
+    expect(inheritedSuite).type.toBe<Spec.Spec<Db, "any">>()
+
+    // Invalid retrySchedule input type is rejected on SuiteOptions
+    const badSchedule: Schedule.Schedule<string, string> = Schedule.identity<string>()
+    expect(Spec.suite).type.not.toBeCallableWith("bad schedule", [needsDb], {
+      retrySchedule: badSchedule
+    })
+
+    // Spec.provideAttempt / provideTest / provideSuite / provideRun buildTimeout & teardownTimeout
+    const dbLayer = Layer.empty as unknown as Layer.Layer<Db>
+    const viaAttemptPipe = needsDb.pipe(
+      Spec.provideAttempt(dbLayer, { buildTimeout: "5 seconds", teardownTimeout: "2 seconds" })
+    )
+    const viaAttemptDirect = Spec.provideAttempt(needsDb, dbLayer, {
+      label: "db-attempt",
+      clock: "live",
+      buildTimeout: 5000,
+      teardownTimeout: 2000
+    })
+    expect(viaAttemptPipe).type.toBe<Spec.Spec<never, "any">>()
+    expect(viaAttemptDirect).type.toBe<Spec.Spec<never, "live">>()
+
+    const viaTestPipe = needsDb.pipe(
+      Spec.provideTest(dbLayer, { buildTimeout: "5 seconds", teardownTimeout: "2 seconds" })
+    )
+    const viaTestDirect = Spec.provideTest(needsDb, dbLayer, {
+      buildTimeout: 5000,
+      teardownTimeout: "3 seconds"
+    })
+    expect(viaTestPipe).type.toBe<Spec.Spec<never, "any">>()
+    expect(viaTestDirect).type.toBe<Spec.Spec<never, "any">>()
+
+    const viaSuitePipe = needsDb.pipe(
+      Spec.provideSuite(dbLayer, { buildTimeout: "10 seconds", teardownTimeout: "5 seconds" })
+    )
+    const viaSuiteDirect = Spec.provideSuite(needsDb, dbLayer, {
+      clock: "live",
+      buildTimeout: "10 seconds",
+      teardownTimeout: "5 seconds"
+    })
+    expect(viaSuitePipe).type.toBe<Spec.Spec<never, "any">>()
+    expect(viaSuiteDirect).type.toBe<Spec.Spec<never, "live">>()
+
+    const viaRunPipe = needsDb.pipe(
+      Spec.provideRun("shared/db", dbLayer, { buildTimeout: "30 seconds", teardownTimeout: "15 seconds" })
+    )
+    const viaRunDirect = Spec.provideRun(needsDb, "shared/db", dbLayer, {
+      clock: "live",
+      buildTimeout: "30 seconds",
+      teardownTimeout: "15 seconds"
+    })
+    expect(viaRunPipe).type.toBe<Spec.Spec<never, "any">>()
+    expect(viaRunDirect).type.toBe<Spec.Spec<never, "live">>()
+
+    // Non-Duration buildTimeout is rejected
+    expect(Spec.provideAttempt).type.not.toBeCallableWith(dbLayer, { buildTimeout: true })
+    expect(Spec.provideRun).type.not.toBeCallableWith("shared/db", dbLayer, { teardownTimeout: true })
+  })
+
+  it("types multi-value RunOptions, Runner.parseArgs, Runner.list, and Runner.formatHelp", () => {
+    const simpleSpec = Spec.test("ok", () => Assert.isTrue(true))
+    const plan = Runner.plan({ specs: [simpleSpec] })
+
+    // RunOptions accepts both single strings and readonly arrays for filter/tag/profile, plus bail/replay
+    const singleOpts: Runner.RunOptions = {
+      filter: "ok",
+      tag: "unit",
+      profile: "default",
+      seed: 42,
+      replay: "42:0",
+      forbidOnly: true,
+      bail: true,
+      artifactsDir: ".artifacts",
+      concurrency: 4
+    }
+    const multiOpts: Runner.RunOptions = {
+      filter: ["ok", "math"],
+      tag: ["unit", "smoke"],
+      profile: ["chromium", "firefox"],
+      bail: false
+    }
+    expect(singleOpts.filter).type.toBe<string | ReadonlyArray<string> | undefined>()
+    expect(multiOpts.tag).type.toBe<string | ReadonlyArray<string> | undefined>()
+    expect(multiOpts.profile).type.toBe<string | ReadonlyArray<string> | undefined>()
+
+    // Runner.list returns Runner.ListReport (even for RunPlan<RPlatform> with platform requirements)
+    const platformPlan = Runner.plan({
+      specs: [simpleSpec],
+      profiles: [Runner.profile("with-fs", { overrides: [Harness.override(dbRunHarness, dbLayerNeedingFs)] })]
+    })
+    const listedDefault = Runner.list(plan)
+    const listedFiltered = Runner.list(plan, multiOpts)
+    const listedPlatform = Runner.list(platformPlan, singleOpts)
+    expect(listedDefault).type.toBe<Runner.ListReport>()
+    expect(listedFiltered).type.toBe<Runner.ListReport>()
+    expect(listedPlatform).type.toBe<Runner.ListReport>()
+    expect(listedFiltered.total).type.toBe<number>()
+    expect(listedFiltered.skipped).type.toBe<number>()
+    expect(listedFiltered.profiles).type.toBe<ReadonlyArray<string>>()
+    expect(listedFiltered.preRunFailures).type.toBe<ReadonlyArray<Reporter.TestFailure>>()
+    expect(listedFiltered.tests).type.toBe<ReadonlyArray<Runner.ListedTest>>()
+
+    // Runner.run & Runner.stream accept multi-value RunOptions
+    expect(Runner.run(plan, multiOpts)).type.toBe<
+      Effect.Effect<Reporter.RunReport, never, Reporter.TestReporter>
+    >()
+    expect(Runner.stream(plan, singleOpts)).type.toBe<Stream.Stream<Reporter.RunnerEvent>>()
+
+    // Runner.parseArgs and Runner.formatHelp return types
+    const parsed = Runner.parseArgs(["--help", "--list", "-x", "--replay", "42:0", "-f", "a", "-f", "b"])
+    expect(parsed).type.toBe<Runner.CliOptions>()
+    expect(parsed.help).type.toBe<boolean | undefined>()
+    expect(parsed.list).type.toBe<boolean | undefined>()
+    expect(parsed.bail).type.toBe<boolean | undefined>()
+    expect(parsed.replay).type.toBe<string | undefined>()
+
+    const helpText = Runner.formatHelp()
+    expect(helpText).type.toBe<string>()
   })
 })

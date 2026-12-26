@@ -99,9 +99,11 @@ const FakeDbOverride = Harness.override(
 )
 ```
 
-### Resource capacity scheduling
+### Resource capacity scheduling and build timeouts
 
 Attach `capacity` (`{ _tag: "Unbounded" }`, `{ _tag: "Slots", permits: N }`, or `{ _tag: "Exclusive" }`) to any `Harness`. The scheduler acquires all required permits **before** the test's execution timeout starts, so queued tests never time out waiting for a browser tab or exclusive database lock.
+
+Any harness may declare explicit `buildTimeout` and `teardownTimeout` budgets. For `"attempt"` and `"test"` harnesses that omit `buildTimeout`, the runner automatically falls back to the test's effective `timeout` budget so a stalled setup cannot hang indefinitely.
 
 ## Authoring specs and branching preconditions
 
@@ -150,16 +152,22 @@ export const authSpec = Spec.given(
 )
 ```
 
-For reusable fixtures shared across multiple files, declare a `Harness` (`Harness.run`, `Harness.suite`, `Harness.test`, `Harness.attempt`) and pass it—or a tuple `[AppServer, CheckoutPlay]`—to `Spec.given`.
+For reusable fixtures shared across multiple files, declare a `Harness` (`Harness.run`, `Harness.suite`, `Harness.test`, `Harness.attempt`) and pass it—or a tuple `[AppServer, CheckoutPlay]`—to `Spec.given`. Harness tuples enforce compile-time tier monotonicity: a shorter-lived outer harness cannot satisfy a service required by a longer-lived inner harness (whether adjacent or non-adjacent), while independent mixed-tier harnesses in the same tuple are allowed.
 
 ### Tables, property tests, steps, and aspects
 
-- **`Spec.each(name, rows, build)`** — expands a keyed record of test cases while preserving `R` and clock inference.
-- **`Spec.prop(name, inputs, body, options?)`** — runs Effect v4 `Arbitrary.checkEffect` over any tuple of `Schema` or `Arbitrary` inputs, with deterministic `--seed`, shrinking, and replay strings on failure.
+- **`Spec.each(name, rows, build, options?)`** — expands a keyed record of test cases while preserving `R` and clock inference.
+- **`Spec.prop(name, inputs, body, options?)`** — runs Effect v4 `Arbitrary.checkEffect` over any tuple of `Schema` or `Arbitrary` inputs, with deterministic `--seed`, shrinking, and `--replay` tokens on failure.
 - **`Spec.step(label, effect)`** (data-first or data-last) — groups sections of a test body into hierarchical `StepNode`s streamed to reporters and safe under concurrent fibers (`Effect.all`, `Effect.raceFirst`).
-- **Inline layer shorthands** — `Spec.provide(harness)` for reusable harnesses, or `Spec.provideAttempt`, `Spec.provideTest`, `Spec.provideSuite`, and `Spec.provideRun(id, layer)` for inline `Layer`s.
+- **Inline layer shorthands** — `Spec.provide(harness)` for reusable harnesses, or `Spec.provideAttempt`, `Spec.provideTest`, `Spec.provideSuite`, and `Spec.provideRun(id, layer, options?)` for inline `Layer`s. All four inline helpers accept optional `{ clock?, buildTimeout?, teardownTimeout? }` (plus `label?` on `provideAttempt`/`provideTest`/`provideSuite`); `"attempt"` and `"test"` layers without an explicit `buildTimeout` fall back to the test's effective `timeout`.
 - **Boundary check** — `Spec.runnable(spec)` asserts `R = never` at any module boundary.
-- **Aspects** — pipe any `Spec` through `Spec.timeout`, `Spec.teardownTimeout`, `Spec.retry(count | schedule)`, `Spec.tag(...tags)`, `Spec.only`, `Spec.skip(reason)`, `Spec.skipForTag(tag, reason)`, `Spec.skipIf(predicate, reason)`, `Spec.sequential`, `Spec.concurrency(limit)`, `Spec.artifacts(policy)`, `Spec.allowZeroAssertions(reason)`, or `Spec.detectLeakedFibers(enabled)`.
+- **Aspects** — pipe any `Spec` through `Spec.timeout`, `Spec.teardownTimeout`, `Spec.retry(count | schedule)`, `Spec.tag(...tags)` (dual: `Spec.tag(spec, ...tags)` or `spec.pipe(Spec.tag(...tags))`), `Spec.only`, `Spec.skip(reason)`, `Spec.skipForTag(tag, reason)`, `Spec.skipIf(predicate, reason)`, `Spec.sequential`, `Spec.concurrency(limit)`, `Spec.artifacts(policy)`, `Spec.allowZeroAssertions(reason)`, or `Spec.detectLeakedFibers(enabled)`.
+
+### `SuiteOptions` and subtree concurrency
+
+`Spec.suite`, `Spec.given`, and `Spec.each` accept an optional `SuiteOptions` object supporting `timeout`, `teardownTimeout`, `retries`, `retrySchedule`, `tags`, `concurrency`, `artifacts`, `allowZeroAssertions`, `allowZeroAssertionsReason`, `detectLeakedFibers`, `skip`, and `only`.
+
+Both `Spec.sequential` and `SuiteOptions { concurrency: "sequential" }` attach a per-subtree semaphore (`limit: 1`) rather than a global serial barrier: tests inside that subtree run strictly one at a time, while **independent sequential suites can overlap concurrently** up to the profile/run concurrency limit. Pass `concurrency: "inherit"` (the default) to preserve any enclosing suite's concurrency binding without adding a new limit, or pass a positive integer `N` to bound that subtree to `N` concurrent tests.
 
 Test timeouts (`Spec.timeout`) measure only the test body on the runner's live clock. Teardown finalizers always run uninterruptibly under `Spec.teardownTimeout`, and retries cleanly tear down and rebuild every `"attempt"`-tier harness (`Play`, `TestClock`, and `"attempt"`-tier `Spec.given` fixtures) between attempts.
 
@@ -245,7 +253,13 @@ Key behaviors:
 
 ### Composable `PlayPreset`s
 
-`PlayHarness.open(options?)` creates an `"attempt"`-tier `PlayPreset` providing `Play.Play`. Calling `.extend(...)` deep-merges `hold`, `record`, `routes`, `cookies`, `onFailure`, and `context` options so derived presets still check out a single isolated page per attempt. If an `AppServer` is in scope and `context.baseUrl` is not set, `AppServer.url` is wired in automatically.
+`PlayHarness.open(options?)` creates an `"attempt"`-tier `PlayPreset` providing `Play.Play`. Calling `.extend(...)` composes preconditions into a single isolated browser page checkout per attempt with the following guarantees:
+
+- **Deep-merged headers and collections** — `extraHeaders` on both `options` and `context` are deep-merged (case-insensitive overrides preserving `Redacted<string>`), alongside merged `hold`, deduplicated `record`, `routes`, `cookies`, `onFailure` hooks, and `context` options.
+- **Ordered `initScript` accumulation** — multiple `initScript` definitions across base and `.extend(...)` calls are accumulated and registered in declaration order before navigating.
+- **`waitUntil` preservation** — extending a preset with `{ url }` or `{ html }` preserves the base preset's `waitUntil` setting unless explicitly overridden.
+- **Automatic `AppServer` base URL** — if an `AppServer` is in scope and `context.baseUrl` is not set, `AppServer.url` is wired in automatically.
+- **Non-adjacent `context` warning** — if a nested, non-adjacent `PlayPreset` supplies `context` options while a `Play` is already open in scope, those `context` options cannot modify the existing browser context and the runner logs a warning (`Effect.logWarning`); combine adjacent presets with `.extend()` or place `context` options on the outermost `PlayPreset`.
 
 ```ts
 import { Effect, Schema } from "effect"
@@ -381,24 +395,45 @@ Control diagnostic artifact capture (failure screenshots, DOM snapshots, Play st
 
 `Runner.runCli(plan)` parses `process.argv.slice(2)` via `Runner.parseArgs` and sets `process.exitCode = 1` when any test fails, is blocked, or triggers pre-run/teardown failures. Unknown or malformed flags fail fast as `PreRunViolation`.
 
-| Flag                  | Short | Purpose                                                                 |
-| --------------------- | ----- | ----------------------------------------------------------------------- |
-| `--filter <text>`     | `-f`  | Case-insensitive substring filter on `"<profile> <Suite > Test>"`       |
-| `--tag <tag>`         | `-t`  | Run only tests carrying `<tag>`                                         |
-| `--profile <name>`    | `-p`  | Run only the named `Runner.profile`                                     |
-| `--seed <number>`     |       | Deterministic seed forwarded to `Spec.prop` property tests              |
-| `--forbid-only`       |       | Reject plans containing `Spec.only` before building any harnesses (CI)  |
-| `--json`              |       | Emit `Schema`-encoded `Reporter.RunReport` JSON to stdout               |
-| `--artifacts-dir <p>` |       | Directory where screenshots, DOM snapshots, and server logs are written |
-| `--concurrency <n>`   | `-c`  | Override maximum concurrent tests per profile                           |
+`--filter`/`-f`, `--tag`/`-t`, and `--profile`/`-p` may be passed multiple times; repeated occurrences of the same flag combine with **OR** semantics (while distinct flags combine with **AND**).
 
-### Reporters and streaming
+| Flag                    | Short | Purpose                                                                                             |
+| ----------------------- | ----- | --------------------------------------------------------------------------------------------------- |
+| `--filter <pattern>`    | `-f`  | Case-insensitive substring filter on `"<profile> <Suite > Test>"` (repeatable, OR semantics)        |
+| `--tag <tag>`           | `-t`  | Run only tests carrying `<tag>` (repeatable, OR semantics)                                          |
+| `--profile <name>`      | `-p`  | Run only the named `Runner.profile` (repeatable, OR semantics)                                      |
+| `--seed <number>`       |       | Deterministic seed forwarded to `Spec.prop` property tests                                          |
+| `--replay <token>`      |       | Replay token from a previous `PropertyFalsified` failure, forwarded to `Spec.prop`                  |
+| `--forbid-only`         |       | Reject plans containing `Spec.only` before building any harnesses (CI)                              |
+| `--bail`                | `-x`  | Stop scheduling new tests after the first failed or blocked test (interrupts siblings & later runs) |
+| `--list`                |       | Dry-run: list matched tests without building harnesses or executing tests                           |
+| `--json`                |       | Emit `Schema`-encoded `Reporter.RunReport` (or `Runner.ListReport` with `--list`) JSON to stdout    |
+| `--artifacts-dir <dir>` |       | Directory where screenshots, DOM snapshots, and server logs are written                             |
+| `--concurrency <n>`     | `-c`  | Override maximum concurrent tests per profile (positive integer)                                    |
+| `--help`                | `-h`  | Print CLI usage help and exit without building harnesses or running tests                           |
 
-- `Reporter.terminal` — live human-readable progress, failure blocks, artifact paths, and summary.
+```sh
+# Dry-run inventory as terminal text or Schema-encoded ListReport JSON
+node test/runner.ts --list
+node test/runner.ts --list --json -t unit -t smoke
+
+# Repeat --filter / --tag / --profile with OR semantics and fail fast on first failure
+node test/runner.ts -p chromium -p firefox -f "checkout" -f "cart" --bail
+
+# Replay a previous Spec.prop counterexample or print CLI help
+node test/runner.ts --replay "<token>"
+node test/runner.ts --help
+```
+
+### Reporters, listing, and programmatic API
+
+- `Reporter.terminal` — live human-readable progress (including `"run"`/`"suite"` `HarnessBuilt` and `HarnessFailed` events, single-line `BLCK` messages, and `seed=...` summaries), failure blocks, artifact paths, and summary.
 - `Reporter.json` — single `Schema`-validated JSON `Reporter.RunReport` on stdout (designed for CI and coding agents).
 - `Reporter.silent` — no-op reporter for programmatic execution.
 - `Reporter.composite(...reporters)` — fan out live `Reporter.RunnerEvent`s to multiple reporters.
-- `Runner.run(plan, options?)` — executes a plan and returns `Effect<Reporter.RunReport, never, RPlatform | Reporter.TestReporter>`.
+- `Runner.list(plan, options?)` — synchronously evaluates filtering, profile selection, and pre-run validations without building harnesses or running tests, returning a `Schema`-backed `Runner.ListReport` (`{ total, skipped, profiles, preRunFailures, tests }` with `Runner.ListedTest` entries).
+- `Runner.formatHelp()` — returns the formatted CLI usage string printed by `--help` / `-h`.
+- `Runner.run(plan, options?)` — executes a plan and returns `Effect<Reporter.RunReport, never, RPlatform | Reporter.TestReporter>`. `Runner.RunOptions` accepts `string | ReadonlyArray<string>` for `filter`, `tag`, and `profile` (OR within each field), plus `seed`, `replay`, `forbidOnly`, `bail`, `artifactsDir`, and `concurrency`.
 - `Runner.stream(plan, options?)` — exposes live `Reporter.RunnerEvent`s as a pull-based `Stream`; closing the stream early interrupts the run and tears down all scopes cleanly.
 
 ### Running inside an existing Vitest pipeline
