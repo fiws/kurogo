@@ -1,5 +1,5 @@
 import { NodeServices } from "@effect/platform-node"
-import { Effect, FileSystem, Layer, Schema } from "effect"
+import { Effect, FileSystem, Layer, Logger, Schema } from "effect"
 import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
@@ -7,13 +7,15 @@ import { BrowserPool, Locator, Page } from "kurogo"
 import { Assert, Dialogs, Harness, Play, PlayHarness, Reporter, Runner, ServerHarness, Spec } from "kurogo/testing"
 import {
   makeCdpDialogMock,
+  makeCdpFrameInfo,
   makeCdpNavigationHandler,
   makeControllableCdpBrowser,
   makeMockBrowser,
   okNum,
   okObj,
   okStr,
-  probeBody
+  probeBody,
+  type SentCommand
 } from "../fixtures.ts"
 
 const TodoMessage = UiSchema.TaggedEnum({
@@ -482,5 +484,182 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       yield* Assert.includes(passNames, "pass-screenshot.png")
       yield* Assert.includes(passNames, "pass-dom.html")
       yield* Assert.includes(passNames, "pass-diagnostics.json")
+    })),
+
+  Spec.test("deep-merges extraHeaders, accumulates initScripts in order before navigation, and preserves base waitUntil in PlayPreset.extend", () =>
+    Effect.gen(function*() {
+      const commands: Array<SentCommand> = []
+      const dclOnlyPool = Harness.run(
+        "pilot/PlayPresetExtendPool",
+        Layer.unwrap(
+          Effect.map(
+            makeMockBrowser((cmd, pushEvent) => {
+              commands.push(cmd)
+              if (cmd.method === "Page.navigate") {
+                const frameId = String(cmd.params?.frameId ?? "target-1")
+                const url = String(cmd.params?.url ?? "about:blank")
+                const loaderId = `loader-${cmd.id}`
+                queueMicrotask(() => {
+                  pushEvent(
+                    "Page.frameNavigated",
+                    { frame: makeCdpFrameInfo({ id: frameId, loaderId, url, name: "" }) },
+                    cmd.sessionId
+                  )
+                  // Deliberately emit ONLY DOMContentLoaded (no "load" event) to verify base waitUntil preservation
+                  pushEvent(
+                    "Page.lifecycleEvent",
+                    { frameId, loaderId, name: "DOMContentLoaded", timestamp: 2 },
+                    cmd.sessionId
+                  )
+                })
+                return { result: { frameId, loaderId } }
+              }
+              if (cmd.method === "Page.setDocumentContent") {
+                const frameId = String(cmd.params?.frameId ?? "target-1")
+                queueMicrotask(() => {
+                  pushEvent(
+                    "Page.lifecycleEvent",
+                    { frameId, loaderId: "content", name: "DOMContentLoaded", timestamp: 1 },
+                    cmd.sessionId
+                  )
+                })
+                return { result: {} }
+              }
+              return undefined
+            }),
+            (mock) => BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+          )
+        ),
+        { clock: "live" }
+      )
+
+      const basePreset = PlayHarness.open({
+        url: "http://127.0.0.1:3000/base",
+        extraHeaders: { "X-Base": "keep-base", "X-Shared": "base-value" },
+        initScript: () => {
+          void "init-base"
+        },
+        waitUntil: "domcontentloaded",
+        timeout: "250 millis"
+      })
+
+      const urlPreset = basePreset
+        .extend({
+          extraHeaders: { "x-shared": "override-value", "X-Extra": "added-extra" },
+          initScript: () => {
+            void "init-mid"
+          }
+        })
+        .extend({
+          initScript: () => {
+            void "init-leaf"
+          },
+          url: "http://127.0.0.1:3000/extended-url"
+        })
+
+      const htmlPreset = basePreset.extend({
+        html: "<html><body><main>inline</main></body></html>"
+      })
+
+      const loadOverridePreset = basePreset.extend({
+        url: "http://127.0.0.1:3000/needs-load",
+        waitUntil: "load",
+        timeout: "80 millis"
+      })
+
+      const urlSpec = Spec.given("extended url", urlPreset, [
+        Spec.test("applies merged headers, ordered initScripts, and preserved waitUntil for url", () =>
+          Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
+      ]).pipe(Spec.provide(dclOnlyPool))
+
+      const htmlSpec = Spec.given("extended html", htmlPreset, [
+        Spec.test("preserves base waitUntil for html", () =>
+          Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
+      ]).pipe(Spec.provide(dclOnlyPool))
+
+      const loadSpec = Spec.given("override waitUntil load", loadOverridePreset, [
+        Spec.test("times out when waitUntil is overridden to load on DCL-only mock", () =>
+          Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
+      ]).pipe(Spec.provide(dclOnlyPool))
+
+      const report = yield* Runner.run(
+        Runner.plan({ specs: [Spec.suite("extend-suite", [urlSpec, htmlSpec, loadSpec]).pipe(Spec.sequential)] })
+      ).pipe(Effect.provide(Reporter.silent))
+
+      yield* Assert.strictEqual(report.passed, 2)
+      yield* Assert.strictEqual(report.failed, 1)
+
+      // Verify deep-merged extraHeaders on Network.setExtraHTTPHeaders
+      const headerCmds = commands.filter((c) => c.method === "Network.setExtraHTTPHeaders")
+      const mergedHeaders = headerCmds
+        .map((c) => c.params?.headers as Record<string, string> | undefined)
+        .find((h) => h !== undefined && "x-extra" in h)
+      const resolvedHeaders = yield* Assert.isDefined(mergedHeaders)
+      yield* Assert.strictEqual(resolvedHeaders["x-base"], "keep-base")
+      yield* Assert.strictEqual(resolvedHeaders["x-shared"], "override-value")
+      yield* Assert.strictEqual(resolvedHeaders["x-extra"], "added-extra")
+
+      // Verify all 3 initScripts were registered in exact order BEFORE initial Page.navigate
+      const navIdx = commands.findIndex(
+        (c) => c.method === "Page.navigate" && c.params?.url === "http://127.0.0.1:3000/extended-url"
+      )
+      yield* Assert.gt(navIdx, -1)
+      const scriptIdxBase = commands.findIndex(
+        (c) =>
+          c.method === "Page.addScriptToEvaluateOnNewDocument" &&
+          String(c.params?.source ?? "").includes("init-base")
+      )
+      const scriptIdxMid = commands.findIndex(
+        (c) =>
+          c.method === "Page.addScriptToEvaluateOnNewDocument" &&
+          String(c.params?.source ?? "").includes("init-mid")
+      )
+      const scriptIdxLeaf = commands.findIndex(
+        (c) =>
+          c.method === "Page.addScriptToEvaluateOnNewDocument" &&
+          String(c.params?.source ?? "").includes("init-leaf")
+      )
+      yield* Assert.gt(scriptIdxBase, -1)
+      yield* Assert.lt(scriptIdxBase, scriptIdxMid)
+      yield* Assert.lt(scriptIdxMid, scriptIdxLeaf)
+      yield* Assert.lt(scriptIdxLeaf, navIdx)
+    })),
+
+  Spec.test("logs a warning when a non-adjacent PlayPreset specifies context options on an already-open Play", () =>
+    Effect.gen(function*() {
+      const warnings: Array<string> = []
+      const captureLogger = Logger.make((options) => {
+        if (options.logLevel === "Warn") {
+          const msg = Array.isArray(options.message)
+            ? options.message.map(String).join(" ")
+            : String(options.message)
+          warnings.push(msg)
+        }
+      })
+
+      const inner = Spec.given("outer play", PlayHarness.open({ url: "http://127.0.0.1:3000/outer" }), [
+        Spec.given("non-adjacent barrier", Effect.succeed("gap"), () => [
+          Spec.given(
+            "inner play with ignored context",
+            PlayHarness.open({ context: { locale: "de-DE", colorScheme: "dark" } }),
+            [
+              Spec.test("still runs against existing Play", () =>
+                Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
+            ]
+          )
+        ])
+      ]).pipe(Spec.provide(SharedMockPool))
+
+      const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(
+        Effect.provide(Reporter.silent),
+        Effect.provide(Logger.layer([captureLogger]))
+      )
+
+      yield* Assert.strictEqual(report.passed, 1)
+      const matchingWarn = warnings.find((w) => w.includes("PlayPreset context options"))
+      const warnText = yield* Assert.isDefined(matchingWarn)
+      yield* Assert.includes(warnText, "locale")
+      yield* Assert.includes(warnText, "colorScheme")
+      yield* Assert.includes(warnText, "already open")
     }))
 ])
