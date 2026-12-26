@@ -1053,18 +1053,23 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.test(`queued-${i}`, () =>
             Effect.gen(function*() {
               yield* SharedTag
-              yield* Effect.sleep("100 millis")
+              yield* Effect.sleep("120 millis")
               yield* Assert.isTrue(true)
             })).pipe(Spec.provide(exclusive))
         )
 
         const report = yield* runSubPlan(specs, { concurrency: 3 })
         yield* Assert.strictEqual(report.passed, 3)
-        // 3 tests x 100ms under Exclusive = >= 280ms wall time; none may be billed queue wait.
-        yield* Assert.gte(report.durationMs, 250)
+        // 3 tests x 120ms under Exclusive = >= 300ms wall time.
+        // If queue wait were billed, the 3rd test would report ~100% of report.durationMs
+        // and the sum of test durations would be ~2x report.durationMs.
+        yield* Assert.gte(report.durationMs, 300)
+        let totalTestDurations = 0
         for (const res of report.results) {
-          yield* Assert.lt(res.durationMs, 220)
+          totalTestDurations += res.durationMs
+          yield* Assert.lt(res.durationMs, report.durationMs * 0.75)
         }
+        yield* Assert.lte(totalTestDurations, report.durationMs + 100)
       })),
 
     Spec.test("records secondary teardown failures in report.teardownFailures even when the test already failed", () =>
