@@ -1,6 +1,6 @@
 /**
  * Structured, `Schema`-backed failure taxonomy, run reports, and pluggable
- * reporters for `kurogo/test`.
+ * reporters for `kurogo/testing`.
  *
  * Every runner event, step tree, artifact reference, failure classification,
  * and final {@link RunReport} is validated by Effect `Schema` so both humans
@@ -11,7 +11,7 @@
  *
  * ```ts
  * import { Effect, Layer } from "effect"
- * import { Assert, Reporter, Runner, Spec } from "kurogo/test"
+ * import { Assert, Reporter, Runner, Spec } from "kurogo/testing"
  *
  * const auditReporter = Layer.succeed(
  *   Reporter.TestReporter,
@@ -42,8 +42,8 @@ import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Schema from "effect/Schema"
-import * as Play from "../testing/Play.ts"
 import type * as Harness from "./Harness.ts"
+import * as Play from "./Play.ts"
 
 /**
  * Execution phase in which a failure occurred.
@@ -387,7 +387,7 @@ export type RunnerEvent =
  */
 export class TestReporter extends Context.Service<TestReporter, {
   readonly onEvent: (event: RunnerEvent) => Effect.Effect<void>
-}>()("kurogo/test/TestReporter") {}
+}>()("kurogo/testing/TestReporter") {}
 
 const formatPath = (profile: string, path: ReadonlyArray<string>): string =>
   profile === "default" ? path.join(" > ") : `[${profile}] ${path.join(" > ")}`
@@ -427,7 +427,9 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
     onEvent: (event) => {
       switch (event._tag) {
         case "RunStarted":
-          return Console.log(`kurogo/test: running ${event.totalTests} test(s) across [${event.profiles.join(", ")}]`)
+          return Console.log(
+            `kurogo/testing: running ${event.totalTests} test(s) across [${event.profiles.join(", ")}]`
+          )
         case "TestFinished": {
           const r = event.result
           if (r.status === "passed") {

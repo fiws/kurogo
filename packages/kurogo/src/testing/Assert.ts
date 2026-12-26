@@ -1,5 +1,5 @@
 /**
- * Strictly typed, Effect-native assertions for `kurogo/test`.
+ * Strictly typed, Effect-native assertions for `kurogo/testing`.
  *
  * Every assertion returns an `Effect` failing with a structured
  * {@link AssertionFailure} (never throwing synchronously), pins call-site
@@ -11,7 +11,7 @@
  *
  * ```ts
  * import { Effect, Schema } from "effect"
- * import { Assert, Spec } from "kurogo/test"
+ * import { Assert, Spec } from "kurogo/testing"
  *
  * class NotFound extends Schema.TaggedError<NotFound>("app/NotFound")("NotFound", {
  *   id: Schema.String
@@ -47,7 +47,7 @@ import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import type * as Types from "effect/Types"
-import * as Runtime from "../testing/internal/runtime.ts"
+import * as Runtime from "./internal/runtime.ts"
 
 /**
  * Runtime type identifier for {@link AssertionFailure} instances.
@@ -56,7 +56,7 @@ import * as Runtime from "../testing/internal/runtime.ts"
  * @category type IDs
  * @since 0.1.0
  */
-export const AssertionFailureTypeId = "~kurogo/test/Assert/AssertionFailure" as const
+export const AssertionFailureTypeId = "~kurogo/testing/Assert/AssertionFailure" as const
 
 /**
  * Structured error produced when an assertion in `Assert` fails.
@@ -66,7 +66,7 @@ export const AssertionFailureTypeId = "~kurogo/test/Assert/AssertionFailure" as 
  * @since 0.1.0
  */
 export class AssertionFailure extends Schema.TaggedError<AssertionFailure>(
-  "kurogo/test/Assert/AssertionFailure"
+  "kurogo/testing/Assert/AssertionFailure"
 )("AssertionFailure", {
   operator: Schema.String,
   label: Schema.optional(Schema.String),

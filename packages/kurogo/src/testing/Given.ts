@@ -1,6 +1,6 @@
 /**
  * Yieldable scoped precondition tokens for branching `Spec.given` trees in
- * `kurogo/test`.
+ * `kurogo/testing`.
  *
  * A {@link Given} value is simultaneously a tiered {@link Harness.Harness}
  * (passed to `Spec.given` or `Spec.provide`) and a `Context.Service`
@@ -11,7 +11,7 @@
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Assert, Given, Spec } from "kurogo/test"
+ * import { Assert, Given, Spec } from "kurogo/testing"
  *
  * const Account = Given.suite(
  *   "Account",
@@ -56,7 +56,7 @@ import * as Ast from "./internal/ast.ts"
  * @category type IDs
  * @since 0.1.0
  */
-export const GivenTagId = "~kurogo/test/Given/Tag" as const
+export const GivenTagId = "~kurogo/testing/Given/Tag" as const
 
 /**
  * Type identifier carrying an invariant type witness for a {@link GivenTag}'s
@@ -66,7 +66,7 @@ export const GivenTagId = "~kurogo/test/Given/Tag" as const
  * @category type IDs
  * @since 0.1.0
  */
-export const GivenValueId = "~kurogo/test/Given/Value" as const
+export const GivenValueId = "~kurogo/testing/Given/Value" as const
 
 /**
  * Nominal service identifier for a named, tier-qualified {@link Given}
@@ -113,7 +113,7 @@ const makeGiven = <const Name extends string, A, E, R, T extends Harness.Tier, C
   acquire: Effect.Effect<A, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
 ): Given<Name, A, E, Exclude<R, Scope.Scope>, T, C> => {
-  const serviceKey = `kurogo/test/Given/${tier}/${name}#${++nextGivenId}`
+  const serviceKey = `kurogo/testing/Given/${tier}/${name}#${++nextGivenId}`
   const tag = Context.Service<GivenTag<Name, A, T>, A>(serviceKey)
   const layer = Layer.effect(tag, acquire)
   const internal = Ast.makeTierHarnessInternal(tier, serviceKey, layer, options)
@@ -276,4 +276,4 @@ export const effect: {
   setup: Effect.Effect<void, E, R>,
   options?: Harness.HarnessOptions<C> | undefined
 ): Harness.Harness<never, E, Exclude<R, Scope.Scope>, "attempt", C> =>
-  Ast.makeTierHarness("attempt", `kurogo/test/Given/effect/${name}`, Layer.effectDiscard(setup), options)
+  Ast.makeTierHarness("attempt", `kurogo/testing/Given/effect/${name}`, Layer.effectDiscard(setup), options)

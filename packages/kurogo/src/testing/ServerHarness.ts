@@ -1,5 +1,5 @@
 /**
- * Managed application server harnesses for `kurogo/test`.
+ * Managed application server harnesses for `kurogo/testing`.
  *
  * All three server modes — in-process Effect `HttpServer` layers
  * ({@link inProcess}), spawned external CLI commands ({@link command}), and
@@ -10,7 +10,7 @@
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Assert, ServerHarness, Spec } from "kurogo/test"
+ * import { Assert, ServerHarness, Spec } from "kurogo/testing"
  *
  * const ViteServer = ServerHarness.command("app/Vite", {
  *   command: "pnpm",
@@ -52,9 +52,9 @@ import type * as Redacted from "effect/Redacted"
 import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
-import * as Runtime from "../testing/internal/runtime.ts"
 import type * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
+import * as Runtime from "./internal/runtime.ts"
 
 const MAX_LOG_LINES = 200
 const DEFAULT_HTTP_PROBE_INTERVAL: Duration.Input = "100 millis"
@@ -68,7 +68,7 @@ const OUTER_BUILD_TIMEOUT_GRACE_MS = 250
  * @category type IDs
  * @since 0.1.0
  */
-export const ServerStartupErrorTypeId = "~kurogo/test/ServerHarness/ServerStartupError" as const
+export const ServerStartupErrorTypeId = "~kurogo/testing/ServerHarness/ServerStartupError" as const
 
 /**
  * Service exposing a running application server's resolved base URL, bounded
@@ -83,7 +83,7 @@ export class AppServer extends Context.Service<AppServer, {
   readonly url: string
   readonly recentLogs: Effect.Effect<ReadonlyArray<string>>
   readonly awaitCrash: Effect.Effect<ServerStartupError>
-}>()("kurogo/test/AppServer") {}
+}>()("kurogo/testing/AppServer") {}
 
 /**
  * Structured error raised when a `ServerHarness` fails to boot, exits
@@ -94,7 +94,7 @@ export class AppServer extends Context.Service<AppServer, {
  * @since 0.1.0
  */
 export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
-  "kurogo/test/ServerHarness/ServerStartupError"
+  "kurogo/testing/ServerHarness/ServerStartupError"
 )("ServerStartupError", {
   id: Schema.String,
   reason: Schema.Literals(["exited-early", "crashed", "timeout", "spawn-failed", "invalid-address"]),

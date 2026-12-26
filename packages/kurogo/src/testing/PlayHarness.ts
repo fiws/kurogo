@@ -1,5 +1,5 @@
 /**
- * Managed browser, `Play`, and `Workbench` harnesses for `kurogo/test`.
+ * Managed browser, `Play`, and `Workbench` harnesses for `kurogo/testing`.
  *
  * Provides `"attempt"`-tier composable {@link PlayPreset}s (deep-merging routes,
  * held `Network.define` gates, cookies, `onFailure` hooks, and `AppServer` base
@@ -12,8 +12,7 @@
  * ```ts
  * import { Effect } from "effect"
  * import { Locator } from "kurogo"
- * import { PlayHarness, ServerHarness, Spec } from "kurogo/test"
- * import { Play } from "kurogo/testing"
+ * import { Play, PlayHarness, ServerHarness, Spec } from "kurogo/testing"
  *
  * const BasePlay = PlayHarness.open({
  *   failOnPageError: true,
@@ -68,12 +67,12 @@ import * as Chromium from "../browsers/Chromium.ts"
 import * as Firefox from "../browsers/Firefox.ts"
 import * as TinyBrowser from "../browsers/TinyBrowser.ts"
 import * as Page from "../Page.ts"
-import * as Play from "../testing/Play.ts"
-import * as Workbench from "../testing/Workbench.ts"
 import * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
 import * as InternalPlayPreset from "./internal/playPreset.ts"
+import * as Play from "./Play.ts"
 import * as ServerHarness from "./ServerHarness.ts"
+import * as Workbench from "./Workbench.ts"
 
 const DEFAULT_MAX_PAGES_PER_BROWSER = 16
 
@@ -128,7 +127,7 @@ export interface PlayPreset<out R = never>
  */
 export const isPlayPreset = (u: unknown): u is PlayPreset<unknown> => Predicate.hasProperty(u, PlayPresetTypeId)
 
-const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/test/PlayPreset"): PlayPreset<R> => {
+const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/testing/PlayPreset"): PlayPreset<R> => {
   const layer = InternalPlayPreset.buildPlayPresetLayer(config)
   const base = Ast.makeTierHarness<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">(
     "attempt",
@@ -197,7 +196,7 @@ export const page = (
 ): Harness.Harness<Page.Page, BrowserError.BrowserError, BrowserPool.BrowserPool, "attempt", "live"> =>
   Ast.makeTierHarness(
     "attempt",
-    "kurogo/test/Page",
+    "kurogo/testing/Page",
     Layer.effect(
       Page.Page,
       Effect.gen(function*() {
@@ -247,7 +246,7 @@ export const workbench = <
   const caseName = Predicate.isString(target) ? target : target.name
   return Ast.makeTierHarness(
     "attempt",
-    `kurogo/test/WorkbenchCase/${caseName}`,
+    `kurogo/testing/WorkbenchCase/${caseName}`,
     Layer.effect(
       Play.Play,
       Effect.flatMap(Workbench.Workbench, (wb) => wb.open(target, options))
@@ -274,7 +273,7 @@ export const workbenchUrl = (
   } | undefined
 ): Harness.Harness<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live"> =>
   Harness.run(
-    options?.id ?? `kurogo/test/Workbench(${url})`,
+    options?.id ?? `kurogo/testing/Workbench(${url})`,
     Workbench.layer({
       url,
       ...(options?.bare !== undefined ? { bare: options.bare } : {}),
@@ -309,7 +308,7 @@ export const workbenchFromServer = <E, In, T extends "run" | "suite">(
         ...(options?.waitForReady !== undefined ? { waitForReady: options.waitForReady } : {})
       }))
   )
-  const id = options?.id ?? `kurogo/test/Workbench(${server.id})`
+  const id = options?.id ?? `kurogo/testing/Workbench(${server.id})`
   return Ast.makeHarnessObject<Harness.Harness<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live">>({
     id,
     explicitId: true,
@@ -370,7 +369,7 @@ export const chromium = (
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
   return makeBrowserPoolHarness(
-    "kurogo/test/BrowserPool/Chromium",
+    "kurogo/testing/BrowserPool/Chromium",
     Chromium.layerPool(poolOpts),
     poolOpts,
     { id, buildTimeout, teardownTimeout }
@@ -396,7 +395,7 @@ export const firefox = (
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
   return makeBrowserPoolHarness(
-    "kurogo/test/BrowserPool/Firefox",
+    "kurogo/testing/BrowserPool/Firefox",
     Firefox.layerPool(poolOpts),
     poolOpts,
     { id, buildTimeout, teardownTimeout }
@@ -422,7 +421,7 @@ export const tinyBrowser = (
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
   return makeBrowserPoolHarness(
-    "kurogo/test/BrowserPool/TinyBrowser",
+    "kurogo/testing/BrowserPool/TinyBrowser",
     TinyBrowser.layerPool(poolOpts),
     poolOpts,
     { id, buildTimeout, teardownTimeout }

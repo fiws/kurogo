@@ -1,6 +1,6 @@
 /**
  * First-class immutable test specification AST (`Spec<R, C>`) and composable
- * scoping/branching combinators for `kurogo/test`.
+ * scoping/branching combinators for `kurogo/testing`.
  *
  * Separates **tree structure** (`Spec.suite`, `Spec.given`, `Spec.each`,
  * `Spec.provide`, `Spec.matrix`, aspects) from **test execution** (standard
@@ -11,7 +11,7 @@
  *
  * ```ts
  * import { Effect, Schema } from "effect"
- * import { Assert, Spec } from "kurogo/test"
+ * import { Assert, Spec } from "kurogo/testing"
  *
  * export const mathSpec = Spec.suite("math", [
  *   Spec.test("tracks hierarchical steps", () =>
@@ -48,9 +48,9 @@ import type * as Schedule from "effect/Schedule"
 import type * as Schema from "effect/Schema"
 import type * as Scope from "effect/Scope"
 import type * as Types from "effect/Types"
-import * as Runtime from "../testing/internal/runtime.ts"
 import type * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
+import * as Runtime from "./internal/runtime.ts"
 import type * as PlayHarness from "./PlayHarness.ts"
 import type * as Reporter from "./Reporter.ts"
 
@@ -631,8 +631,7 @@ export const provideRun: {
  *
  * ```ts
  * import { Effect } from "effect"
- * import { PlayHarness, Spec } from "kurogo/test"
- * import { Play } from "kurogo/testing"
+ * import { Play, PlayHarness, Spec } from "kurogo/testing"
  *
  * const smokeSpec = Spec.given("homepage", PlayHarness.open({ url: "http://127.0.0.1:3000" }), [
  *   Spec.test("loads title", () =>

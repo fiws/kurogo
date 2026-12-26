@@ -1,6 +1,6 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
-import { Runner } from "kurogo/test"
+import { Runner } from "kurogo/testing"
 import { runnerSelfSpec } from "./runner-self.spec.ts"
 import { workbenchPilotSpec } from "./workbench-pilot.spec.ts"
 

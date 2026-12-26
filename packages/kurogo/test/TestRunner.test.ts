@@ -1,10 +1,10 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
-import { Reporter, Runner } from "kurogo/test"
+import { Reporter, Runner } from "kurogo/testing"
 import { pilotPlan } from "./pilot/runner.ts"
 
-describe("kurogo/test pilot manifest", () => {
+describe("kurogo/testing pilot manifest", () => {
   it.live(
     "passes all dogfooded runner kernel, ServerHarness, Play, and Workbench pilot specs",
     () =>

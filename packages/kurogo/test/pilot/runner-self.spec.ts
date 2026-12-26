@@ -4,7 +4,7 @@ import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as TestClock from "effect/testing/TestClock"
 import * as TestConsole from "effect/testing/TestConsole"
-import { Assert, Given, Harness, Reporter, Runner, ServerHarness, Spec } from "kurogo/test"
+import { Assert, Given, Harness, Reporter, Runner, ServerHarness, Spec } from "kurogo/testing"
 import * as NodeHttp from "node:http"
 
 class DomainFailure extends Schema.TaggedError<DomainFailure>()("DomainFailure", {
@@ -44,7 +44,7 @@ const runSubPlan = (
     Effect.provide(Reporter.silent)
   )
 
-export const runnerSelfSpec = Spec.suite("kurogo/test runner kernel", [
+export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
   Spec.suite("four-tier Harness lifecycles, MemoMap sharing & retry isolation", [
     Spec.test("shares run/suite harnesses, preserves test across retries, rebuilds attempt on retry, and tears down LIFO", () =>
       Effect.gen(function*() {

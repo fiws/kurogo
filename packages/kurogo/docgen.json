@@ -5,7 +5,6 @@
   "exclude": [
     "src/**/index.ts",
     "src/internal/**/*.ts",
-    "src/test/internal/**/*.ts",
     "src/testing/internal/**/*.ts",
     "src/cdp-protocol/**/*.ts",
     "src/bidi-protocol/**/*.ts"

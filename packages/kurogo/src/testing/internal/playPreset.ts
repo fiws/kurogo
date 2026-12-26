@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import type * as BrowserContext from "../../BrowserContext.ts"
 import * as BrowserPool from "../../BrowserPool.ts"
-import * as Play from "../../testing/Play.ts"
+import * as Play from "../Play.ts"
 import * as ServerHarness from "../ServerHarness.ts"
 import type * as Ast from "./ast.ts"
 

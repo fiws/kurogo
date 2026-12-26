@@ -5,8 +5,7 @@ import type * as TestClock from "effect/testing/TestClock"
 import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
 import { BrowserPool } from "kurogo"
-import { Assert, Given, Harness, PlayHarness, Runner, ServerHarness, Spec } from "kurogo/test"
-import { Play, type Workbench } from "kurogo/testing"
+import { Assert, Given, Harness, Play, PlayHarness, Runner, ServerHarness, Spec, type Workbench } from "kurogo/testing"
 import { describe, expect, it } from "tstyche"
 
 class Db extends Context.Service<Db, { readonly query: () => Effect.Effect<string> }>()("typetest/Db") {}
@@ -37,7 +36,7 @@ declare const dbLayerNeedingFs: Layer.Layer<Db, never, FsDep>
 declare const cacheOnlyLayer: Layer.Layer<Cache>
 declare const cond: boolean
 
-describe("kurogo/test compile-time guarantees", () => {
+describe("kurogo/testing compile-time guarantees", () => {
   it("tracks Spec requirements and enforces Spec.runnable closed-world R = never", () => {
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {

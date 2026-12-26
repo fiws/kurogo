@@ -262,17 +262,16 @@ layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
 
 You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.fromPool(pool, url)` without `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
 
-## Effect-native test runner (`kurogo/test`)
+## Effect-native test runner (`kurogo/testing`)
 
-For suites that outgrow Vitest hooks, `kurogo/test` provides an Effect v4-native test runner with explicit typed manifests (`Runner.plan`), four-tier monotonic `Layer` lifecycles (`run` ≺ `suite` ≺ `test` ≺ `attempt`), compile-time `ClockMode` isolation (preventing `TestClock` from mixing with live browsers), branching `Spec.given` trees with yieldable `Given` tokens, managed `ServerHarness` / `PlayHarness` resources, strict `NoInfer` assertions (`Assert`), built-in runtime invariants (non-vacuity, leaked detached fibers, unawaited `Play` steps, clock deadlocks), and `Schema`-backed terminal and JSON reporters.
+For suites that outgrow Vitest hooks, `kurogo/testing` provides an Effect v4-native test runner with explicit typed manifests (`Runner.plan`), four-tier monotonic `Layer` lifecycles (`run` ≺ `suite` ≺ `test` ≺ `attempt`), compile-time `ClockMode` isolation (preventing `TestClock` from mixing with live browsers), branching `Spec.given` trees with yieldable `Given` tokens, managed `ServerHarness` / `PlayHarness` resources, strict `NoInfer` assertions (`Assert`), built-in runtime invariants (non-vacuity, leaked detached fibers, unawaited `Play` steps, clock deadlocks), and `Schema`-backed terminal and JSON reporters.
 
 ```ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
 import * as Socket from "effect/socket/Socket"
 import { Locator } from "kurogo"
-import { PlayHarness, Runner, ServerHarness, Spec } from "kurogo/test"
-import { Play } from "kurogo/testing"
+import { Play, PlayHarness, Runner, ServerHarness, Spec } from "kurogo/testing"
 
 const appServer = ServerHarness.command("app/Vite", {
   command: "pnpm",
@@ -389,10 +388,15 @@ const setTokyoTimezone = (page: Page.Page) =>
 | `Firefox`      | Firefox/BiDi launcher, remote connectors, pool, and raw BiDi commands     |
 | `TinyBrowser`  | TinyBrowser daemon launcher, connectors, pool, and raw BiDi commands      |
 
-### `kurogo/test`
+### `kurogo/testing`
 
 | Module          | Purpose                                                                                          |
 | --------------- | ------------------------------------------------------------------------------------------------ |
+| `Play`          | Scoped test cursor with transcripts, failure snapshots, and end-checks                           |
+| `Expect`        | Standalone auto-retrying web assertions and `Effect`-aware `poll`                                |
+| `Network`       | `Schema`-typed request definitions and `HeldRequest` handles                                     |
+| `Dialogs`       | Dialog matchers and actions for test expectations                                                |
+| `Workbench`     | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                           |
 | `Harness`       | Four-tier monotonic `Layer` lifecycles (`run`, `suite`, `test`, `attempt`), clocks, and capacity |
 | `Given`         | Yieldable scoped precondition tokens for branching `Spec.given` trees                            |
 | `Spec`          | Immutable test AST (`test`, `prop`, `suite`, `given`, `each`, `matrix`, `step`, and aspects)     |
@@ -401,16 +405,6 @@ const setTokyoTimezone = (page: Page.Page) =>
 | `PlayHarness`   | Composable `PlayPreset`s, `Workbench` harnesses, and pool-aware Chromium/Firefox/TinyBrowser     |
 | `Reporter`      | `Schema`-backed failure taxonomy, `RunReport`, and `terminal` / `json` / `composite` reporters   |
 | `Runner`        | Explicit `Runner.plan`, `Runner.profile`, `Runner.run`, `Runner.stream`, and `Runner.runCli`     |
-
-### `kurogo/testing`
-
-| Module      | Purpose                                                                |
-| ----------- | ---------------------------------------------------------------------- |
-| `Play`      | Scoped test cursor with transcripts, failure snapshots, and end-checks |
-| `Expect`    | Standalone auto-retrying web assertions and `Effect`-aware `poll`      |
-| `Network`   | `Schema`-typed request definitions and `HeldRequest` handles           |
-| `Dialogs`   | Dialog matchers and actions for test expectations                      |
-| `Workbench` | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor |
 
 ### Protocol & client subpaths
 

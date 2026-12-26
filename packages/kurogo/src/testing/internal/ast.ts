@@ -7,26 +7,26 @@ import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
 import type * as BrowserContext from "../../BrowserContext.ts"
 import * as Intercept from "../../Intercept.ts"
-import type * as Network from "../../testing/Network.ts"
-import type * as Play from "../../testing/Play.ts"
 import type * as Harness from "../Harness.ts"
+import type * as Network from "../Network.ts"
+import type * as Play from "../Play.ts"
 import type * as PlayHarness from "../PlayHarness.ts"
 import type * as Reporter from "../Reporter.ts"
 import type * as Spec from "../Spec.ts"
 
 /** @internal */
-export const HarnessTypeId = "~kurogo/test/Harness" as const
+export const HarnessTypeId = "~kurogo/testing/Harness" as const
 
 /** @internal */
-export const SpecTypeId = "~kurogo/test/Spec" as const
+export const SpecTypeId = "~kurogo/testing/Spec" as const
 
 /** @internal */
-export const PlayPresetTypeId = "~kurogo/test/PlayPreset" as const
+export const PlayPresetTypeId = "~kurogo/testing/PlayPreset" as const
 
 /** @internal */
-export const HarnessInternalSymbol = Symbol.for("kurogo/test/HarnessInternal")
+export const HarnessInternalSymbol = Symbol.for("kurogo/testing/HarnessInternal")
 
-const SpecNodeSymbol = Symbol.for("kurogo/test/SpecNode")
+const SpecNodeSymbol = Symbol.for("kurogo/testing/SpecNode")
 
 /** @internal */
 export const TierRank: Readonly<Record<Harness.Tier, number>> = {
@@ -272,7 +272,7 @@ const HarnessProto = {
   ...Inspectable.BaseProto,
   toJSON(this: Harness.Harness.Any) {
     return {
-      _id: "kurogo/test/Harness",
+      _id: "kurogo/testing/Harness",
       id: this.id,
       tier: this.tier,
       clock: this.clock
@@ -288,7 +288,7 @@ const SpecProto = {
   ...Inspectable.BaseProto,
   toJSON(this: Spec.Spec.Any) {
     return {
-      _id: "kurogo/test/Spec",
+      _id: "kurogo/testing/Spec",
       name: this.name
     }
   },
@@ -369,7 +369,7 @@ export const getHarnessInternal = (harness: unknown): HarnessInternal => {
   if (Predicate.hasProperty(harness, HarnessInternalSymbol)) {
     return harness[HarnessInternalSymbol] as HarnessInternal
   }
-  throw new TypeError("Expected a kurogo/test Harness")
+  throw new TypeError("Expected a kurogo/testing Harness")
 }
 
 /** @internal */
@@ -385,7 +385,7 @@ export const getSpecNode = (spec: unknown): SpecNode => {
   if (Predicate.hasProperty(spec, SpecNodeSymbol)) {
     return spec[SpecNodeSymbol] as SpecNode
   }
-  throw new TypeError("Expected a kurogo/test Spec")
+  throw new TypeError("Expected a kurogo/testing Spec")
 }
 
 /** @internal */

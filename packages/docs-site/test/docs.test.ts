@@ -445,7 +445,7 @@ describe("buildDocsSiteData", () => {
     assert.isTrue(data.searchIndex.some((item) => item.path === "/playground"))
     assert.deepStrictEqual(
       data.groups.map((group) => group.label),
-      ["kurogo", "kurogo/browsers", "kurogo/test", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
+      ["kurogo", "kurogo/browsers", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
     )
 
     const cdpClient = data.modulesBySlug["cdp/CdpClient"]
@@ -542,7 +542,7 @@ describe("buildDocsSiteData", () => {
     const searchFulfill = searchDocs(data.searchIndex, "fulfillJson")
     assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
 
-    assert.strictEqual(data.testRunner.title, "Effect-Native Test Runner (kurogo/test)")
+    assert.strictEqual(data.testRunner.title, "Effect-Native Test Runner (kurogo/testing)")
     assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "four-tier-monotonic-harnesses"))
     assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "compile-time-clock-isolation"))
     assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "managed-application-servers"))
@@ -551,9 +551,9 @@ describe("buildDocsSiteData", () => {
     const searchTestRunner = searchDocs(data.searchIndex, "test runner")
     assert.isTrue(searchTestRunner.some((item) => item.path === "/test-runner"))
     const searchRunnerModule = searchDocs(data.searchIndex, "Runner")
-    assert.isTrue(searchRunnerModule.some((item) => item.path === "/modules/test/Runner"))
+    assert.isTrue(searchRunnerModule.some((item) => item.path === "/modules/testing/Runner"))
 
-    const runnerMod = data.modulesBySlug["test/Runner"]
+    const runnerMod = data.modulesBySlug["testing/Runner"]
     assert.isDefined(runnerMod)
     assert.isTrue(runnerMod.overviewCodeBlocks.length >= 1)
 

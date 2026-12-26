@@ -1,6 +1,6 @@
 /**
  * Typed test manifest planner, matrix profile definitions, and Effect v4 runner
- * entrypoints for `kurogo/test`.
+ * entrypoints for `kurogo/testing`.
  *
  * Compiles explicit test manifests (`Runner.plan({ specs, profiles })`) with
  * compile-time completeness and clock-compatibility verification so every
@@ -14,8 +14,7 @@
  * import { NodeRuntime, NodeServices } from "@effect/platform-node"
  * import { Effect } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { PlayHarness, Runner, Spec } from "kurogo/test"
- * import { Play } from "kurogo/testing"
+ * import { Play, PlayHarness, Runner, Spec } from "kurogo/testing"
  *
  * const homepageSpec = Spec.given("homepage", PlayHarness.open({ url: "http://127.0.0.1:3000" }), [
  *   Spec.test("shows title", () =>
@@ -71,7 +70,7 @@ import type * as Spec from "./Spec.ts"
  * @category type IDs
  * @since 0.1.0
  */
-export const RunPlanTypeId = "~kurogo/test/Runner/RunPlan" as const
+export const RunPlanTypeId = "~kurogo/testing/Runner/RunPlan" as const
 
 /**
  * Runtime type identifier for {@link MatrixProfile} values created via
@@ -81,7 +80,7 @@ export const RunPlanTypeId = "~kurogo/test/Runner/RunPlan" as const
  * @category type IDs
  * @since 0.1.0
  */
-export const MatrixProfileTypeId = "~kurogo/test/Runner/MatrixProfile" as const
+export const MatrixProfileTypeId = "~kurogo/testing/Runner/MatrixProfile" as const
 
 const MatrixProfileVariance = {
   _Provided: (_: unknown) => undefined,
@@ -151,7 +150,7 @@ const RunPlanProto = {
   toJSON(this: RunPlan<unknown>) {
     const internal = RunPlanRegistry.get(this)
     return {
-      _id: "kurogo/test/Runner/RunPlan",
+      _id: "kurogo/testing/Runner/RunPlan",
       specs: internal?.specs.length ?? 0,
       profiles: internal?.profiles.map((p) => p.name) ?? []
     }

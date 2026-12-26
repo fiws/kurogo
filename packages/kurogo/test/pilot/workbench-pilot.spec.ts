@@ -3,8 +3,18 @@ import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
 import { BrowserPool, Locator } from "kurogo"
-import { Assert, Given, Harness, PlayHarness, Reporter, Runner, ServerHarness, Spec } from "kurogo/test"
-import { Dialogs, Play } from "kurogo/testing"
+import {
+  Assert,
+  Dialogs,
+  Given,
+  Harness,
+  Play,
+  PlayHarness,
+  Reporter,
+  Runner,
+  ServerHarness,
+  Spec
+} from "kurogo/testing"
 import {
   makeCdpDialogMock,
   makeCdpNavigationHandler,
@@ -105,7 +115,7 @@ const LoadedLabel = Given.attempt(
 
 const SharedMockPool = makeMockPoolHarness("pilot/SharedMockBrowserPool")
 
-export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/test", [
+export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/testing", [
   Spec.test("mounts Workbench case via workbenchFromServer and matrix/profile-injected BrowserPool", () =>
     Effect.gen(function*() {
       const seenUrls: Array<string> = []

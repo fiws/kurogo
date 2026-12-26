@@ -12,12 +12,12 @@ import * as PubSub from "effect/PubSub"
 import * as Queue from "effect/Queue"
 import * as Semaphore from "effect/Semaphore"
 import * as TxRef from "effect/TxRef"
-import * as Expect from "../../testing/Expect.ts"
-import * as Runtime from "../../testing/internal/runtime.ts"
-import * as Play from "../../testing/Play.ts"
 import * as Assert from "../Assert.ts"
+import * as Expect from "../Expect.ts"
+import * as Play from "../Play.ts"
 import type * as Reporter from "../Reporter.ts"
 import * as ServerHarness from "../ServerHarness.ts"
+import * as Runtime from "./runtime.ts"
 
 /** @internal */
 export class PropertyFalsifiedError extends Data.TaggedError("PropertyFalsifiedError")<{

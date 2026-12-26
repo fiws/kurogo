@@ -415,7 +415,7 @@ const makeTokenizer = (highlighter: Highlighter) => {
   }
 }
 
-const GROUP_ORDER = ["kurogo", "kurogo/browsers", "kurogo/test", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
+const GROUP_ORDER = ["kurogo", "kurogo/browsers", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
 
 const groupRank = (group: string): number => {
   const idx = GROUP_ORDER.indexOf(group)
@@ -680,7 +680,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
     // 1b. Parse Test Runner guide
     const testRunner = buildGuidePageData({
       filePath: testRunnerPath,
-      defaultTitle: "Effect-Native Test Runner (kurogo/test)",
+      defaultTitle: "Effect-Native Test Runner (kurogo/testing)",
       defaultDescription:
         "Four-tier monotonic harnesses, branching Given specs, compile-time clock isolation, managed servers, Play/Workbench integration, and structured reporting."
     })
@@ -721,7 +721,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         path: "/test-runner",
         hash: null,
         keywords:
-          "test runner kurogo/test harness spec given assert serverharness playharness reporter runner manifest matrix profile clock"
+          "test runner kurogo/testing harness spec given assert serverharness playharness reporter runner manifest matrix profile clock"
       },
       {
         id: "guide:troubleshooting",
@@ -758,7 +758,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
           kind: "guide",
           path: "/test-runner",
           hash: tocItem.id,
-          keywords: `test runner kurogo/test harness spec given assert ${tocItem.text}`
+          keywords: `test runner kurogo/testing harness spec given assert ${tocItem.text}`
         })
       }
     }

@@ -1,8 +1,8 @@
-# Effect-Native Test Runner (`kurogo/test`)
+# Effect-Native Test Runner (`kurogo/testing`)
 
-`kurogo/test` is an Effect v4-native test runner designed for both fast unit/property tests and real browser end-to-end suites. Tests are plain `Effect.gen` programs assembled into an explicit, statically checked manifest (`Runner.plan`) with four-tier monotonic `Layer` lifecycles, compile-time clock isolation, structured `Schema`-backed telemetry, and built-in runtime invariants.
+`kurogo/testing` is an Effect v4-native test runner designed for both fast unit/property tests and real browser end-to-end suites. Tests are plain `Effect.gen` programs assembled into an explicit, statically checked manifest (`Runner.plan`) with four-tier monotonic `Layer` lifecycles, compile-time clock isolation, structured `Schema`-backed telemetry, and built-in runtime invariants.
 
-`kurogo/test` ships alongside Vitest: run manifests directly with `node` / `tsx`, stream live events programmatically, or bridge a `RunPlan` into an existing Vitest suite.
+`kurogo/testing` ships alongside Vitest: run manifests directly with `node` / `tsx`, stream live events programmatically, or bridge a `RunPlan` into an existing Vitest suite.
 
 ## Quick start
 
@@ -11,7 +11,7 @@ Write specs using `Spec` and `Assert`, assemble them into an explicit manifest w
 ```ts
 // test/math.spec.ts
 import { Effect, Schema } from "effect"
-import { Assert, Spec } from "kurogo/test"
+import { Assert, Spec } from "kurogo/testing"
 
 export const mathSpec = Spec.suite("math", [
   Spec.test("adds numbers", () =>
@@ -28,7 +28,7 @@ export const mathSpec = Spec.suite("math", [
 // test/runner.ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
-import { Runner } from "kurogo/test"
+import { Runner } from "kurogo/testing"
 import { mathSpec } from "./math.spec.ts"
 
 export const plan = Runner.plan({
@@ -67,7 +67,7 @@ Compose harnesses with `Harness.provide` (keeps upstream hidden) or `Harness.pro
 
 ```ts
 import { Context, Effect, Layer } from "effect"
-import { Harness } from "kurogo/test"
+import { Harness } from "kurogo/testing"
 
 class Database extends Context.Service<Database, {
   readonly query: (sql: string) => Effect.Effect<ReadonlyArray<string>>
@@ -117,7 +117,7 @@ A `Given` token is simultaneously a tiered `Harness` (passed to `Spec.given`) an
 
 ```ts
 import { Effect } from "effect"
-import { Assert, Given, Spec } from "kurogo/test"
+import { Assert, Given, Spec } from "kurogo/testing"
 
 const Account = Given.suite(
   "Account",
@@ -173,7 +173,7 @@ Every harness and spec tracks a `ClockMode`: `"any"`, `"live"`, or `"virtual"`.
 ```ts
 import { Clock, Duration, Effect, Fiber } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { Assert, Harness, Spec } from "kurogo/test"
+import { Assert, Harness, Spec } from "kurogo/testing"
 
 export const timerSpec = Spec.test("advances virtual time deterministically", () =>
   Effect.gen(function*() {
@@ -199,7 +199,7 @@ import { NodeHttpServer } from "@effect/platform-node"
 import { Layer } from "effect"
 import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
-import { ServerHarness } from "kurogo/test"
+import { ServerHarness } from "kurogo/testing"
 import { createServer } from "node:http"
 
 // 1. In-process Effect HttpServer on an OS-assigned ephemeral port
@@ -249,8 +249,7 @@ Key behaviors:
 ```ts
 import { Effect, Schema } from "effect"
 import { Locator } from "kurogo"
-import { PlayHarness, Spec } from "kurogo/test"
-import { Network, Play } from "kurogo/testing"
+import { Network, Play, PlayHarness, Spec } from "kurogo/testing"
 
 const CreateOrder = Network.define("CreateOrder", {
   method: "POST",
@@ -297,7 +296,7 @@ Run specs across multiple browsers either per-spec with `Spec.matrix` or across 
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
 import * as Socket from "effect/socket/Socket"
-import { PlayHarness, Runner, ServerHarness, Spec } from "kurogo/test"
+import { PlayHarness, Runner, ServerHarness, Spec } from "kurogo/testing"
 import { checkoutSpec } from "./checkout.spec.ts"
 
 const appServer = ServerHarness.command("app/Vite", {
@@ -403,16 +402,16 @@ Control diagnostic artifact capture (failure screenshots, DOM snapshots, Play st
 
 ### Running inside an existing Vitest pipeline
 
-To run a `kurogo/test` manifest inside Vitest while migrating incrementally, call `Runner.run` inside a Vitest test and assert on the structured `RunReport`:
+To run a `kurogo/testing` manifest inside Vitest while migrating incrementally, call `Runner.run` inside a Vitest test and assert on the structured `RunReport`:
 
 ```ts
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import { Effect } from "effect"
-import { Reporter, Runner } from "kurogo/test"
+import { Reporter, Runner } from "kurogo/testing"
 import { plan } from "./runner.ts"
 
-it.live("runs kurogo/test manifest", () =>
+it.live("runs kurogo/testing manifest", () =>
   Effect.gen(function*() {
     const report = yield* Runner.run(plan, { forbidOnly: true }).pipe(
       Effect.provide(Reporter.silent),

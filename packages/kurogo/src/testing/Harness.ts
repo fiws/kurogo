@@ -1,5 +1,5 @@
 /**
- * Four-tier monotonic `Layer` harness definitions for `kurogo/test`.
+ * Four-tier monotonic `Layer` harness definitions for `kurogo/testing`.
  *
  * Every piece of test infrastructure is declared as a typed {@link Harness} at
  * an explicit lifecycle tier (`run` ≺ `suite` ≺ `test` ≺ `attempt`) and clock
@@ -11,7 +11,7 @@
  *
  * ```ts
  * import { Context, Effect, Layer } from "effect"
- * import { Harness } from "kurogo/test"
+ * import { Harness } from "kurogo/testing"
  *
  * class Database extends Context.Service<Database, {
  *   readonly query: (sql: string) => Effect.Effect<ReadonlyArray<string>>
@@ -279,7 +279,7 @@ export declare namespace Harness {
  * @category type IDs
  * @since 0.1.0
  */
-export const HarnessOverrideTypeId = "~kurogo/test/HarnessOverride" as const
+export const HarnessOverrideTypeId = "~kurogo/testing/HarnessOverride" as const
 
 /**
  * Typed replacement binding for a specific {@link Harness} node inside a matrix
@@ -603,7 +603,7 @@ export const testClock = (
 ): Harness<TestClock.TestClock, never, never, "attempt", "virtual"> =>
   Ast.makeTierHarness(
     "attempt",
-    "kurogo/test/TestClock",
+    "kurogo/testing/TestClock",
     TestClock.layer(options),
     { clock: "virtual" },
     { isTestClock: true }
@@ -617,7 +617,7 @@ export const testClock = (
  * @since 0.1.0
  */
 export const testConsole = (): Harness<TestConsole.TestConsole, never, never, "attempt", "any"> =>
-  Ast.makeTierHarness("attempt", "kurogo/test/TestConsole", TestConsole.layer, { clock: "any" })
+  Ast.makeTierHarness("attempt", "kurogo/testing/TestConsole", TestConsole.layer, { clock: "any" })
 
 const downgradeVirtualClock = (node: Ast.HarnessInternal): Ast.HarnessInternal => {
   const nextUpstreams = node.upstreams.map((edge) => {
@@ -641,7 +641,7 @@ const downgradeVirtualClock = (node: Ast.HarnessInternal): Ast.HarnessInternal =
  * **Example** (Bridging virtual `TestClock` alongside a live harness)
  *
  * ```ts
- * import { Harness } from "kurogo/test"
+ * import { Harness } from "kurogo/testing"
  *
  * const BridgedClock = Harness.bridgeLiveClock(Harness.testClock())
  * void BridgedClock
