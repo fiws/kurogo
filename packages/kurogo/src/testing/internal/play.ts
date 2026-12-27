@@ -3,6 +3,7 @@ import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
@@ -35,6 +36,7 @@ export interface PlayErrorFactory {
   readonly make: (fields: {
     readonly stepIndex: number
     readonly stepLabel: string
+    readonly pageUrl?: Option.Option<string>
     readonly transcript: ReadonlyArray<Runtime.StepRecord>
     readonly pendingRequests: ReadonlyArray<string>
     readonly pageErrors: ReadonlyArray<string>
@@ -59,6 +61,14 @@ const toConsoleError = (msg: Page.ConsoleMessage): BrowserError.BrowserError =>
     })
   )
 
+const readPageUrl = (page: Page.Page): Effect.Effect<Option.Option<string>> =>
+  page.url.pipe(
+    Effect.timeoutOption("1 second"),
+    Effect.map(Option.filter((url) => url.length > 0)),
+    Effect.orElseSucceed(Option.none),
+    Effect.catchDefect(() => Effect.succeed(Option.none()))
+  )
+
 const snapshotDiagnostics = (rt: Runtime.PlayRuntime) => ({
   pendingRequests: rt.network.getPending().map(Runtime.formatHeldRequest),
   pageErrors: rt.getPageErrors().map((e) => e.message),
@@ -70,11 +80,13 @@ const buildPlayError = (
   rt: Runtime.PlayRuntime,
   stepIndex: number,
   stepLabel: string,
-  cause: unknown
+  cause: unknown,
+  pageUrl: Option.Option<string> = Option.none()
 ): Play.PlayError =>
   errorFactory.make({
     stepIndex,
     stepLabel,
+    pageUrl,
     transcript: rt.getTranscript(),
     ...snapshotDiagnostics(rt),
     cause
@@ -83,6 +95,7 @@ const buildPlayError = (
 const toFailureHookContext = (playError: Play.PlayError): Runtime.FailureHookContext => ({
   stepIndex: playError.stepIndex,
   stepLabel: playError.stepLabel,
+  pageUrl: playError.pageUrl,
   transcript: playError.transcript,
   pendingRequests: playError.pendingRequests,
   pageErrors: playError.pageErrors,
@@ -584,26 +597,30 @@ const hasSetupOptions = (
 ): options is Play.PlayOptions<any, any, any> =>
   options !== undefined && Object.values(options).some((v) => v !== undefined)
 
-const checkEndOfPlay = (
+const checkEndOfPlay = Effect.fnUntraced(function*(
   errorFactory: PlayErrorFactory,
   rt: Runtime.PlayRuntime,
+  page: Page.Page,
   site: Error
-): { readonly playError: Play.PlayError; readonly hookContext: Runtime.FailureHookContext } | undefined => {
-  const buildEndFailure = (label: string, error: unknown) => {
+): Effect.fn.Return<
+  { readonly playError: Play.PlayError; readonly hookContext: Runtime.FailureHookContext } | undefined
+> {
+  const buildEndFailure = Effect.fnUntraced(function*(label: string, error: unknown) {
+    const pageUrl = yield* readPageUrl(page)
     const stepIndex = rt.nextStepIndex()
     rt.recordStep({ index: stepIndex, label, durationMs: 0, status: "failed" })
-    const playError = Runtime.pinStack(buildPlayError(errorFactory, rt, stepIndex, label, error), site)
+    const playError = Runtime.pinStack(buildPlayError(errorFactory, rt, stepIndex, label, error, pageUrl), site)
     return {
       playError,
       hookContext: toFailureHookContext(playError)
     }
-  }
+  })
 
   const mismatches = rt.dialogs.getMismatches()
   if (mismatches.length > 0) {
     rt.dialogs.clearMismatches()
     const formatted = Runtime.formatDialogMismatches(mismatches)
-    return buildEndFailure(
+    return yield* buildEndFailure(
       "play end-check (dialogs)",
       new Expect.AssertionError({
         assertion: "Dialogs.expect",
@@ -616,7 +633,7 @@ const checkEndOfPlay = (
 
   const unconsumedDialogs = rt.dialogs.getRemaining()
   if (unconsumedDialogs.length > 0) {
-    return buildEndFailure(
+    return yield* buildEndFailure(
       "play end-check (dialogs)",
       new Expect.AssertionError({
         assertion: "Dialogs.expect",
@@ -628,7 +645,7 @@ const checkEndOfPlay = (
 
   const unkeptPending = rt.network.getUnkeptPending()
   if (unkeptPending.length > 0) {
-    return buildEndFailure(
+    return yield* buildEndFailure(
       "play end-check (network)",
       new Expect.AssertionError({
         assertion: "Network.hold",
@@ -640,16 +657,16 @@ const checkEndOfPlay = (
 
   const fatalPageError = rt.consumeFatalPageError()
   if (fatalPageError !== undefined) {
-    return buildEndFailure("play end-check (pageError)", toPageError(fatalPageError))
+    return yield* buildEndFailure("play end-check (pageError)", toPageError(fatalPageError))
   }
 
   const fatalConsoleError = rt.consumeFatalConsoleError()
   if (fatalConsoleError !== undefined) {
-    return buildEndFailure("play end-check (consoleError)", toConsoleError(fatalConsoleError))
+    return yield* buildEndFailure("play end-check (consoleError)", toConsoleError(fatalConsoleError))
   }
 
   return undefined
-}
+})
 
 const makePlayClock = (
   runStep: RunStep,
@@ -724,26 +741,27 @@ const makeCursor = (
         : eff
     )
 
-  const failStep = (
+  const failStep = Effect.fnUntraced(function*(
     stepIndex: number,
     stepLabel: string,
     durationMs: number,
     error: unknown,
-    site: Error
-  ): Effect.Effect<never, Play.PlayError> =>
-    Effect.suspend(() => {
-      rt.recordStep({ index: stepIndex, label: stepLabel, durationMs, status: "failed" })
-      const playError = Runtime.pinStack(
-        buildPlayError(errorFactory, rt, stepIndex, stepLabel, error),
-        site
-      )
-      rt.setLastFailure({
-        playError,
-        hookContext: toFailureHookContext(playError),
-        activeTimeout: timeoutCell.value
-      })
-      return Effect.fail(playError)
+    site: Error,
+    targetPage: Page.Page = page
+  ): Effect.fn.Return<never, Play.PlayError> {
+    const pageUrl = yield* readPageUrl(targetPage)
+    rt.recordStep({ index: stepIndex, label: stepLabel, durationMs, status: "failed" })
+    const playError = Runtime.pinStack(
+      buildPlayError(errorFactory, rt, stepIndex, stepLabel, error, pageUrl),
+      site
+    )
+    rt.setLastFailure({
+      playError,
+      hookContext: toFailureHookContext(playError),
+      activeTimeout: timeoutCell.value
     })
+    return yield* Effect.fail(playError)
+  })
 
   const checkPostStepInvariants = (
     stepIndex: number,
@@ -909,10 +927,16 @@ const makeCursor = (
   ): Effect.Effect<void, Play.PlayError> => {
     const mismatches: Array<Runtime.DialogMismatch> = []
     const unconsumed: Array<Runtime.QueuedDialogExpectation> = []
+    let mismatchPage: Page.Page | undefined = undefined
+    let unconsumedPage: Page.Page | undefined = undefined
     for (const p of pages) {
-      mismatches.push(...rt.dialogs.getMismatches(p))
+      const pageMismatches = rt.dialogs.getMismatches(p)
+      if (pageMismatches.length > 0 && mismatchPage === undefined) mismatchPage = p
+      mismatches.push(...pageMismatches)
       rt.dialogs.clearMismatches(p)
-      unconsumed.push(...rt.dialogs.getRemaining(p))
+      const pageUnconsumed = rt.dialogs.getRemaining(p)
+      if (pageUnconsumed.length > 0 && unconsumedPage === undefined) unconsumedPage = p
+      unconsumed.push(...pageUnconsumed)
     }
     if (mismatches.length > 0) {
       const formatted = Runtime.formatDialogMismatches(mismatches)
@@ -926,7 +950,8 @@ const makeCursor = (
           actual: formatted.actual,
           ...(formatted.cause !== undefined ? { cause: formatted.cause } : {})
         }),
-        site
+        site,
+        mismatchPage ?? page
       )
     }
     if (unconsumed.length > 0) {
@@ -939,7 +964,8 @@ const makeCursor = (
           expected: `all expected dialogs on ${scopeLabel} to be triggered before exit`,
           actual: `${unconsumed.length} unconsumed: ${unconsumed.map((d) => d.label).join(", ")}`
         }),
-        site
+        site,
+        unconsumedPage ?? page
       )
     }
     return Effect.void
@@ -962,7 +988,8 @@ const makeCursor = (
         expected: `all held network requests on ${scopeLabel} to be resolved or marked keepPending before exit`,
         actual: `${unkept.length} unresolved: ${formatEntries(unkept)}`
       }),
-      site
+      site,
+      unkept[0].page
     )
   }
 
@@ -1243,23 +1270,23 @@ const makeTabbedCursor = (
 ): Play.TabbedPlay => {
   const base = makeCursor(rt, page, frame, timeoutCell, prefix, errorFactory)
 
-  const failEntry = (
+  const failEntry = Effect.fnUntraced(function*(
     stepLabel: string,
     durationMs: number,
     error: unknown,
     site: Error
-  ): Effect.Effect<never, Play.PlayError> =>
-    Effect.suspend(() => {
-      const stepIndex = rt.nextStepIndex()
-      rt.recordStep({ index: stepIndex, label: stepLabel, durationMs, status: "failed" })
-      const playError = Runtime.pinStack(buildPlayError(errorFactory, rt, stepIndex, stepLabel, error), site)
-      rt.setLastFailure({
-        playError,
-        hookContext: toFailureHookContext(playError),
-        activeTimeout: timeoutCell.value
-      })
-      return Effect.fail(playError)
+  ): Effect.fn.Return<never, Play.PlayError> {
+    const pageUrl = yield* readPageUrl(page)
+    const stepIndex = rt.nextStepIndex()
+    rt.recordStep({ index: stepIndex, label: stepLabel, durationMs, status: "failed" })
+    const playError = Runtime.pinStack(buildPlayError(errorFactory, rt, stepIndex, stepLabel, error, pageUrl), site)
+    rt.setLastFailure({
+      playError,
+      hookContext: toFailureHookContext(playError),
+      activeTimeout: timeoutCell.value
     })
+    return yield* Effect.fail(playError)
+  })
 
   const tabbed: Play.TabbedPlay = Object.defineProperties(
     {} as Play.TabbedPlay,
@@ -1365,19 +1392,23 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
     yield* Scope.addFinalizerExit(playScope, (exit) => Scope.close(resourceScope, exit))
 
     const rt = yield* makePlayRuntime(resourceScope, page).pipe(
-      Effect.mapError((err) =>
-        Runtime.pinStack(
-          errorFactory.make({
-            stepIndex: 0,
-            stepLabel: "play initialization",
-            transcript: [],
-            pendingRequests: [],
-            pageErrors: [],
-            consoleErrors: [],
-            cause: err
-          }),
-          site
-        )
+      Effect.catch((err) =>
+        Effect.flatMap(readPageUrl(page), (pageUrl) =>
+          Effect.fail(
+            Runtime.pinStack(
+              errorFactory.make({
+                stepIndex: 0,
+                stepLabel: "play initialization",
+                pageUrl,
+                transcript: [],
+                pendingRequests: [],
+                pageErrors: [],
+                consoleErrors: [],
+                cause: err
+              }),
+              site
+            )
+          ))
       )
     )
 
@@ -1388,7 +1419,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
     yield* Scope.addFinalizerExit(playScope, (exit) =>
       Effect.gen(function*() {
         if (Exit.isSuccess(exit)) {
-          const endFailure = checkEndOfPlay(errorFactory, rt, site)
+          const endFailure = yield* checkEndOfPlay(errorFactory, rt, page, site)
           if (endFailure !== undefined) {
             yield* rt.network.releaseAll
             yield* rt.runFailureHooks(endFailure.hookContext, page, rootTimeoutCell.value, endFailure.playError)
@@ -1406,15 +1437,20 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
         const squashed = Cause.squash(exit.cause)
         const last = rt.getLastFailure()
         const isLastFailure = last !== undefined && last.playError === squashed
-        const hookContext: Runtime.FailureHookContext = isLastFailure
-          ? last.hookContext
-          : {
+        let hookContext: Runtime.FailureHookContext
+        if (isLastFailure) {
+          hookContext = last.hookContext
+        } else {
+          const pageUrl = yield* readPageUrl(page)
+          hookContext = {
             stepIndex: rt.nextStepIndex(),
             stepLabel: "test body",
+            pageUrl,
             transcript: rt.getTranscript(),
             ...snapshotDiagnostics(rt),
             error: squashed
           }
+        }
         const hookTimeout = isLastFailure ? last.activeTimeout : rootTimeoutCell.value
 
         yield* rt.network.releaseAll

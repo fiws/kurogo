@@ -231,6 +231,7 @@ export interface DialogController {
 export interface FailureHookContext {
   readonly stepIndex: number
   readonly stepLabel: string
+  readonly pageUrl: Option.Option<string>
   readonly transcript: ReadonlyArray<StepRecord>
   readonly pendingRequests: ReadonlyArray<string>
   readonly pageErrors: ReadonlyArray<string>
