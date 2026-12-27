@@ -49,8 +49,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
 
   yield* emit({
     _tag: "RunStarted",
-    totalTests: plannedRun.totalTests,
-    profiles: plannedRun.profileNames
+    totalTests: plannedRun.totalTests
   })
 
   if (preRunFailures.length > 0) {
@@ -74,222 +73,288 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   const allResults: Array<Reporter.TestResult> = []
   const artifactsRoot = options.artifactsDir ?? plan.artifactsDir
   const defaultTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultTeardownTimeout))
+  const effectiveConcurrency = options.concurrency ?? plan.defaultConcurrency
+  const globalConcurrencySemaphore = Semaphore.makeUnsafe(Math.max(1, effectiveConcurrency))
   let bailed = false
 
-  for (const { overridesById, profile, tests } of plannedRun.profiles) {
-    if (bailed) break
+  const tests = plannedRun.plannedTests
+  const inlineIds = new WeakMap<Ast.HarnessInternal, number>()
+  let inlineCounter = 0
+  const overrideIds = new WeakMap<Ast.HarnessInternal, number>()
+  let overrideCounter = 0
 
-    const allRunHarnesses = tests.flatMap((t) =>
-      Planner.collectAllHarnesses(Planner.unwrapScopedHarnesses(t.harnesses), overridesById).filter((h) =>
-        h.tier === "run"
-      )
-    )
-    const runStore = Stores.makeTierStore(maxTeardownMs(defaultTeardownMs, allRunHarnesses), true)
-    const suiteStores = new Map<string, {
-      readonly store: Stores.TierStore
-      readonly harnessId: string
-      remaining: number
-    }>()
-    const semaphores = new Map<string, Semaphore.Semaphore>()
-    const inlineIds = new WeakMap<Ast.HarnessInternal, number>()
-    let inlineCounter = 0
+  const getOverrideSeq = (h: Ast.HarnessInternal): number => {
+    let seq = overrideIds.get(h)
+    if (seq === undefined) {
+      seq = ++overrideCounter
+      overrideIds.set(h, seq)
+    }
+    return seq
+  }
 
-    for (const test of tests) {
-      if (test.config.skipReason !== undefined) continue
-      if (Planner.detectClockConflict(test.harnesses, overridesById) !== undefined) continue
+  const getCapacityKey = (
+    h: Ast.HarnessInternal,
+    overridesById: ReadonlyMap<string, Planner.ScopedOverride>
+  ): string => {
+    const ov = overridesById.get(h.id)
+    if (ov !== undefined && ov.harness === h) {
+      return `cap:${h.id}~ov#${getOverrideSeq(h)}`
+    }
+    return `cap:${h.id}`
+  }
 
-      for (const sb of test.suiteBindings) {
-        const existing = suiteStores.get(sb.key)
-        if (existing !== undefined) {
-          existing.remaining += 1
-        } else {
-          const tdMs = maxTeardownMs(defaultTeardownMs, [sb.harness])
-          suiteStores.set(sb.key, {
-            store: Stores.makeTierStore(tdMs, true),
-            harnessId: sb.harness.id,
-            remaining: 1
-          })
+  const globalRunHarnesses: Array<Ast.HarnessInternal> = []
+  const matrixTeardownByKey = new Map<string, number>()
+  const matrixCounts = new Map<string, number>()
+  const suiteStores = new Map<string, {
+    readonly store: Stores.TierStore
+    readonly harnessId: string
+    remaining: number
+  }>()
+  const semaphores = new Map<string, Semaphore.Semaphore>()
+
+  for (const test of tests) {
+    if (test.config.skipReason !== undefined) continue
+    if (Planner.detectClockConflict(test.harnesses, test.overridesById) !== undefined) continue
+
+    for (const mk of test.matrixBindings) {
+      matrixCounts.set(mk, (matrixCounts.get(mk) ?? 0) + 1)
+    }
+
+    for (const sh of test.harnesses) {
+      const resolved = Planner.collectAllHarnesses([sh.harness], test.overridesById)
+      for (const h of resolved) {
+        if (h.tier === "run") {
+          const ov = test.overridesById.get(h.id)
+          const mk = ov !== undefined && ov.harness === h && ov.matrixScopeKey.length > 0
+            ? ov.matrixScopeKey
+            : sh.matrixScopeKey
+          if (mk.length > 0) {
+            const prev = matrixTeardownByKey.get(mk) ?? defaultTeardownMs
+            matrixTeardownByKey.set(mk, maxTeardownMs(prev, [h]))
+          } else {
+            globalRunHarnesses.push(h)
+          }
         }
-      }
-
-      for (const h of Planner.collectAllHarnesses(Planner.unwrapScopedHarnesses(test.harnesses), overridesById)) {
         if (h.capacity._tag !== "Unbounded") {
-          const semKey = `cap:${h.id}`
+          const semKey = getCapacityKey(h, test.overridesById)
           if (!semaphores.has(semKey)) {
             const permits = h.capacity._tag === "Exclusive" ? 1 : Math.max(1, h.capacity.permits)
             semaphores.set(semKey, Semaphore.makeUnsafe(permits))
           }
         }
       }
+    }
 
-      for (const cb of test.concurrencyBindings) {
-        if (!semaphores.has(cb.key)) {
-          semaphores.set(cb.key, Semaphore.makeUnsafe(Math.max(1, cb.limit)))
-        }
+    for (const sb of test.suiteBindings) {
+      const existing = suiteStores.get(sb.key)
+      if (existing !== undefined) {
+        existing.remaining += 1
+      } else {
+        const tdMs = maxTeardownMs(defaultTeardownMs, [sb.harness])
+        suiteStores.set(sb.key, {
+          store: Stores.makeTierStore(tdMs, true),
+          harnessId: sb.harness.id,
+          remaining: 1
+        })
       }
     }
 
-    const resultById = new Map<string, Reporter.TestResult>()
-    const recordAndEmitResult = (result: Reporter.TestResult): Effect.Effect<Reporter.TestResult> =>
-      Effect.uninterruptible(
-        Effect.sync(() => {
-          resultById.set(result.id, result)
-        }).pipe(
-          Effect.andThen(emit({ _tag: "TestFinished", result })),
-          Effect.as(result)
-        )
-      )
+    for (const cb of test.concurrencyBindings) {
+      if (!semaphores.has(cb.key)) {
+        semaphores.set(cb.key, Semaphore.makeUnsafe(Math.max(1, cb.limit)))
+      }
+    }
+  }
 
-    const wrapSemaphores =
-      (keys: ReadonlyArray<string>) => <A, E, R>(eff: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
-        let wrapped = eff
-        for (let i = keys.length - 1; i >= 0; i--) {
-          const sem = semaphores.get(keys[i])
-          if (sem !== undefined) {
-            wrapped = sem.withPermits(1)(wrapped)
-          }
+  const runStore = Stores.makeTierStore(maxTeardownMs(defaultTeardownMs, globalRunHarnesses), true)
+  const matrixRunStores = new Map<string, {
+    readonly store: Stores.TierStore
+    remaining: number
+  }>()
+  for (const [mk, count] of matrixCounts) {
+    matrixRunStores.set(mk, {
+      store: Stores.makeTierStore(matrixTeardownByKey.get(mk) ?? defaultTeardownMs, true),
+      remaining: count
+    })
+  }
+
+  const resultById = new Map<string, Reporter.TestResult>()
+  const recordAndEmitResult = (result: Reporter.TestResult): Effect.Effect<Reporter.TestResult> =>
+    Effect.uninterruptible(
+      Effect.sync(() => {
+        resultById.set(result.id, result)
+      }).pipe(
+        Effect.andThen(emit({ _tag: "TestFinished", result })),
+        Effect.as(result)
+      )
+    )
+
+  const wrapSemaphores =
+    (keys: ReadonlyArray<string>) => <A, E, R>(eff: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
+      let wrapped = eff
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const sem = semaphores.get(keys[i])
+        if (sem !== undefined) {
+          wrapped = sem.withPermits(1)(wrapped)
         }
-        return wrapped
+      }
+      return wrapped
+    }
+
+  const runSingleTest = Effect.fnUntraced(
+    function*(planned: Planner.PlannedTest): Effect.fn.Return<Reporter.TestResult, typeof BAIL_SIGNAL> {
+      if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
+
+      if (planned.config.skipReason !== undefined) {
+        const skippedResult: Reporter.TestResult = {
+          id: planned.id,
+          path: [...planned.path],
+          name: planned.name,
+          tags: [...planned.config.tags],
+          site: planned.site,
+          status: "skipped",
+          attempts: 0,
+          durationMs: 0,
+          assertionCount: 0,
+          skipReason: planned.config.skipReason,
+          steps: [],
+          artifacts: []
+        }
+        return yield* recordAndEmitResult(skippedResult)
       }
 
-    const runSingleTest = Effect.fnUntraced(
-      function*(planned: Planner.PlannedTest): Effect.fn.Return<Reporter.TestResult, typeof BAIL_SIGNAL> {
-        if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
-
-        if (planned.config.skipReason !== undefined) {
-          const skippedResult: Reporter.TestResult = {
-            id: planned.id,
-            profile: planned.profile,
-            path: [...planned.path],
-            name: planned.name,
-            tags: [...planned.config.tags],
-            site: planned.site,
-            status: "skipped",
-            attempts: 0,
-            durationMs: 0,
-            assertionCount: 0,
-            skipReason: planned.config.skipReason,
-            steps: [],
-            artifacts: []
-          }
-          return yield* recordAndEmitResult(skippedResult)
+      const clockConflict = Planner.detectClockConflict(planned.harnesses, planned.overridesById)
+      if (clockConflict !== undefined) {
+        const conflictResult: Reporter.TestResult = {
+          id: planned.id,
+          path: [...planned.path],
+          name: planned.name,
+          tags: [...planned.config.tags],
+          site: planned.site,
+          status: "failed",
+          attempts: 0,
+          durationMs: 0,
+          assertionCount: 0,
+          failure: {
+            _tag: "PreRunViolation",
+            phase: "pre-run",
+            message: clockConflict
+          },
+          steps: [],
+          artifacts: []
         }
+        return yield* recordAndEmitResult(conflictResult)
+      }
 
-        const clockConflict = Planner.detectClockConflict(planned.harnesses, overridesById)
-        if (clockConflict !== undefined) {
-          const conflictResult: Reporter.TestResult = {
-            id: planned.id,
-            profile: planned.profile,
-            path: [...planned.path],
-            name: planned.name,
-            tags: [...planned.config.tags],
-            site: planned.site,
-            status: "failed",
-            attempts: 0,
-            durationMs: 0,
-            assertionCount: 0,
-            failure: {
-              _tag: "PreRunViolation",
-              phase: "pre-run",
-              message: clockConflict
-            },
-            steps: [],
-            artifacts: []
-          }
-          return yield* recordAndEmitResult(conflictResult)
+      const suiteByKey = new Map<string, Stores.TierStore>()
+      for (const sb of planned.suiteBindings) {
+        const entry = suiteStores.get(sb.key)
+        if (entry !== undefined) {
+          suiteByKey.set(sb.key, entry.store)
         }
+      }
 
-        const suiteByKey = new Map<string, Stores.TierStore>()
+      const matrixRunByKey = new Map<string, Stores.TierStore>()
+      for (const mk of planned.matrixBindings) {
+        const entry = matrixRunStores.get(mk)
+        if (entry !== undefined) {
+          matrixRunByKey.set(mk, entry.store)
+        }
+      }
+
+      const allTestHarnesses = Planner.collectAllHarnesses(
+        Planner.unwrapScopedHarnesses(planned.harnesses),
+        planned.overridesById
+      )
+      const baseTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.teardownTimeout))
+      const testTeardownMs = maxTeardownMs(
+        baseTeardownMs,
+        allTestHarnesses.filter((h) => h.tier === "test")
+      )
+      const attemptTeardownMs = maxTeardownMs(
+        baseTeardownMs,
+        allTestHarnesses.filter((h) => h.tier === "attempt")
+      )
+      const testTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.timeout))
+
+      const testStore = Stores.makeTierStore(testTeardownMs, true)
+      let testStartMs: number | undefined = undefined
+
+      // Canonical three-level lock order prevents deadlocks and head-of-line blocking:
+      // Level 1: subtree concurrency bindings (held across retries & testStore teardown so
+      //          sequential suites preserve strict test-by-test ordering and LIFO teardown).
+      // Level 2: harness ResourceCapacity permits (acquired per attempt before TestStarted & timeout).
+      // Level 3: global concurrency semaphore (innermost leaf lock bounding active test attempts).
+      const subtreeSemaphoreKeys = Array.from(
+        new Set(planned.concurrencyBindings.map((cb) => cb.key))
+      ).sort()
+      const capacitySemaphoreKeys = Array.from(
+        new Set(
+          allTestHarnesses
+            .filter((h) => h.capacity._tag !== "Unbounded")
+            .map((h) => getCapacityKey(h, planned.overridesById))
+        )
+      ).sort()
+
+      const withSubtreePermits = wrapSemaphores(subtreeSemaphoreKeys)
+      const withCapacityPermits = wrapSemaphores(capacitySemaphoreKeys)
+
+      const buildEnv: Omit<Stores.HarnessBuildEnv, "onAppServer"> = {
+        overridesById: planned.overridesById,
+        platformContext: platformContext as Context.Context<unknown>,
+        liveClock,
+        defaultTeardownMs,
+        defaultTestTimeoutMs: testTimeoutMs,
+        inlineIds,
+        nextInlineId: () => ++inlineCounter,
+        overrideIds,
+        nextOverrideId: () => ++overrideCounter,
+        emit
+      }
+
+      const collectOuterScopes = (): ReadonlyArray<Scope.Scope> => {
+        const scopes: Array<Scope.Scope> = [...runStore.trackedScopes, ...testStore.trackedScopes]
+        for (const mk of planned.matrixBindings) {
+          const entry = matrixRunStores.get(mk)
+          if (entry !== undefined) {
+            for (const s of entry.store.trackedScopes) scopes.push(s)
+          }
+        }
         for (const sb of planned.suiteBindings) {
           const entry = suiteStores.get(sb.key)
           if (entry !== undefined) {
-            suiteByKey.set(sb.key, entry.store)
+            for (const s of entry.store.trackedScopes) scopes.push(s)
           }
         }
+        return scopes
+      }
 
-        const allTestHarnesses = Planner.collectAllHarnesses(
-          Planner.unwrapScopedHarnesses(planned.harnesses),
-          overridesById
+      let attemptNumber = 0
+      let finalStatus: Reporter.TestResult["status"] = "failed"
+      let finalFailure: Reporter.TestFailure | undefined = undefined
+      let finalSteps: Array<Reporter.StepNode> = []
+      let finalArtifacts: Array<Reporter.ArtifactRef> = []
+      let finalAssertions = 0
+      const priorFailures: Array<Reporter.FailedAttempt> = []
+
+      const retrySchedule = planned.config.retrySchedule ??
+        (planned.config.retries > 0 ? Schedule.recurs(planned.config.retries) : undefined)
+
+      const retryStep = retrySchedule !== undefined
+        ? yield* Schedule.toStepWithSleep(retrySchedule).pipe(
+          Effect.provideContext(platformContext as Context.Context<unknown>),
+          Effect.provideService(Clock.Clock, liveClock)
         )
-        const baseTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.teardownTimeout))
-        const testTeardownMs = maxTeardownMs(
-          baseTeardownMs,
-          allTestHarnesses.filter((h) => h.tier === "test")
-        )
-        const attemptTeardownMs = maxTeardownMs(
-          baseTeardownMs,
-          allTestHarnesses.filter((h) => h.tier === "attempt")
-        )
-        const testTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.timeout))
+        : undefined
 
-        const testStore = Stores.makeTierStore(testTeardownMs, true)
-        let testStartMs: number | undefined = undefined
-
-        // Canonical two-level lock order prevents deadlocks:
-        // Level 1: subtree concurrency bindings (held across retries & testStore teardown so
-        //          sequential suites preserve strict test-by-test ordering and LIFO teardown).
-        // Level 2: harness ResourceCapacity permits (acquired per attempt before TestStarted & timeout).
-        const subtreeSemaphoreKeys = Array.from(
-          new Set(planned.concurrencyBindings.map((cb) => cb.key))
-        ).sort()
-        const capacitySemaphoreKeys = Array.from(
-          new Set(
-            allTestHarnesses
-              .filter((h) => h.capacity._tag !== "Unbounded")
-              .map((h) => `cap:${h.id}`)
-          )
-        ).sort()
-
-        const withSubtreePermits = wrapSemaphores(subtreeSemaphoreKeys)
-        const withCapacityPermits = wrapSemaphores(capacitySemaphoreKeys)
-
-        const buildEnv: Omit<Stores.HarnessBuildEnv, "onAppServer"> = {
-          profileName: profile.name,
-          overridesById,
-          platformContext: platformContext as Context.Context<unknown>,
-          liveClock,
-          defaultTeardownMs,
-          defaultTestTimeoutMs: testTimeoutMs,
-          inlineIds,
-          nextInlineId: () => ++inlineCounter,
-          emit
-        }
-
-        const collectOuterScopes = (): ReadonlyArray<Scope.Scope> => {
-          const scopes: Array<Scope.Scope> = [...runStore.trackedScopes, ...testStore.trackedScopes]
-          for (const sb of planned.suiteBindings) {
-            const entry = suiteStores.get(sb.key)
-            if (entry !== undefined) {
-              for (const s of entry.store.trackedScopes) scopes.push(s)
-            }
-          }
-          return scopes
-        }
-
-        let attemptNumber = 0
-        let finalStatus: Reporter.TestResult["status"] = "failed"
-        let finalFailure: Reporter.TestFailure | undefined = undefined
-        let finalSteps: Array<Reporter.StepNode> = []
-        let finalArtifacts: Array<Reporter.ArtifactRef> = []
-        let finalAssertions = 0
-        const priorFailures: Array<Reporter.FailedAttempt> = []
-
-        const retrySchedule = planned.config.retrySchedule ??
-          (planned.config.retries > 0 ? Schedule.recurs(planned.config.retries) : undefined)
-
-        const retryStep = retrySchedule !== undefined
-          ? yield* Schedule.toStepWithSleep(retrySchedule).pipe(
-            Effect.provideContext(platformContext as Context.Context<unknown>),
-            Effect.provideService(Clock.Clock, liveClock)
-          )
-          : undefined
-
-        const attemptLoop: Effect.Effect<void, typeof BAIL_SIGNAL> = Effect.gen(function*() {
-          while (true) {
-            if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
-            attemptNumber += 1
-            const attemptStore = Stores.makeTierStore(attemptTeardownMs, false)
-            const { attemptDurationMs, outcome } = yield* withCapacityPermits(
+      const attemptLoop: Effect.Effect<void, typeof BAIL_SIGNAL> = Effect.gen(function*() {
+        while (true) {
+          if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
+          attemptNumber += 1
+          const attemptStore = Stores.makeTierStore(attemptTeardownMs, false)
+          const { attemptDurationMs, outcome } = yield* withCapacityPermits(
+            globalConcurrencySemaphore.withPermits(1)(
               Effect.gen(function*() {
                 if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
                 const attemptStartMs = liveClock.currentTimeMillisUnsafe()
@@ -299,7 +364,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                 yield* emit({
                   _tag: "TestStarted",
                   id: planned.id,
-                  profile: planned.profile,
                   path: planned.path,
                   attempt: attemptNumber
                 })
@@ -309,6 +373,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                   attemptNumber,
                   stores: {
                     run: runStore,
+                    matrixRunByKey,
                     suiteByKey,
                     test: testStore,
                     attempt: attemptStore
@@ -330,44 +395,34 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                 }
               })
             )
+          )
 
-            finalStatus = outcome.status
-            finalFailure = outcome.failure
-            finalSteps = outcome.steps
-            finalArtifacts = outcome.artifacts
-            finalAssertions = outcome.assertionCount
+          finalStatus = outcome.status
+          finalFailure = outcome.failure
+          finalSteps = outcome.steps
+          finalArtifacts = outcome.artifacts
+          finalAssertions = outcome.assertionCount
 
-            if (
-              finalStatus === "passed" || finalStatus === "blocked" || retryStep === undefined ||
-              finalFailure === undefined
-            ) {
-              break
-            }
+          if (
+            finalStatus === "passed" || finalStatus === "blocked" || retryStep === undefined ||
+            finalFailure === undefined
+          ) {
+            break
+          }
 
-            const stepExit = yield* Effect.exit(
-              retryStep(finalFailure).pipe(
-                Effect.provideContext(platformContext as Context.Context<unknown>),
-                Effect.provideService(Clock.Clock, liveClock)
-              )
+          const stepExit = yield* Effect.exit(
+            retryStep(finalFailure).pipe(
+              Effect.provideContext(platformContext as Context.Context<unknown>),
+              Effect.provideService(Clock.Clock, liveClock)
             )
-            if (Exit.isFailure(stepExit)) {
-              if (Pull.isDoneCause(stepExit.cause)) {
-                break
-              }
-              if (Cause.hasInterruptsOnly(stepExit.cause)) {
-                return yield* Effect.failCause(stepExit.cause as Cause.Cause<never>)
-              }
-              priorFailures.push({
-                attempt: attemptNumber,
-                durationMs: attemptDurationMs,
-                failure: finalFailure,
-                steps: finalSteps,
-                artifacts: finalArtifacts
-              })
-              finalFailure = Classify.classifyCause(stepExit.cause, "execution")
+          )
+          if (Exit.isFailure(stepExit)) {
+            if (Pull.isDoneCause(stepExit.cause)) {
               break
             }
-
+            if (Cause.hasInterruptsOnly(stepExit.cause)) {
+              return yield* Effect.failCause(stepExit.cause as Cause.Cause<never>)
+            }
             priorFailures.push({
               attempt: attemptNumber,
               durationMs: attemptDurationMs,
@@ -375,153 +430,199 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               steps: finalSteps,
               artifacts: finalArtifacts
             })
+            finalFailure = Classify.classifyCause(stepExit.cause, "execution")
+            break
           }
-        })
 
-        let suiteDecremented = false
-        const decrementSuiteStores = Effect.fnUntraced(function*(suiteScopeExit: Exit.Exit<unknown, unknown>) {
-          if (suiteDecremented) return
-          suiteDecremented = true
-          for (let i = planned.suiteBindings.length - 1; i >= 0; i--) {
-            const sb = planned.suiteBindings[i]
-            const entry = suiteStores.get(sb.key)
-            if (entry !== undefined) {
-              entry.remaining -= 1
-              if (entry.remaining === 0) {
-                suiteStores.delete(sb.key)
-                const suiteTd = yield* Stores.closeScopeWithLiveTimeout(
-                  entry.store.scope,
-                  suiteScopeExit,
-                  liveClock,
-                  entry.store.teardownBudgetMs,
-                  sb.harness.id
-                )
-                if (suiteTd !== undefined) {
-                  teardownFailures.push(suiteTd)
-                }
+          priorFailures.push({
+            attempt: attemptNumber,
+            durationMs: attemptDurationMs,
+            failure: finalFailure,
+            steps: finalSteps,
+            artifacts: finalArtifacts
+          })
+        }
+      })
+
+      let sharedDecremented = false
+      const decrementSharedStores = Effect.fnUntraced(function*(sharedScopeExit: Exit.Exit<unknown, unknown>) {
+        if (sharedDecremented) return
+        sharedDecremented = true
+        for (let i = planned.suiteBindings.length - 1; i >= 0; i--) {
+          const sb = planned.suiteBindings[i]
+          const entry = suiteStores.get(sb.key)
+          if (entry !== undefined) {
+            entry.remaining -= 1
+            if (entry.remaining === 0) {
+              suiteStores.delete(sb.key)
+              const suiteTd = yield* Stores.closeScopeWithLiveTimeout(
+                entry.store.scope,
+                sharedScopeExit,
+                liveClock,
+                entry.store.teardownBudgetMs,
+                sb.harness.id
+              )
+              if (suiteTd !== undefined) {
+                teardownFailures.push(suiteTd)
               }
             }
           }
-        })
+        }
+        for (let i = planned.matrixBindings.length - 1; i >= 0; i--) {
+          const mk = planned.matrixBindings[i]
+          const entry = matrixRunStores.get(mk)
+          if (entry !== undefined) {
+            entry.remaining -= 1
+            if (entry.remaining === 0) {
+              matrixRunStores.delete(mk)
+              const matrixTd = yield* Stores.closeScopeWithLiveTimeout(
+                entry.store.scope,
+                sharedScopeExit,
+                liveClock,
+                entry.store.teardownBudgetMs,
+                `${mk}:run`
+              )
+              if (matrixTd !== undefined) {
+                teardownFailures.push(matrixTd)
+              }
+            }
+          }
+        }
+      })
 
-        yield* withSubtreePermits(
-          attemptLoop.pipe(
-            Effect.onExit((exit) =>
-              Effect.gen(function*() {
-                const testScopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit)
-                  ? exit
-                  : finalFailure !== undefined
-                  ? Exit.fail(finalFailure)
-                  : Exit.void
-                const testTdFailure = yield* Stores.closeScopeWithLiveTimeout(
-                  testStore.scope,
-                  testScopeExit,
-                  liveClock,
-                  testStore.teardownBudgetMs
-                )
-                if (testTdFailure !== undefined) {
-                  if (Exit.isSuccess(exit) && finalFailure === undefined) {
-                    finalStatus = "failed"
-                    finalFailure = testTdFailure
-                  } else {
-                    teardownFailures.push(testTdFailure)
-                  }
-                }
-
-                const suiteScopeExit: Exit.Exit<unknown, unknown> =
-                  Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? exit : Exit.void
-                yield* decrementSuiteStores(suiteScopeExit)
-              })
-            )
-          )
-        ).pipe(
+      yield* withSubtreePermits(
+        attemptLoop.pipe(
           Effect.onExit((exit) =>
-            decrementSuiteStores(
-              Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? exit : Exit.void
-            )
+            Effect.gen(function*() {
+              const testScopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit)
+                ? exit
+                : finalFailure !== undefined
+                ? Exit.fail(finalFailure)
+                : Exit.void
+              const testTdFailure = yield* Stores.closeScopeWithLiveTimeout(
+                testStore.scope,
+                testScopeExit,
+                liveClock,
+                testStore.teardownBudgetMs
+              )
+              if (testTdFailure !== undefined) {
+                if (Exit.isSuccess(exit) && finalFailure === undefined) {
+                  finalStatus = "failed"
+                  finalFailure = testTdFailure
+                } else {
+                  teardownFailures.push(testTdFailure)
+                }
+              }
+
+              const sharedScopeExit: Exit.Exit<unknown, unknown> =
+                Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? exit : Exit.void
+              yield* decrementSharedStores(sharedScopeExit)
+            })
           )
         )
-
-        const isFlaky = (finalStatus as Reporter.TestResult["status"]) === "passed" && attemptNumber > 1
-        const result: Reporter.TestResult = {
-          id: planned.id,
-          profile: planned.profile,
-          path: [...planned.path],
-          name: planned.name,
-          tags: [...planned.config.tags],
-          site: planned.site,
-          status: finalStatus,
-          attempts: attemptNumber,
-          ...(isFlaky ? { flaky: true } : {}),
-          durationMs: testStartMs !== undefined ? Math.max(0, liveClock.currentTimeMillisUnsafe() - testStartMs) : 0,
-          assertionCount: finalAssertions,
-          ...(finalAssertions === 0 && planned.config.allowZeroAssertionsReason !== undefined
-            ? { zeroAssertionsReason: planned.config.allowZeroAssertionsReason }
-            : {}),
-          ...(finalFailure !== undefined ? { failure: finalFailure } : {}),
-          ...(priorFailures.length > 0 ? { priorFailures } : {}),
-          steps: finalSteps,
-          artifacts: finalArtifacts
-        }
-
-        return yield* recordAndEmitResult(result)
-      }
-    )
-
-    const effectiveConcurrency = options.concurrency ?? profile.concurrency ?? plan.defaultConcurrency
-
-    const runProfileBody = Effect.gen(function*() {
-      yield* Effect.forEach(
-        tests,
-        (t) =>
-          Effect.gen(function*() {
-            if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
-            const result = yield* runSingleTest(t)
-            if (options.bail === true && (result.status === "failed" || result.status === "blocked")) {
-              bailed = true
-              return yield* Effect.fail(BAIL_SIGNAL)
-            }
-          }),
-        { concurrency: Math.max(1, effectiveConcurrency), discard: true }
       ).pipe(
-        Effect.catch(() => Effect.void)
+        Effect.onExit((exit) =>
+          decrementSharedStores(
+            Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? exit : Exit.void
+          )
+        )
       )
 
-      for (const t of tests) {
-        const r = resultById.get(t.id)
-        if (r !== undefined) allResults.push(r)
+      const isFlaky = (finalStatus as Reporter.TestResult["status"]) === "passed" && attemptNumber > 1
+      const result: Reporter.TestResult = {
+        id: planned.id,
+        path: [...planned.path],
+        name: planned.name,
+        tags: [...planned.config.tags],
+        site: planned.site,
+        status: finalStatus,
+        attempts: attemptNumber,
+        ...(isFlaky ? { flaky: true } : {}),
+        durationMs: testStartMs !== undefined ? Math.max(0, liveClock.currentTimeMillisUnsafe() - testStartMs) : 0,
+        assertionCount: finalAssertions,
+        ...(finalAssertions === 0 && planned.config.allowZeroAssertionsReason !== undefined
+          ? { zeroAssertionsReason: planned.config.allowZeroAssertionsReason }
+          : {}),
+        ...(finalFailure !== undefined ? { failure: finalFailure } : {}),
+        ...(priorFailures.length > 0 ? { priorFailures } : {}),
+        steps: finalSteps,
+        artifacts: finalArtifacts
       }
-    })
 
-    yield* runProfileBody.pipe(
-      Effect.onExit((exit) =>
-        Effect.gen(function*() {
-          const scopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit) ? exit : Exit.void
-          const remainingSuites = Array.from(suiteStores.entries()).reverse()
-          suiteStores.clear()
-          for (const [, entry] of remainingSuites) {
-            const td = yield* Stores.closeScopeWithLiveTimeout(
-              entry.store.scope,
-              scopeExit,
-              liveClock,
-              entry.store.teardownBudgetMs,
-              entry.harnessId
-            )
-            if (td !== undefined) teardownFailures.push(td)
+      return yield* recordAndEmitResult(result)
+    }
+  )
+
+  const executeUnit = (unit: Planner.ExecutionUnit): Effect.Effect<void, typeof BAIL_SIGNAL> => {
+    switch (unit._tag) {
+      case "Test":
+        return Effect.gen(function*() {
+          if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
+          const result = yield* runSingleTest(unit.test)
+          if (options.bail === true && (result.status === "failed" || result.status === "blocked")) {
+            bailed = true
+            return yield* Effect.fail(BAIL_SIGNAL)
           }
+        })
+      case "Sequential":
+        return Effect.forEach(unit.items, executeUnit, { concurrency: 1, discard: true })
+      case "Parallel":
+        return Effect.forEach(unit.items, executeUnit, { concurrency: "unbounded", discard: true })
+    }
+  }
 
-          const runTd = yield* Stores.closeScopeWithLiveTimeout(
-            runStore.scope,
+  const runBody = Effect.gen(function*() {
+    yield* executeUnit(plannedRun.execution).pipe(
+      Effect.catch(() => Effect.void)
+    )
+
+    for (const t of tests) {
+      const r = resultById.get(t.id)
+      if (r !== undefined) allResults.push(r)
+    }
+  })
+
+  yield* runBody.pipe(
+    Effect.onExit((exit) =>
+      Effect.gen(function*() {
+        const scopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit) ? exit : Exit.void
+        const remainingSuites = Array.from(suiteStores.entries()).reverse()
+        suiteStores.clear()
+        for (const [, entry] of remainingSuites) {
+          const td = yield* Stores.closeScopeWithLiveTimeout(
+            entry.store.scope,
             scopeExit,
             liveClock,
-            runStore.teardownBudgetMs,
-            `${profile.name}:run`
+            entry.store.teardownBudgetMs,
+            entry.harnessId
           )
-          if (runTd !== undefined) teardownFailures.push(runTd)
-        })
-      )
+          if (td !== undefined) teardownFailures.push(td)
+        }
+
+        const remainingMatrixRuns = Array.from(matrixRunStores.entries()).reverse()
+        matrixRunStores.clear()
+        for (const [mk, entry] of remainingMatrixRuns) {
+          const td = yield* Stores.closeScopeWithLiveTimeout(
+            entry.store.scope,
+            scopeExit,
+            liveClock,
+            entry.store.teardownBudgetMs,
+            `${mk}:run`
+          )
+          if (td !== undefined) teardownFailures.push(td)
+        }
+
+        const runTd = yield* Stores.closeScopeWithLiveTimeout(
+          runStore.scope,
+          scopeExit,
+          liveClock,
+          runStore.teardownBudgetMs,
+          "run"
+        )
+        if (runTd !== undefined) teardownFailures.push(runTd)
+      })
     )
-  }
+  )
 
   let passed = 0
   let flaky = 0

@@ -112,7 +112,7 @@ When running a `kurogo/testing` manifest in CI:
 CI=true node test/runner.ts --forbid-only --artifacts-dir .test-artifacts --json
 ```
 
-See the [Test Runner guide](/test-runner) for full manifest, profile, and CLI details.
+See the [Test Runner guide](/test-runner) for full setup, `Spec.matrix`, and CLI details.
 
 ## Docker and Linux shared libraries
 

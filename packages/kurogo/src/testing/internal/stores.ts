@@ -247,6 +247,7 @@ export interface HarnessContextResult {
 /** @internal */
 export interface TierStoreBundle {
   readonly run: TierStore
+  readonly matrixRunByKey: ReadonlyMap<string, TierStore>
   readonly suiteByKey: ReadonlyMap<string, TierStore>
   readonly test: TierStore
   readonly attempt: TierStore
@@ -254,14 +255,18 @@ export interface TierStoreBundle {
 
 /** @internal */
 export interface HarnessBuildEnv {
-  readonly profileName: string
-  readonly overridesById: ReadonlyMap<string, Ast.HarnessInternal>
+  readonly overridesById: ReadonlyMap<
+    string,
+    { readonly harness: Ast.HarnessInternal; readonly matrixScopeKey: string }
+  >
   readonly platformContext: Context.Context<unknown>
   readonly liveClock: Clock.Clock
   readonly defaultTeardownMs: number
   readonly defaultTestTimeoutMs: number
   readonly inlineIds: WeakMap<Ast.HarnessInternal, number>
   readonly nextInlineId: () => number
+  readonly overrideIds: WeakMap<Ast.HarnessInternal, number>
+  readonly nextOverrideId: () => number
   readonly emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>
   readonly onAppServer: (server: ServerHarness.AppServer["Service"]) => Effect.Effect<void>
 }
@@ -274,14 +279,47 @@ const firstLineOf = (message: string): string => {
   return message
 }
 
+const getOverrideSeq = (
+  harness: Ast.HarnessInternal,
+  overrideIds: WeakMap<Ast.HarnessInternal, number>,
+  nextOverrideId: () => number
+): number => {
+  let seq = overrideIds.get(harness)
+  if (seq === undefined) {
+    seq = nextOverrideId()
+    overrideIds.set(harness, seq)
+  }
+  return seq
+}
+
+const getEffectiveUpstreamKey = (
+  rawHarness: Ast.HarnessInternal,
+  env: HarnessBuildEnv,
+  seen: Set<Ast.HarnessInternal> = new Set()
+): string => {
+  const ov = env.overridesById.get(rawHarness.id)
+  const harness = ov !== undefined ? ov.harness : rawHarness
+  const selfTag = ov !== undefined
+    ? `${harness.id}~ov#${getOverrideSeq(harness, env.overrideIds, env.nextOverrideId)}`
+    : harness.id
+  if (seen.has(harness) || harness.upstreams.length === 0) return selfTag
+  seen.add(harness)
+  const ups = harness.upstreams.map((up) => `${getEffectiveUpstreamKey(up.harness, env, seen)}${up.merge ? "+" : ""}`)
+  seen.delete(harness)
+  return `${selfTag}(${ups.join(",")})`
+}
+
 const getCacheKey = (
   harness: Ast.HarnessInternal,
-  matrixScopeKey: string,
+  isOverridden: boolean,
+  effectiveMatrixKey: string,
   env: HarnessBuildEnv,
   upstreamKeys: ReadonlyArray<string>
 ): string => {
   let baseKey: string
-  if (harness.explicitId) {
+  if (isOverridden) {
+    baseKey = `${harness.id}~ov#${getOverrideSeq(harness, env.overrideIds, env.nextOverrideId)}`
+  } else if (harness.explicitId) {
     baseKey = harness.id
   } else {
     let seq = env.inlineIds.get(harness)
@@ -292,8 +330,8 @@ const getCacheKey = (
     baseKey = `${harness.id}#${seq}`
   }
   const parts = [baseKey]
-  if (harness.tier === "run" && matrixScopeKey.length > 0) {
-    parts.push(`@${matrixScopeKey}`)
+  if (harness.tier === "run" && effectiveMatrixKey.length > 0) {
+    parts.push(`@${effectiveMatrixKey}`)
   }
   if (upstreamKeys.length > 0) {
     parts.push(`(${upstreamKeys.join(",")})`)
@@ -305,8 +343,8 @@ const getCacheKey = (
  * Builds `rawHarness` at its declared lifecycle tier inside `stores`, keeping
  * ambient services partitioned by tier (so narrower-tier services never leak
  * into wider-tier builds or wider-tier upstreams), isolating matrix-scoped
- * `"run"` harnesses in unparented per-branch `MemoMap`s, and guarding
- * single-flight cache construction with `Effect.uninterruptibleMask`.
+ * `"run"` harnesses in per-branch stores, and guarding single-flight cache
+ * construction with `Effect.uninterruptibleMask`.
  *
  * @internal
  */
@@ -321,10 +359,15 @@ export const buildHarnessInStores = (
   suiteBindingKeys?: ReadonlyMap<Ast.HarnessInternal, string> | undefined
 ): Effect.Effect<HarnessContextResult> =>
   Effect.suspend(() => {
-    const harness = env.overridesById.get(rawHarness.id) ?? rawHarness
+    const ov = env.overridesById.get(rawHarness.id)
+    const harness = ov !== undefined ? ov.harness : rawHarness
+    const isOverridden = ov !== undefined
+    const effectiveMatrixKey = ov !== undefined && ov.matrixScopeKey.length > 0
+      ? ov.matrixScopeKey
+      : matrixScopeKey
     const resolvedSuiteKey = suiteBindingKey ?? suiteBindingKeys?.get(harness)
     const store: TierStore = harness.tier === "run"
-      ? stores.run
+      ? (effectiveMatrixKey.length > 0 ? stores.matrixRunByKey.get(effectiveMatrixKey) ?? stores.run : stores.run)
       : harness.tier === "suite"
       ? (resolvedSuiteKey !== undefined ? stores.suiteByKey.get(resolvedSuiteKey) : undefined) ?? stores.test
       : harness.tier === "test"
@@ -334,9 +377,9 @@ export const buildHarnessInStores = (
     const isSharedTier = harness.tier === "run" || harness.tier === "suite"
     const shouldDedupe = harness.tier !== "attempt" || (harness.explicitId && harness.playPreset === undefined)
     const upstreamKeyList = harness.upstreams.map((up) =>
-      `${(env.overridesById.get(up.harness.id) ?? up.harness).id}${up.merge ? "+" : ""}`
+      `${getEffectiveUpstreamKey(up.harness, env)}${up.merge ? "+" : ""}`
     )
-    const cacheKey = getCacheKey(harness, matrixScopeKey, env, upstreamKeyList)
+    const cacheKey = getCacheKey(harness, isOverridden, effectiveMatrixKey, env, upstreamKeyList)
 
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
@@ -393,7 +436,7 @@ export const buildHarnessInStores = (
           for (const up of harness.upstreams) {
             const upResult = yield* buildHarnessInStores(
               up.harness,
-              matrixScopeKey,
+              effectiveMatrixKey,
               stores,
               buildTierContexts,
               attemptHooksContext,
@@ -473,6 +516,7 @@ export const buildHarnessInStores = (
           )
 
           const buildDurationMs = Math.max(0, env.liveClock.currentTimeMillisUnsafe() - buildStartMs)
+          const branchMeta = effectiveMatrixKey.length > 0 ? { branch: effectiveMatrixKey } : {}
 
           if (timedOut) {
             const failure: Reporter.TestFailure = {
@@ -482,7 +526,7 @@ export const buildHarnessInStores = (
               tier: harness.tier,
               message: `Harness "${harness.id}" build timed out after ${rawBuildTimeoutMs}ms`
             }
-            yield* env.emit({ _tag: "HarnessFailed", profile: env.profileName, harnessId: harness.id, failure })
+            yield* env.emit({ _tag: "HarnessFailed", harnessId: harness.id, failure, ...branchMeta })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
@@ -502,7 +546,7 @@ export const buildHarnessInStores = (
               tier: harness.tier,
               message: Cause.pretty(buildExit.cause)
             }
-            yield* env.emit({ _tag: "HarnessFailed", profile: env.profileName, harnessId: harness.id, failure })
+            yield* env.emit({ _tag: "HarnessFailed", harnessId: harness.id, failure, ...branchMeta })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
@@ -526,10 +570,10 @@ export const buildHarnessInStores = (
           if (isSharedTier) {
             yield* env.emit({
               _tag: "HarnessBuilt",
-              profile: env.profileName,
               harnessId: harness.id,
               tier: harness.tier,
-              durationMs: buildDurationMs
+              durationMs: buildDurationMs,
+              ...branchMeta
             })
           }
           return {

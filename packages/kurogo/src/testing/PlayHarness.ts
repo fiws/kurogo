@@ -286,7 +286,7 @@ export const workbenchUrl = (
  * Derives a {@link Workbench.Workbench} harness directly from an
  * {@link ServerHarness.AppServer} harness, forwarding its dynamic URL into
  * `Workbench.layer(...)` while keeping {@link BrowserPool.BrowserPool} open for
- * cross-browser matrix profiles.
+ * cross-browser `Spec.matrix` branches.
  *
  * @stability experimental
  * @category constructors

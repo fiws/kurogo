@@ -9,18 +9,8 @@ import * as Ast from "./ast.ts"
 import * as InternalPlayPreset from "./playPreset.ts"
 
 /** @internal */
-export interface ProfileConfigInternal {
-  readonly name: string
-  readonly tags: ReadonlyArray<string>
-  readonly harness?: Ast.HarnessInternal | undefined
-  readonly overrides: ReadonlyArray<Ast.HarnessOverrideInternal>
-  readonly concurrency?: number | undefined
-}
-
-/** @internal */
 export interface RunPlanInternal {
   readonly specs: ReadonlyArray<Ast.SpecNode>
-  readonly profiles: ReadonlyArray<ProfileConfigInternal>
   readonly artifactsDir?: string | undefined
   readonly defaultArtifactPolicy: PlayHarness.ArtifactPolicy
   readonly defaultTimeout: Duration.Input
@@ -32,7 +22,6 @@ export interface RunPlanInternal {
 export interface RunOptionsInternal {
   readonly filter?: string | ReadonlyArray<string> | undefined
   readonly tag?: string | ReadonlyArray<string> | undefined
-  readonly profile?: string | ReadonlyArray<string> | undefined
   readonly seed?: number | undefined
   readonly replay?: string | undefined
   readonly forbidOnly?: boolean | undefined
@@ -59,6 +48,12 @@ export interface EffectiveConfig {
 }
 
 /** @internal */
+export interface ScopedOverride {
+  readonly harness: Ast.HarnessInternal
+  readonly matrixScopeKey: string
+}
+
+/** @internal */
 export interface ScopedHarness {
   readonly harness: Ast.HarnessInternal
   readonly matrixScopeKey: string
@@ -81,7 +76,6 @@ export interface ConcurrencyBinding {
 /** @internal */
 export interface ListedTest {
   readonly id: string
-  readonly profile: string
   readonly path: ReadonlyArray<string>
   readonly name: string
   readonly tags: ReadonlyArray<string>
@@ -91,25 +85,23 @@ export interface ListedTest {
 }
 
 /** @internal */
-export interface PlannedProfileEntry {
-  readonly profile: ProfileConfigInternal
-  readonly overridesById: ReadonlyMap<string, Ast.HarnessInternal>
-  readonly tests: ReadonlyArray<PlannedTest>
-}
+export type ExecutionUnit =
+  | { readonly _tag: "Test"; readonly test: PlannedTest }
+  | { readonly _tag: "Sequential"; readonly items: ReadonlyArray<ExecutionUnit> }
+  | { readonly _tag: "Parallel"; readonly items: ReadonlyArray<ExecutionUnit> }
 
 /** @internal */
 export interface PlannedRun {
-  readonly profiles: ReadonlyArray<PlannedProfileEntry>
+  readonly execution: ExecutionUnit
+  readonly plannedTests: ReadonlyArray<PlannedTest>
   readonly tests: ReadonlyArray<ListedTest>
   readonly totalTests: number
-  readonly profileNames: ReadonlyArray<string>
   readonly preRunFailures: ReadonlyArray<Reporter.TestFailure>
 }
 
 /** @internal */
 export interface PlannedTest {
   readonly id: string
-  readonly profile: string
   readonly path: ReadonlyArray<string>
   readonly name: string
   readonly site: string
@@ -119,20 +111,22 @@ export interface PlannedTest {
   readonly propRun?: ((values: ReadonlyArray<unknown>) => Effect.Effect<unknown, unknown, unknown>) | undefined
   readonly propOptions?: Spec.PropOptions | undefined
   readonly harnesses: ReadonlyArray<ScopedHarness>
+  readonly matrixBindings: ReadonlyArray<string>
   readonly suiteBindings: ReadonlyArray<SuiteBinding>
   readonly concurrencyBindings: ReadonlyArray<ConcurrencyBinding>
+  readonly overridesById: ReadonlyMap<string, ScopedOverride>
   readonly config: EffectiveConfig
 }
 
 /** @internal */
 export const collectAllHarnesses = (
   harnesses: ReadonlyArray<Ast.HarnessInternal>,
-  overridesById?: ReadonlyMap<string, Ast.HarnessInternal> | undefined
+  overridesById?: ReadonlyMap<string, ScopedOverride> | undefined
 ): Array<Ast.HarnessInternal> => {
   const out: Array<Ast.HarnessInternal> = []
   const seen = new Set<Ast.HarnessInternal>()
   const walk = (raw: Ast.HarnessInternal) => {
-    const h = overridesById?.get(raw.id) ?? raw
+    const h = overridesById?.get(raw.id)?.harness ?? raw
     if (seen.has(h)) return
     seen.add(h)
     for (const up of h.upstreams) walk(up.harness)
@@ -150,7 +144,7 @@ export const unwrapScopedHarnesses = (
 /** @internal */
 export const detectClockConflict = (
   scopedHarnesses: ReadonlyArray<ScopedHarness>,
-  overridesById: ReadonlyMap<string, Ast.HarnessInternal>
+  overridesById: ReadonlyMap<string, ScopedOverride>
 ): string | undefined => {
   const all = collectAllHarnesses(unwrapScopedHarnesses(scopedHarnesses), overridesById)
   const virtualH = all.find((h) => h.clock === "virtual")
@@ -164,7 +158,7 @@ export const detectClockConflict = (
 /** @internal */
 export const getTestClockKind = (
   scopedHarnesses: ReadonlyArray<ScopedHarness>,
-  overridesById: ReadonlyMap<string, Ast.HarnessInternal>
+  overridesById: ReadonlyMap<string, ScopedOverride>
 ): "none" | "strict-virtual" | "bridged" => {
   const all = collectAllHarnesses(unwrapScopedHarnesses(scopedHarnesses), overridesById)
   const strict = all.find((h) => h.clock === "virtual")
@@ -208,13 +202,23 @@ const coalesceAdjacentPlayPresets = (
   return result
 }
 
+const collapseUnits = (
+  tag: "Parallel" | "Sequential",
+  items: ReadonlyArray<ExecutionUnit>
+): ExecutionUnit => {
+  if (items.length === 1) return items[0]
+  return { _tag: tag, items }
+}
+
 /** @internal */
 export const flattenSpecs = (
-  profile: ProfileConfigInternal,
   nodes: ReadonlyArray<Ast.SpecNode>,
-  baseConfig: EffectiveConfig,
-  overridesById: ReadonlyMap<string, Ast.HarnessInternal>
-): { readonly tests: Array<PlannedTest>; readonly hasOnly: boolean } => {
+  baseConfig: EffectiveConfig
+): {
+  readonly tests: Array<PlannedTest>
+  readonly execution: ExecutionUnit
+  readonly hasOnly: boolean
+} => {
   const tests: Array<PlannedTest> = []
   let suiteProvideCounter = 0
   let concurrencyCounter = 0
@@ -222,13 +226,14 @@ export const flattenSpecs = (
 
   const appendSuiteBindings = (
     existing: ReadonlyArray<SuiteBinding>,
-    rawHarness: Ast.HarnessInternal
+    rawHarness: Ast.HarnessInternal,
+    overridesById: ReadonlyMap<string, ScopedOverride>
   ): {
     readonly suiteBindings: ReadonlyArray<SuiteBinding>
     readonly suiteBindingKey?: string | undefined
     readonly suiteBindingKeys?: ReadonlyMap<Ast.HarnessInternal, string> | undefined
   } => {
-    const resolvedRoot = overridesById.get(rawHarness.id) ?? rawHarness
+    const resolvedRoot = overridesById.get(rawHarness.id)?.harness ?? rawHarness
     const allSuiteHarnesses = collectAllHarnesses([rawHarness], overridesById).filter((h) => h.tier === "suite")
     if (allSuiteHarnesses.length === 0) return { suiteBindings: existing }
     const next = [...existing]
@@ -268,11 +273,13 @@ export const flattenSpecs = (
     node: Ast.SpecNode,
     path: ReadonlyArray<string>,
     matrixKey: string,
+    matrixBindings: ReadonlyArray<string>,
     harnesses: ReadonlyArray<ScopedHarness>,
     suiteBindings: ReadonlyArray<SuiteBinding>,
     concurrencyBindings: ReadonlyArray<ConcurrencyBinding>,
+    overridesById: ReadonlyMap<string, ScopedOverride>,
     cfg: EffectiveConfig
-  ): void => {
+  ): ExecutionUnit => {
     switch (node._tag) {
       case "Suite": {
         const nextPath = node.name.length > 0 ? [...path, node.name] : path
@@ -317,13 +324,23 @@ export const flattenSpecs = (
             detectLeakedFibers: opts.detectLeakedFibers ?? cfg.detectLeakedFibers
           }
         }
-        for (const child of node.children) {
-          visit(child, nextPath, matrixKey, harnesses, suiteBindings, nextConcurrencyBindings, nextCfg)
-        }
-        return
+        const childUnits = node.children.map((child) =>
+          visit(
+            child,
+            nextPath,
+            matrixKey,
+            matrixBindings,
+            harnesses,
+            suiteBindings,
+            nextConcurrencyBindings,
+            overridesById,
+            nextCfg
+          )
+        )
+        return collapseUnits("Parallel", childUnits)
       }
       case "Provide": {
-        const bound = appendSuiteBindings(suiteBindings, node.harness)
+        const bound = appendSuiteBindings(suiteBindings, node.harness, overridesById)
         const nextHarnesses: ReadonlyArray<ScopedHarness> = [
           ...harnesses,
           {
@@ -333,35 +350,99 @@ export const flattenSpecs = (
             ...(bound.suiteBindingKeys !== undefined ? { suiteBindingKeys: bound.suiteBindingKeys } : {})
           }
         ]
-        visit(node.child, path, matrixKey, nextHarnesses, bound.suiteBindings, concurrencyBindings, cfg)
-        return
+        return visit(
+          node.child,
+          path,
+          matrixKey,
+          matrixBindings,
+          nextHarnesses,
+          bound.suiteBindings,
+          concurrencyBindings,
+          overridesById,
+          cfg
+        )
+      }
+      case "Override": {
+        const nextOverrides = new Map(overridesById)
+        for (const ov of node.overrides) {
+          nextOverrides.set(ov.targetId, { harness: ov.replacement, matrixScopeKey: matrixKey })
+        }
+        return visit(
+          node.child,
+          path,
+          matrixKey,
+          matrixBindings,
+          harnesses,
+          suiteBindings,
+          concurrencyBindings,
+          nextOverrides,
+          cfg
+        )
       }
       case "Matrix": {
-        for (const [entryName, entryHarness] of node.entries) {
+        const hasRunEntry = node.entries.some(([, entry]) => {
+          if (entry._tag === "Harness") {
+            return collectAllHarnesses([entry.harness], overridesById).some((h) => h.tier === "run")
+          }
+          return entry.override.replacement.tier === "run" ||
+            collectAllHarnesses([entry.override.replacement], overridesById).some((h) => h.tier === "run")
+        })
+        const mode = node.concurrency ?? (hasRunEntry ? "sequential" : "parallel")
+
+        const branchUnits: Array<ExecutionUnit> = []
+        for (const [entryName, entry] of node.entries) {
           const branchTag = `${node.tagPrefix}:${entryName}`
           const branchPath = [...path, `[${entryName}]`]
           const nextMatrixKey = matrixKey.length > 0 ? `${matrixKey}|${branchTag}` : branchTag
-          const bound = appendSuiteBindings(suiteBindings, entryHarness)
-          const nextHarnesses: ReadonlyArray<ScopedHarness> = [
-            ...harnesses,
-            {
-              harness: entryHarness,
-              matrixScopeKey: nextMatrixKey,
-              ...(bound.suiteBindingKey !== undefined ? { suiteBindingKey: bound.suiteBindingKey } : {}),
-              ...(bound.suiteBindingKeys !== undefined ? { suiteBindingKeys: bound.suiteBindingKeys } : {})
-            }
-          ]
-          visit(
-            node.child,
-            branchPath,
-            nextMatrixKey,
-            nextHarnesses,
-            bound.suiteBindings,
-            concurrencyBindings,
-            { ...cfg, tags: [...cfg.tags, branchTag] }
-          )
+          const nextMatrixBindings = [...matrixBindings, nextMatrixKey]
+          const branchCfg: EffectiveConfig = { ...cfg, tags: [...cfg.tags, branchTag] }
+
+          if (entry._tag === "Harness") {
+            const bound = appendSuiteBindings(suiteBindings, entry.harness, overridesById)
+            const nextHarnesses: ReadonlyArray<ScopedHarness> = [
+              ...harnesses,
+              {
+                harness: entry.harness,
+                matrixScopeKey: nextMatrixKey,
+                ...(bound.suiteBindingKey !== undefined ? { suiteBindingKey: bound.suiteBindingKey } : {}),
+                ...(bound.suiteBindingKeys !== undefined ? { suiteBindingKeys: bound.suiteBindingKeys } : {})
+              }
+            ]
+            branchUnits.push(
+              visit(
+                node.child,
+                branchPath,
+                nextMatrixKey,
+                nextMatrixBindings,
+                nextHarnesses,
+                bound.suiteBindings,
+                concurrencyBindings,
+                overridesById,
+                branchCfg
+              )
+            )
+          } else {
+            const nextOverrides = new Map(overridesById)
+            nextOverrides.set(entry.override.targetId, {
+              harness: entry.override.replacement,
+              matrixScopeKey: nextMatrixKey
+            })
+            branchUnits.push(
+              visit(
+                node.child,
+                branchPath,
+                nextMatrixKey,
+                nextMatrixBindings,
+                harnesses,
+                suiteBindings,
+                concurrencyBindings,
+                nextOverrides,
+                branchCfg
+              )
+            )
+          }
         }
-        return
+        return collapseUnits(mode === "sequential" ? "Sequential" : "Parallel", branchUnits)
       }
       case "Transform": {
         const t = node.transform
@@ -419,8 +500,17 @@ export const flattenSpecs = (
             nextCfg = { ...cfg, detectLeakedFibers: t.enabled }
             break
         }
-        visit(node.child, path, matrixKey, harnesses, suiteBindings, nextConcurrencyBindings, nextCfg)
-        return
+        return visit(
+          node.child,
+          path,
+          matrixKey,
+          matrixBindings,
+          harnesses,
+          suiteBindings,
+          nextConcurrencyBindings,
+          overridesById,
+          nextCfg
+        )
       }
       case "Test":
       case "Prop": {
@@ -456,26 +546,25 @@ export const flattenSpecs = (
 
         const coalesced = coalesceAdjacentPlayPresets(harnesses)
         const testPath = [...path, node.name]
-        const id = `${profile.name}#${++testCounter}`
+        const id = `t#${++testCounter}`
 
-        if (node._tag === "Test") {
-          tests.push({
+        const planned: PlannedTest = node._tag === "Test"
+          ? {
             id,
-            profile: profile.name,
             path: testPath,
             name: node.name,
             site: node.site,
             kind: "test",
             runTest: node.run,
             harnesses: coalesced,
+            matrixBindings,
             suiteBindings,
             concurrencyBindings,
+            overridesById,
             config: effective
-          })
-        } else {
-          tests.push({
+          }
+          : {
             id,
-            profile: profile.name,
             path: testPath,
             name: node.name,
             site: node.site,
@@ -484,38 +573,27 @@ export const flattenSpecs = (
             propRun: node.run,
             propOptions: node.options,
             harnesses: coalesced,
+            matrixBindings,
             suiteBindings,
             concurrencyBindings,
+            overridesById,
             config: effective
-          })
-        }
-        return
+          }
+
+        tests.push(planned)
+        return { _tag: "Test", test: planned }
       }
     }
   }
 
-  let rootSuiteBindings: ReadonlyArray<SuiteBinding> = []
-  let rootHarnesses: ReadonlyArray<ScopedHarness> = []
-  if (profile.harness !== undefined) {
-    const bound = appendSuiteBindings([], profile.harness)
-    rootSuiteBindings = bound.suiteBindings
-    rootHarnesses = [{
-      harness: profile.harness,
-      matrixScopeKey: "",
-      ...(bound.suiteBindingKey !== undefined ? { suiteBindingKey: bound.suiteBindingKey } : {}),
-      ...(bound.suiteBindingKeys !== undefined ? { suiteBindingKeys: bound.suiteBindingKeys } : {})
-    }]
-  }
-  const profileBaseConfig: EffectiveConfig = {
-    ...baseConfig,
-    tags: [...baseConfig.tags, ...profile.tags]
-  }
+  const emptyOverrides: ReadonlyMap<string, ScopedOverride> = new Map()
+  const rootUnits = nodes.map((node) => visit(node, [], "", [], [], [], [], emptyOverrides, baseConfig))
 
-  for (const node of nodes) {
-    visit(node, [], "", rootHarnesses, rootSuiteBindings, [], profileBaseConfig)
+  return {
+    tests,
+    execution: collapseUnits("Parallel", rootUnits),
+    hasOnly: tests.some((t) => t.config.only)
   }
-
-  return { tests, hasOnly: tests.some((t) => t.config.only) }
 }
 
 const normalizeFilterValues = (
@@ -533,7 +611,7 @@ export const matchesFilter = (
 ): boolean => {
   const filters = normalizeFilterValues(filter)
   if (filters.length === 0) return true
-  const haystack = `${test.profile} ${test.path.join(" > ")}`.toLowerCase()
+  const haystack = test.path.join(" > ").toLowerCase()
   return filters.some((f) => haystack.includes(f.toLowerCase()))
 }
 
@@ -545,6 +623,23 @@ export const matchesTag = (
   const tags = normalizeFilterValues(tagFilter)
   if (tags.length === 0) return true
   return tags.some((tag) => test.config.tags.includes(tag))
+}
+
+const pruneExecution = (
+  unit: ExecutionUnit,
+  keepIds: ReadonlySet<string>
+): ExecutionUnit | undefined => {
+  if (unit._tag === "Test") {
+    return keepIds.has(unit.test.id) ? unit : undefined
+  }
+  const kept: Array<ExecutionUnit> = []
+  for (const item of unit.items) {
+    const next = pruneExecution(item, keepIds)
+    if (next !== undefined) kept.push(next)
+  }
+  if (kept.length === 0) return undefined
+  if (kept.length === 1) return kept[0]
+  return { _tag: unit._tag, items: kept }
 }
 
 /**
@@ -570,57 +665,6 @@ export const planTests = (
     }
   }
 
-  const seenProfileNames = new Set<string>()
-  const duplicateProfileNames: Array<string> = []
-  const duplicateSeen = new Set<string>()
-  for (const p of plan.profiles) {
-    if (seenProfileNames.has(p.name)) {
-      if (!duplicateSeen.has(p.name)) {
-        duplicateSeen.add(p.name)
-        duplicateProfileNames.push(p.name)
-      }
-    } else {
-      seenProfileNames.add(p.name)
-    }
-  }
-  if (duplicateProfileNames.length > 0) {
-    preRunFailures.push({
-      _tag: "PreRunViolation",
-      phase: "pre-run",
-      message: `Duplicate profile name(s) in Runner.plan: ${duplicateProfileNames.join(", ")}`
-    })
-  }
-
-  let activeProfiles: ReadonlyArray<ProfileConfigInternal> = plan.profiles
-  if (options.profile !== undefined) {
-    const rawRequested = Predicate.isString(options.profile) ? [options.profile] : options.profile
-    if (rawRequested.length > 0) {
-      const requestedSet = new Set<string>()
-      const unknownProfiles: Array<string> = []
-      const unknownSeen = new Set<string>()
-      for (const raw of rawRequested) {
-        const name = raw.trim()
-        requestedSet.add(name)
-        if (!seenProfileNames.has(name) && !unknownSeen.has(name)) {
-          unknownSeen.add(name)
-          unknownProfiles.push(name)
-        }
-      }
-      if (unknownProfiles.length > 0) {
-        const available = plan.profiles.map((p) => p.name).join(", ")
-        const label = unknownProfiles.length === 1
-          ? `Unknown profile "${unknownProfiles[0]}"`
-          : `Unknown profiles ${unknownProfiles.map((u) => `"${u}"`).join(", ")}`
-        preRunFailures.push({
-          _tag: "PreRunViolation",
-          phase: "pre-run",
-          message: `${label}. Available profiles: ${available}`
-        })
-      }
-      activeProfiles = plan.profiles.filter((p) => requestedSet.has(p.name))
-    }
-  }
-
   const baseConfig: EffectiveConfig = {
     timeout: plan.defaultTimeout,
     teardownTimeout: plan.defaultTeardownTimeout,
@@ -633,20 +677,12 @@ export const planTests = (
     detectLeakedFibers: true
   }
 
-  const allPlannedByProfile: Array<PlannedProfileEntry> = []
-  for (const profile of activeProfiles) {
-    const overridesById = new Map<string, Ast.HarnessInternal>()
-    for (const ov of profile.overrides) {
-      overridesById.set(ov.targetId, ov.replacement)
-    }
-    const flattened = flattenSpecs(profile, plan.specs, baseConfig, overridesById)
-    allPlannedByProfile.push({ profile, overridesById, tests: flattened.tests })
-  }
+  const flattened = flattenSpecs(plan.specs, baseConfig)
 
   if (options.forbidOnly === true) {
-    const focused = allPlannedByProfile.flatMap((entry) =>
-      entry.tests.filter((t) => t.config.only).map((t) => `${t.profile}: ${t.path.join(" > ")} (${t.site})`)
-    )
+    const focused = flattened.tests
+      .filter((t) => t.config.only)
+      .map((t) => `${t.path.join(" > ")} (${t.site})`)
     if (focused.length > 0) {
       preRunFailures.push({
         _tag: "PreRunViolation",
@@ -658,50 +694,31 @@ export const planTests = (
     }
   }
 
-  const matchedByProfile: ReadonlyArray<PlannedProfileEntry> = allPlannedByProfile.map(
-    ({ overridesById, profile, tests }) => ({
-      profile,
-      overridesById,
-      tests: tests.filter((t) =>
-        matchesFilter(t, options.filter) &&
-        matchesTag(t, options.tag)
-      )
-    })
+  const matched = flattened.tests.filter((t) =>
+    matchesFilter(t, options.filter) &&
+    matchesTag(t, options.tag)
   )
 
-  const hasActiveOnly = matchedByProfile.some(({ tests }) =>
-    tests.some((t) => t.config.only && t.config.skipReason === undefined)
-  )
+  const hasActiveOnly = matched.some((t) => t.config.only && t.config.skipReason === undefined)
+  const filtered = hasActiveOnly ? matched.filter((t) => t.config.only) : matched
+  const keepIds = new Set(filtered.map((t) => t.id))
+  const execution = pruneExecution(flattened.execution, keepIds) ?? { _tag: "Parallel", items: [] }
 
-  const filteredByProfile: ReadonlyArray<PlannedProfileEntry> = hasActiveOnly
-    ? matchedByProfile.map(({ overridesById, profile, tests }) => ({
-      profile,
-      overridesById,
-      tests: tests.filter((t) => t.config.only)
-    }))
-    : matchedByProfile
-
-  const listedTests: Array<ListedTest> = []
-  for (const entry of filteredByProfile) {
-    for (const t of entry.tests) {
-      listedTests.push({
-        id: t.id,
-        profile: t.profile,
-        path: [...t.path],
-        name: t.name,
-        tags: [...t.config.tags],
-        site: t.site,
-        skipped: t.config.skipReason !== undefined,
-        ...(t.config.skipReason !== undefined ? { skipReason: t.config.skipReason } : {})
-      })
-    }
-  }
+  const listedTests: Array<ListedTest> = filtered.map((t) => ({
+    id: t.id,
+    path: [...t.path],
+    name: t.name,
+    tags: [...t.config.tags],
+    site: t.site,
+    skipped: t.config.skipReason !== undefined,
+    ...(t.config.skipReason !== undefined ? { skipReason: t.config.skipReason } : {})
+  }))
 
   return {
-    profiles: filteredByProfile,
+    execution,
+    plannedTests: filtered,
     tests: listedTests,
     totalTests: listedTests.length,
-    profileNames: filteredByProfile.map((entry) => entry.profile.name),
     preRunFailures
   }
 }

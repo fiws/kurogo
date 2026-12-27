@@ -309,7 +309,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Assert.satisfies(unknownVal, isStr, "string")).type.toBe<Effect.Effect<string, Assert.AssertionFailure>>()
   })
 
-  it("checks PlayHarness workbench HTML guard, withAppServer clock widening, and Runner.plan profile completeness + override In + clock compat", () => {
+  it("checks PlayHarness workbench HTML guard, withAppServer clock widening, Spec.override, Spec.matrix overrides, and Runner.plan RPlatform propagation", () => {
     // Non-HTML case rejected by PlayHarness.workbench
     expect(PlayHarness.workbench).type.not.toBeCallableWith(foreignCase)
 
@@ -323,55 +323,64 @@ describe("kurogo/testing compile-time guarantees", () => {
       Spec.test("ok", () => Assert.isTrue(true))
     ])
 
-    const validProfile = Runner.profile("chromium", { harness: poolHarness })
-    const missingProfile = Runner.profile("incomplete", { harness: appServerHarness })
+    // Runner.plan accepts either a single Spec or an array of Specs and propagates remaining R into RunPlan<RPlatform>
+    const singlePlan = Runner.plan({ specs: needsPool.pipe(Spec.provide(poolHarness)) })
+    expect(singlePlan).type.toBe<Runner.RunPlan<never>>()
 
-    const okPlan = Runner.plan({
-      specs: [needsPool],
-      profiles: [validProfile]
-    })
-    expect(okPlan).type.toBe<Runner.RunPlan<never>>()
+    const unprovidedPlan = Runner.plan({ specs: [needsPool] })
+    expect(unprovidedPlan).type.toBe<Runner.RunPlan<BrowserPool.BrowserPool>>()
 
-    // Missing BrowserPool in profile rejected
-    expect(Runner.plan).type.not.toBeCallableWith({
-      specs: [needsPool],
-      profiles: [missingProfile]
-    })
-
-    // Override introducing FsDep propagates into RunPlan<FsDep>
+    // Spec.override introducing FsDep propagates into Spec and RunPlan<FsDep>
     const fsOverride = Harness.override(dbRunHarness, dbLayerNeedingFs)
-    const fsProfile = Runner.profile("with-fs-override", {
-      harness: poolHarness,
-      overrides: [fsOverride]
-    })
-    const planWithOverride = Runner.plan({
-      specs: [needsPool],
-      profiles: [fsProfile]
-    })
+    const overriddenSpec = needsPool.pipe(Spec.provide(poolHarness), Spec.override(fsOverride))
+    expect(overriddenSpec).type.toBe<Spec.Spec<FsDep, "live">>()
+    const overriddenDirect = Spec.override(needsPool.pipe(Spec.provide(poolHarness)), fsOverride)
+    expect(overriddenDirect).type.toBe<Spec.Spec<FsDep, "live">>()
+    const planWithOverride = Runner.plan({ specs: overriddenSpec })
     expect(planWithOverride).type.toBe<Runner.RunPlan<FsDep>>()
 
-    // Live profile + virtual TestClock spec rejected by Runner.plan
+    // Spec.matrix supports HarnessOverride entries, MatrixOptions concurrency, and propagates replacement In
+    const matrixOverrideSpec = needsPool.pipe(
+      Spec.provide(poolHarness),
+      Spec.matrix(
+        {
+          real: Harness.override(dbRunHarness, Layer.empty as unknown as Layer.Layer<Db>),
+          fs: fsOverride
+        },
+        { tagPrefix: "mode", concurrency: "sequential" }
+      )
+    )
+    expect(matrixOverrideSpec).type.toBe<Spec.Spec<FsDep, "live">>()
+
+    // Mixed Harness + HarnessOverride in Spec.matrix does NOT falsely eliminate R
+    const needsDb = Spec.test("uses db", () =>
+      Effect.gen(function*() {
+        const db = yield* Db
+        yield* Assert.strictEqual(yield* db.query(), "ok")
+      }))
+    const mixedMatrix = needsDb.pipe(
+      Spec.matrix({
+        provided: dbRunHarness,
+        overridden: fsOverride
+      })
+    )
+    expect(Spec.runnable).type.not.toBeCallableWith(mixedMatrix)
+
+    // Mixed-clock top-level siblings (unit TestClock spec + live browser spec) are allowed in Runner.plan
     const virtualOnly = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Harness.testClock()))
-    expect(Runner.plan).type.not.toBeCallableWith({
-      specs: [virtualOnly],
-      profiles: [validProfile]
+    const mixedPlan = Runner.plan({
+      specs: [virtualOnly, needsPool.pipe(Spec.provide(poolHarness))]
     })
+    expect(mixedPlan).type.toBe<Runner.RunPlan<never>>()
 
-    // Union profile with one incomplete branch rejected by Runner.plan
-    const unionProfile = cond ? validProfile : missingProfile
-    expect(Runner.plan).type.not.toBeCallableWith({
-      specs: [needsPool],
-      profiles: [unionProfile]
-    })
-
-    // Maybe-undefined harness in Runner.profile cannot claim Provided
-    const maybeProfile = Runner.profile("maybe", {
-      harness: cond ? poolHarness : undefined
-    })
-    expect(Runner.plan).type.not.toBeCallableWith({
-      specs: [needsPool],
-      profiles: [maybeProfile]
-    })
+    // Live override + virtual TestClock spec rejected by Spec.override and Spec.matrix
+    const livePoolOverride = Harness.override(
+      poolHarness,
+      Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>
+    )
+    expect(Spec.override(livePoolOverride)).type.not.toBeCallableWith(virtualOnly)
+    expect(Spec.override).type.not.toBeCallableWith(virtualOnly, livePoolOverride)
+    expect(Spec.matrix({ live: livePoolOverride })).type.not.toBeCallableWith(virtualOnly)
   })
 
   it("checks Round 2 fixes: Spec.step duals, Spec.matrix union/clock guards, Spec.each clocks, Spec.prop never, Assert data-last tags, and HarnessOptions<C>", () => {
@@ -439,8 +448,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     const closedSpec = Spec.test("uses db", () => Effect.flatMap(Db, (db) => Assert.isDefined(db)).pipe(Effect.asVoid))
       .pipe(Spec.provide(dbRunHarness))
     const planWithWidenedOverride = Runner.plan({
-      specs: [closedSpec],
-      profiles: [Runner.profile("p", { overrides: [ov] })]
+      specs: closedSpec.pipe(Spec.override(ov))
     })
     expect(planWithWidenedOverride).type.toBe<Runner.RunPlan<FsDep>>()
 
@@ -485,25 +493,14 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(wiredAny).type.toBe<Harness.Harness<BrowserPool.BrowserPool, never, never, "run", "live">>()
     expect(PlayHarness.withAppServer(appServerHarness)).type.not.toBeCallableWith(virtualClockPool)
 
-    // Unbranded raw object literals cannot bypass Runner.profile or Harness.override
-    const needsPool = Spec.given("browser", PlayHarness.open({ html: "<div/>" }), [
-      Spec.test("ok", () => Assert.isTrue(true))
-    ])
-    expect(Runner.plan).type.not.toBeCallableWith({
-      specs: [needsPool],
-      profiles: [{ name: "raw", tags: [], overrides: [] }]
+    // Unbranded raw object literals cannot bypass Spec.override or Spec.matrix
+    expect(Spec.override).type.not.toBeCallableWith({ targetId: dbRunHarness.id, replacement: cacheRunHarness })
+    expect(Spec.override).type.not.toBeCallableWith(closedSpec, {
+      targetId: dbRunHarness.id,
+      replacement: cacheRunHarness
     })
-    expect(Runner.plan).type.not.toBeCallableWith({
-      specs: [needsPool],
-      profiles: [{
-        name: "raw-with-override",
-        tags: [],
-        harness: poolHarness,
-        overrides: [Harness.override(dbRunHarness, dbLayerNeedingFs)]
-      }]
-    })
-    expect(Runner.profile).type.not.toBeCallableWith("bad-override", {
-      overrides: [{ targetId: dbRunHarness.id, replacement: cacheRunHarness }]
+    expect(Spec.matrix).type.not.toBeCallableWith({
+      bad: { targetId: dbRunHarness.id, replacement: cacheRunHarness }
     })
   })
 
@@ -663,11 +660,10 @@ describe("kurogo/testing compile-time guarantees", () => {
     const simpleSpec = Spec.test("ok", () => Assert.isTrue(true))
     const plan = Runner.plan({ specs: [simpleSpec] })
 
-    // RunOptions accepts both single strings and readonly arrays for filter/tag/profile, plus bail/replay
+    // RunOptions accepts both single strings and readonly arrays for filter/tag, plus bail/replay
     const singleOpts: Runner.RunOptions = {
       filter: "ok",
       tag: "unit",
-      profile: "default",
       seed: 42,
       replay: "42:0",
       forbidOnly: true,
@@ -678,17 +674,14 @@ describe("kurogo/testing compile-time guarantees", () => {
     const multiOpts: Runner.RunOptions = {
       filter: ["ok", "math"],
       tag: ["unit", "smoke"],
-      profile: ["chromium", "firefox"],
       bail: false
     }
     expect(singleOpts.filter).type.toBe<string | ReadonlyArray<string> | undefined>()
     expect(multiOpts.tag).type.toBe<string | ReadonlyArray<string> | undefined>()
-    expect(multiOpts.profile).type.toBe<string | ReadonlyArray<string> | undefined>()
 
     // Runner.list returns Runner.ListReport (even for RunPlan<RPlatform> with platform requirements)
     const platformPlan = Runner.plan({
-      specs: [simpleSpec],
-      profiles: [Runner.profile("with-fs", { overrides: [Harness.override(dbRunHarness, dbLayerNeedingFs)] })]
+      specs: simpleSpec.pipe(Spec.override(Harness.override(dbRunHarness, dbLayerNeedingFs)))
     })
     const listedDefault = Runner.list(plan)
     const listedFiltered = Runner.list(plan, multiOpts)
@@ -698,7 +691,6 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(listedPlatform).type.toBe<Runner.ListReport>()
     expect(listedFiltered.total).type.toBe<number>()
     expect(listedFiltered.skipped).type.toBe<number>()
-    expect(listedFiltered.profiles).type.toBe<ReadonlyArray<string>>()
     expect(listedFiltered.preRunFailures).type.toBe<ReadonlyArray<Reporter.TestFailure>>()
     expect(listedFiltered.tests).type.toBe<ReadonlyArray<Runner.ListedTest>>()
 

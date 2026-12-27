@@ -537,16 +537,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             })).pipe(Spec.provide(repo))
 
         const plan = Runner.plan({
-          specs: [makeConcurrentTest("c1"), makeConcurrentTest("c2"), makeConcurrentTest("c3")],
-          profiles: [
-            Runner.profile("parallel-mock", {
-              overrides: [
-                Harness.override(realDb, Layer.succeed(SharedTag, { buildId: 2 }), {
-                  capacity: { _tag: "Unbounded" }
-                })
-              ]
-            })
-          ]
+          specs: Spec.merge([makeConcurrentTest("c1"), makeConcurrentTest("c2"), makeConcurrentTest("c3")]).pipe(
+            Spec.override(
+              Harness.override(realDb, Layer.succeed(SharedTag, { buildId: 2 }), {
+                capacity: { _tag: "Unbounded" }
+              })
+            )
+          )
         })
         const report = yield* Runner.run(plan, { concurrency: 3 }).pipe(Effect.provide(Reporter.silent))
         yield* Assert.strictEqual(report.passed, 3)
@@ -643,38 +640,218 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.passed, 4)
       })),
 
-    Spec.test("supports Runner.profile with Harness.override across multiple profiles and profile filtering", () =>
+    Spec.test("supports Spec.override, Spec.matrix overrides, sequential branch teardown, and mixed-clock plans", () =>
       Effect.gen(function*() {
+        // 1. Spec.matrix with HarnessOverride entries + tag filtering
         const seenEngines: Array<string> = []
-        const defaultEngine = Harness.run("test/profile/engine", Layer.succeed(Engine, { name: "default" }))
-        const spec = Spec.test("checks engine", () =>
+        const defaultEngine = Harness.run("test/matrix-override/engine", Layer.succeed(Engine, { name: "default" }))
+        const engineSpec = Spec.test("checks engine", () =>
           Effect.gen(function*() {
             const e = yield* Engine
             seenEngines.push(e.name)
             yield* Assert.isTrue(e.name === "alpha" || e.name === "beta")
-          })).pipe(Spec.provide(defaultEngine))
+          })).pipe(
+            Spec.provide(defaultEngine),
+            Spec.matrix(
+              {
+                alpha: Harness.override(defaultEngine, Layer.succeed(Engine, { name: "alpha" })),
+                beta: Harness.override(defaultEngine, Layer.succeed(Engine, { name: "beta" }))
+              },
+              { tagPrefix: "engine" }
+            )
+          )
 
-        const plan = Runner.plan({
-          specs: [spec],
-          profiles: [
-            Runner.profile("alpha", {
-              overrides: [Harness.override(defaultEngine, Layer.succeed(Engine, { name: "alpha" }))]
-            }),
-            Runner.profile("beta", {
-              overrides: [Harness.override(defaultEngine, Layer.succeed(Engine, { name: "beta" }))]
-            })
-          ]
-        })
-
+        const plan = Runner.plan({ specs: engineSpec })
         const fullReport = yield* Runner.run(plan).pipe(Effect.provide(Reporter.silent))
         yield* Assert.strictEqual(fullReport.passed, 2)
         yield* Assert.equal(seenEngines, ["alpha", "beta"])
 
         seenEngines.length = 0
-        const filtered = yield* Runner.run(plan, { profile: "beta" }).pipe(Effect.provide(Reporter.silent))
+        const filtered = yield* Runner.run(plan, { tag: "engine:beta" }).pipe(Effect.provide(Reporter.silent))
         yield* Assert.strictEqual(filtered.passed, 1)
-        yield* Assert.strictEqual(filtered.results[0]?.profile, "beta")
+        yield* Assert.equal(filtered.results[0]?.path, ["[beta]", "checks engine"])
         yield* Assert.equal(seenEngines, ["beta"])
+
+        // 2. Sibling Spec.override isolation (overridden subtree does not poison un-overridden sibling)
+        const baseDb = Harness.run("test/sibling-override/db", Layer.succeed(SharedTag, { buildId: 1 }))
+        const repo = Harness.run(
+          "test/sibling-override/repo",
+          Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId * 10 })))
+        ).pipe(Harness.provide(baseDb))
+        const readRepo = (expected: number) =>
+          Spec.test(`reads ${expected}`, () =>
+            Effect.flatMap(DependentTag, (d) => Assert.strictEqual(d.fromShared, expected))).pipe(Spec.provide(repo))
+
+        const siblingPlan = Runner.plan({
+          specs: [
+            Spec.suite("real", [readRepo(10)]),
+            Spec.suite("fake", [readRepo(990)]).pipe(
+              Spec.override(Harness.override(baseDb, Layer.succeed(SharedTag, { buildId: 99 })))
+            )
+          ]
+        })
+        const siblingReport = yield* Runner.run(siblingPlan).pipe(Effect.provide(Reporter.silent))
+        yield* Assert.strictEqual(siblingReport.passed, 2)
+
+        // 3. Run-tier Spec.matrix runs sequentially by default, tearing down branch 1 before starting branch 2,
+        //    while an outer run harness provided outside Spec.matrix stays open across both branches!
+        const lifecycle: Array<string> = []
+        const outerServer = Harness.run(
+          "test/matrix-lifecycle/outer-server",
+          Layer.effect(
+            SharedTag,
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                lifecycle.push("outer:start")
+                return { buildId: 1 }
+              }),
+              () =>
+                Effect.sync(() => {
+                  lifecycle.push("outer:stop")
+                })
+            )
+          )
+        )
+        const makeBranchBrowser = (name: string) =>
+          Harness.run(
+            `test/matrix-lifecycle/${name}`,
+            Layer.effect(
+              Engine,
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  lifecycle.push(`${name}:start`)
+                  return { name }
+                }),
+                () =>
+                  Effect.sync(() => {
+                    lifecycle.push(`${name}:stop`)
+                  })
+              )
+            )
+          )
+
+        const browserMatrix = Spec.suite("flow", [
+          Spec.test("t1", () =>
+            Effect.gen(function*() {
+              yield* SharedTag
+              const e = yield* Engine
+              lifecycle.push(`${e.name}:t1`)
+              yield* Assert.isTrue(true)
+            })),
+          Spec.test("t2", () =>
+            Effect.gen(function*() {
+              yield* SharedTag
+              const e = yield* Engine
+              lifecycle.push(`${e.name}:t2`)
+              yield* Assert.isTrue(true)
+            }))
+        ]).pipe(
+          Spec.matrix(
+            {
+              chrome: makeBranchBrowser("chrome"),
+              firefox: makeBranchBrowser("firefox")
+            },
+            { tagPrefix: "browser" }
+          ),
+          Spec.provide(outerServer)
+        )
+
+        const lifecycleReport = yield* Runner.run(Runner.plan({ specs: browserMatrix })).pipe(
+          Effect.provide(Reporter.silent)
+        )
+        yield* Assert.strictEqual(lifecycleReport.passed, 4)
+        yield* Assert.strictEqual(lifecycle[0], "outer:start")
+        yield* Assert.strictEqual(lifecycle[lifecycle.length - 1], "outer:stop")
+        const chromeStopIdx = lifecycle.indexOf("chrome:stop")
+        const firefoxStartIdx = lifecycle.indexOf("firefox:start")
+        yield* Assert.gt(chromeStopIdx, -1)
+        yield* Assert.gt(firefoxStartIdx, chromeStopIdx)
+
+        // 4. Attempt-tier Spec.matrix runs branches in parallel by default
+        let attemptActive = 0
+        let attemptMaxActive = 0
+        const makeViewport = (name: string) =>
+          Harness.attempt(`test/matrix-attempt/${name}`, Layer.succeed(Engine, { name }))
+        const viewportSpec = Spec.test("renders", () =>
+          Effect.gen(function*() {
+            yield* Engine
+            attemptActive += 1
+            if (attemptActive > attemptMaxActive) attemptMaxActive = attemptActive
+            yield* Effect.sleep("40 millis")
+            attemptActive -= 1
+            yield* Assert.isTrue(true)
+          })).pipe(
+            Spec.matrix({ desktop: makeViewport("desktop"), mobile: makeViewport("mobile") })
+          )
+        const vpReport = yield* Runner.run(Runner.plan({ specs: viewportSpec }), { concurrency: 4 }).pipe(
+          Effect.provide(Reporter.silent)
+        )
+        yield* Assert.strictEqual(vpReport.passed, 2)
+        yield* Assert.gt(attemptMaxActive, 1)
+
+        // 5. Mixed virtual TestClock spec + live spec in the same Runner.plan
+        const virtualSpec = Spec.test("virtual timer", () =>
+          Effect.gen(function*() {
+            const waiter = yield* Effect.sleep("5 seconds").pipe(Effect.as("done"), Effect.forkChild)
+            yield* TestClock.adjust("5 seconds")
+            yield* Assert.strictEqual(yield* Fiber.join(waiter), "done")
+          })).pipe(Spec.provide(Harness.testClock()))
+        const liveSpec = Spec.test("live check", () =>
+          Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "live"))).pipe(
+            Spec.provide(Harness.run("test/mixed/live", Layer.succeed(Engine, { name: "live" }), { clock: "live" }))
+          )
+        const mixedReport = yield* Runner.run(Runner.plan({ specs: [virtualSpec, liveSpec] })).pipe(
+          Effect.provide(Reporter.silent)
+        )
+        yield* Assert.strictEqual(mixedReport.passed, 2)
+      })),
+
+    Spec.test("supports parallel run-tier Spec.matrix and isolates harness build failures per matrix branch", () =>
+      Effect.gen(function*() {
+        // 1. Explicit { concurrency: "parallel" } lets run-tier matrix branches overlap
+        let active = 0
+        let maxActive = 0
+        const makeRunBranch = (name: string) => Harness.run(`test/matrix-par/${name}`, Layer.succeed(Engine, { name }))
+        const parSpec = Spec.test("parallel branch", () =>
+          Effect.gen(function*() {
+            yield* Engine
+            active += 1
+            if (active > maxActive) maxActive = active
+            yield* Effect.sleep("40 millis")
+            active -= 1
+            yield* Assert.isTrue(true)
+          })).pipe(
+            Spec.matrix(
+              { a: makeRunBranch("a"), b: makeRunBranch("b") },
+              { concurrency: "parallel" }
+            )
+          )
+        const parReport = yield* Runner.run(Runner.plan({ specs: parSpec }), { concurrency: 4 }).pipe(
+          Effect.provide(Reporter.silent)
+        )
+        yield* Assert.strictEqual(parReport.passed, 2)
+        yield* Assert.gt(maxActive, 1)
+
+        // 2. A failing run-tier harness in branch 1 blocks branch 1 tests without blocking branch 2
+        const brokenBranch = Harness.run(
+          "test/matrix-iso/broken",
+          Layer.effect(Engine, Effect.fail(new Error("browser launch crashed")))
+        )
+        const healthyBranch = Harness.run(
+          "test/matrix-iso/healthy",
+          Layer.succeed(Engine, { name: "ok" })
+        )
+        const isoSpec = Spec.suite("iso", [
+          Spec.test("first", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "ok"))),
+          Spec.test("second", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "ok")))
+        ]).pipe(
+          Spec.matrix({ broken: brokenBranch, healthy: healthyBranch }, { tagPrefix: "browser" })
+        )
+        const isoReport = yield* Runner.run(Runner.plan({ specs: isoSpec })).pipe(
+          Effect.provide(Reporter.silent)
+        )
+        yield* Assert.strictEqual(isoReport.blocked, 2)
+        yield* Assert.strictEqual(isoReport.passed, 2)
       })),
 
     Spec.test("bounds uninterruptible test body and harness build hangs cleanly without deadlocking the runner", () =>
@@ -1406,8 +1583,6 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "--filter",
           "checkout",
           "--tag=e2e",
-          "--profile",
-          "chromium",
           "--seed",
           "99",
           "--forbid-only",
@@ -1420,7 +1595,6 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           errors: [],
           filter: "checkout",
           tag: "e2e",
-          profile: "chromium",
           seed: 99,
           forbidOnly: true,
           concurrency: 4
@@ -1435,23 +1609,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(cliBadReport.preRunFailures.length, 2)
       })),
 
-    Spec.test("reports unknown --profile as PreRunViolation and scopes .only after --filter/--tag and skips", () =>
+    Spec.test("scopes .only after --filter/--tag and skips", () =>
       Effect.gen(function*() {
         const alpha = Spec.test("alpha focused", () => Assert.isTrue(true)).pipe(Spec.only, Spec.tag("unit"))
         const beta = Spec.test("beta normal", () => Assert.isTrue(true)).pipe(Spec.tag("e2e"))
-
-        // Unknown --profile fails fast as PreRunViolation instead of silently running 0 tests
-        const badProfilePlan = Runner.plan({
-          specs: [beta],
-          profiles: [Runner.profile("chromium"), Runner.profile("firefox")]
-        })
-        const badProfileReport = yield* Runner.run(badProfilePlan, { profile: "safari" }).pipe(
-          Effect.provide(Reporter.silent)
-        )
-        yield* Assert.strictEqual(badProfileReport.preRunFailures.length, 1)
-        yield* Assert.strictEqual(badProfileReport.preRunFailures[0]?._tag, "PreRunViolation")
-        yield* Assert.includes(badProfileReport.preRunFailures[0]?.message ?? "", "safari")
-        yield* Assert.includes(badProfileReport.preRunFailures[0]?.message ?? "", "chromium, firefox")
 
         // Without filters, active .only focuses exclusively on alpha
         const onlyReport = yield* runSubPlan([alpha, beta])
@@ -1790,31 +1951,6 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.includes(errText, "failed attempt 1")
       })),
 
-    Spec.test("rejects duplicate profile names in plan.profiles as PreRunViolation in run and list", () =>
-      Effect.gen(function*() {
-        let ran = false
-        const spec = Spec.test("must not execute", () =>
-          Effect.sync(() => {
-            ran = true
-          }).pipe(Effect.andThen(Assert.isTrue(true))))
-        const dupPlan = Runner.plan({
-          specs: [spec],
-          profiles: [Runner.profile("chromium"), Runner.profile("firefox"), Runner.profile("chromium")]
-        })
-
-        const report = yield* Runner.run(dupPlan).pipe(Effect.provide(Reporter.silent))
-        yield* Assert.isFalse(ran)
-        yield* Assert.strictEqual(report.preRunFailures.length, 1)
-        yield* Assert.strictEqual(report.preRunFailures[0]?._tag, "PreRunViolation")
-        yield* Assert.includes(report.preRunFailures[0]?.message ?? "", "chromium")
-
-        const listed = Runner.list(dupPlan)
-        yield* Assert.strictEqual(listed.total, 0)
-        yield* Assert.strictEqual(listed.preRunFailures.length, 1)
-        yield* Assert.strictEqual(listed.preRunFailures[0]?._tag, "PreRunViolation")
-        yield* Assert.includes(listed.preRunFailures[0]?.message ?? "", "chromium")
-      })),
-
     Spec.test("supports --help/-h, --list, --bail/-x, --replay, multi-value flags, and strict CLI value parsing", () =>
       Effect.gen(function*() {
         // 1. parseArgs: --help / -h, --list, --bail / -x, --replay
@@ -1835,10 +1971,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         })
 
         // 2. Single occurrence stays string; 2+ occurrences become ReadonlyArray<string>
-        const singleMulti = Runner.parseArgs(["-f", "alpha", "-t", "unit", "-p", "p1"])
+        const singleMulti = Runner.parseArgs(["-f", "alpha", "-t", "unit"])
         yield* Assert.strictEqual(singleMulti.filter, "alpha")
         yield* Assert.strictEqual(singleMulti.tag, "unit")
-        yield* Assert.strictEqual(singleMulti.profile, "p1")
         yield* Assert.equal(singleMulti.errors, [])
 
         const repeated = Runner.parseArgs([
@@ -1847,15 +1982,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "--filter=beta",
           "-t",
           "unit",
-          "--tag=smoke",
-          "-p",
-          "p1",
-          "--profile",
-          "p2"
+          "--tag=smoke"
         ])
         yield* Assert.equal(repeated.filter, ["alpha", "beta"])
         yield* Assert.equal(repeated.tag, ["unit", "smoke"])
-        yield* Assert.equal(repeated.profile, ["p1", "p2"])
         yield* Assert.equal(repeated.errors, [])
 
         // 3. Short flags are NOT swallowed as values; negative numeric --seed still parses
@@ -1871,14 +2001,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "--artifacts-dir=",
           "--filter=",
           "--tag=",
-          "--profile=",
           "--replay="
         ])
-        yield* Assert.strictEqual(emptyInline.errors.length, 5)
+        yield* Assert.strictEqual(emptyInline.errors.length, 4)
         yield* Assert.isUndefined(emptyInline.artifactsDir)
         yield* Assert.isUndefined(emptyInline.filter)
         yield* Assert.isUndefined(emptyInline.tag)
-        yield* Assert.isUndefined(emptyInline.profile)
         yield* Assert.isUndefined(emptyInline.replay)
 
         // 5. Runner.list and runCli (--help, --list, --list --json) never build harnesses or run tests
@@ -1893,7 +2021,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             })
           )
         )
-        const listSpecs = [
+        const listSpec = Spec.merge([
           Spec.test("alpha unit", () => Effect.flatMap(SharedTag, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
             Spec.tag("unit")
           ),
@@ -1904,24 +2032,29 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Spec.tag("slow"),
             Spec.skip("deferred")
           )
-        ].map((s) => s.pipe(Spec.provide(guardedHarness)))
+        ]).pipe(
+          Spec.provide(guardedHarness),
+          Spec.matrix(
+            {
+              p1: Harness.run("test/cli/p1", Layer.empty),
+              p2: Harness.run("test/cli/p2", Layer.empty),
+              p3: Harness.run("test/cli/p3", Layer.empty)
+            },
+            { tagPrefix: "env" }
+          )
+        )
 
-        const listPlan = Runner.plan({
-          specs: listSpecs,
-          profiles: [Runner.profile("p1"), Runner.profile("p2"), Runner.profile("p3")]
-        })
+        const listPlan = Runner.plan({ specs: listSpec })
 
         // Multi-value OR filtering via Runner.list
         const listedOr = Runner.list(listPlan, {
-          filter: ["alpha", "gamma"],
-          tag: ["unit", "slow"],
-          profile: ["p1", "p3"]
+          filter: ["[p1] > alpha", "[p3] > gamma"],
+          tag: ["unit", "slow"]
         })
         yield* Assert.strictEqual(listHarnessBuilds, 0)
         yield* Assert.strictEqual(listedOr.preRunFailures.length, 0)
-        yield* Assert.strictEqual(listedOr.total, 4)
-        yield* Assert.strictEqual(listedOr.skipped, 2)
-        yield* Assert.equal(listedOr.profiles, ["p1", "p3"])
+        yield* Assert.strictEqual(listedOr.total, 2)
+        yield* Assert.strictEqual(listedOr.skipped, 1)
 
         const runCliCaptured = Effect.fnUntraced(
           function*(argv: ReadonlyArray<string>) {
@@ -1933,8 +2066,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         )
 
         const helpLogs = yield* runCliCaptured(["-h"])
-        const listLogs = yield* runCliCaptured(["--list", "-p", "p1", "-f", "alpha", "-f", "gamma"])
-        const listJsonLogs = yield* runCliCaptured(["--list", "--json", "-p", "p1", "-t", "unit", "-t", "smoke"])
+        const listLogs = yield* runCliCaptured(["--list", "-t", "env:p1", "-f", "alpha", "-f", "gamma"])
+        const listJsonLogs = yield* runCliCaptured(["--list", "--json", "-f", "[p1]", "-t", "unit", "-t", "smoke"])
         const listNoMatchLogs = yield* runCliCaptured(["--list", "-f", "does-not-match"])
 
         yield* Assert.strictEqual(listHarnessBuilds, 0)
@@ -1947,40 +2080,49 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const decodedList = yield* Assert.decodes(Schema.fromJsonString(Runner.ListReport), listJsonLogs)
         yield* Assert.strictEqual(decodedList.total, 2)
         yield* Assert.strictEqual(decodedList.skipped, 0)
-        yield* Assert.equal(decodedList.profiles, ["p1"])
 
         // 6. Runtime multi-value OR semantics on Runner.run
         const multiRunReport = yield* Runner.run(listPlan, {
           filter: ["alpha", "beta"],
-          tag: ["unit", "smoke"],
-          profile: ["p1", "p3"]
+          tag: ["env:p1", "env:p3"]
         }).pipe(Effect.provide(Reporter.silent))
         yield* Assert.strictEqual(multiRunReport.passed, 4)
         yield* Assert.equal(
-          multiRunReport.results.map((r) => `${r.profile}:${r.name}`),
-          ["p1:alpha unit", "p1:beta smoke", "p3:alpha unit", "p3:beta smoke"]
+          multiRunReport.results.map((r) => r.path.join(" > ")),
+          ["[p1] > alpha unit", "[p1] > beta smoke", "[p3] > alpha unit", "[p3] > beta smoke"]
         )
 
-        // 7. --bail / -x stops scheduling subsequent tests and profiles after first failure
+        // 7. --bail / -x stops scheduling subsequent tests and matrix branches (without building branch 2's run harness)
         const bailExecuted: Array<string> = []
+        let branch2Built = false
         const bailPlan = Runner.plan({
-          specs: [
-            Spec.suite("bail-seq", [
-              Spec.test("first fails", () =>
-                Effect.sync(() => {
-                  bailExecuted.push("first")
-                }).pipe(Effect.andThen(Assert.fail("stop now")))),
-              Spec.test("second skipped by bail", () =>
-                Effect.sync(() => {
-                  bailExecuted.push("second")
-                }).pipe(Effect.andThen(Assert.isTrue(true)))),
-              Spec.test("third skipped by bail", () =>
-                Effect.sync(() => {
-                  bailExecuted.push("third")
-                }).pipe(Effect.andThen(Assert.isTrue(true))))
-            ]).pipe(Spec.sequential)
-          ],
-          profiles: [Runner.profile("p1"), Runner.profile("p2")]
+          specs: Spec.suite("bail-seq", [
+            Spec.test("first fails", () =>
+              Effect.sync(() => {
+                bailExecuted.push("first")
+              }).pipe(Effect.andThen(Assert.fail("stop now")))),
+            Spec.test("second skipped by bail", () =>
+              Effect.sync(() => {
+                bailExecuted.push("second")
+              }).pipe(Effect.andThen(Assert.isTrue(true)))),
+            Spec.test("third skipped by bail", () =>
+              Effect.sync(() => {
+                bailExecuted.push("third")
+              }).pipe(Effect.andThen(Assert.isTrue(true))))
+          ]).pipe(
+            Spec.sequential,
+            Spec.matrix({
+              b1: Harness.run("test/bail/b1", Layer.empty),
+              b2: Harness.run(
+                "test/bail/b2",
+                Layer.effectDiscard(
+                  Effect.sync(() => {
+                    branch2Built = true
+                  })
+                )
+              )
+            })
+          )
         })
         const bailReport = yield* Runner.runCli(bailPlan, {
           argv: ["-x"],
@@ -1990,6 +2132,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(bailReport.failed, 1)
         yield* Assert.strictEqual(bailReport.passed, 0)
         yield* Assert.equal(bailExecuted, ["first"])
+        yield* Assert.isFalse(branch2Built)
 
         // 8. --replay <token> reproduces a PropertyFalsified failure directly
         const BoundPair = Schema.Struct({

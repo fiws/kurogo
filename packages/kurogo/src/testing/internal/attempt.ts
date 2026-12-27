@@ -84,7 +84,6 @@ const makeWriteArtifact = (
       const fs = fsOption.value
       const dir = joinFsPath(
         artifactsRoot,
-        sanitizePathSegment(planned.profile),
         ...planned.path.map(sanitizePathSegment),
         sanitizePathSegment(planned.id),
         `attempt-${attemptNumber}`

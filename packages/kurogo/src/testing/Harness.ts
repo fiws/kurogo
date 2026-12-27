@@ -7,7 +7,7 @@
  * and TypeScript prevents longer-lived harnesses from depending on shorter-lived
  * ones or mixing virtual and live clocks.
  *
- * **Example** (Composing harnesses across lifetimes and overriding in a profile)
+ * **Example** (Composing harnesses across lifetimes and overriding in a spec)
  *
  * ```ts
  * import { Context, Effect, Layer } from "effect"
@@ -33,7 +33,7 @@
  *   Layer.effect(RequestTx, Effect.map(Database, (db) => ({ db })))
  * ).pipe(Harness.provide(DbHarness))
  *
- * // Typed replacement for a matrix profile
+ * // Typed replacement for Spec.override or Spec.matrix
  * const MemoryDbOverride = Harness.override(
  *   DbHarness,
  *   Layer.succeed(Database, { query: () => Effect.succeed(["fake-row"]) })
@@ -282,8 +282,8 @@ export declare namespace Harness {
 export const HarnessOverrideTypeId = "~kurogo/testing/HarnessOverride" as const
 
 /**
- * Typed replacement binding for a specific {@link Harness} node inside a matrix
- * profile.
+ * Typed replacement binding for a specific {@link Harness} node applied via
+ * `Spec.override` or `Spec.matrix`.
  *
  * @stability experimental
  * @category models
@@ -302,6 +302,62 @@ export interface HarnessOverride<
 }
 
 /**
+ * Utility types for extracting components of a {@link HarnessOverride}.
+ *
+ * @stability experimental
+ * @since 0.1.0
+ */
+export declare namespace HarnessOverride {
+  /**
+   * Any harness override regardless of service types.
+   *
+   * @category utility types
+   * @since 0.1.0
+   */
+  export type Any = HarnessOverride<never, unknown, unknown, Tier, ClockMode>
+
+  /**
+   * Services provided by the overridden target.
+   *
+   * @category utility types
+   * @since 0.1.0
+   */
+  export type Out<O> = O extends HarnessOverride<infer Out, unknown, unknown, Tier, ClockMode> ? Out : never
+
+  /**
+   * Typed layer construction errors of the replacement.
+   *
+   * @category utility types
+   * @since 0.1.0
+   */
+  export type Error<O> = O extends HarnessOverride<never, infer E, unknown, Tier, ClockMode> ? E : never
+
+  /**
+   * Services required by the replacement layer.
+   *
+   * @category utility types
+   * @since 0.1.0
+   */
+  export type In<O> = O extends HarnessOverride<never, unknown, infer In, Tier, ClockMode> ? In : never
+
+  /**
+   * Lifecycle tier of the overridden target.
+   *
+   * @category utility types
+   * @since 0.1.0
+   */
+  export type TierOf<O> = O extends HarnessOverride<never, unknown, unknown, infer T, ClockMode> ? T : never
+
+  /**
+   * Clock domain of the overridden target.
+   *
+   * @category utility types
+   * @since 0.1.0
+   */
+  export type ClockOf<O> = O extends HarnessOverride<never, unknown, unknown, Tier, infer C> ? C : never
+}
+
+/**
  * Returns whether a value is a {@link Harness}.
  *
  * @stability experimental
@@ -309,6 +365,16 @@ export interface HarnessOverride<
  * @since 0.1.0
  */
 export const isHarness = (u: unknown): u is Harness.Any => Predicate.hasProperty(u, HarnessTypeId)
+
+/**
+ * Returns whether a value is a {@link HarnessOverride}.
+ *
+ * @stability experimental
+ * @category guards
+ * @since 0.1.0
+ */
+export const isHarnessOverride = (u: unknown): u is HarnessOverride.Any =>
+  Predicate.hasProperty(u, HarnessOverrideTypeId)
 
 /**
  * Declares a `"run"`-tier harness built once across the entire test run and
@@ -540,8 +606,8 @@ export const provideMerge: {
 )
 
 /**
- * Declares a typed replacement for a specific {@link Harness} node inside a
- * matrix profile while preserving downstream dependency edges.
+ * Declares a typed replacement for a specific {@link Harness} node applied via
+ * `Spec.override` or `Spec.matrix` while preserving downstream dependency edges.
  *
  * `Out` is anchored strictly from `target` via `Types.NoInfer<Out>`, rejecting
  * `Layer.empty` or mismatched service replacements at compile time.

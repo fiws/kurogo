@@ -297,19 +297,18 @@ const chromium = PlayHarness.chromium({
   sandbox: !process.env.CI,
   max: 2,
   maxPagesPerBrowser: 4
-}).pipe(PlayHarness.withAppServer(appServer))
+})
 
 const firefox = PlayHarness.firefox({
   max: 2,
   maxPagesPerBrowser: 4
-}).pipe(PlayHarness.withAppServer(appServer))
+})
 
 const plan = Runner.plan({
-  specs: [checkoutSpec],
-  profiles: [
-    Runner.profile("chromium", { harness: chromium }),
-    Runner.profile("firefox", { harness: firefox })
-  ],
+  specs: checkoutSpec.pipe(
+    Spec.matrix({ chromium, firefox }, { tagPrefix: "browser" }),
+    Spec.provide(appServer)
+  ),
   artifactsDir: ".test-artifacts",
   defaultArtifactPolicy: "on-failure"
 })
@@ -323,7 +322,7 @@ NodeRuntime.runMain(
 )
 ```
 
-Run the suite directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--profile`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for harnesses, `Spec.given`, multi-browser profiles, CLI options, and unit/property testing.
+Run the suite directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for harnesses, `Spec.given`, `Spec.matrix`, CLI options, and unit/property testing.
 
 ## Browsers and raw protocol access
 
@@ -414,7 +413,7 @@ const setTokyoTimezone = (page: Page.Page) =>
 | `ServerHarness` | Managed app servers (`command`, `inProcess`, `external`) with readiness checks and log capture |
 | `PlayHarness`   | Reusable `Play` presets, `Workbench` harnesses, and Chromium/Firefox/TinyBrowser pools         |
 | `Reporter`      | Terminal, JSON, silent, and custom test reporters                                              |
-| `Runner`        | Test plans (`Runner.plan`), browser profiles, CLI entrypoint, and programmatic execution       |
+| `Runner`        | Test plans (`Runner.plan`), CLI entrypoint, and programmatic execution                         |
 
 ### Protocol & client subpaths
 

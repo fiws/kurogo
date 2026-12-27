@@ -682,7 +682,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       filePath: testRunnerPath,
       defaultTitle: "Test Runner (kurogo/testing)",
       defaultDescription:
-        "Built-in Effect test runner for browser suites: harnesses, managed app servers, Play presets, multi-browser profiles, failure artifacts, and unit tests."
+        "Built-in Effect test runner for browser suites: harnesses, managed app servers, Play presets, Spec.matrix, failure artifacts, and unit tests."
     })
 
     // 1c. Parse CI & Troubleshooting guide
@@ -721,7 +721,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         path: "/test-runner",
         hash: null,
         keywords:
-          "test runner kurogo/testing harness spec given assert serverharness playharness reporter runner manifest matrix profile clock"
+          "test runner kurogo/testing harness spec given override assert serverharness playharness reporter runner matrix clock"
       },
       {
         id: "guide:troubleshooting",

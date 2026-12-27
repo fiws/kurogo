@@ -380,15 +380,52 @@ type FixtureClockOf<Config> = "clock" extends keyof Config
   : "any"
   : "any"
 
-type ExcludeHarnessOut<R, H> = [H] extends [never] ? R
-  : H extends Harness.Harness<infer O, unknown, unknown, Harness.Tier, Harness.ClockMode> ? Exclude<R, O>
+/**
+ * Allowed entry value for {@link matrix}: either a {@link Harness.Harness}
+ * provided to that branch or a {@link Harness.HarnessOverride} swapping an
+ * existing harness inside the spec.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type MatrixEntry = Harness.Harness.Any | Harness.HarnessOverride.Any
+
+/**
+ * Configuration options for {@link matrix}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface MatrixOptions {
+  /** Prefix for branch tags (`${tagPrefix}:${key}`). Defaults to `"matrix"`. */
+  readonly tagPrefix?: string | undefined
+  /**
+   * Whether matrix branches run one after another (`"sequential"`, tearing down
+   * each branch's run-level resources before starting the next) or concurrently
+   * (`"parallel"`). Defaults to `"sequential"` when any entry targets `"run"`
+   * tier, and `"parallel"` otherwise.
+   */
+  readonly concurrency?: "sequential" | "parallel" | undefined
+}
+
+type MatrixEntryIn<E> = E extends Harness.Harness<never, unknown, infer In, Harness.Tier, Harness.ClockMode> ? In
+  : E extends Harness.HarnessOverride<never, unknown, infer In, Harness.Tier, Harness.ClockMode> ? In
+  : never
+
+type MatrixEntryClock<E> = E extends Harness.Harness<never, unknown, unknown, Harness.Tier, infer C> ? C
+  : E extends Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, infer C> ? C
+  : "any"
+
+type ExcludeMatrixEntryOut<R, E> = [E] extends [never] ? R
+  : E extends Harness.Harness<infer O, unknown, unknown, Harness.Tier, Harness.ClockMode> ? Exclude<R, O>
   : R
 
-type MatrixRemaining<R, Entries extends Readonly<Record<string, Harness.Harness.Any>>> = [keyof Entries] extends [never]
-  ? R
-  : { readonly [K in keyof Entries]: ExcludeHarnessOut<R, Entries[K]> }[keyof Entries]
+type MatrixRemaining<R, Entries extends Readonly<Record<string, MatrixEntry>>> = [keyof Entries] extends [never] ? R
+  : { readonly [K in keyof Entries]: ExcludeMatrixEntryOut<R, Entries[K]> }[keyof Entries]
 
-type NonEmptyEntries<Entries extends Readonly<Record<string, Harness.Harness.Any>>> = [keyof Entries] extends [never]
+type NonEmptyEntries<Entries extends Readonly<Record<string, MatrixEntry>>> = [keyof Entries] extends [never]
   ? { readonly __matrixError: "Spec.matrix requires at least one entry" }
   : unknown
 
@@ -1022,11 +1059,76 @@ export const provideRun: {
 )
 
 /**
- * Clones a `Spec` across a non-empty named matrix of harnesses (such as
- * Chromium, Firefox, and TinyBrowser pools), tagging each branch with
- * `${tagPrefix}:${key}`, eliminating services provided by every entry
- * (supporting multi-service `Harness.provideMerge` entries), and enforcing
+ * Replaces one or more {@link Harness.Harness} nodes inside a `Spec` with typed
+ * {@link Harness.HarnessOverride} replacements created via
+ * {@link Harness.override}.
+ *
+ * Propagates any additional services required by the replacement layers into
+ * `Spec`'s `R` channel and enforces {@link Harness.ClockMode} compatibility.
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.1.0
+ */
+export const override: {
+  <
+    const Overrides extends readonly [
+      Harness.HarnessOverride.Any,
+      ...ReadonlyArray<Harness.HarnessOverride.Any>
+    ]
+  >(
+    ...overrides:
+      & Overrides
+      & CheckChildrenClock<Harness.HarnessOverride.ClockOf<Overrides[number]>>
+  ): <R, CS extends Harness.ClockMode>(
+    self:
+      & Spec<R, CS>
+      & GateClockCompat<Harness.HarnessOverride.ClockOf<Overrides[number]>, CS>
+  ) => Spec<
+    R | Harness.HarnessOverride.In<Overrides[number]>,
+    Harness.MergeClock<CS, CombineClockUnion<Harness.HarnessOverride.ClockOf<Overrides[number]>>>
+  >
+  <
+    R,
+    CS extends Harness.ClockMode,
+    const Overrides extends readonly [
+      Harness.HarnessOverride.Any,
+      ...ReadonlyArray<Harness.HarnessOverride.Any>
+    ]
+  >(
+    self: Spec<R, CS>,
+    ...overrides:
+      & Overrides
+      & CheckChildrenClock<Harness.HarnessOverride.ClockOf<Overrides[number]>>
+      & GateClockCompat<Harness.HarnessOverride.ClockOf<Overrides[number]>, CS>
+  ): Spec<
+    R | Harness.HarnessOverride.In<Overrides[number]>,
+    Harness.MergeClock<CS, CombineClockUnion<Harness.HarnessOverride.ClockOf<Overrides[number]>>>
+  >
+} = Function.dual(
+  (args) => isSpec(args[0]),
+  (self: Spec.Any, ...overrides: ReadonlyArray<Harness.HarnessOverride.Any>): Spec.Any =>
+    Ast.makeSpecObject(self.name, {
+      _tag: "Override",
+      overrides: overrides.map((ov) => ({
+        targetId: ov.targetId,
+        replacement: Ast.getHarnessInternal(ov.replacement)
+      })),
+      child: Ast.getSpecNode(self)
+    })
+)
+
+/**
+ * Clones a `Spec` across a non-empty named matrix of harnesses or harness
+ * overrides (such as Chromium and Firefox pools, viewport presets, or
+ * `Harness.override` variants), tagging each branch with `${tagPrefix}:${key}`,
+ * eliminating services provided by every entry, and enforcing
  * {@link Harness.ClockMode} compatibility statically.
+ *
+ * Branches with `"run"`-tier entries execute sequentially by default, closing
+ * each branch's run-level resources before starting the next. Branches with
+ * only `"suite"`, `"test"`, or `"attempt"` entries run in parallel by default.
+ * Override via `{ concurrency: "sequential" | "parallel" }`.
  *
  * **Example** (Running a suite across Chromium and Firefox pools)
  *
@@ -1058,43 +1160,63 @@ export const provideRun: {
  * @since 0.1.0
  */
 export const matrix: {
-  <const Entries extends Readonly<Record<string, Harness.Harness.Any>>>(
+  <const Entries extends Readonly<Record<string, MatrixEntry>>>(
     entries:
       & Entries
       & NonEmptyEntries<Entries>
-      & CheckChildrenClock<Harness.Harness.ClockOf<Entries[keyof Entries]>>,
-    options?: { readonly tagPrefix?: string | undefined } | undefined
+      & CheckChildrenClock<MatrixEntryClock<Entries[keyof Entries]>>,
+    options?: MatrixOptions | undefined
   ): <R, CS extends Harness.ClockMode>(
     self:
       & Spec<R, CS>
-      & GateClockCompat<Harness.Harness.ClockOf<Entries[keyof Entries]>, CS>
+      & GateClockCompat<MatrixEntryClock<Entries[keyof Entries]>, CS>
   ) => Spec<
-    MatrixRemaining<R, Entries> | Harness.Harness.In<Entries[keyof Entries]>,
-    Harness.MergeClock<CS, CombineClockUnion<Harness.Harness.ClockOf<Entries[keyof Entries]>>>
+    MatrixRemaining<R, Entries> | MatrixEntryIn<Entries[keyof Entries]>,
+    Harness.MergeClock<CS, CombineClockUnion<MatrixEntryClock<Entries[keyof Entries]>>>
   >
-  <R, CS extends Harness.ClockMode, const Entries extends Readonly<Record<string, Harness.Harness.Any>>>(
+  <R, CS extends Harness.ClockMode, const Entries extends Readonly<Record<string, MatrixEntry>>>(
     self: Spec<R, CS>,
     entries:
       & Entries
       & NonEmptyEntries<Entries>
-      & CheckChildrenClock<Harness.Harness.ClockOf<Entries[keyof Entries]>>
-      & GateClockCompat<Harness.Harness.ClockOf<Entries[keyof Entries]>, CS>,
-    options?: { readonly tagPrefix?: string | undefined } | undefined
+      & CheckChildrenClock<MatrixEntryClock<Entries[keyof Entries]>>
+      & GateClockCompat<MatrixEntryClock<Entries[keyof Entries]>, CS>,
+    options?: MatrixOptions | undefined
   ): Spec<
-    MatrixRemaining<R, Entries> | Harness.Harness.In<Entries[keyof Entries]>,
-    Harness.MergeClock<CS, CombineClockUnion<Harness.Harness.ClockOf<Entries[keyof Entries]>>>
+    MatrixRemaining<R, Entries> | MatrixEntryIn<Entries[keyof Entries]>,
+    Harness.MergeClock<CS, CombineClockUnion<MatrixEntryClock<Entries[keyof Entries]>>>
   >
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
     self: Spec.Any,
-    entries: Readonly<Record<string, Harness.Harness.Any>>,
-    options?: { readonly tagPrefix?: string | undefined } | undefined
+    entries: Readonly<Record<string, MatrixEntry>>,
+    options?: MatrixOptions | undefined
   ): Spec.Any =>
     Ast.makeSpecObject(self.name, {
       _tag: "Matrix",
-      entries: Object.entries(entries).map(([key, h]) => [key, Ast.getHarnessInternal(h)] as const),
+      entries: Object.entries(entries).map(([key, entry]) =>
+        Harness.isHarnessOverride(entry)
+          ? [
+            key,
+            {
+              _tag: "Override" as const,
+              override: {
+                targetId: entry.targetId,
+                replacement: Ast.getHarnessInternal(entry.replacement)
+              }
+            }
+          ] as const
+          : [
+            key,
+            {
+              _tag: "Harness" as const,
+              harness: Ast.getHarnessInternal(entry)
+            }
+          ] as const
+      ),
       tagPrefix: options?.tagPrefix ?? "matrix",
+      ...(options?.concurrency !== undefined ? { concurrency: options.concurrency } : {}),
       child: Ast.getSpecNode(self)
     })
 )
@@ -1218,7 +1340,7 @@ export const skip: {
 )
 
 /**
- * Skips tests when executed under a branch or profile carrying `tagName`.
+ * Skips tests when executed under a spec or matrix branch carrying `tagName`.
  *
  * @stability experimental
  * @category aspects

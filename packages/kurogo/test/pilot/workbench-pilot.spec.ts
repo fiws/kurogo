@@ -106,7 +106,7 @@ const loadStatusLabel = Effect.gen(function*() {
 const SharedMockPool = makeMockPoolHarness("pilot/SharedMockBrowserPool")
 
 export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/testing", [
-  Spec.test("mounts Workbench case via workbenchFromServer and matrix/profile-injected BrowserPool", () =>
+  Spec.test("mounts Workbench case via workbenchFromServer and outer BrowserPool", () =>
     Effect.gen(function*() {
       const seenUrls: Array<string> = []
       const pool = makeMockPoolHarness("pilot/WbMatrixPool", (url) => seenUrls.push(url))
@@ -123,15 +123,10 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
               yield* play.expect(Locator.css(".status")).toHaveText("saved")
             }))
         ]
-      ).pipe(Spec.provide(wb))
+      ).pipe(Spec.provide(wb), Spec.provide(pool))
 
-      // Provide BrowserPool via Runner.profile (proves run-tier Workbench receives profile BrowserPool!)
-      const report = yield* Runner.run(
-        Runner.plan({
-          specs: [inner],
-          profiles: [Runner.profile("mock-chromium", { harness: pool })]
-        })
-      ).pipe(Effect.provide(Reporter.silent))
+      // Provide BrowserPool outside Workbench (proves run-tier Workbench receives outer BrowserPool!)
+      const report = yield* Runner.run(Runner.plan({ specs: inner })).pipe(Effect.provide(Reporter.silent))
 
       yield* Assert.strictEqual(report.passed, 1)
       yield* Assert.isTrue(seenUrls.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))

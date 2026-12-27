@@ -1,10 +1,10 @@
 # Test Runner (`kurogo/testing`)
 
-`kurogo/testing` is Kurogo's built-in Effect test runner for real browser end-to-end suites. Write tests as regular `Effect.gen` programs, configure your app server and browser pool once, and let the runner manage isolated pages, parallel execution, retries, and failure screenshots automatically.
+`kurogo/testing` is Kurogo's built-in Effect test runner for real browser end-to-end suites. Write tests as regular `Effect.gen` programs, attach your app server and browser pool once, and let the runner manage isolated pages, parallel execution, retries, and failure screenshots automatically.
 
 ## Quick start
 
-A typical browser setup has two parts: your spec files describing the tests, and a small runner script that starts your app server and browser pool.
+A typical browser setup has two parts: your spec files describing the tests, and a small runner script that attaches your app server and browser pool.
 
 ```ts
 // test/checkout.spec.ts
@@ -32,7 +32,7 @@ export const checkoutSpec = Spec.given("checkout", checkoutPlay, [
 // test/runner.ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
-import { PlayHarness, Runner, ServerHarness } from "kurogo/testing"
+import { PlayHarness, Runner, ServerHarness, Spec } from "kurogo/testing"
 import { checkoutSpec } from "./checkout.spec.ts"
 
 const appServer = ServerHarness.command("app/Vite", {
@@ -46,10 +46,7 @@ const chromium = PlayHarness.chromium({
 }).pipe(PlayHarness.withAppServer(appServer))
 
 export const plan = Runner.plan({
-  specs: [checkoutSpec],
-  profiles: [
-    Runner.profile("chromium", { harness: chromium })
-  ],
+  specs: checkoutSpec.pipe(Spec.provide(chromium)),
   artifactsDir: ".test-artifacts"
 })
 
@@ -78,83 +75,120 @@ Out of the box, this setup:
 
 ## Understanding harnesses
 
-A **harness** is a reusable piece of test setup paired with a rule for **how long it stays alive**.
+A **harness** is simply an Effect `Layer` with a **lifetime** attached—telling the runner when to create it and when to clean it up.
 
-Instead of writing `beforeAll`, `beforeEach`, `afterEach`, and `afterAll` hooks by hand—and worrying about leaking browsers, servers, or test records when a test fails—you wrap each Effect `Layer` in a harness that tells the runner when to create it and when to clean it up. Anything created with `Effect.acquireRelease` or a scoped `Layer` is automatically torn down when its lifetime ends.
+For basic browser testing, **you don't need to build harnesses yourself**: `ServerHarness.command`, `PlayHarness.chromium`, and `PlayHarness.open` already pick the right lifetimes for you. You only create custom harnesses when your tests need your own reusable setup and cleanup—the things you'd normally put in `beforeAll` / `beforeEach` / `afterEach` / `afterAll` (like creating a test user, seeding a cart, or spinning up a database). Anything created with `Effect.acquireRelease` or a scoped `Layer` is cleaned up automatically when its lifetime ends.
 
 ### The four harness lifetimes
 
-Choose the constructor that matches how widely you want a resource to be shared:
+- **`Harness.run`** — Runs **once for the whole test run** (or once per matrix branch), and cleans up at the very end.
+  Use for expensive shared infrastructure: browser pools (`PlayHarness.chromium`), your app server (`ServerHarness.command`), or a database connection pool.
+- **`Harness.suite`** — Like `beforeAll` / `afterAll` for one group of tests. Created **once for that suite**, shared by every test inside it, and cleaned up as soon as the suite finishes.
+  Use for setup shared across related tests, like creating a test user (`alice@test.com`) or seeding a shared product catalog.
+- **`Harness.attempt`** — Like `beforeEach` / `afterEach`. Created **fresh on every test and every retry**, and cleaned up right after.
+  Use for anything that must start completely clean on every try: a browser tab (`PlayHarness.open`), a fresh shopping cart, or a database transaction.
+- **`Harness.test`** — Same as `Harness.attempt`, **except it stays alive if the test retries**.
+  This is the rare one—only use it when setup belongs to a single test (so parallel tests don't collide) and you intentionally don't want to redo it on a flaky retry, such as a per-test temp download folder or an expensive per-test workspace.
 
-- **`Harness.run`** — Created **once for the entire test run** (or once per browser profile) and torn down after all tests finish.
-  Use this for expensive infrastructure shared by everything: browser pools (`PlayHarness.chromium`), your app server (`ServerHarness.command`), or a database connection pool.
-- **`Harness.suite`** — Created **once for a group of tests**, shared by all tests inside that suite, and torn down as soon as that group finishes.
-  Use this for setup shared across related tests, such as seeding a tenant or registering a shared user account.
-- **`Harness.test`** — Created **once per test** and kept alive across retries of that same test, then torn down once the test finishes.
-  Use this for state that belongs to one test and shouldn't be recreated if the test retries, like a dedicated scratch directory or unique test ID.
-- **`Harness.attempt`** — Created **fresh on every try and every retry**, and torn down immediately after the attempt ends.
-  Use this for anything that must start completely clean on every run, such as an isolated browser page (`PlayHarness.open`), a logged-in session, or a database transaction.
+```text
+1. Harness.run     starts  (Vite + Chromium start once)
+2. Harness.suite   starts  (create user Alice once for the "cart" suite)
+   ├─ Test 1:
+   │    ├─ Harness.test    starts (temp dir for Test 1)
+   │    ├─ Harness.attempt starts (fresh cart + fresh browser tab)
+   │    ├─ Test 1 runs -> PASS
+   │    ├─ Harness.attempt stops  (delete cart + close tab)
+   │    └─ Harness.test    stops  (delete temp dir)
+   └─ Test 2 (with retries: 1):
+        ├─ Harness.test    starts (temp dir for Test 2)
+        ├─ Harness.attempt starts (fresh cart #1 + tab #1)
+        ├─ Test 2 runs -> FAIL
+        ├─ Harness.attempt stops  (delete dirty cart #1 + close tab #1)
+        ├─ Harness.attempt starts (fresh cart #2 + tab #2)   <- rebuilt on retry
+        ├─ Test 2 runs -> PASS                               <- Harness.test stayed alive
+        ├─ Harness.attempt stops  (delete cart #2 + close tab #2)
+        └─ Harness.test    stops  (delete temp dir)
+3. Harness.suite   stops   (delete user Alice)
+4. Harness.run     stops   (close Chromium + stop Vite)
+```
 
-| Constructor       | Created                      | Torn down                  | Common examples                                       |
-| ----------------- | ---------------------------- | -------------------------- | ----------------------------------------------------- |
-| `Harness.run`     | Once per run / profile       | After all tests finish     | Browser pool, app server, database pool               |
-| `Harness.suite`   | Once per enclosing suite     | When that suite finishes   | Seeded organization, shared test account              |
-| `Harness.test`    | Once per test                | After all retries finish   | Per-test temp directory, test-scoped state            |
-| `Harness.attempt` | Fresh on every try and retry | Immediately after each try | Browser `Play` / `Page`, auth session, DB transaction |
+| Constructor       | Created                      | Torn down                  | Common examples                                      |
+| ----------------- | ---------------------------- | -------------------------- | ---------------------------------------------------- |
+| `Harness.run`     | Once per run / matrix branch | After all tests finish     | Browser pool, app server, database pool              |
+| `Harness.suite`   | Once per enclosing suite     | When that suite finishes   | Seeded test user, shared fixture data                |
+| `Harness.test`    | Once per test                | After all retries finish   | Per-test temp directory, expensive per-test resource |
+| `Harness.attempt` | Fresh on every try and retry | Immediately after each try | Browser `Play` / `Page`, fresh cart, auth session    |
 
-### Combining and overriding harnesses
+### Writing, combining, and overriding harnesses
 
-Every harness takes a unique string ID as its first argument (like `"app/TestApi"`). The runner uses that ID to share a single instance across specs and to target it with `Harness.override`.
+Every harness takes a unique string ID as its first argument (like `"app/TestUser"`). The runner uses that ID to share a single instance across specs and to target it with `Harness.override`.
 
-You can wire one harness into another with `Harness.provide` (keeps the upstream dependency internal) or `Harness.provideMerge` (exposes both services to your tests).
-
-One rule to keep in mind: **a longer-lived harness cannot depend on a shorter-lived one.** For example, a `Harness.attempt` can depend on a `Harness.run` (the run-level API client already exists), while a `Harness.run` cannot depend on a `Harness.attempt` (the attempt doesn't exist yet and would disappear before the run ends). TypeScript enforces this at compile time.
+You can wire one harness into another with `Harness.provide` (keeps the upstream dependency internal) or `Harness.provideMerge` (exposes both services to your tests). One rule to keep in mind: **a longer-lived harness cannot depend on a shorter-lived one** (for example, `Harness.attempt` can depend on `Harness.suite` or `Harness.run`, not the reverse). TypeScript catches this at compile time.
 
 ```ts
 import { Context, Effect, Layer } from "effect"
-import { Harness } from "kurogo/testing"
+import { Harness, ServerHarness, Spec } from "kurogo/testing"
 
-class TestApi extends Context.Service<TestApi, {
-  readonly createOrder: (item: string) => Effect.Effect<{ readonly id: string }>
-  readonly deleteOrder: (id: string) => Effect.Effect<void>
-}>()("app/TestApi") {}
-
-class SeededOrder extends Context.Service<SeededOrder, {
+export class TestUser extends Context.Service<TestUser, {
   readonly id: string
-}>()("app/SeededOrder") {}
+  readonly email: string
+}>()("app/TestUser") {}
 
-// Shared across the whole run
-export const TestApiHarness = Harness.run(
-  "app/TestApi",
-  Layer.succeed(TestApi, {
-    createOrder: (item) => Effect.succeed({ id: `ord_${item}` }),
-    deleteOrder: () => Effect.void
-  })
-)
+export class TestCart extends Context.Service<TestCart, {
+  readonly id: string
+}>()("app/TestCart") {}
 
-// Fresh order per test attempt; deleteOrder runs automatically afterward
-export const SeededOrderHarness = Harness.attempt(
-  "app/SeededOrder",
+const apiPost = <T>(url: string, body: unknown) =>
+  Effect.tryPromise(() =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    }).then((res) => res.json() as Promise<T>)
+  )
+
+const apiDelete = (url: string) => Effect.tryPromise(() => fetch(url, { method: "DELETE" })).pipe(Effect.ignore)
+
+// Shared across all tests in a suite; deleted automatically when the suite finishes
+export const TestUserHarness = Harness.suite(
+  "app/TestUser",
   Layer.effect(
-    SeededOrder,
+    TestUser,
     Effect.gen(function*() {
-      const api = yield* TestApi
+      const server = yield* ServerHarness.AppServer
       return yield* Effect.acquireRelease(
-        api.createOrder("starter-pack"),
-        (order) => api.deleteOrder(order.id)
+        apiPost<{ readonly id: string; readonly email: string }>(`${server.url}/test/users`, {
+          email: "alice@test.com"
+        }),
+        (user) => apiDelete(`${server.url}/test/users/${user.id}`)
       )
     })
   )
-).pipe(Harness.provide(TestApiHarness))
-
-// Swap out a harness inside a specific Runner.profile
-export const FakeApiOverride = Harness.override(
-  TestApiHarness,
-  Layer.succeed(TestApi, {
-    createOrder: () => Effect.succeed({ id: "ord_fake" }),
-    deleteOrder: () => Effect.void
-  })
 )
+
+// Fresh cart on every test and every retry; deleted automatically right after
+export const TestCartHarness = Harness.attempt(
+  "app/TestCart",
+  Layer.effect(
+    TestCart,
+    Effect.gen(function*() {
+      const server = yield* ServerHarness.AppServer
+      const user = yield* TestUser
+      return yield* Effect.acquireRelease(
+        apiPost<{ readonly id: string }>(`${server.url}/test/carts`, { userId: user.id }),
+        (cart) => apiDelete(`${server.url}/test/carts/${cart.id}`)
+      )
+    })
+  )
+)
+
+// Swap any harness deep inside a spec tree with Harness.override + Spec.override
+const StubUserOverride = Harness.override(
+  TestUserHarness,
+  Layer.succeed(TestUser, { id: "usr_stub", email: "stub@test.com" })
+)
+
+export const withStubUser = Spec.override(StubUserOverride)
 ```
 
 ### Limiting concurrency and setup timeouts
@@ -256,16 +290,16 @@ If a test needs a raw `Page` instead of `Play`, use `PlayHarness.page(contextOpt
 ### Browser pools and `Workbench`
 
 - **`PlayHarness.chromium(options?)`**, **`PlayHarness.firefox(options?)`**, and **`PlayHarness.tinyBrowser(options?)`** create run-level browser pools. Set `max` and `maxPagesPerBrowser` to control parallelism; the runner automatically limits concurrent tests to match your pool capacity. On Linux CI containers, pass `sandbox: !process.env.CI` for Chromium and TinyBrowser.
-- **`PlayHarness.withAppServer(server)`** attaches your `ServerHarness` to a browser pool so relative URLs (like `"/checkout"`) work automatically across every test.
+- **`PlayHarness.withAppServer(server)`** attaches your `ServerHarness` to a browser pool so relative URLs (like `"/checkout"`) work automatically. Or provide `appServer` outside your specs with `Spec.provide(appServer)` so `PlayHarness.open` _and_ your custom harnesses can both read `ServerHarness.AppServer` while sharing a single server across browsers.
 - **`PlayHarness.workbenchFromServer(server)`** (or `PlayHarness.workbenchUrl(url)`) provides `Workbench.Workbench` for `effect/ui` component tests, and **`PlayHarness.workbench(caseOrName, options?)`** opens an individual case as a fresh `Play` per attempt.
 
 ## Organizing tests and shared setup (`Spec`)
 
 ### Grouping tests and local fixtures
 
-Use `Spec.suite` to group tests, and `Spec.given` to attach setup to a branch of tests.
+Use `Spec.suite` to group tests under a name, `Spec.merge` to combine specs without adding a name level, and `Spec.given` to attach setup to a branch of tests.
 
-You can pass a reusable harness (like `CheckoutPlay`), a tuple of harnesses (`[TestApiHarness, CheckoutPlay]`), or an inline `Effect` for local setup that is only needed in one file. With the callback form `(Fixture) => [...]`, you get a typed fixture handle you can `yield*` inside child tests without defining a separate service tag.
+You can pass a reusable harness (like `CheckoutPlay`), a tuple of harnesses (`[TestUserHarness, TestCartHarness, CheckoutPlay]`), or an inline `Effect` for local setup that is only needed in one file. With the callback form `(Fixture) => [...]`, you get a typed fixture handle you can `yield*` inside child tests without defining a separate service tag.
 
 ```ts
 import { Effect } from "effect"
@@ -309,16 +343,16 @@ If your inline setup only performs a side effect (for example registering a dial
 
 You can also pass `timeout`, `teardownTimeout`, `retries`, `tags`, `concurrency`, `artifacts`, `skip`, and `only` directly as an options object on `Spec.suite`, `Spec.given`, `Spec.each`, or `Spec.test`.
 
-## Running across multiple browsers
+## Running across multiple browsers (`Spec.matrix`)
 
-To run your entire test suite across multiple browsers, add a `Runner.profile` for each browser in `Runner.plan`. Because Firefox and TinyBrowser communicate over WebSockets, also provide `Socket.layerWebSocketConstructorGlobal`.
+Combine your browser specs with `Spec.merge` and pipe them through `Spec.matrix`. Because Firefox and TinyBrowser communicate over WebSockets, also provide `Socket.layerWebSocketConstructorGlobal`.
 
 ```ts
 // test/runner.ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
 import * as Socket from "effect/socket/Socket"
-import { PlayHarness, Runner, ServerHarness } from "kurogo/testing"
+import { PlayHarness, Runner, ServerHarness, Spec } from "kurogo/testing"
 import { checkoutSpec } from "./checkout.spec.ts"
 
 const appServer = ServerHarness.command("app/Vite", {
@@ -331,19 +365,20 @@ const chromium = PlayHarness.chromium({
   sandbox: !process.env.CI,
   max: 2,
   maxPagesPerBrowser: 4
-}).pipe(PlayHarness.withAppServer(appServer))
+})
 
 const firefox = PlayHarness.firefox({
   max: 2,
   maxPagesPerBrowser: 4
-}).pipe(PlayHarness.withAppServer(appServer))
+})
+
+const browserSuite = Spec.merge([checkoutSpec]).pipe(
+  Spec.matrix({ chromium, firefox }, { tagPrefix: "browser" }),
+  Spec.provide(appServer)
+)
 
 const plan = Runner.plan({
-  specs: [checkoutSpec],
-  profiles: [
-    Runner.profile("chromium", { harness: chromium, tags: ["browser:chromium"] }),
-    Runner.profile("firefox", { harness: firefox, tags: ["browser:firefox"] })
-  ],
+  specs: browserSuite,
   artifactsDir: ".test-artifacts",
   defaultArtifactPolicy: "on-failure"
 })
@@ -357,7 +392,11 @@ NodeRuntime.runMain(
 )
 ```
 
-If only a single suite needs cross-browser coverage instead of the whole plan, pipe that spec through `Spec.matrix({ chromium, firefox }, { tagPrefix: "browser" })`. You can skip browser-specific edge cases with `Spec.skipForTag("browser:firefox", "reason")`.
+Key behaviors of `Spec.matrix`:
+
+- **Clean resource isolation by default**: When matrix entries are `Harness.run` resources (like `chromium` and `firefox`), branches run one after another—Chromium closes completely before Firefox launches, while `appServer` provided outside `Spec.matrix` starts once and stays running across both. Pass `{ concurrency: "parallel" }` if you want browsers to run at the same time.
+- **Fixture variants too**: `Spec.matrix` also works with `Harness.attempt` / `Harness.suite` presets (like `{ desktop: desktopPlay, mobile: mobilePlay }`, which run in parallel by default) or `Harness.override` entries (for testing against real vs. stubbed dependencies).
+- **Tagging and skipping**: Each branch is tagged `${tagPrefix}:${name}` (e.g., `browser:chromium`, `browser:firefox`), so you can run a single browser with `-t browser:chromium` or skip a browser-specific edge case with `Spec.skipForTag("browser:firefox", "reason")`.
 
 ## Failure artifacts and built-in checks
 
@@ -376,14 +415,13 @@ Beyond regular assertion failures and timeouts, the runner checks for several ea
 
 ## Running from the CLI
 
-`Runner.runCli(plan)` parses standard flags from `process.argv` and exits with code `1` on any failure. Repeating `--filter`, `--tag`, or `--profile` matches **any** of the given values (OR), while combining different flags narrows results (AND).
+`Runner.runCli(plan)` parses standard flags from `process.argv` and exits with code `1` on any failure. Repeating `--filter` or `--tag` matches **any** of the given values (OR), while combining different flags narrows results (AND).
 
 | Flag                    | Short | Purpose                                                                 |
 | ----------------------- | ----- | ----------------------------------------------------------------------- |
-| `--filter <pattern>`    | `-f`  | Case-insensitive substring match on `"<profile> <Suite > Test>"`        |
-| `--tag <tag>`           | `-t`  | Run only tests with `<tag>`                                             |
-| `--profile <name>`      | `-p`  | Run only the named `Runner.profile`                                     |
-| `--concurrency <n>`     | `-c`  | Override maximum concurrent tests per profile                           |
+| `--filter <pattern>`    | `-f`  | Case-insensitive substring match on `"Suite > Test"`                    |
+| `--tag <tag>`           | `-t`  | Run only tests with `<tag>` (e.g. `-t browser:chromium`)                |
+| `--concurrency <n>`     | `-c`  | Override maximum concurrent tests                                       |
 | `--bail`                | `-x`  | Stop after the first failing or blocked test                            |
 | `--forbid-only`         |       | Fail immediately if any `Spec.only` was left in the code (use in CI)    |
 | `--artifacts-dir <dir>` |       | Directory where screenshots, DOM snapshots, and server logs are written |
@@ -398,7 +436,7 @@ Beyond regular assertion failures and timeouts, the runner checks for several ea
 node test/runner.ts --list
 
 # Run checkout and cart tests on Chromium only, stopping at the first failure
-node test/runner.ts -p chromium -f "checkout" -f "cart" --bail
+node test/runner.ts -t browser:chromium -f "checkout" -f "cart" --bail
 
 # Typical CI command
 CI=true node test/runner.ts --forbid-only --artifacts-dir .test-artifacts --json
@@ -408,11 +446,9 @@ If you want to invoke the runner from TypeScript instead of the CLI, use `Runner
 
 ## Using it as a regular Effect test runner
 
-You don't need a browser or server to use `kurogo/testing`. You can also use it as a standalone test runner for regular Effect unit tests, property tests, and virtual-time tests—or run a `kurogo/testing` plan inside an existing Vitest suite.
+You don't need a browser or server to use `kurogo/testing`. You can use it as a standalone test runner for regular Effect unit tests, property tests, and virtual-time tests, mix unit specs and browser specs in the same `Runner.plan({ specs: [mathSpec, browserSuite] })`, or run a `kurogo/testing` plan inside an existing Vitest suite.
 
 ### Unit and property tests
-
-When your specs don't need browser profiles, pass them directly to `Runner.plan({ specs })`:
 
 ```ts
 // test/math.spec.ts
@@ -438,7 +474,7 @@ import { Runner } from "kurogo/testing"
 import { mathSpec } from "./math.spec.ts"
 
 const plan = Runner.plan({
-  specs: [mathSpec]
+  specs: mathSpec
 })
 
 NodeRuntime.runMain(
@@ -484,7 +520,7 @@ export const timerSpec = Spec.test("advances virtual time without waiting", () =
   })).pipe(Spec.provide(Harness.testClock()))
 ```
 
-TypeScript prevents you from accidentally combining `Harness.testClock()` with real browsers or servers, avoiding the classic bug where browser polling hangs forever on a frozen clock. Inside browser tests, use `play.clock` to control browser-side timers (`setTimeout`, `Date.now`). If a hybrid test genuinely needs virtual Effect time alongside a real browser, opt in with `Harness.bridgeLiveClock(Harness.testClock())`.
+TypeScript prevents you from accidentally combining `Harness.testClock()` with real browsers or servers on the same spec, avoiding the classic bug where browser polling hangs forever on a frozen clock (you can still pass `timerSpec` alongside browser specs in the same `Runner.plan({ specs: [timerSpec, browserSuite] })`). Inside browser tests, use `play.clock` to control browser-side timers (`setTimeout`, `Date.now`). If a hybrid test genuinely needs virtual Effect time alongside a real browser, opt in with `Harness.bridgeLiveClock(Harness.testClock())`.
 
 ### Providing plain `Layer`s inline
 

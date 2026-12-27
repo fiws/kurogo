@@ -1,14 +1,12 @@
 /**
- * Typed test manifest planner, matrix profile definitions, and Effect v4 runner
- * entrypoints for `kurogo/testing`.
+ * Typed test planner and Effect v4 runner entrypoints for `kurogo/testing`.
  *
- * Compiles explicit test manifests (`Runner.plan({ specs, profiles })`) with
- * compile-time completeness and clock-compatibility verification so every
- * profile satisfies every spec's service requirements `R` and
- * {@link Harness.ClockMode}, then executes specs via {@link run},
- * {@link stream}, or {@link runCli}.
+ * Compiles explicit specs (`Runner.plan({ specs })`) into a typed
+ * {@link RunPlan} whose remaining platform requirements (such as
+ * `NodeServices.layer` or `Socket.layerWebSocketConstructorGlobal`) flow
+ * directly into {@link run}, {@link stream}, and {@link runCli}.
  *
- * **Example** (Explicit multi-browser manifest with `Runner.profile`, `Runner.plan`, and `Runner.runCli`)
+ * **Example** (Multi-browser plan with `Spec.matrix`, `Runner.plan`, and `Runner.runCli`)
  *
  * ```ts
  * import { NodeRuntime, NodeServices } from "@effect/platform-node"
@@ -22,14 +20,18 @@
  *       const play = yield* Play.Play
  *       yield* play.expect.title("Shop")
  *     }))
- * ])
+ * ]).pipe(
+ *   Spec.matrix(
+ *     {
+ *       chromium: PlayHarness.chromium(),
+ *       firefox: PlayHarness.firefox()
+ *     },
+ *     { tagPrefix: "browser" }
+ *   )
+ * )
  *
  * const plan = Runner.plan({
- *   specs: [homepageSpec],
- *   profiles: [
- *     Runner.profile("chromium", { harness: PlayHarness.chromium() }),
- *     Runner.profile("firefox", { harness: PlayHarness.firefox() })
- *   ],
+ *   specs: homepageSpec,
  *   defaultTimeout: "15 seconds"
  * })
  *
@@ -57,7 +59,6 @@ import * as Queue from "effect/Queue"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import type * as Types from "effect/Types"
-import type * as Harness from "./Harness.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
 import * as Planner from "./internal/planner.ts"
@@ -73,52 +74,6 @@ import type * as Spec from "./Spec.ts"
  * @since 0.1.0
  */
 export const RunPlanTypeId = "~kurogo/testing/Runner/RunPlan" as const
-
-/**
- * Runtime type identifier for {@link MatrixProfile} values created via
- * {@link profile}.
- *
- * @stability experimental
- * @category type IDs
- * @since 0.1.0
- */
-export const MatrixProfileTypeId = "~kurogo/testing/Runner/MatrixProfile" as const
-
-const MatrixProfileVariance = {
-  _Provided: (_: unknown) => undefined,
-  _E: (_: never) => _,
-  _In: (_: never) => _,
-  _C: (_: never) => _
-}
-
-/**
- * Named execution profile providing shared `"run"` harnesses and optional
- * {@link Harness.HarnessOverride}s across all specs in a {@link RunPlan}.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface MatrixProfile<
-  in Provided = never,
-  out E = never,
-  out In = never,
-  out C extends Harness.ClockMode = Harness.ClockMode
-> {
-  readonly [MatrixProfileTypeId]: {
-    readonly _Provided: Types.Contravariant<Provided>
-    readonly _E: Types.Covariant<E>
-    readonly _In: Types.Covariant<In>
-    readonly _C: Types.Covariant<C>
-  }
-  readonly name: string
-  readonly tags: ReadonlyArray<string>
-  readonly harness?: Harness.Harness<Provided, E, In, "run", C> | undefined
-  readonly overrides: ReadonlyArray<
-    Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
-  >
-  readonly concurrency?: number | undefined
-}
 
 /**
  * Compiled, type-checked test execution plan returned by {@link plan}.
@@ -153,8 +108,7 @@ const RunPlanProto = {
     const internal = RunPlanRegistry.get(this)
     return {
       _id: "kurogo/testing/Runner/RunPlan",
-      specs: internal?.specs.length ?? 0,
-      profiles: internal?.profiles.map((p) => p.name) ?? []
+      specs: internal?.specs.length ?? 0
     }
   },
   pipe(this: unknown) {
@@ -179,12 +133,10 @@ const getPlanInternal = (runPlan: RunPlan<unknown>): Planner.RunPlanInternal => 
  * @since 0.1.0
  */
 export interface RunOptions {
-  /** Case-insensitive substring filter(s) matched against `"<profile> <Suite > Test>"` (OR when multiple). */
+  /** Case-insensitive substring filter(s) matched against `"Suite > Test"` (OR when multiple). */
   readonly filter?: string | ReadonlyArray<string> | undefined
   /** Only execute tests carrying this tag (OR when multiple). */
   readonly tag?: string | ReadonlyArray<string> | undefined
-  /** Only execute the named {@link MatrixProfile}(s) (OR when multiple). */
-  readonly profile?: string | ReadonlyArray<string> | undefined
   /** Deterministic seed forwarded to `Spec.prop` property tests. */
   readonly seed?: number | undefined
   /** Replay token from a previous `PropertyFalsified` failure, forwarded to `Spec.prop`. */
@@ -195,7 +147,7 @@ export interface RunOptions {
   readonly bail?: boolean | undefined
   /** Directory path where failure screenshots, DOM snapshots, and diagnostics are written. */
   readonly artifactsDir?: string | undefined
-  /** Maximum concurrent tests per profile (overrides plan default). */
+  /** Maximum concurrent tests (overrides plan default). */
   readonly concurrency?: number | undefined
 }
 
@@ -226,7 +178,6 @@ export interface CliOptions extends RunOptions {
  */
 export const ListedTest = Schema.Struct({
   id: Schema.String,
-  profile: Schema.String,
   path: Schema.Array(Schema.String),
   name: Schema.String,
   tags: Schema.Array(Schema.String),
@@ -255,7 +206,6 @@ export type ListedTest = typeof ListedTest.Type
 export const ListReport = Schema.Struct({
   total: Schema.Int,
   skipped: Schema.Int,
-  profiles: Schema.Array(Schema.String),
   preRunFailures: Schema.Array(Reporter.TestFailure),
   tests: Schema.Array(ListedTest)
 })
@@ -269,197 +219,47 @@ export const ListReport = Schema.Struct({
  */
 export type ListReport = typeof ListReport.Type
 
-type OverrideIn<O> = O extends Harness.HarnessOverride<never, unknown, infer In, Harness.Tier, Harness.ClockMode> ? In
-  : never
-type OverrideError<O> = O extends Harness.HarnessOverride<never, infer E, unknown, Harness.Tier, Harness.ClockMode> ? E
+/**
+ * Accepted `specs` input for {@link plan}: either a single {@link Spec.Spec}
+ * or an array of specs.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type PlanSpecsInput = Spec.Spec.Any | ReadonlyArray<Spec.Spec.Any>
+
+type PlanSpecsRequirements<S extends PlanSpecsInput> = S extends ReadonlyArray<Spec.Spec.Any>
+  ? Spec.Spec.Requirements<S[number]>
+  : S extends Spec.Spec.Any ? Spec.Spec.Requirements<S>
   : never
 
 /**
- * Declares a named {@link MatrixProfile} for {@link plan}, tracking both
- * `harness` and `overrides` service requirements and {@link Harness.ClockMode}.
+ * Compiles one or more {@link Spec.Spec}s into a typed {@link RunPlan}.
+ *
+ * Any remaining Effect service requirements `R` on `specs` (such as
+ * `NodeServices` or `Socket.WebSocketConstructor` required by browser or server
+ * harnesses) are preserved in `RunPlan<RPlatform>` and provided once when
+ * running via {@link run}, {@link stream}, or {@link runCli}.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const profile: {
-  <
-    const Overrides extends ReadonlyArray<
-      Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
-    > = readonly []
-  >(
-    name: string,
-    config?: {
-      readonly harness?: undefined
-      readonly overrides?: Overrides | undefined
-      readonly tags?: ReadonlyArray<string> | undefined
-      readonly concurrency?: number | undefined
-    } | undefined
-  ): MatrixProfile<
-    never,
-    OverrideError<Overrides[number]>,
-    OverrideIn<Overrides[number]>,
-    "any"
-  >
-  <
-    Provided,
-    E = never,
-    In = never,
-    C extends Harness.ClockMode = "any",
-    const Overrides extends ReadonlyArray<
-      Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
-    > = readonly []
-  >(
-    name: string,
-    config: {
-      readonly harness: Harness.Harness<Provided, E, In, "run", C>
-      readonly overrides?: Overrides | undefined
-      readonly tags?: ReadonlyArray<string> | undefined
-      readonly concurrency?: number | undefined
-    }
-  ): MatrixProfile<
-    Provided,
-    E | OverrideError<Overrides[number]>,
-    In | Exclude<OverrideIn<Overrides[number]>, Provided>,
-    C
-  >
-  <
-    Provided = never,
-    E = never,
-    In = never,
-    C extends Harness.ClockMode = "any",
-    const Overrides extends ReadonlyArray<
-      Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>
-    > = readonly []
-  >(
-    name: string,
-    config?: {
-      readonly harness?: Harness.Harness<Provided, E, In, "run", C> | undefined
-      readonly overrides?: Overrides | undefined
-      readonly tags?: ReadonlyArray<string> | undefined
-      readonly concurrency?: number | undefined
-    } | undefined
-  ): MatrixProfile<
-    never,
-    E | OverrideError<Overrides[number]>,
-    In | OverrideIn<Overrides[number]>,
-    C | "any"
-  >
-} = ((
-  name: string,
-  config?: {
-    readonly harness?: Harness.Harness<never, unknown, unknown, "run", Harness.ClockMode> | undefined
-    readonly overrides?:
-      | ReadonlyArray<Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, Harness.ClockMode>>
-      | undefined
-    readonly tags?: ReadonlyArray<string> | undefined
-    readonly concurrency?: number | undefined
-  } | undefined
-): MatrixProfile<never, unknown, unknown, Harness.ClockMode> => ({
-  [MatrixProfileTypeId]: MatrixProfileVariance,
-  name,
-  tags: config?.tags ?? [],
-  ...(config?.harness !== undefined ? { harness: config.harness } : {}),
-  overrides: config?.overrides ?? [],
-  ...(config?.concurrency !== undefined ? { concurrency: config.concurrency } : {})
-})) as typeof profile
-
-type ProfileIn<P> = P extends MatrixProfile<never, unknown, infer In, Harness.ClockMode> ? In : never
-
-type ProfileErrorsAgainstSpecs<Prof, Req, SpecClock extends Harness.ClockMode> = Prof extends
-  MatrixProfile<infer P, unknown, unknown, infer PC> ? (
-      | ([Exclude<Req, P>] extends [never] ? never : {
-        readonly __profileError: "MissingHarnessServiceError: Profile does not provide all services required by specs"
-        readonly __missing: Exclude<Req, P>
-      })
-      | ([Harness.MergeClock<SpecClock, PC>] extends [never] ? {
-          readonly __clockError:
-            "ClockModeConflict: cannot mix virtual TestClock with live browser/IO harnesses (use play.clock for browser fake timers)"
-        } :
-        never)
-    )
-  : never
-
-type CheckProfileAgainstSpecs<Prof, Req, SpecClock extends Harness.ClockMode> =
-  [ProfileErrorsAgainstSpecs<Prof, Req, SpecClock>] extends [never] ? unknown
-    : ProfileErrorsAgainstSpecs<Prof, Req, SpecClock>
-
-/**
- * Compiles explicit `specs` and optional matrix `profiles` into a typed
- * {@link RunPlan}.
- *
- * **Details**
- *
- * - When `profiles` is omitted, every spec in `specs` must already satisfy
- *   `Spec<never, ClockMode>`.
- * - When `profiles` is provided, TypeScript verifies that **every** profile
- *   satisfies the union of all `Spec.Requirements<Specs[number]>` and is clock-
- *   compatible with every spec's {@link Harness.ClockMode}.
- *
- * @stability experimental
- * @category constructors
- * @since 0.1.0
- */
-export const plan: {
-  <const Specs extends ReadonlyArray<Spec.Spec<never, Harness.ClockMode>>>(config: {
-    readonly specs: Specs
-    readonly profiles?: undefined
-    readonly artifactsDir?: string | undefined
-    readonly defaultArtifactPolicy?: PlayHarness.ArtifactPolicy | undefined
-    readonly defaultTimeout?: Duration.Input | undefined
-    readonly defaultTeardownTimeout?: Duration.Input | undefined
-    readonly concurrency?: number | undefined
-  }): RunPlan<never>
-  <
-    const Specs extends ReadonlyArray<Spec.Spec.Any>,
-    const Profiles extends readonly [
-      MatrixProfile<never, unknown, unknown, Harness.ClockMode>,
-      ...ReadonlyArray<MatrixProfile<never, unknown, unknown, Harness.ClockMode>>
-    ]
-  >(config: {
-    readonly specs: Specs
-    readonly profiles:
-      & Profiles
-      & {
-        readonly [K in keyof Profiles]: CheckProfileAgainstSpecs<
-          Profiles[K],
-          Spec.Spec.Requirements<Specs[number]>,
-          Spec.Spec.ClockOf<Specs[number]>
-        >
-      }
-    readonly artifactsDir?: string | undefined
-    readonly defaultArtifactPolicy?: PlayHarness.ArtifactPolicy | undefined
-    readonly defaultTimeout?: Duration.Input | undefined
-    readonly defaultTeardownTimeout?: Duration.Input | undefined
-    readonly concurrency?: number | undefined
-  }): RunPlan<ProfileIn<Profiles[number]>>
-} = (config: {
-  readonly specs: ReadonlyArray<Spec.Spec.Any>
-  readonly profiles?: ReadonlyArray<MatrixProfile<never, unknown, unknown, Harness.ClockMode>> | undefined
+export const plan = <const Specs extends PlanSpecsInput>(config: {
+  readonly specs: Specs
   readonly artifactsDir?: string | undefined
   readonly defaultArtifactPolicy?: PlayHarness.ArtifactPolicy | undefined
   readonly defaultTimeout?: Duration.Input | undefined
   readonly defaultTeardownTimeout?: Duration.Input | undefined
   readonly concurrency?: number | undefined
-}): RunPlan<never> => {
-  const profiles: ReadonlyArray<Planner.ProfileConfigInternal> =
-    config.profiles !== undefined && config.profiles.length > 0
-      ? config.profiles.map((p) => ({
-        name: p.name,
-        tags: p.tags,
-        ...(p.harness !== undefined ? { harness: Ast.getHarnessInternal(p.harness) } : {}),
-        overrides: p.overrides.map((o) => ({
-          targetId: o.targetId,
-          replacement: Ast.getHarnessInternal(o.replacement)
-        })),
-        ...(p.concurrency !== undefined ? { concurrency: p.concurrency } : {})
-      }))
-      : [{ name: "default", tags: [], overrides: [] }]
-
-  const runPlan = Object.create(RunPlanProto) as RunPlan<never>
+}): RunPlan<PlanSpecsRequirements<Specs>> => {
+  const specList: ReadonlyArray<Spec.Spec.Any> = Array.isArray(config.specs)
+    ? config.specs
+    : [config.specs as Spec.Spec.Any]
+  const runPlan = Object.create(RunPlanProto) as RunPlan<PlanSpecsRequirements<Specs>>
   RunPlanRegistry.set(runPlan, {
-    specs: config.specs.map((s) => Ast.getSpecNode(s)),
-    profiles,
+    specs: specList.map((s) => Ast.getSpecNode(s)),
     ...(config.artifactsDir !== undefined ? { artifactsDir: config.artifactsDir } : {}),
     defaultArtifactPolicy: config.defaultArtifactPolicy ?? "on-failure",
     defaultTimeout: config.defaultTimeout ?? "10 seconds",
@@ -489,8 +289,7 @@ export const formatHelp = (): string =>
     "Options:",
     "  -f, --filter <pattern>     Case-insensitive substring filter on test path (repeatable, OR)",
     "  -t, --tag <tag>            Run only tests with tag (repeatable, OR)",
-    "  -p, --profile <name>       Run only tests in named profile (repeatable, OR)",
-    "  -c, --concurrency <n>      Maximum concurrent tests per profile (positive integer)",
+    "  -c, --concurrency <n>      Maximum concurrent tests (positive integer)",
     "      --seed <number>        Deterministic seed for Spec.prop property tests",
     "      --replay <token>       Replay token from a prior PropertyFalsified failure",
     "      --forbid-only          Fail before running if any Spec.only marker is present",
@@ -502,10 +301,10 @@ export const formatHelp = (): string =>
   ].join("\n")
 
 /**
- * Parses standard CLI arguments (`--filter`/`-f`, `--tag`/`-t`,
- * `--profile`/`-p`, `--seed`, `--replay`, `--forbid-only`, `--bail`/`-x`,
- * `--json`, `--list`, `--help`/`-h`, `--artifacts-dir`, `--concurrency`/`-c`),
- * recording any unknown or malformed flags in {@link CliOptions.errors}.
+ * Parses standard CLI arguments (`--filter`/`-f`, `--tag`/`-t`, `--seed`,
+ * `--replay`, `--forbid-only`, `--bail`/`-x`, `--json`, `--list`,
+ * `--help`/`-h`, `--artifacts-dir`, `--concurrency`/`-c`), recording any
+ * unknown or malformed flags in {@link CliOptions.errors}.
  *
  * @stability experimental
  * @category cli
@@ -514,7 +313,6 @@ export const formatHelp = (): string =>
 export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   const filters: Array<string> = []
   const tags: Array<string> = []
-  const profiles: Array<string> = []
   let seed: number | undefined = undefined
   let replay: string | undefined = undefined
   let forbidOnly = false
@@ -568,13 +366,6 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
       case "-t": {
         const [val, next] = readValue(i, flag, inline)
         if (val !== undefined) tags.push(val)
-        i = next
-        break
-      }
-      case "--profile":
-      case "-p": {
-        const [val, next] = readValue(i, flag, inline)
-        if (val !== undefined) profiles.push(val)
         i = next
         break
       }
@@ -647,14 +438,12 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
 
   const filter = collapseMulti(filters)
   const tag = collapseMulti(tags)
-  const profileName = collapseMulti(profiles)
 
   return {
     json,
     errors,
     ...(filter !== undefined ? { filter } : {}),
     ...(tag !== undefined ? { tag } : {}),
-    ...(profileName !== undefined ? { profile: profileName } : {}),
     ...(seed !== undefined ? { seed } : {}),
     ...(replay !== undefined ? { replay } : {}),
     ...(forbidOnly ? { forbidOnly: true } : {}),
@@ -675,7 +464,6 @@ const listPlanInternal = (
     return {
       total: 0,
       skipped: 0,
-      profiles: planned.profileNames,
       preRunFailures: planned.preRunFailures,
       tests: []
     }
@@ -687,7 +475,6 @@ const listPlanInternal = (
   return {
     total: planned.tests.length,
     skipped,
-    profiles: planned.profileNames,
     preRunFailures: [],
     tests: planned.tests
   }
@@ -757,13 +544,13 @@ const formatListTerminal = (listed: ListReport): string => {
   }
   const lines: Array<string> = []
   for (const t of listed.tests) {
-    const pathStr = t.profile === "default" ? t.path.join(" > ") : `[${t.profile}] ${t.path.join(" > ")}`
+    const pathStr = t.path.join(" > ")
     const tagsPart = t.tags.length > 0 ? ` [${t.tags.join(", ")}]` : ""
     const skipPart = t.skipped ? ` (skipped${t.skipReason !== undefined ? `: ${t.skipReason}` : ""})` : ""
     lines.push(`  ${pathStr}${tagsPart}${skipPart}`)
   }
   const skippedPart = listed.skipped > 0 ? ` (${listed.skipped} skipped)` : ""
-  lines.push(`Listed ${listed.total} test(s)${skippedPart} across [${listed.profiles.join(", ")}]`)
+  lines.push(`Listed ${listed.total} test(s)${skippedPart}`)
   return lines.join("\n")
 }
 

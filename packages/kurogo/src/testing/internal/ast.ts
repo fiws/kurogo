@@ -100,6 +100,11 @@ export type TransformKind =
   | { readonly _tag: "DetectLeakedFibers"; readonly enabled: boolean }
 
 /** @internal */
+export type MatrixEntryInternal =
+  | { readonly _tag: "Harness"; readonly harness: HarnessInternal }
+  | { readonly _tag: "Override"; readonly override: HarnessOverrideInternal }
+
+/** @internal */
 export type SpecNode =
   | {
     readonly _tag: "Test"
@@ -128,9 +133,15 @@ export type SpecNode =
     readonly child: SpecNode
   }
   | {
+    readonly _tag: "Override"
+    readonly overrides: ReadonlyArray<HarnessOverrideInternal>
+    readonly child: SpecNode
+  }
+  | {
     readonly _tag: "Matrix"
-    readonly entries: ReadonlyArray<readonly [string, HarnessInternal]>
+    readonly entries: ReadonlyArray<readonly [string, MatrixEntryInternal]>
     readonly tagPrefix: string
+    readonly concurrency?: "sequential" | "parallel" | undefined
     readonly child: SpecNode
   }
   | {

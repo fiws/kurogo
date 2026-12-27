@@ -315,7 +315,6 @@ export type FailedAttempt = typeof FailedAttempt.Type
  */
 export const TestResult = Schema.Struct({
   id: Schema.String,
-  profile: Schema.String,
   path: Schema.Array(Schema.String),
   name: Schema.String,
   tags: Schema.Array(Schema.String),
@@ -381,24 +380,23 @@ export type RunReport = typeof RunReport.Type
  * @since 0.1.0
  */
 export type RunnerEvent =
-  | { readonly _tag: "RunStarted"; readonly totalTests: number; readonly profiles: ReadonlyArray<string> }
+  | { readonly _tag: "RunStarted"; readonly totalTests: number }
   | {
     readonly _tag: "HarnessBuilt"
-    readonly profile: string
     readonly harnessId: string
     readonly tier: Harness.Tier
     readonly durationMs: number
+    readonly branch?: string | undefined
   }
   | {
     readonly _tag: "HarnessFailed"
-    readonly profile: string
     readonly harnessId: string
     readonly failure: TestFailure
+    readonly branch?: string | undefined
   }
   | {
     readonly _tag: "TestStarted"
     readonly id: string
-    readonly profile: string
     readonly path: ReadonlyArray<string>
     readonly attempt: number
   }
@@ -416,8 +414,7 @@ export class TestReporter extends Context.Service<TestReporter, {
   readonly onEvent: (event: RunnerEvent) => Effect.Effect<void>
 }>()("kurogo/testing/TestReporter") {}
 
-const formatPath = (profile: string, path: ReadonlyArray<string>): string =>
-  profile === "default" ? path.join(" > ") : `[${profile}] ${path.join(" > ")}`
+const formatPath = (path: ReadonlyArray<string>): string => path.join(" > ")
 
 const MAX_STEP_LINES = 24
 const MAX_LIST_ITEMS = 10
@@ -457,7 +454,7 @@ const appendCappedList = (
 const formatFailureBlock = (result: TestResult): string => {
   const attemptsSuffix = result.attempts > 1 ? `, ${result.attempts} attempts` : ""
   const lines: Array<string> = [
-    `  FAIL ${formatPath(result.profile, result.path)} (${Math.round(result.durationMs)}ms${attemptsSuffix})`
+    `  FAIL ${formatPath(result.path)} (${Math.round(result.durationMs)}ms${attemptsSuffix})`
   ]
   const failure = result.failure
   if (failure !== undefined) {
@@ -551,11 +548,11 @@ const formatFailureBlock = (result: TestResult): string => {
 const firstLineOf = (text: string): string => text.split(/\r?\n/, 1)[0]?.trim() ?? ""
 
 const formatHarnessFailureBlock = (
-  profile: string,
   harnessId: string,
-  failure: TestFailure
+  failure: TestFailure,
+  branch?: string | undefined
 ): string => {
-  const prefix = profile === "default" ? "" : `[${profile}] `
+  const prefix = branch !== undefined ? `[${branch}] ` : ""
   const tierPart = failure._tag === "HarnessBuildFailure" ? ` [${failure.tier}]` : ""
   const lines: Array<string> = [
     `  HARNESS FAIL ${prefix}${harnessId}${tierPart}`,
@@ -581,28 +578,24 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
     onEvent: (event) => {
       switch (event._tag) {
         case "RunStarted":
-          return Console.log(
-            `kurogo/testing: running ${event.totalTests} test(s) across [${event.profiles.join(", ")}]`
-          )
+          return Console.log(`kurogo/testing: running ${event.totalTests} test(s)`)
         case "HarnessBuilt": {
           if (event.tier !== "run" && event.tier !== "suite") {
             return Effect.void
           }
-          const prefix = event.profile === "default" ? "" : `[${event.profile}] `
+          const prefix = event.branch !== undefined ? `[${event.branch}] ` : ""
           return Console.log(
             `  READY ${prefix}${event.harnessId} [${event.tier}] (${Math.round(event.durationMs)}ms)`
           )
         }
         case "HarnessFailed":
-          return Console.error(formatHarnessFailureBlock(event.profile, event.harnessId, event.failure))
+          return Console.error(formatHarnessFailureBlock(event.harnessId, event.failure, event.branch))
         case "TestFinished": {
           const r = event.result
           if (r.status === "passed") {
             if (r.flaky === true) {
               const lines = [
-                `  PASS ${formatPath(r.profile, r.path)} (${
-                  Math.round(r.durationMs)
-                }ms) [flaky: passed on attempt ${r.attempts}]`
+                `  PASS ${formatPath(r.path)} (${Math.round(r.durationMs)}ms) [flaky: passed on attempt ${r.attempts}]`
               ]
               for (const pf of r.priorFailures ?? []) {
                 const firstLine = firstLineOf(pf.failure.message) || pf.failure._tag
@@ -614,17 +607,17 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
               }
               return Console.log(lines.join("\n"))
             }
-            return Console.log(`  PASS ${formatPath(r.profile, r.path)} (${Math.round(r.durationMs)}ms)`)
+            return Console.log(`  PASS ${formatPath(r.path)} (${Math.round(r.durationMs)}ms)`)
           }
           if (r.status === "skipped") {
             return Console.log(
-              `  SKIP ${formatPath(r.profile, r.path)}${r.skipReason !== undefined ? ` (${r.skipReason})` : ""}`
+              `  SKIP ${formatPath(r.path)}${r.skipReason !== undefined ? ` (${r.skipReason})` : ""}`
             )
           }
           if (r.status === "blocked") {
             const reason = r.failure !== undefined ? firstLineOf(r.failure.message) : ""
             return Console.log(
-              `  BLCK ${formatPath(r.profile, r.path)}${reason.length > 0 ? ` (${reason})` : ""}`
+              `  BLCK ${formatPath(r.path)}${reason.length > 0 ? ` (${reason})` : ""}`
             )
           }
           return Console.error(formatFailureBlock(r))
