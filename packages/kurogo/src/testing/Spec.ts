@@ -510,7 +510,7 @@ let nextFixtureId = 0
  *   with either a callback `(fixture) => children` yielding a lexically scoped
  *   {@link Fixture} handle, or a plain children array for side-effecting setup.
  *
- * **Example** (Lexical branching fixtures with tier monotonicity)
+ * **Example** (Nested `Spec.given` fixtures across lifetimes)
  *
  * ```ts
  * import { Effect } from "effect"

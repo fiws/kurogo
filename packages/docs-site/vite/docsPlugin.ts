@@ -680,9 +680,9 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
     // 1b. Parse Test Runner guide
     const testRunner = buildGuidePageData({
       filePath: testRunnerPath,
-      defaultTitle: "Effect-Native Test Runner (kurogo/testing)",
+      defaultTitle: "Test Runner (kurogo/testing)",
       defaultDescription:
-        "Four-tier monotonic harnesses, lexical branching Spec.given fixtures, compile-time clock isolation, managed servers, Play/Workbench integration, and structured reporting."
+        "Built-in Effect test runner for browser suites: harnesses, managed app servers, Play presets, multi-browser profiles, failure artifacts, and unit tests."
     })
 
     // 1c. Parse CI & Troubleshooting guide

@@ -1,13 +1,13 @@
 /**
- * Four-tier monotonic `Layer` harness definitions for `kurogo/testing`.
+ * Reusable test setup harnesses with explicit lifetimes for `kurogo/testing`.
  *
- * Every piece of test infrastructure is declared as a typed {@link Harness} at
- * an explicit lifecycle tier (`run` ≺ `suite` ≺ `test` ≺ `attempt`) and clock
- * domain (`"any" | "live" | "virtual"`). The runner executes each tier inside
- * its own Effect `Scope` and `Layer.MemoMap`, enforcing compile-time tier
- * monotonicity and clock compatibility across composed graphs.
+ * A {@link Harness} wraps an Effect `Layer` with a lifecycle (`"run"`,
+ * `"suite"`, `"test"`, or `"attempt"`) and clock mode (`"any" | "live" | "virtual"`).
+ * The runner builds and cleans up each harness automatically at the right boundary,
+ * and TypeScript prevents longer-lived harnesses from depending on shorter-lived
+ * ones or mixing virtual and live clocks.
  *
- * **Example** (Composing multi-tier harnesses and overriding in a profile)
+ * **Example** (Composing harnesses across lifetimes and overriding in a profile)
  *
  * ```ts
  * import { Context, Effect, Layer } from "effect"
@@ -27,7 +27,7 @@
  *   Layer.succeed(Database, { query: () => Effect.succeed(["row-1"]) })
  * )
  *
- * // Built fresh on every test attempt, wired monotonically to the run-tier DB
+ * // Built fresh on every test attempt, using the run-level database
  * const TxHarness = Harness.attempt(
  *   "app/RequestTx",
  *   Layer.effect(RequestTx, Effect.map(Database, (db) => ({ db })))

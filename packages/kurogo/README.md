@@ -262,9 +262,9 @@ layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
 
 You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.fromPool(pool, url)` without `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
 
-## Effect-native test runner (`kurogo/testing`)
+## Built-in test runner (`kurogo/testing`)
 
-For suites that outgrow Vitest hooks, `kurogo/testing` provides an Effect v4-native test runner with explicit typed manifests (`Runner.plan`), four-tier monotonic `Layer` lifecycles (`run` ≺ `suite` ≺ `test` ≺ `attempt`), compile-time `ClockMode` isolation (preventing `TestClock` from mixing with live browsers), branching `Spec.given` trees with lexically scoped fixtures, managed `ServerHarness` / `PlayHarness` resources, strict `NoInfer` assertions (`Assert`), built-in runtime invariants (non-vacuity, leaked detached fibers, unawaited `Play` steps, clock deadlocks), and `Schema`-backed terminal and JSON reporters.
+If you prefer not to manage browser lifecycles and timeouts through Vitest hooks, `kurogo/testing` includes a built-in Effect test runner. Declare your app server and browser pools once as harnesses, get fresh isolated pages per test and per retry, run the same specs across multiple browsers, and automatically capture screenshots and server logs on failure.
 
 ```ts
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
@@ -291,13 +291,24 @@ const checkoutSpec = Spec.given("checkout", checkoutPlay, [
       const play = yield* Play.Play
       yield* play.expect(Locator.role("button", { name: "Place order" })).toBeVisible()
     }))
-]).pipe(Spec.provide(appServer))
+])
+
+const chromium = PlayHarness.chromium({
+  sandbox: !process.env.CI,
+  max: 2,
+  maxPagesPerBrowser: 4
+}).pipe(PlayHarness.withAppServer(appServer))
+
+const firefox = PlayHarness.firefox({
+  max: 2,
+  maxPagesPerBrowser: 4
+}).pipe(PlayHarness.withAppServer(appServer))
 
 const plan = Runner.plan({
   specs: [checkoutSpec],
   profiles: [
-    Runner.profile("chromium", { harness: PlayHarness.chromium({ max: 2, maxPagesPerBrowser: 4 }) }),
-    Runner.profile("firefox", { harness: PlayHarness.firefox({ max: 2, maxPagesPerBrowser: 4 }) })
+    Runner.profile("chromium", { harness: chromium }),
+    Runner.profile("firefox", { harness: firefox })
   ],
   artifactsDir: ".test-artifacts",
   defaultArtifactPolicy: "on-failure"
@@ -312,7 +323,7 @@ NodeRuntime.runMain(
 )
 ```
 
-Run the manifest directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--profile`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for harnesses, `Spec.given` fixtures, `Spec.prop`, `Assert`, invariants, and CLI options.
+Run the suite directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--profile`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for harnesses, `Spec.given`, multi-browser profiles, CLI options, and unit/property testing.
 
 ## Browsers and raw protocol access
 
@@ -390,20 +401,20 @@ const setTokyoTimezone = (page: Page.Page) =>
 
 ### `kurogo/testing`
 
-| Module          | Purpose                                                                                          |
-| --------------- | ------------------------------------------------------------------------------------------------ |
-| `Play`          | Scoped test cursor with transcripts, failure snapshots, and end-checks                           |
-| `Expect`        | Standalone auto-retrying web assertions and `Effect`-aware `poll`                                |
-| `Network`       | `Schema`-typed request definitions and `HeldRequest` handles                                     |
-| `Dialogs`       | Dialog matchers and actions for test expectations                                                |
-| `Workbench`     | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                           |
-| `Harness`       | Four-tier monotonic `Layer` lifecycles (`run`, `suite`, `test`, `attempt`), clocks, and capacity |
-| `Spec`          | Immutable test AST (`test`, `prop`, `suite`, `given`, `each`, `matrix`, `step`, and aspects)     |
-| `Assert`        | Strict `NoInfer` Effect-native assertions, `Schema` decoding, typed failure checks, and `all`    |
-| `ServerHarness` | Managed `AppServer` harnesses (`inProcess`, `command`, `external`) with readiness and crash race |
-| `PlayHarness`   | Composable `PlayPreset`s, `Workbench` harnesses, and pool-aware Chromium/Firefox/TinyBrowser     |
-| `Reporter`      | `Schema`-backed failure taxonomy, `RunReport`, and `terminal` / `json` / `composite` reporters   |
-| `Runner`        | Explicit `Runner.plan`, `Runner.profile`, `Runner.run`, `Runner.stream`, and `Runner.runCli`     |
+| Module          | Purpose                                                                                        |
+| --------------- | ---------------------------------------------------------------------------------------------- |
+| `Play`          | Scoped test cursor with transcripts, failure snapshots, and end-checks                         |
+| `Expect`        | Standalone auto-retrying web assertions and `Effect`-aware `poll`                              |
+| `Network`       | `Schema`-typed request definitions and `HeldRequest` handles                                   |
+| `Dialogs`       | Dialog matchers and actions for test expectations                                              |
+| `Workbench`     | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                         |
+| `Harness`       | Reusable setup layers with explicit lifetimes (`run`, `suite`, `test`, `attempt`)              |
+| `Spec`          | Defining tests, suites, `given` setup, data tables, property tests, steps, and test options    |
+| `Assert`        | Typed Effect assertions, `Schema` decoding, error checks, and `Assert.all`                     |
+| `ServerHarness` | Managed app servers (`command`, `inProcess`, `external`) with readiness checks and log capture |
+| `PlayHarness`   | Reusable `Play` presets, `Workbench` harnesses, and Chromium/Firefox/TinyBrowser pools         |
+| `Reporter`      | Terminal, JSON, silent, and custom test reporters                                              |
+| `Runner`        | Test plans (`Runner.plan`), browser profiles, CLI entrypoint, and programmatic execution       |
 
 ### Protocol & client subpaths
 
