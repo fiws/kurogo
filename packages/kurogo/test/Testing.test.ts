@@ -4430,7 +4430,7 @@ describe("Play cursor isolation and fatal-error consumption", () => {
           const mainSession = mock.sessionForTarget(mainId)
 
           // 1. Step failure after an unexpected redirect reports the redirected URL
-          const redirectHooks: Array<string | undefined> = []
+          const redirectHooks: Array<Option.Option<string>> = []
           const redirectErr = yield* Effect.scoped(
             Effect.gen(function*() {
               const play = yield* Play.make(page, {
@@ -4461,14 +4461,14 @@ describe("Play cursor isolation and fatal-error consumption", () => {
           ).pipe(Effect.flip)
 
           assert.isTrue(Play.isPlayError(redirectErr))
-          assert.strictEqual(redirectErr.pageUrl, "http://127.0.0.1:3000/wrong-port")
+          assert.deepStrictEqual(redirectErr.pageUrl, Option.some("http://127.0.0.1:3000/wrong-port"))
           const msgLines = redirectErr.message.split("\n")
           assert.strictEqual(msgLines[0], "Play failed at step 3: Expect.visible \"role=main\"")
           assert.strictEqual(msgLines[1], "Page URL: http://127.0.0.1:3000/wrong-port")
           assert.include(redirectErr.message, "✓ 1. given.url \"http://127.0.0.1:54321/start\"")
           assert.include(redirectErr.message, "✓ 2. Locator.click \"Continue\"")
           assert.include(redirectErr.message, "✗ 3. Expect.visible \"role=main\"")
-          assert.deepStrictEqual(redirectHooks, ["http://127.0.0.1:3000/wrong-port"])
+          assert.deepStrictEqual(redirectHooks, [Option.some("http://127.0.0.1:3000/wrong-port")])
 
           // 2. Popup failure reports the popup's page URL rather than the opener's URL
           const popupErr = yield* Effect.scoped(
@@ -4486,11 +4486,11 @@ describe("Play cursor isolation and fatal-error consumption", () => {
           ).pipe(Effect.flip)
 
           assert.isTrue(Play.isPlayError(popupErr))
-          assert.strictEqual(popupErr.pageUrl, "https://app.test/popup-redirect")
+          assert.deepStrictEqual(popupErr.pageUrl, Option.some("https://app.test/popup-redirect"))
           assert.include(popupErr.message, "Page URL: https://app.test/popup-redirect")
 
           // 3. End-of-play check failure captures current page URL on PlayError and FailureContext
-          const endCheckHooks: Array<string | undefined> = []
+          const endCheckHooks: Array<Option.Option<string>> = []
           const endCheckExit = yield* Effect.exit(
             Effect.scoped(
               Effect.gen(function*() {
@@ -4510,14 +4510,14 @@ describe("Play cursor isolation and fatal-error consumption", () => {
             const squashed = Cause.squash(endCheckExit.cause)
             assert.isTrue(Play.isPlayError(squashed))
             if (Play.isPlayError(squashed)) {
-              assert.strictEqual(squashed.pageUrl, "https://app.test/checkout")
+              assert.deepStrictEqual(squashed.pageUrl, Option.some("https://app.test/checkout"))
               assert.include(squashed.message, "Page URL: https://app.test/checkout")
             }
           }
-          assert.deepStrictEqual(endCheckHooks, ["https://app.test/checkout"])
+          assert.deepStrictEqual(endCheckHooks, [Option.some("https://app.test/checkout")])
 
           // 4. Direct test body failure captures current page URL in FailureContext
-          const bodyHooks: Array<string | undefined> = []
+          const bodyHooks: Array<Option.Option<string>> = []
           yield* Effect.scoped(
             Effect.gen(function*() {
               yield* Play.make(page, {
@@ -4530,7 +4530,7 @@ describe("Play cursor isolation and fatal-error consumption", () => {
               return yield* Effect.fail("body-boom")
             })
           ).pipe(Effect.flip)
-          assert.deepStrictEqual(bodyHooks, ["https://app.test/body-fail"])
+          assert.deepStrictEqual(bodyHooks, [Option.some("https://app.test/body-fail")])
 
           // 5. Closed page omits pageUrl cleanly without masking the underlying failure
           const closedPageScope = yield* Scope.make()
@@ -4543,7 +4543,7 @@ describe("Play cursor isolation and fatal-error consumption", () => {
             })
           ).pipe(Effect.flip)
           assert.isTrue(Play.isPlayError(closedErr))
-          assert.isUndefined(closedErr.pageUrl)
+          assert.isTrue(Option.isNone(closedErr.pageUrl))
           assert.notInclude(closedErr.message, "Page URL:")
           assert.include(closedErr.message, "after-close")
 
@@ -4557,13 +4557,13 @@ describe("Play cursor isolation and fatal-error consumption", () => {
             consoleErrors: [],
             cause: "manual-cause"
           })
-          assert.isUndefined(noUrlErr.pageUrl)
+          assert.isTrue(Option.isNone(noUrlErr.pageUrl))
           assert.notInclude(noUrlErr.message, "Page URL:")
 
           const emptyUrlErr = new Play.PlayError({
             stepIndex: 1,
             stepLabel: "manual-empty",
-            pageUrl: "",
+            pageUrl: Option.some(""),
             transcript: [],
             pendingRequests: [],
             pageErrors: [],

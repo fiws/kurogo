@@ -36,7 +36,7 @@ export interface PlayErrorFactory {
   readonly make: (fields: {
     readonly stepIndex: number
     readonly stepLabel: string
-    readonly pageUrl?: string | undefined
+    readonly pageUrl?: Option.Option<string>
     readonly transcript: ReadonlyArray<Runtime.StepRecord>
     readonly pendingRequests: ReadonlyArray<string>
     readonly pageErrors: ReadonlyArray<string>
@@ -61,13 +61,12 @@ const toConsoleError = (msg: Page.ConsoleMessage): BrowserError.BrowserError =>
     })
   )
 
-const readPageUrl = (page: Page.Page): Effect.Effect<string | undefined> =>
+const readPageUrl = (page: Page.Page): Effect.Effect<Option.Option<string>> =>
   page.url.pipe(
     Effect.timeoutOption("1 second"),
-    Effect.map((opt) => (Option.isSome(opt) && opt.value.length > 0 ? opt.value : undefined)),
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.succeed(undefined)
-    )
+    Effect.map(Option.filter((url) => url.length > 0)),
+    Effect.orElseSucceed(Option.none),
+    Effect.catchDefect(() => Effect.succeed(Option.none()))
   )
 
 const snapshotDiagnostics = (rt: Runtime.PlayRuntime) => ({
@@ -82,12 +81,12 @@ const buildPlayError = (
   stepIndex: number,
   stepLabel: string,
   cause: unknown,
-  pageUrl?: string | undefined
+  pageUrl: Option.Option<string> = Option.none()
 ): Play.PlayError =>
   errorFactory.make({
     stepIndex,
     stepLabel,
-    ...(pageUrl !== undefined ? { pageUrl } : {}),
+    pageUrl,
     transcript: rt.getTranscript(),
     ...snapshotDiagnostics(rt),
     cause
@@ -96,7 +95,7 @@ const buildPlayError = (
 const toFailureHookContext = (playError: Play.PlayError): Runtime.FailureHookContext => ({
   stepIndex: playError.stepIndex,
   stepLabel: playError.stepLabel,
-  ...(playError.pageUrl !== undefined ? { pageUrl: playError.pageUrl } : {}),
+  pageUrl: playError.pageUrl,
   transcript: playError.transcript,
   pendingRequests: playError.pendingRequests,
   pageErrors: playError.pageErrors,
@@ -1400,7 +1399,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
               errorFactory.make({
                 stepIndex: 0,
                 stepLabel: "play initialization",
-                ...(pageUrl !== undefined ? { pageUrl } : {}),
+                pageUrl,
                 transcript: [],
                 pendingRequests: [],
                 pageErrors: [],
@@ -1446,7 +1445,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
           hookContext = {
             stepIndex: rt.nextStepIndex(),
             stepLabel: "test body",
-            ...(pageUrl !== undefined ? { pageUrl } : {}),
+            pageUrl,
             transcript: rt.getTranscript(),
             ...snapshotDiagnostics(rt),
             error: squashed

@@ -73,7 +73,8 @@
  * @since 0.1.0
  */
 import type * as Duration from "effect/Duration"
-import type * as Effect from "effect/Effect"
+import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import type * as Redacted from "effect/Redacted"
@@ -182,7 +183,9 @@ export class PlayError extends Schema.Error<PlayError>(
   _tag: Schema.tag("PlayError"),
   stepIndex: Schema.Int,
   stepLabel: Schema.String,
-  pageUrl: Schema.optional(Schema.String),
+  pageUrl: Schema.OptionFromOptional(Schema.String).pipe(
+    Schema.withConstructorDefault(Effect.succeed(Option.none()))
+  ),
   transcript: Schema.Array(StepRecord),
   pendingRequests: Schema.Array(Schema.String),
   pageErrors: Schema.Array(Schema.String),
@@ -196,8 +199,8 @@ export class PlayError extends Schema.Error<PlayError>(
       `Play failed at step ${this.stepIndex}: ${this.stepLabel}`
     ]
 
-    if (this.pageUrl !== undefined && this.pageUrl.length > 0) {
-      lines.push(`Page URL: ${this.pageUrl}`)
+    if (Option.isSome(this.pageUrl) && this.pageUrl.value.length > 0) {
+      lines.push(`Page URL: ${this.pageUrl.value}`)
     }
 
     for (const entry of this.transcript) {
@@ -277,7 +280,7 @@ export interface FailureContext {
   readonly frame: Frame.Frame
   readonly stepIndex: number
   readonly stepLabel: string
-  readonly pageUrl?: string | undefined
+  readonly pageUrl: Option.Option<string>
   readonly transcript: ReadonlyArray<StepRecord>
   readonly pendingRequests: ReadonlyArray<string>
   readonly pageErrors: ReadonlyArray<string>

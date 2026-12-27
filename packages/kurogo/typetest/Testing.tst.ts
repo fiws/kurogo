@@ -343,7 +343,7 @@ describe("kurogo/testing types", () => {
       ).type.toBe<Effect.Effect<void, Play.PlayError, DecoderDep>>()
 
       // FailureContext exposes page & frame handles plus snapshots; onFailure preserves R faithfully
-      expect<Play.PlayError["pageUrl"]>().type.toBe<string | undefined>()
+      expect<Play.PlayError["pageUrl"]>().type.toBe<Option.Option<string>>()
       expect<Play.FailureContext["page"]>().type.toBe<Page.Page>()
       expect<Play.FailureContext["frame"]>().type.toBe<Frame.Frame>()
       expect<Play.FailureContext["pageUrl"]>().type.toBe<Play.PlayError["pageUrl"]>()
@@ -357,7 +357,7 @@ describe("kurogo/testing types", () => {
           expect(ctx.frame).type.toBe<Frame.Frame>()
           expect(ctx.stepIndex).type.toBe<number>()
           expect(ctx.stepLabel).type.toBe<string>()
-          expect(ctx.pageUrl).type.toBe<string | undefined>()
+          expect(ctx.pageUrl).type.toBe<Option.Option<string>>()
           expect(ctx.transcript).type.toBe<ReadonlyArray<Play.StepRecord>>()
           expect(ctx.pendingRequests).type.toBe<ReadonlyArray<string>>()
           expect(ctx.pageErrors).type.toBe<ReadonlyArray<string>>()
