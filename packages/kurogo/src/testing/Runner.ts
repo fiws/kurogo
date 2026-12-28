@@ -14,13 +14,14 @@
  * import * as Socket from "effect/socket/Socket"
  * import { Play, PlayFixture, Runner, Spec } from "kurogo/testing"
  *
- * const homepageSpec = Spec.given("homepage", PlayFixture.open({ url: "http://127.0.0.1:3000" }), [
+ * const homepageSpec = Spec.suite("homepage", [
  *   Spec.test("shows title", () =>
  *     Effect.gen(function*() {
  *       const play = yield* Play.Play
  *       yield* play.expect.title("Shop")
  *     }))
  * ]).pipe(
+ *   Spec.provide(PlayFixture.open({ url: "http://127.0.0.1:3000" })),
  *   Spec.matrix(
  *     {
  *       chromium: PlayFixture.chromium(),

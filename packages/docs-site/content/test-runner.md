@@ -18,14 +18,14 @@ const checkoutPlay = PlayFixture.open({
   viewport: { width: 1280, height: 800 }
 })
 
-export const checkoutSpec = Spec.given("checkout", checkoutPlay, [
+export const checkoutSpec = Spec.suite("checkout", [
   Spec.test("places an order", () =>
     Effect.gen(function*() {
       const play = yield* Play.Play
       yield* play.click(Locator.role("button", { name: "Place order" }))
       yield* play.expect(Locator.role("status")).toHaveText("Order confirmed")
     }))
-])
+]).pipe(Spec.provide(checkoutPlay))
 ```
 
 ```ts
@@ -141,7 +141,7 @@ const TestCartLayer = Layer.effect(
   })
 )
 
-export const cartSpec = Spec.given("cart", PlayFixture.open({ url: "/cart" }), [
+export const cartSpec = Spec.suite("cart", [
   Spec.test("loads the user's cart", () =>
     Effect.gen(function*() {
       const cart = yield* TestCart
@@ -150,6 +150,7 @@ export const cartSpec = Spec.given("cart", PlayFixture.open({ url: "/cart" }), [
       yield* play.expect.url("/cart")
     }))
 ]).pipe(
+  Spec.provide(PlayFixture.open({ url: "/cart" })),
   Spec.provideEach(TestCartLayer),
   Spec.provideShared(TestUserLayer)
 )
@@ -166,7 +167,7 @@ Tests waiting for a slot do not start their execution timeout until a slot is fr
 
 ### Built-in and custom `Fixture`s
 
-Built-in browser and server helpers (`PlayFixture.chromium`, `PlayFixture.open`, `AppServer.command`, `Fixture.testClock`) are **runner-aware `Fixture`s**. They already carry their safe lifetime, browser slot capacity, live/virtual clock checks, and startup timeouts, and attach to any spec with `Spec.provide`, `Spec.given`, or `Spec.matrix`.
+Built-in browser and server helpers (`PlayFixture.chromium`, `PlayFixture.open`, `AppServer.command`, `Fixture.testClock`) are **runner-aware `Fixture`s**. They already carry their safe lifetime, browser slot capacity, live/virtual clock checks, and startup timeouts, and attach to any spec with `Spec.provide` or `Spec.matrix`.
 
 You rarely need to create a custom `Fixture` yourself. Reach for `Fixture.run` / `Fixture.suite` / `Fixture.attempt` / `Fixture.test` (and `Fixture.override` + `Spec.override`) only when you want to:
 
@@ -268,7 +269,7 @@ const CheckoutPlay = BasePlay.extend({
   hold: [CreateOrder]
 })
 
-export const checkoutSpec = Spec.given("checkout flow", CheckoutPlay, [
+export const checkoutSpec = Spec.suite("checkout flow", [
   Spec.test("submits an order", () =>
     Effect.gen(function*() {
       const play = yield* Play.Play
@@ -277,7 +278,7 @@ export const checkoutSpec = Spec.given("checkout flow", CheckoutPlay, [
       yield* play.network.fulfillJson(req, { orderId: "ord_123" })
       yield* play.expect(Locator.role("status")).toHaveText("Order ord_123 confirmed")
     }))
-])
+]).pipe(Spec.provide(CheckoutPlay))
 ```
 
 If a test needs a raw `Page` instead of `Play`, use `PlayFixture.page(contextOptions?)` and `yield* Page.Page`.
@@ -290,43 +291,27 @@ If a test needs a raw `Page` instead of `Play`, use `PlayFixture.page(contextOpt
 
 ## Organizing tests (`Spec`)
 
-### Grouping tests and local handles
+### Grouping tests
 
-Use `Spec.suite` to group tests under a name, `Spec.merge` to combine specs without adding a name level, and `Spec.given` to attach setup to a named branch of tests.
-
-You can pass a `Fixture` (like `CheckoutPlay`), a tuple of fixtures, or an inline `Effect` for local setup that is only needed in one file. With the callback form `(Handle) => [...]`, you get a typed handle you can `yield*` inside child tests without defining a separate service tag.
+Use `Spec.suite` to group tests under a name and `Spec.merge` to combine specs without adding a name level. Attach shared or per-test setup to any branch by piping through `Spec.provide`, `Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`, or `Spec.beforeEach`:
 
 ```ts
 import { Effect } from "effect"
 import { Assert, Spec } from "kurogo/testing"
 
-export const accountSpec = Spec.given(
-  "with a seeded admin account",
-  {
-    tier: "suite",
-    acquire: Effect.succeed({ id: "acc_1", role: "admin" as const })
-  },
-  (Account) => [
-    Spec.given(
-      "with a fresh session",
-      Effect.gen(function*() {
-        const account = yield* Account
-        return { token: `tok_${account.id}` }
-      }),
-      (Session) => [
-        Spec.test("creates a session for the account", () =>
-          Effect.gen(function*() {
-            const account = yield* Account
-            const session = yield* Session
-            yield* Assert.strictEqual(session.token, `tok_${account.id}`)
-          }))
-      ]
-    )
-  ]
+const loginTests = Spec.suite("login", [
+  Spec.test("accepts valid credentials", () => Assert.isTrue(true))
+])
+
+const logoutTests = Spec.suite("logout", [
+  Spec.test("clears session cookie", () => Assert.isTrue(true))
+])
+
+export const authSpec = Spec.merge([loginTests, logoutTests]).pipe(
+  Spec.beforeAll(Effect.log("seeding auth fixtures")),
+  Spec.tag("auth")
 )
 ```
-
-If your inline setup only performs a side effect (for example registering a dialog handler on `Play.Play`) and doesn't return a value, pass a children array `[...]` or use `Spec.beforeEach` / `Spec.beforeAll`.
 
 ### Data-driven tests, steps, and test options
 
@@ -336,7 +321,7 @@ If your inline setup only performs a side effect (for example registering a dial
 - **Tags & skipping** — `Spec.tag("smoke", "checkout")`, `Spec.only`, `Spec.skip("reason")`, `Spec.skipForTag("browser:firefox", "reason")`, and `Spec.skipIf(predicate, "reason")`.
 - **Concurrency** — tests run in parallel by default. Pipe a suite through `Spec.sequential` (or `Spec.concurrency(2)`) to limit concurrency inside that suite without blocking unrelated suites from running alongside it.
 
-You can also pass `timeout`, `teardownTimeout`, `retries`, `tags`, `concurrency`, `artifacts`, `skip`, and `only` directly as an options object on `Spec.suite`, `Spec.given`, `Spec.each`, or `Spec.test`.
+You can also pass `timeout`, `teardownTimeout`, `retries`, `tags`, `concurrency`, `artifacts`, `skip`, and `only` directly as an options object on `Spec.suite`, `Spec.each`, or `Spec.test`.
 
 ## Running across multiple browsers (`Spec.matrix`)
 

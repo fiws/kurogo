@@ -24,28 +24,28 @@
  * const App = AppServer.external("app/Server", "http://127.0.0.1:3000")
  * const Wb = PlayFixture.workbenchFromServer(App)
  *
- * export const checkoutSpec = Spec.given("checkout page", CheckoutPlay, [
+ * export const checkoutSpec = Spec.suite("checkout page", [
  *   Spec.test("renders submit button", () =>
  *     Effect.gen(function*() {
  *       const play = yield* Play.Play
  *       yield* play.expect(Locator.role("button", { name: "Pay" })).toBeVisible()
  *     }))
  * ]).pipe(
+ *   Spec.provide(CheckoutPlay),
  *   Spec.provide(App),
  *   Spec.provide(PlayFixture.chromium({ max: 2, maxPagesPerBrowser: 4 }))
  * )
  *
- * export const componentSpec = Spec.given(
- *   "saved todo case",
- *   PlayFixture.workbench("TodoItem/saved", { failOnPageError: true }),
- *   [
- *     Spec.test("shows saved label", () =>
- *       Effect.gen(function*() {
- *         const play = yield* Play.Play
- *         yield* play.expect(Locator.role("button")).toHaveText("saved")
- *       }))
- *   ]
- * ).pipe(Spec.provide(Wb))
+ * export const componentSpec = Spec.suite("saved todo case", [
+ *   Spec.test("shows saved label", () =>
+ *     Effect.gen(function*() {
+ *       const play = yield* Play.Play
+ *       yield* play.expect(Locator.role("button")).toHaveText("saved")
+ *     }))
+ * ]).pipe(
+ *   Spec.provide(PlayFixture.workbench("TodoItem/saved", { failOnPageError: true })),
+ *   Spec.provide(Wb)
+ * )
  * ```
  *
  * @stability experimental
@@ -66,6 +66,8 @@ import * as BrowserPool from "../BrowserPool.ts"
 import * as Chromium from "../browsers/Chromium.ts"
 import * as Firefox from "../browsers/Firefox.ts"
 import * as TinyBrowser from "../browsers/TinyBrowser.ts"
+import type * as Dialog from "../Dialog.ts"
+import type * as Intercept from "../Intercept.ts"
 import * as Page from "../Page.ts"
 import * as AppServer from "./AppServer.ts"
 import * as Fixture from "./Fixture.ts"
@@ -75,6 +77,29 @@ import * as Play from "./Play.ts"
 import * as Workbench from "./Workbench.ts"
 
 const DEFAULT_MAX_PAGES_PER_BROWSER = 16
+
+type ExtractRoutesR<O> = "routes" extends keyof O
+  ? Exclude<O["routes"], undefined> extends infer U
+    ? U extends ReadonlyArray<infer Elem> ? Elem extends Intercept.Route<infer R> ? R : never
+    : U extends Intercept.Route<infer R> ? R
+    : never
+  : never
+  : never
+
+type ExtractDialogsR<O> = "dialogs" extends keyof O
+  ? Extract<O["dialogs"], Dialog.Handler<unknown>> extends infer U ? U extends Dialog.Handler<infer R> ? R
+    : never
+  : never
+  : never
+
+type ExtractFailureR<O> = "onFailure" extends keyof O
+  ? Exclude<O["onFailure"], undefined> extends infer U
+    ? U extends (context: Play.FailureContext) => Effect.Effect<void, unknown, infer R> ? R
+    : never
+  : never
+  : never
+
+type PlayOptionsR<O> = O extends unknown ? ExtractRoutesR<O> | ExtractDialogsR<O> | ExtractFailureR<O> : never
 
 /**
  * Runtime type identifier for {@link PlayPreset} fixtures.
@@ -111,11 +136,11 @@ export interface PlayPreset<out R = never>
 {
   readonly [PlayPresetTypeId]: typeof PlayPresetTypeId
   /** Deep-merges additional `Play` preconditions into a single page checkout. */
-  readonly extend: <RRoutes = never, RDialogs = never, RFailure = never>(
-    options: Play.PlayOptions<RRoutes, RDialogs, RFailure> & {
+  readonly extend: <
+    const Opts extends Play.PlayOptions<unknown, unknown, unknown> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     }
-  ) => PlayPreset<R | RRoutes | RDialogs | RFailure>
+  >(options: Opts) => PlayPreset<R | PlayOptionsR<Opts>>
 }
 
 /**
@@ -138,17 +163,17 @@ const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/testing/Pl
   )
   return Object.assign(base, {
     [PlayPresetTypeId]: PlayPresetTypeId,
-    extend<RRoutes = never, RDialogs = never, RFailure = never>(
-      options: Play.PlayOptions<RRoutes, RDialogs, RFailure> & {
+    extend<
+      const Opts extends Play.PlayOptions<unknown, unknown, unknown> & {
         readonly context?: BrowserContext.ContextOptions | undefined
       }
-    ): PlayPreset<R | RRoutes | RDialogs | RFailure> {
+    >(options: Opts): PlayPreset<R | PlayOptionsR<Opts>> {
       const { context, ...playOpts } = options
       const merged = Ast.mergePlayPresetConfig(config, {
         options: playOpts as Play.PlayOptions<unknown, unknown, unknown>,
         ...(context !== undefined ? { context } : {})
       })
-      return makePlayPreset<R | RRoutes | RDialogs | RFailure>(merged, id)
+      return makePlayPreset<R | PlayOptionsR<Opts>>(merged, id)
     }
   }) as PlayPreset<R>
 }
@@ -165,13 +190,22 @@ const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/testing/Pl
  * @category constructors
  * @since 0.1.0
  */
-export const open = <RRoutes = never, RDialogs = never, RFailure = never>(
+export const open: {
+  (): PlayPreset<never>
+  <
+    const Opts extends
+      | (Play.PlayOptions<unknown, unknown, unknown> & {
+        readonly context?: BrowserContext.ContextOptions | undefined
+      })
+      | undefined
+  >(options: Opts): PlayPreset<PlayOptionsR<Opts>>
+} = (
   options?:
-    | (Play.PlayOptions<RRoutes, RDialogs, RFailure> & {
+    | (Play.PlayOptions<unknown, unknown, unknown> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     })
     | undefined
-): PlayPreset<RRoutes | RDialogs | RFailure> => {
+): PlayPreset<never> => {
   const { context, ...playOpts } = options ?? {}
   const initialConfig = Ast.mergePlayPresetConfig(
     { options: {}, onFailureHooks: [] },
@@ -180,7 +214,7 @@ export const open = <RRoutes = never, RDialogs = never, RFailure = never>(
       ...(context !== undefined ? { context } : {})
     }
   )
-  return makePlayPreset<RRoutes | RDialogs | RFailure>(initialConfig)
+  return makePlayPreset(initialConfig)
 }
 
 /**
@@ -224,32 +258,45 @@ export const page = (
  * @category constructors
  * @since 0.1.0
  */
-export const workbench = <
-  C extends Case.AnyComponent = Case.AnyComponent,
-  RRoutes = never,
-  RDialogs = never,
-  RFailure = never
->(
+export const workbench: {
+  <C extends Case.AnyComponent = Case.AnyComponent>(
+    target: Workbench.CaseInput<C>
+  ): Fixture.Fixture<Play.Play, Play.PlayError, Workbench.Workbench, "attempt", "live">
+  <
+    C extends Case.AnyComponent = Case.AnyComponent,
+    const Opts extends
+      | (Workbench.CaseOptions<unknown, unknown, unknown> & {
+        readonly context?: BrowserContext.ContextOptions | undefined
+      })
+      | undefined = undefined
+  >(
+    target: Workbench.CaseInput<C>,
+    options: Opts
+  ): Fixture.Fixture<
+    Play.Play,
+    Play.PlayError,
+    Workbench.Workbench | PlayOptionsR<Opts>,
+    "attempt",
+    "live"
+  >
+} = <C extends Case.AnyComponent = Case.AnyComponent>(
   target: Workbench.CaseInput<C>,
   options?:
-    | (Workbench.CaseOptions<RRoutes, RDialogs, RFailure> & {
+    | (Workbench.CaseOptions<unknown, unknown, unknown> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     })
     | undefined
-): Fixture.Fixture<
-  Play.Play,
-  Play.PlayError,
-  Workbench.Workbench | RRoutes | RDialogs | RFailure,
-  "attempt",
-  "live"
-> => {
+): Fixture.Fixture<Play.Play, Play.PlayError, Workbench.Workbench, "attempt", "live"> => {
   const caseName = Predicate.isString(target) ? target : target.name
   return Ast.makeTierFixture(
     "attempt",
     `kurogo/testing/WorkbenchCase/${caseName}`,
     Layer.effect(
       Play.Play,
-      Effect.flatMap(Workbench.Workbench, (wb) => wb.open(target, options))
+      Effect.flatMap(
+        Workbench.Workbench,
+        (wb) => wb.open(target, options as Workbench.CaseOptions<never, never, never> | undefined)
+      )
     ),
     { clock: "live" },
     { explicitId: false }

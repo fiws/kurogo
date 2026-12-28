@@ -1,5 +1,5 @@
 import { NodeServices } from "@effect/platform-node"
-import { Effect, FileSystem, Layer, Logger, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Logger, Schema } from "effect"
 import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
@@ -97,6 +97,8 @@ const StatusPagePlay = BasePlay.extend({
   url: "http://127.0.0.1:3000/status"
 })
 
+class LoadedLabel extends Context.Service<LoadedLabel, "saved">()("pilot/LoadedLabel") {}
+
 const loadStatusLabel = Effect.gen(function*() {
   const play = yield* Play.Play
   yield* play.expect(Locator.css(".status")).toBeVisible()
@@ -113,17 +115,17 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       const fakeServer = AppServer.external("pilot/WbFakeServer", "http://127.0.0.1:5173")
       const wb = PlayFixture.workbenchFromServer(fakeServer, { id: "pilot/WbFromServer" })
 
-      const inner = Spec.given(
-        "Workbench TodoItem saved case",
-        PlayFixture.workbench(TodoCases.saved, { failOnPageError: true }),
-        [
-          Spec.test("renders saved state", () =>
-            Effect.gen(function*() {
-              const play = yield* Play.Play
-              yield* play.expect(Locator.css(".status")).toHaveText("saved")
-            }))
-        ]
-      ).pipe(Spec.provide(wb), Spec.provide(pool))
+      const inner = Spec.suite("Workbench TodoItem saved case", [
+        Spec.test("renders saved state", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            yield* play.expect(Locator.css(".status")).toHaveText("saved")
+          }))
+      ]).pipe(
+        Spec.provide(PlayFixture.workbench(TodoCases.saved, { failOnPageError: true })),
+        Spec.provide(wb),
+        Spec.provide(pool)
+      )
 
       // Provide BrowserPool outside Workbench (proves run-tier Workbench receives outer BrowserPool!)
       const report = yield* Runner.run(Runner.plan({ specs: inner })).pipe(Effect.provide(Reporter.silent))
@@ -140,18 +142,18 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         PlayFixture.withAppServer(server)
       )
 
-      const inner = Spec.given("relative page", PlayFixture.open({ url: "/dashboard" }), [
+      const inner = Spec.suite("relative page", [
         Spec.test("loads relative url against AppServer", () =>
           Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
-      ]).pipe(Spec.provide(pool))
+      ]).pipe(Spec.provide(PlayFixture.open({ url: "/dashboard" })), Spec.provide(pool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
       yield* Assert.strictEqual(report.passed, 1)
       yield* Assert.isTrue(seenUrls.some((u) => u === "http://127.0.0.1:4567/dashboard"))
     })),
 
-  Spec.given("Deep-merged PlayPreset + lexical Spec.given branching", StatusPagePlay, [
-    Spec.given("after verifying status visible", loadStatusLabel, (LoadedLabel) => [
+  Spec.suite("Deep-merged PlayPreset + nested Spec.provideEach branching", [
+    Spec.suite("after verifying status visible", [
       Spec.test("passes play.expect.all without false UnawaitedOperation errors", () =>
         Effect.gen(function*() {
           const play = yield* Play.Play
@@ -164,13 +166,13 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
       Spec.test("streams Play steps into Spec.step transcript via Runner.run", () =>
         Effect.gen(function*() {
-          const inner = Spec.given("step-transcript", StatusPagePlay, [
+          const inner = Spec.suite("step-transcript", [
             Spec.test("nested step", () =>
               Effect.gen(function*() {
                 const play = yield* Play.Play
                 yield* play.expect(Locator.css(".status")).toBeVisible().pipe(Spec.step("check status banner"))
               }))
-          ]).pipe(Spec.provide(SharedMockPool))
+          ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool))
 
           const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
           yield* Assert.strictEqual(report.passed, 1)
@@ -180,8 +182,8 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             (stepNode?.children ?? []).some((c) => c.kind === "play" && c.status === "passed")
           )
         }))
-    ])
-  ]).pipe(Spec.provide(SharedMockPool)),
+    ]).pipe(Spec.provideEach(Layer.effect(LoadedLabel, loadStatusLabel)))
+  ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool)),
 
   Spec.test("isolates Workbench across Spec.matrix browser branches without reusing Branch 1's BrowserPool", () =>
     Effect.gen(function*() {
@@ -192,14 +194,11 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       const fakeServer = AppServer.external("pilot/MatrixFakeServer", "http://127.0.0.1:5174")
       const wb = PlayFixture.workbenchFromServer(fakeServer, { id: "pilot/MatrixWbFromServer" })
 
-      const inner = Spec.given(
-        "Workbench branch",
-        PlayFixture.workbench(TodoCases.saved),
-        [
-          Spec.test("renders saved", () =>
-            Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toHaveText("saved")))
-        ]
-      ).pipe(
+      const inner = Spec.suite("Workbench branch", [
+        Spec.test("renders saved", () =>
+          Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toHaveText("saved")))
+      ]).pipe(
+        Spec.provide(PlayFixture.workbench(TodoCases.saved)),
         Spec.provide(wb),
         Spec.matrix({ alpha: poolA, beta: poolB })
       )
@@ -212,7 +211,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
   Spec.test("catches forgotten `yield*` on tabs.inTab(...) with UnawaitedOperation", () =>
     Effect.gen(function*() {
-      const inner = Spec.given("unawaited-tab", StatusPagePlay, [
+      const inner = Spec.suite("unawaited-tab", [
         Spec.test("forgets to yield inTab", () =>
           Effect.gen(function*() {
             const play = yield* Play.Play
@@ -224,7 +223,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             )
             yield* Assert.isTrue(true)
           }))
-      ]).pipe(Spec.provide(SharedMockPool))
+      ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
       yield* Assert.strictEqual(report.failed, 1)
@@ -250,15 +249,15 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           })
       })
 
-      const spec = Spec.given("outer", outer, [
-        Spec.given("inner", innerPreset, [
+      const spec = Spec.suite("outer", [
+        Spec.suite("inner", [
           Spec.test("fails to trigger both hooks", () =>
             Effect.flatMap(
               Play.Play,
               (play) => play.expect(Locator.css(".missing")).toBeVisible({ timeout: "40 millis" })
             ))
-        ])
-      ]).pipe(Spec.provide(SharedMockPool))
+        ]).pipe(Spec.provide(innerPreset))
+      ]).pipe(Spec.provide(outer), Spec.provide(SharedMockPool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [spec] })).pipe(Effect.provide(Reporter.silent))
       yield* Assert.strictEqual(report.failed, 1)
@@ -267,7 +266,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
   Spec.test("catches forgotten `yield*` on play.expect(...) and play.given(...) with UnawaitedOperation", () =>
     Effect.gen(function*() {
-      const inner = Spec.given("unawaited", StatusPagePlay, [
+      const inner = Spec.suite("unawaited", [
         Spec.test("forgets yield* on play.expect and play.given", () =>
           Effect.gen(function*() {
             const play = yield* Play.Play
@@ -275,7 +274,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             void play.given({ timeout: "1 second" })
             yield* Assert.isTrue(true)
           }))
-      ]).pipe(Spec.provide(SharedMockPool))
+      ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
       yield* Assert.strictEqual(report.failed, 1)
@@ -291,18 +290,18 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
   Spec.test("captures artifacts on failure AND on passing tests when ArtifactPolicy is 'always'", () =>
     Effect.gen(function*() {
-      const failingSpec = Spec.given("failing play", StatusPagePlay, [
+      const failingSpec = Spec.suite("failing play", [
         Spec.test("fails visibility probe on missing element", () =>
           Effect.flatMap(
             Play.Play,
             (play) => play.expect(Locator.css(".missing")).toBeVisible({ timeout: "50 millis" })
           ))
-      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
+      ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
 
-      const passingAlwaysSpec = Spec.given("passing play", StatusPagePlay, [
+      const passingAlwaysSpec = Spec.suite("passing play", [
         Spec.test("passes and still captures artifacts under policy=always", () =>
           Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
-      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("always"))
+      ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool), Spec.artifacts("always"))
 
       const report = yield* Runner.run(Runner.plan({ specs: [failingSpec, passingAlwaysSpec] })).pipe(
         Effect.provide(Reporter.silent)
@@ -320,7 +319,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       yield* Assert.includes(passNames, "pass-diagnostics.json")
     })),
 
-  Spec.test("flags unconsumed side-effecting Spec.given Dialogs.expect at Play scope end", () =>
+  Spec.test("flags unconsumed side-effecting Spec.beforeEach Dialogs.expect at Play scope end", () =>
     Effect.gen(function*() {
       const dialogMockFixture = Fixture.run(
         "pilot/DialogMockPool",
@@ -333,18 +332,19 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         { clock: "live" }
       )
 
-      const inner = Spec.given("dialog page", PlayFixture.open(), [
-        Spec.given(
-          "with confirm handler",
-          Effect.flatMap(
-            Play.Play,
-            (play) => play.dialogs.expect({ match: { type: "confirm", message: "Proceed?" }, action: Dialogs.accept() })
-          ),
-          [
-            Spec.test("exits without triggering expected dialog", () => Assert.isTrue(true))
-          ]
+      const inner = Spec.suite("dialog page", [
+        Spec.suite("with confirm handler", [
+          Spec.test("exits without triggering expected dialog", () => Assert.isTrue(true))
+        ]).pipe(
+          Spec.beforeEach(
+            Effect.flatMap(
+              Play.Play,
+              (play) =>
+                play.dialogs.expect({ match: { type: "confirm", message: "Proceed?" }, action: Dialogs.accept() })
+            )
+          )
         )
-      ]).pipe(Spec.provide(dialogMockFixture))
+      ]).pipe(Spec.provide(PlayFixture.open()), Spec.provide(dialogMockFixture))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
       yield* Assert.strictEqual(report.failed, 1)
@@ -390,13 +390,14 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         { clock: "live" }
       )
 
-      const inner = Spec.given("slow page", PlayFixture.open({ url: "http://127.0.0.1:3000/slow" }), [
+      const inner = Spec.suite("slow page", [
         Spec.test("hangs inside a named step", () =>
           Spec.step(
             "waiting on stuck UI",
             Effect.sleep("5 seconds").pipe(Effect.andThen(Assert.isTrue(true)))
           ))
       ]).pipe(
+        Spec.provide(PlayFixture.open({ url: "http://127.0.0.1:3000/slow" })),
         Spec.provide(hungScreenshotPool),
         Spec.timeout("80 millis"),
         Spec.teardownTimeout("1200 millis"),
@@ -434,16 +435,16 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
   Spec.test("captures screenshot, DOM, and diagnostics for raw PlayFixture.page() on failure, timeout, and always", () =>
     Effect.gen(function*() {
-      const failingPageSpec = Spec.given("raw page fail", PlayFixture.page(), [
+      const failingPageSpec = Spec.suite("raw page fail", [
         Spec.test("fails assertion on raw page", () =>
           Effect.gen(function*() {
             const page = yield* Page.Page
             yield* page.goto("http://127.0.0.1:3000/status")
             return yield* Assert.fail("raw page assertion failure")
           }))
-      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
+      ]).pipe(Spec.provide(PlayFixture.page()), Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
 
-      const timeoutPageSpec = Spec.given("raw page timeout", PlayFixture.page(), [
+      const timeoutPageSpec = Spec.suite("raw page timeout", [
         Spec.test("times out on raw page", () =>
           Effect.gen(function*() {
             const page = yield* Page.Page
@@ -451,16 +452,21 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             yield* Effect.sleep("5 seconds")
             yield* Assert.isTrue(true)
           }))
-      ]).pipe(Spec.provide(SharedMockPool), Spec.timeout("60 millis"), Spec.artifacts("on-failure"))
+      ]).pipe(
+        Spec.provide(PlayFixture.page()),
+        Spec.provide(SharedMockPool),
+        Spec.timeout("60 millis"),
+        Spec.artifacts("on-failure")
+      )
 
-      const alwaysPageSpec = Spec.given("raw page always", PlayFixture.page(), [
+      const alwaysPageSpec = Spec.suite("raw page always", [
         Spec.test("passes on raw page with always policy", () =>
           Effect.gen(function*() {
             const page = yield* Page.Page
             yield* page.goto("http://127.0.0.1:3000/status")
             yield* Assert.isTrue(true)
           }))
-      ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("always"))
+      ]).pipe(Spec.provide(PlayFixture.page()), Spec.provide(SharedMockPool), Spec.artifacts("always"))
 
       const report = yield* Runner.run(Runner.plan({ specs: [failingPageSpec, timeoutPageSpec, alwaysPageSpec] })).pipe(
         Effect.provide(Reporter.silent)
@@ -562,20 +568,20 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         timeout: "80 millis"
       })
 
-      const urlSpec = Spec.given("extended url", urlPreset, [
+      const urlSpec = Spec.suite("extended url", [
         Spec.test("applies merged headers, ordered initScripts, and preserved waitUntil for url", () =>
           Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
-      ]).pipe(Spec.provide(dclOnlyPool))
+      ]).pipe(Spec.provide(urlPreset), Spec.provide(dclOnlyPool))
 
-      const htmlSpec = Spec.given("extended html", htmlPreset, [
+      const htmlSpec = Spec.suite("extended html", [
         Spec.test("preserves base waitUntil for html", () =>
           Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
-      ]).pipe(Spec.provide(dclOnlyPool))
+      ]).pipe(Spec.provide(htmlPreset), Spec.provide(dclOnlyPool))
 
-      const loadSpec = Spec.given("override waitUntil load", loadOverridePreset, [
+      const loadSpec = Spec.suite("override waitUntil load", [
         Spec.test("times out when waitUntil is overridden to load on DCL-only mock", () =>
           Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
-      ]).pipe(Spec.provide(dclOnlyPool))
+      ]).pipe(Spec.provide(loadOverridePreset), Spec.provide(dclOnlyPool))
 
       const report = yield* Runner.run(
         Runner.plan({ specs: [Spec.suite("extend-suite", [urlSpec, htmlSpec, loadSpec]).pipe(Spec.sequential)] })
@@ -632,18 +638,14 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         }
       })
 
-      const inner = Spec.given("outer play", PlayFixture.open({ url: "http://127.0.0.1:3000/outer" }), [
-        Spec.given("non-adjacent barrier", Effect.succeed("gap"), () => [
-          Spec.given(
-            "inner play with ignored context",
-            PlayFixture.open({ context: { locale: "de-DE", colorScheme: "dark" } }),
-            [
-              Spec.test("still runs against existing Play", () =>
-                Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
-            ]
-          )
-        ])
-      ]).pipe(Spec.provide(SharedMockPool))
+      const inner = Spec.suite("outer play", [
+        Spec.suite("non-adjacent barrier", [
+          Spec.suite("inner play with ignored context", [
+            Spec.test("still runs against existing Play", () =>
+              Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
+          ]).pipe(Spec.provide(PlayFixture.open({ context: { locale: "de-DE", colorScheme: "dark" } })))
+        ]).pipe(Spec.beforeEach(Effect.succeed("gap")))
+      ]).pipe(Spec.provide(PlayFixture.open({ url: "http://127.0.0.1:3000/outer" })), Spec.provide(SharedMockPool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(
         Effect.provide(Reporter.silent),

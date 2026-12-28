@@ -285,13 +285,13 @@ const checkoutPlay = PlayFixture.open({
   viewport: { width: 1280, height: 800 }
 })
 
-const checkoutSpec = Spec.given("checkout", checkoutPlay, [
+const checkoutSpec = Spec.suite("checkout", [
   Spec.test("displays order button", () =>
     Effect.gen(function*() {
       const play = yield* Play.Play
       yield* play.expect(Locator.role("button", { name: "Place order" })).toBeVisible()
     }))
-])
+]).pipe(Spec.provide(checkoutPlay))
 
 const chromium = PlayFixture.chromium({
   sandbox: !process.env.CI,
@@ -400,20 +400,20 @@ const setTokyoTimezone = (page: Page.Page) =>
 
 ### `kurogo/testing`
 
-| Module        | Purpose                                                                                                                                               |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Play`        | Scoped test cursor with transcripts, failure snapshots, and end-checks                                                                                |
-| `Expect`      | Standalone auto-retrying web assertions and `Effect`-aware `poll`                                                                                     |
-| `Network`     | `Schema`-typed request definitions and `HeldRequest` handles                                                                                          |
-| `Dialogs`     | Dialog matchers and actions for test expectations                                                                                                     |
-| `Workbench`   | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                                                                                |
-| `Spec`        | Tests, suites, plain `Layer`/Effect lifecycles (`provideShared`, `provideEach`, `beforeAll`, `beforeEach`, `forEach`), `given`, `matrix`, and options |
-| `Fixture`     | Runner-aware fixtures with explicit lifetimes, slot limits, `override`, and `TestClock`/`TestConsole`                                                 |
-| `Assert`      | Typed Effect assertions, `Schema` decoding, error checks, and `Assert.all`                                                                            |
-| `AppServer`   | Managed app servers (`command`, `inProcess`, `external`) with readiness checks and log capture                                                        |
-| `PlayFixture` | Reusable `Play` presets, `Workbench` fixtures, and Chromium/Firefox/TinyBrowser pools                                                                 |
-| `Reporter`    | Terminal, JSON, silent, and custom test reporters                                                                                                     |
-| `Runner`      | Test plans (`Runner.plan`), CLI entrypoint, and programmatic execution                                                                                |
+| Module        | Purpose                                                                                                                                      |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Play`        | Scoped test cursor with transcripts, failure snapshots, and end-checks                                                                       |
+| `Expect`      | Standalone auto-retrying web assertions and `Effect`-aware `poll`                                                                            |
+| `Network`     | `Schema`-typed request definitions and `HeldRequest` handles                                                                                 |
+| `Dialogs`     | Dialog matchers and actions for test expectations                                                                                            |
+| `Workbench`   | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                                                                       |
+| `Spec`        | Tests, suites, plain `Layer`/Effect lifecycles (`provideShared`, `provideEach`, `beforeAll`, `beforeEach`, `forEach`), `matrix`, and options |
+| `Fixture`     | Runner-aware fixtures with explicit lifetimes, slot limits, `override`, and `TestClock`/`TestConsole`                                        |
+| `Assert`      | Typed Effect assertions, `Schema` decoding, error checks, and `Assert.all`                                                                   |
+| `AppServer`   | Managed app servers (`command`, `inProcess`, `external`) with readiness checks and log capture                                               |
+| `PlayFixture` | Reusable `Play` presets, `Workbench` fixtures, and Chromium/Firefox/TinyBrowser pools                                                        |
+| `Reporter`    | Terminal, JSON, silent, and custom test reporters                                                                                            |
+| `Runner`      | Test plans (`Runner.plan`), CLI entrypoint, and programmatic execution                                                                       |
 
 ### Protocol & client subpaths
 

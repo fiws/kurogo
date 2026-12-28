@@ -4,10 +4,10 @@
  *
  * Separates **tree structure and setup lifecycles** (`Spec.suite`,
  * `Spec.merge`, `Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`,
- * `Spec.beforeEach`, `Spec.forEach`, `Spec.given`, `Spec.provide`,
- * `Spec.matrix`, aspects) from **test execution** (standard `Effect.gen` bodies
- * + `Spec.step` grouping). Every `Spec` tracks its required Effect services `R`
- * and {@link Fixture.ClockMode} `C` at compile time.
+ * `Spec.beforeEach`, `Spec.forEach`, `Spec.provide`, `Spec.matrix`, aspects)
+ * from **test execution** (standard `Effect.gen` bodies + `Spec.step`
+ * grouping). Every `Spec` tracks its required Effect services `R` and
+ * {@link Fixture.ClockMode} `C` at compile time.
  *
  * **Example** (Composing suites, plain `Layer` setup, tables, property tests, and aspects)
  *
@@ -43,7 +43,6 @@
  * @since 0.1.0
  */
 import type * as Arbitrary from "effect/Arbitrary"
-import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Function from "effect/Function"
@@ -69,66 +68,6 @@ import type * as Reporter from "./Reporter.ts"
  * @since 0.1.0
  */
 export const SpecTypeId = Ast.SpecTypeId
-
-/**
- * Type identifier for a lexically scoped {@link Handle}'s tier marker.
- *
- * @stability experimental
- * @category type IDs
- * @since 0.1.0
- */
-export const HandleTierId = "~kurogo/testing/Spec/HandleTier" as const
-
-/**
- * Phantom service marker recording the lifecycle tier `T` of a lexically scoped
- * {@link Handle} created by {@link given}.
- *
- * Never looked up at runtime (each handle reads its own unique internal
- * `Context.Service`); exists solely in the `R` channel so enclosing
- * {@link given} blocks discharge their own tier and longer-lived handles reject
- * shorter-lived outer handles at compile time.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface HandleTier<T extends Fixture.Tier = Fixture.Tier> {
-  readonly [HandleTierId]: Types.Invariant<T>
-}
-
-/**
- * Yieldable accessor passed to the callback of a lexical {@link given} block.
- *
- * `yield* handle` inside descendant `Effect.gen` tests or nested {@link given}
- * `acquire` effects to read the scoped value `A` built at lifecycle tier `T`.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export type Handle<A, T extends Fixture.Tier = "attempt"> = Effect.Effect<A, never, HandleTier<T>>
-
-/**
- * Tiered setup descriptor accepted by {@link given} when configuring a
- * lifecycle tier (`"run"`, `"suite"`, `"test"`, or `"attempt"`), clock domain,
- * resource capacity, or build/teardown timeouts for inline setup.
- *
- * @stability experimental
- * @category models
- * @since 0.1.0
- */
-export interface GivenOptions<
-  A = unknown,
-  E = unknown,
-  R = unknown,
-  T extends Fixture.Tier = Fixture.Tier,
-  C extends Fixture.ClockMode = Fixture.ClockMode
-> extends Fixture.FixtureOptions<C> {
-  /** Scoped effect producing the handle value (or performing setup). */
-  readonly acquire: Effect.Effect<A, E, R>
-  /** Lifecycle tier at which `acquire` runs. Defaults to `"attempt"`. */
-  readonly tier?: T | undefined
-}
 
 /**
  * Options for {@link provideShared} and {@link beforeAll}.
@@ -212,7 +151,7 @@ export interface TestOptions {
 }
 
 /**
- * Options for a suite created with {@link suite} or {@link given}.
+ * Options for a suite created with {@link suite}.
  *
  * @stability experimental
  * @category models
@@ -338,87 +277,10 @@ type CheckChildrenClock<C extends Fixture.ClockMode> = [CombineClockUnion<C>] ex
   }
   : unknown
 
-type CheckFixturesClock<C extends Fixture.ClockMode> = [CombineClockUnion<C>] extends [never] ? {
-    readonly __fixturesClockError: "ClockModeConflict: cannot mix 'live' and 'virtual' fixtures in the same Spec.given"
-  }
-  : unknown
-
 type GateClockCompat<ChildClock extends Fixture.ClockMode, FixtureClock extends Fixture.ClockMode> =
   [CombineClockUnion<ChildClock>] extends [never] ? unknown
     : [CombineClockUnion<FixtureClock>] extends [never] ? unknown
     : Fixture.ClockCompat<CombineClockUnion<ChildClock>, CombineClockUnion<FixtureClock>>
-
-type ProvideTupleR<
-  Fixtures extends ReadonlyArray<Fixture.Fixture.Any>,
-  R
-> = Fixtures extends readonly [
-  infer Head extends Fixture.Fixture.Any,
-  ...infer Tail extends ReadonlyArray<Fixture.Fixture.Any>
-] ? Exclude<ProvideTupleR<Tail, R>, Fixture.Fixture.Out<Head>> | Fixture.Fixture.In<Head>
-  : R
-
-type GuaranteedFixtureOut<F> = [F] extends [never] ? never
-  : [F] extends [Fixture.Fixture<infer O, unknown, unknown, Fixture.Tier, Fixture.ClockMode>] ? O
-  : never
-
-type FixturePairTierError<
-  Up extends Fixture.Fixture.Any,
-  Down extends Fixture.Fixture.Any,
-  Shadowed
-> = Up extends infer U extends Fixture.Fixture.Any
-  ? Down extends infer D extends Fixture.Fixture.Any
-    ? [Extract<Exclude<Fixture.Fixture.In<D>, Shadowed>, Fixture.Fixture.Out<U>>] extends [never] ? never
-    : Fixture.TierOrder<Fixture.Fixture.TierOf<U>, Fixture.Fixture.TierOf<D>> extends {
-      readonly __tierError: infer Msg extends string
-    } ? Msg
-    : never
-  : never
-  : never
-
-type HeadAgainstTailTierError<
-  Head extends Fixture.Fixture.Any,
-  Tail extends ReadonlyArray<Fixture.Fixture.Any>,
-  Shadowed = never
-> = Tail extends readonly [
-  infer Next extends Fixture.Fixture.Any,
-  ...infer Rest extends ReadonlyArray<Fixture.Fixture.Any>
-] ?
-    | FixturePairTierError<Head, Next, Shadowed>
-    | HeadAgainstTailTierError<Head, Rest, Shadowed | GuaranteedFixtureOut<Next>>
-  : Tail extends readonly [] ? never
-  : FixturePairTierError<Head, Tail[number], Shadowed>
-
-type FixturesTierErrors<
-  Fixtures extends ReadonlyArray<Fixture.Fixture.Any>
-> = Fixtures extends readonly [
-  infer Head extends Fixture.Fixture.Any,
-  ...infer Tail extends ReadonlyArray<Fixture.Fixture.Any>
-] ? HeadAgainstTailTierError<Head, Tail> | FixturesTierErrors<Tail>
-  : never
-
-type CheckFixturesTierOrder<
-  Fixtures extends ReadonlyArray<Fixture.Fixture.Any>
-> = [FixturesTierErrors<Fixtures>] extends [never] ? unknown
-  : { readonly __fixturesTierError: FixturesTierErrors<Fixtures> }
-
-type ExtractHandleTier<R> = R extends HandleTier<infer T> ? T : never
-
-type CheckAcquireHandleTiers<R, TDown extends Fixture.Tier> = [ExtractHandleTier<R>] extends [never] ? unknown
-  : Fixture.TierOrder<ExtractHandleTier<R>, TDown>
-
-type GivenTierOf<Config> = "tier" extends keyof Config
-  ? Config extends { readonly tier?: infer T } ? undefined extends T ? Exclude<T, undefined> | "attempt"
-    : [T] extends [Fixture.Tier] ? T
-    : "attempt"
-  : "attempt"
-  : "attempt"
-
-type GivenClockOf<Config> = "clock" extends keyof Config
-  ? Config extends { readonly clock?: infer C } ? undefined extends C ? Exclude<C, undefined> | "any"
-    : [C] extends [Fixture.ClockMode] ? C
-    : "any"
-  : "any"
-  : "any"
 
 /**
  * Allowed entry value for {@link matrix}: either a {@link Fixture.Fixture}
@@ -573,239 +435,6 @@ export const merge = <const Children extends ReadonlyArray<Spec.Any>>(
     children: children.map((child) => Ast.getSpecNode(child))
   })
 
-let nextHandleId = 0
-
-/**
- * Unified top-down tree scoping and branching combinator.
- *
- * Accepts:
- * - A {@link Fixture.Fixture} or {@link PlayFixture.PlayPreset} (or a non-empty
- *   tuple of fixtures applied outer-to-inner under one suite label) with a
- *   children array.
- * - An inline `Effect` (default `"attempt"` tier) or {@link GivenOptions}
- *   object (`{ tier?, acquire, clock?, capacity?, buildTimeout?, teardownTimeout? }`)
- *   with either a callback `(handle) => children` yielding a lexically scoped
- *   {@link Handle} value, or a plain children array for side-effecting setup.
- *
- * **Example** (Nested `Spec.given` handles across lifetimes)
- *
- * ```ts
- * import { Effect } from "effect"
- * import { Assert, Spec } from "kurogo/testing"
- *
- * export const authSpec = Spec.given(
- *   "with seeded account",
- *   { tier: "suite", acquire: Effect.succeed({ id: "acc_1", role: "admin" as const }) },
- *   (Account) => [
- *     Spec.given(
- *       "with active session",
- *       Effect.gen(function*() {
- *         const account = yield* Account
- *         return { token: `tok_${account.id}` }
- *       }),
- *       (Session) => [
- *         Spec.test("derives token from account", () =>
- *           Effect.gen(function*() {
- *             const account = yield* Account
- *             const session = yield* Session
- *             yield* Assert.strictEqual(session.token, `tok_${account.id}`)
- *           }))
- *       ]
- *     )
- *   ]
- * )
- * ```
- *
- * @stability experimental
- * @category constructors
- * @since 0.1.0
- */
-export const given: {
-  <
-    Out,
-    E,
-    In,
-    T extends Fixture.Tier,
-    CH extends Fixture.ClockMode,
-    const Children extends ReadonlyArray<Spec.Any>
-  >(
-    label: string,
-    fixture: Fixture.Fixture<Out, E, In, T, CH>,
-    children:
-      & Children
-      & CheckChildrenClock<Spec.ClockOf<Children[number]>>
-      & GateClockCompat<Spec.ClockOf<Children[number]>, CH>,
-    options?: SuiteOptions | undefined
-  ): Spec<
-    Exclude<Spec.Requirements<Children[number]>, Out> | In,
-    Fixture.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, CH>
-  >
-
-  <
-    const Fixtures extends readonly [Fixture.Fixture.Any, ...ReadonlyArray<Fixture.Fixture.Any>],
-    const Children extends ReadonlyArray<Spec.Any>
-  >(
-    label: string,
-    fixtures:
-      & Fixtures
-      & CheckFixturesClock<Fixture.Fixture.ClockOf<Fixtures[number]>>
-      & CheckFixturesTierOrder<Fixtures>,
-    children:
-      & Children
-      & CheckChildrenClock<Spec.ClockOf<Children[number]>>
-      & GateClockCompat<
-        Spec.ClockOf<Children[number]>,
-        CombineClockUnion<Fixture.Fixture.ClockOf<Fixtures[number]>>
-      >,
-    options?: SuiteOptions | undefined
-  ): Spec<
-    ProvideTupleR<Fixtures, Spec.Requirements<Children[number]>>,
-    Fixture.MergeClock<
-      CombineClockUnion<Spec.ClockOf<Children[number]>>,
-      CombineClockUnion<Fixture.Fixture.ClockOf<Fixtures[number]>>
-    >
-  >
-
-  <A, E, R, const Children extends ReadonlyArray<Spec.Any>>(
-    label: string,
-    acquire: Effect.Effect<A, E, R>,
-    build: (
-      handle: Handle<A, "attempt">
-    ) => Children & CheckChildrenClock<Types.NoInfer<Spec.ClockOf<Children[number]>>>,
-    options?: SuiteOptions | undefined
-  ): Spec<
-    Exclude<Spec.Requirements<Children[number]>, HandleTier<"attempt">> | Exclude<R, Scope.Scope>,
-    CombineClockUnion<Spec.ClockOf<Children[number]>>
-  >
-
-  <A, E, R, const Children extends ReadonlyArray<Spec.Any>>(
-    label: string,
-    setup: Effect.Effect<A, E, R>,
-    children: Children & CheckChildrenClock<Spec.ClockOf<Children[number]>>,
-    options?: SuiteOptions | undefined
-  ): Spec<
-    Spec.Requirements<Children[number]> | Exclude<R, Scope.Scope>,
-    CombineClockUnion<Spec.ClockOf<Children[number]>>
-  >
-
-  <
-    const Config extends GivenOptions,
-    const Children extends ReadonlyArray<Spec.Any>
-  >(
-    label: string,
-    setup: Config & CheckAcquireHandleTiers<Effect.Services<Config["acquire"]>, GivenTierOf<Config>>,
-    build: (
-      handle: Handle<Effect.Success<Config["acquire"]>, GivenTierOf<Config>>
-    ) =>
-      & Children
-      & CheckChildrenClock<Types.NoInfer<Spec.ClockOf<Children[number]>>>
-      & GateClockCompat<Types.NoInfer<Spec.ClockOf<Children[number]>>, GivenClockOf<Config>>,
-    options?: SuiteOptions | undefined
-  ): Spec<
-    | Exclude<Spec.Requirements<Children[number]>, HandleTier<GivenTierOf<Config>>>
-    | Exclude<Effect.Services<Config["acquire"]>, Scope.Scope>,
-    Fixture.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, GivenClockOf<Config>>
-  >
-
-  <
-    const Config extends GivenOptions,
-    const Children extends ReadonlyArray<Spec.Any>
-  >(
-    label: string,
-    setup: Config & CheckAcquireHandleTiers<Effect.Services<Config["acquire"]>, GivenTierOf<Config>>,
-    children:
-      & Children
-      & CheckChildrenClock<Spec.ClockOf<Children[number]>>
-      & GateClockCompat<Spec.ClockOf<Children[number]>, GivenClockOf<Config>>,
-    options?: SuiteOptions | undefined
-  ): Spec<
-    Spec.Requirements<Children[number]> | Exclude<Effect.Services<Config["acquire"]>, Scope.Scope>,
-    Fixture.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, GivenClockOf<Config>>
-  >
-} = ((
-  label: string,
-  source:
-    | Fixture.Fixture.Any
-    | ReadonlyArray<Fixture.Fixture.Any>
-    | Effect.Effect<unknown, unknown, unknown>
-    | GivenOptions,
-  childrenOrBuild:
-    | ReadonlyArray<Spec.Any>
-    | ((handle: Handle<unknown, Fixture.Tier>) => ReadonlyArray<Spec.Any>),
-  options?: SuiteOptions | undefined
-): Spec.Any => {
-  if (Fixture.isFixture(source)) {
-    const suiteNode: Ast.SpecNode = {
-      _tag: "Suite",
-      name: label,
-      children: (childrenOrBuild as ReadonlyArray<Spec.Any>).map((child) => Ast.getSpecNode(child)),
-      ...(options !== undefined ? { options } : {})
-    }
-    return Ast.makeSpecObject(label, {
-      _tag: "Provide",
-      fixture: Ast.getFixtureInternal(source),
-      child: suiteNode
-    })
-  }
-
-  if (Array.isArray(source)) {
-    let node: Ast.SpecNode = {
-      _tag: "Suite",
-      name: label,
-      children: (childrenOrBuild as ReadonlyArray<Spec.Any>).map((child) => Ast.getSpecNode(child)),
-      ...(options !== undefined ? { options } : {})
-    }
-    for (let i = source.length - 1; i >= 0; i--) {
-      node = {
-        _tag: "Provide",
-        fixture: Ast.getFixtureInternal(source[i]),
-        child: node
-      }
-    }
-    return Ast.makeSpecObject(label, node)
-  }
-
-  const setupSource = source as Effect.Effect<unknown, unknown, unknown> | GivenOptions
-  const isDirectEffect = Effect.isEffect(setupSource)
-  const tier: Fixture.Tier = isDirectEffect ? "attempt" : (setupSource.tier ?? "attempt")
-  const acquire = isDirectEffect ? setupSource : setupSource.acquire
-  const fixtureOptions: Fixture.FixtureOptions<Fixture.ClockMode> | undefined = isDirectEffect
-    ? undefined
-    : {
-      ...(setupSource.clock !== undefined ? { clock: setupSource.clock } : {}),
-      ...(setupSource.capacity !== undefined ? { capacity: setupSource.capacity } : {}),
-      ...(setupSource.buildTimeout !== undefined ? { buildTimeout: setupSource.buildTimeout } : {}),
-      ...(setupSource.teardownTimeout !== undefined ? { teardownTimeout: setupSource.teardownTimeout } : {})
-    }
-
-  const id = `kurogo/testing/Spec/given/${tier}/${label}#${++nextHandleId}`
-  let fixture: Ast.FixtureInternal
-  let children: ReadonlyArray<Spec.Any>
-
-  if (typeof childrenOrBuild === "function") {
-    const tag = Context.Service<HandleTier<Fixture.Tier>, unknown>(id)
-    const layer = Layer.effect(tag, acquire)
-    fixture = Ast.makeTierFixtureInternal(tier, id, layer, fixtureOptions)
-    children = childrenOrBuild(tag as unknown as Handle<unknown, Fixture.Tier>)
-  } else {
-    const layer = Layer.effectDiscard(acquire)
-    fixture = Ast.makeTierFixtureInternal(tier, id, layer, fixtureOptions)
-    children = childrenOrBuild
-  }
-
-  const suiteNode: Ast.SpecNode = {
-    _tag: "Suite",
-    name: label,
-    children: children.map((child) => Ast.getSpecNode(child)),
-    ...(options !== undefined ? { options } : {})
-  }
-  return Ast.makeSpecObject(label, {
-    _tag: "Provide",
-    fixture,
-    child: suiteNode
-  })
-}) as typeof given
-
 /**
  * Expands a named table of rows into child specs under `name`, preserving full
  * `R` and normalized {@link Fixture.ClockMode} inference.
@@ -925,17 +554,39 @@ const wrapInlineLayer = (
  * @since 0.1.0
  */
 export const provideShared: {
-  <Out, E, In, CH extends Fixture.ClockMode = "any">(
+  <Out, E, In>(
     layer: Layer.Layer<Out, E, In>,
-    options?: ProvideLayerOptions<CH> | undefined
+    options?: ProvideLayerOptions<never> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS>
+  ) => Spec<Exclude<R, Out> | In, CS>
+  <Out, E, In, CH extends Fixture.ClockMode>(
+    layer: Layer.Layer<Out, E, In>,
+    options: ProvideLayerOptions<CH> & { readonly clock: CH }
   ): <R, CS extends Fixture.ClockMode>(
     self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
   ) => Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
-  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode = "any">(
-    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+  <Out, E, In, CH extends Fixture.ClockMode>(
     layer: Layer.Layer<Out, E, In>,
     options?: ProvideLayerOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">
+  ) => Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH | "any">>
+  <R, CS extends Fixture.ClockMode, Out, E, In>(
+    self: Spec<R, CS>,
+    layer: Layer.Layer<Out, E, In>,
+    options?: ProvideLayerOptions<never> | undefined
+  ): Spec<Exclude<R, Out> | In, CS>
+  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+    layer: Layer.Layer<Out, E, In>,
+    options: ProvideLayerOptions<CH> & { readonly clock: CH }
   ): Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">,
+    layer: Layer.Layer<Out, E, In>,
+    options?: ProvideLayerOptions<CH> | undefined
+  ): Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH | "any">>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
@@ -957,17 +608,39 @@ export const provideShared: {
  * @since 0.1.0
  */
 export const provideEach: {
-  <Out, E, In, CH extends Fixture.ClockMode = "any">(
+  <Out, E, In>(
     layer: Layer.Layer<Out, E, In>,
-    options?: ProvideEachOptions<CH> | undefined
+    options?: ProvideEachOptions<never> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS>
+  ) => Spec<Exclude<R, Out> | In, CS>
+  <Out, E, In, CH extends Fixture.ClockMode>(
+    layer: Layer.Layer<Out, E, In>,
+    options: ProvideEachOptions<CH> & { readonly clock: CH }
   ): <R, CS extends Fixture.ClockMode>(
     self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
   ) => Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
-  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode = "any">(
-    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+  <Out, E, In, CH extends Fixture.ClockMode>(
     layer: Layer.Layer<Out, E, In>,
     options?: ProvideEachOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">
+  ) => Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH | "any">>
+  <R, CS extends Fixture.ClockMode, Out, E, In>(
+    self: Spec<R, CS>,
+    layer: Layer.Layer<Out, E, In>,
+    options?: ProvideEachOptions<never> | undefined
+  ): Spec<Exclude<R, Out> | In, CS>
+  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+    layer: Layer.Layer<Out, E, In>,
+    options: ProvideEachOptions<CH> & { readonly clock: CH }
   ): Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">,
+    layer: Layer.Layer<Out, E, In>,
+    options?: ProvideEachOptions<CH> | undefined
+  ): Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH | "any">>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
@@ -994,17 +667,39 @@ export const provideEach: {
  * @since 0.1.0
  */
 export const beforeAll: {
-  <A, E, REff, CH extends Fixture.ClockMode = "any">(
+  <A, E, REff>(
     effect: Effect.Effect<A, E, REff>,
-    options?: ProvideLayerOptions<CH> | undefined
+    options?: ProvideLayerOptions<never> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS>
+  ) => Spec<R | Exclude<REff, Scope.Scope>, CS>
+  <A, E, REff, CH extends Fixture.ClockMode>(
+    effect: Effect.Effect<A, E, REff>,
+    options: ProvideLayerOptions<CH> & { readonly clock: CH }
   ): <R, CS extends Fixture.ClockMode>(
     self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
   ) => Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
-  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode = "any">(
-    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+  <A, E, REff, CH extends Fixture.ClockMode>(
     effect: Effect.Effect<A, E, REff>,
     options?: ProvideLayerOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">
+  ) => Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH | "any">>
+  <R, CS extends Fixture.ClockMode, A, E, REff>(
+    self: Spec<R, CS>,
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideLayerOptions<never> | undefined
+  ): Spec<R | Exclude<REff, Scope.Scope>, CS>
+  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+    effect: Effect.Effect<A, E, REff>,
+    options: ProvideLayerOptions<CH> & { readonly clock: CH }
   ): Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">,
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideLayerOptions<CH> | undefined
+  ): Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH | "any">>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
@@ -1028,17 +723,39 @@ export const beforeAll: {
  * @since 0.1.0
  */
 export const beforeEach: {
-  <A, E, REff, CH extends Fixture.ClockMode = "any">(
+  <A, E, REff>(
     effect: Effect.Effect<A, E, REff>,
-    options?: ProvideEachOptions<CH> | undefined
+    options?: ProvideEachOptions<never> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS>
+  ) => Spec<R | Exclude<REff, Scope.Scope>, CS>
+  <A, E, REff, CH extends Fixture.ClockMode>(
+    effect: Effect.Effect<A, E, REff>,
+    options: ProvideEachOptions<CH> & { readonly clock: CH }
   ): <R, CS extends Fixture.ClockMode>(
     self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
   ) => Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
-  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode = "any">(
-    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+  <A, E, REff, CH extends Fixture.ClockMode>(
     effect: Effect.Effect<A, E, REff>,
     options?: ProvideEachOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">
+  ) => Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH | "any">>
+  <R, CS extends Fixture.ClockMode, A, E, REff>(
+    self: Spec<R, CS>,
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideEachOptions<never> | undefined
+  ): Spec<R | Exclude<REff, Scope.Scope>, CS>
+  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+    effect: Effect.Effect<A, E, REff>,
+    options: ProvideEachOptions<CH> & { readonly clock: CH }
   ): Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH | "any">,
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideEachOptions<CH> | undefined
+  ): Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH | "any">>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
@@ -1169,13 +886,14 @@ export const override: {
  * import { Effect } from "effect"
  * import { Play, PlayFixture, Spec } from "kurogo/testing"
  *
- * const smokeSpec = Spec.given("homepage", PlayFixture.open({ url: "http://127.0.0.1:3000" }), [
+ * const smokeSpec = Spec.suite("homepage", [
  *   Spec.test("loads title", () =>
  *     Effect.gen(function*() {
  *       const play = yield* Play.Play
  *       yield* play.expect.title("Shop")
  *     })).pipe(Spec.skipForTag("browser:firefox", "tracked upstream"))
  * ]).pipe(
+ *   Spec.provide(PlayFixture.open({ url: "http://127.0.0.1:3000" })),
  *   Spec.matrix(
  *     {
  *       chromium: PlayFixture.chromium(),

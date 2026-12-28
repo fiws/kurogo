@@ -45,8 +45,6 @@ declare const appServerFixture: Fixture.Fixture<AppServer.AppServer, never, neve
 declare const anyAppServerFixture: Fixture.Fixture<AppServer.AppServer, never, never, "run", "any">
 declare const dbLayerNeedingFs: Layer.Layer<Db, never, FsDep>
 declare const cacheOnlyLayer: Layer.Layer<Cache>
-declare const outerAttemptHandle: Spec.Handle<number, "attempt">
-declare const outerSuiteHandle: Spec.Handle<number, "suite">
 declare const cond: boolean
 
 describe("kurogo/testing compile-time guarantees", () => {
@@ -121,19 +119,19 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Fixture.override).type.not.toBeCallableWith(dbRunFixture, cacheOnlyLayer)
   })
 
-  it("forbids mixing virtual TestClock with live browser fixtures across provide, provideEach, provideShared, beforeAll, beforeEach, given, and matrix", () => {
+  it("forbids mixing virtual TestClock with live browser fixtures across provide, provideEach, provideShared, beforeAll, beforeEach, and matrix", () => {
     const virtualTest = Spec.test("virtual", () => Assert.isTrue(true)).pipe(
       Spec.provide(Fixture.testClock())
     )
     expect(virtualTest).type.toBe<Spec.Spec<never, "virtual">>()
 
-    const livePlaySpec = Spec.given("Play", PlayFixture.open({ html: "<p>hi</p>" }), [
+    const livePlaySpec = Spec.suite("Play", [
       Spec.test("sees play", () =>
         Effect.gen(function*() {
           const play = yield* Play.Play
           yield* Assert.isDefined(play)
         }))
-    ])
+    ]).pipe(Spec.provide(PlayFixture.open({ html: "<p>hi</p>" })))
     expect(livePlaySpec).type.toBe<Spec.Spec<BrowserPool.BrowserPool, "live">>()
 
     expect(Spec.provide(poolFixture)).type.not.toBeCallableWith(virtualTest)
@@ -180,118 +178,6 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(hybrid).type.toBe<Spec.Spec<never, "live">>()
   })
 
-  it("types lexical Spec.given handles, tier ordering, clock checks, and fixture tuples", () => {
-    // Default attempt-tier lexical handle discharges HandleTier<"attempt">
-    const attemptTree = Spec.given("with order", Effect.succeed("ord_1"), (OrderId) => [
-      Spec.test("reads order id", () =>
-        Effect.gen(function*() {
-          const id = yield* OrderId
-          expect(id).type.toBe<string>()
-          yield* Assert.strictEqual(id, "ord_1")
-        }))
-    ])
-    expect(Spec.runnable(attemptTree)).type.toBe<Spec.Spec<never, "any">>()
-
-    // Valid wider -> narrower nesting (suite -> attempt) and acquire R propagation
-    const tieredTree = Spec.given(
-      "with db account",
-      { tier: "suite", acquire: Effect.flatMap(Db, (db) => db.query()) },
-      (Account) => [
-        Spec.given("with session", Effect.map(Account, (a) => `tok_${a}`), (Session) => [
-          Spec.test("reads both", () =>
-            Effect.gen(function*() {
-              const a = yield* Account
-              const s = yield* Session
-              expect(a).type.toBe<string>()
-              expect(s).type.toBe<string>()
-              yield* Assert.strictEqual(s, `tok_${a}`)
-            }))
-        ])
-      ]
-    )
-    expect(tieredTree).type.toBe<Spec.Spec<Db, "any">>()
-    expect(Spec.runnable(tieredTree.pipe(Spec.provide(dbRunFixture)))).type.toBe<Spec.Spec<never, "any">>()
-
-    // Tier inversion rejected at compile time: suite handle cannot depend on attempt handle
-    expect(Spec.given).type.not.toBeCallableWith(
-      "bad suite",
-      { tier: "suite", acquire: Effect.map(outerAttemptHandle, (n) => n + 1) },
-      () => []
-    )
-    expect(Spec.given).type.not.toBeCallableWith(
-      "bad run",
-      { tier: "run", acquire: Effect.map(outerSuiteHandle, (n) => n + 1) },
-      []
-    )
-    expect(Spec.given).type.not.toBeCallableWith(
-      "bad test",
-      { tier: "test", acquire: Effect.map(outerAttemptHandle, (n) => n + 1) },
-      () => []
-    )
-
-    // Helper spec requiring HandleTier<"suite"> cannot escape or be satisfied by an "attempt" handle
-    const dangling = Spec.test("reads suite handle", () =>
-      Effect.flatMap(outerSuiteHandle, (n) => Assert.strictEqual(n, 1)))
-    expect(Spec.runnable).type.not.toBeCallableWith(dangling)
-    expect(Spec.runnable).type.not.toBeCallableWith(
-      Spec.given("wrong tier", Effect.succeed("x"), () => [dangling])
-    )
-    // Conditional tier ("suite" | "attempt") does NOT falsely satisfy HandleTier<"suite">
-    expect(Spec.runnable).type.not.toBeCallableWith(
-      Spec.given(
-        "maybe suite",
-        { tier: cond ? "suite" : undefined, acquire: Effect.succeed("x") },
-        () => [dangling]
-      )
-    )
-
-    // Clock conflicts on GivenOptions rejected at compile time
-    const virtualChild = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
-    expect(Spec.given).type.not.toBeCallableWith(
-      "live handle",
-      { tier: "suite", clock: "live", acquire: Effect.succeed(1) },
-      () => [virtualChild]
-    )
-    expect(Spec.given).type.not.toBeCallableWith(
-      "live side effect",
-      { clock: "live", acquire: Effect.void },
-      [virtualChild]
-    )
-
-    // Conditional clock option preserves "live" | "any"
-    const maybeLiveSpec = Spec.given(
-      "maybe live",
-      { clock: cond ? "live" : undefined, acquire: Effect.succeed(1) },
-      (N) => [Spec.test("ok", () => Effect.flatMap(N, (n) => Assert.strictEqual(n, 1)))]
-    )
-    expect(maybeLiveSpec).type.toBe<Spec.Spec<never, "live" | "any">>()
-
-    // Side-effecting Spec.given propagates acquire R
-    const sideEffectSpec = Spec.given(
-      "logs with db",
-      Effect.flatMap(Db, (db) => Effect.asVoid(db.query())),
-      [Spec.test("ok", () => Assert.isTrue(true))]
-    )
-    expect(sideEffectSpec).type.toBe<Spec.Spec<Db, "any">>()
-
-    // Non-empty fixture tuple wires outer-to-inner and checks clock conflicts
-    const tupleSatisfied = Spec.given("db + cache", [dbRunFixture, cacheSuiteNeedsDb], [
-      Spec.test("uses both", () =>
-        Effect.gen(function*() {
-          const db = yield* Db
-          const cache = yield* Cache
-          yield* Assert.strictEqual(yield* db.query(), yield* cache.get())
-        }))
-    ])
-    expect(Spec.runnable(tupleSatisfied)).type.toBe<Spec.Spec<never, "any">>()
-    expect(Spec.given).type.not.toBeCallableWith("empty", [], [Spec.test("ok", () => Assert.isTrue(true))])
-    expect(Spec.given).type.not.toBeCallableWith(
-      "mixed tuple clocks",
-      [poolFixture, Fixture.testClock()],
-      [Spec.test("ok", () => Assert.isTrue(true))]
-    )
-  })
-
   it("checks Assert NoInfer, mixed tagged unions, isDefined/isNotNull narrowing, and satisfies refinement", () => {
     expect(Assert.strictEqual).type.not.toBeCallableWith(42, "42")
     expect(Assert.equal).type.not.toBeCallableWith({ a: 1 }, { a: "1" })
@@ -323,9 +209,29 @@ describe("kurogo/testing compile-time guarantees", () => {
     const wbAny = PlayFixture.workbenchFromServer(anyAppServerFixture)
     expect(wbAny).type.toBe<Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live">>()
 
-    const needsPool = Spec.given("browser", PlayFixture.open({ html: "<div/>" }), [
+    const needsPool = Spec.suite("browser", [
       Spec.test("ok", () => Assert.isTrue(true))
+    ]).pipe(Spec.provide(PlayFixture.open({ html: "<div/>" })))
+
+    // Nested inline PlayFixture.open / extend / workbench preserve exact R (never widening to unknown)
+    const nestedInlinePlay = Spec.suite("outer", [
+      Spec.suite("inner-context", [
+        Spec.test("ok", () => Effect.flatMap(Play.Play, (p) => Assert.isDefined(p)).pipe(Effect.asVoid))
+      ]).pipe(Spec.provide(PlayFixture.open({ context: { locale: "de-DE" } }))),
+      Spec.suite("inner-onFailure", [
+        Spec.test("ok", () => Effect.flatMap(Play.Play, (p) => Assert.isDefined(p)).pipe(Effect.asVoid))
+      ]).pipe(
+        Spec.provide(
+          PlayFixture.open({ url: "/a" }).extend({
+            onFailure: () => Effect.asVoid(Effect.flatMap(Db, (db) => db.query()))
+          })
+        )
+      ),
+      Spec.suite("inner-wb", [
+        Spec.test("ok", () => Effect.flatMap(Play.Play, (p) => Assert.isDefined(p)).pipe(Effect.asVoid))
+      ]).pipe(Spec.provide(PlayFixture.workbench("Todo/saved", { failOnPageError: true })))
     ])
+    expect(nestedInlinePlay).type.toBe<Spec.Spec<BrowserPool.BrowserPool | Db | Workbench.Workbench, "live">>()
 
     // Runner.plan accepts either a single Spec or an array of Specs and propagates remaining R into RunPlan<RPlatform>
     const singlePlan = Runner.plan({ specs: needsPool.pipe(Spec.provide(poolFixture)) })
@@ -508,67 +414,6 @@ describe("kurogo/testing compile-time guarantees", () => {
     })
   })
 
-  it("enforces Spec.given fixture-tuple tier ordering while permitting independent mixed-tier tuples", () => {
-    const dbSuiteFixture = Fixture.suite("db-suite", Layer.empty as unknown as Layer.Layer<Db>)
-    const dbTestFixture = Fixture.test("db-test", Layer.empty as unknown as Layer.Layer<Db>)
-    const cacheSuiteFixture = Fixture.suite("cache-suite", Layer.empty as unknown as Layer.Layer<Cache>)
-    const fsRunFixture = Fixture.run("fs-run", Layer.empty as unknown as Layer.Layer<FsDep>)
-    const usesDbAndCache = Spec.test("uses db + cache", () =>
-      Effect.gen(function*() {
-        const db = yield* Db
-        const cache = yield* Cache
-        yield* Assert.strictEqual(yield* db.query(), yield* cache.get())
-      }))
-    const leaf = Spec.test("ok", () => Assert.isTrue(true))
-
-    // Adjacent tier inversions: shorter-lived outer providing service required by longer-lived inner
-    expect(Spec.given).type.not.toBeCallableWith("attempt -> suite", [dbAttemptFixture, cacheSuiteNeedsDb], [leaf])
-    expect(Spec.given).type.not.toBeCallableWith("attempt -> run", [dbAttemptFixture, cacheRunNeedsDb], [leaf])
-    expect(Spec.given).type.not.toBeCallableWith("suite -> run", [dbSuiteFixture, cacheRunNeedsDb], [leaf])
-    expect(Spec.given).type.not.toBeCallableWith("test -> suite", [dbTestFixture, cacheSuiteNeedsDb], [leaf])
-
-    // Non-adjacent tier inversions (intervening unrelated fixture does not mask the violation)
-    expect(Spec.given).type.not.toBeCallableWith(
-      "attempt -> unrelated -> suite",
-      [dbAttemptFixture, fsRunFixture, cacheSuiteNeedsDb],
-      [leaf]
-    )
-    expect(Spec.given).type.not.toBeCallableWith(
-      "suite -> unrelated -> run",
-      [dbSuiteFixture, fsRunFixture, cacheRunNeedsDb],
-      [leaf]
-    )
-
-    // Union outer fixture containing a shorter-lived branch is also rejected
-    const maybeAttemptDb = cond ? dbAttemptFixture : dbRunFixture
-    expect(Spec.given).type.not.toBeCallableWith(
-      "union outer -> suite",
-      [maybeAttemptDb, cacheSuiteNeedsDb],
-      [leaf]
-    )
-
-    // Shadowing by an intervening longer-lived fixture makes inner dependency valid
-    const shadowedValid = Spec.given(
-      "shadowed db",
-      [dbAttemptFixture, dbRunFixture, cacheSuiteNeedsDb],
-      [usesDbAndCache]
-    )
-    expect(Spec.runnable(shadowedValid)).type.toBe<Spec.Spec<never, "any">>()
-
-    // Independent mixed-tier tuples (shorter-lived outer + longer-lived inner with no dependency) are accepted
-    const independentRun = Spec.given("attempt + independent run", [dbAttemptFixture, cacheRunFixture], [
-      usesDbAndCache
-    ])
-    expect(independentRun).type.toBe<Spec.Spec<never, "any">>()
-    expect(Spec.runnable(independentRun)).type.toBe<Spec.Spec<never, "any">>()
-
-    const independentSuite = Spec.given("attempt + independent suite", [dbAttemptFixture, cacheSuiteFixture], [
-      usesDbAndCache
-    ])
-    expect(independentSuite).type.toBe<Spec.Spec<never, "any">>()
-    expect(Spec.runnable(independentSuite)).type.toBe<Spec.Spec<never, "any">>()
-  })
-
   it("supports Spec.provideShared, Spec.provideEach, Spec.beforeAll, Spec.beforeEach, and Spec.forEach", () => {
     const needsDbAndCache = Spec.test("uses db + cache", () =>
       Effect.gen(function*() {
@@ -669,6 +514,21 @@ describe("kurogo/testing compile-time guarantees", () => {
     const withBeforeEachDirect = Spec.beforeEach(needsDb, scopedSetup, { clock: "live" })
     expect(withBeforeEach).type.toBe<Spec.Spec<Db | FsDep, "any">>()
     expect(withBeforeEachDirect).type.toBe<Spec.Spec<Db | FsDep, "live">>()
+
+    // Nested inside Spec.suite without clock option preserves exact clock instead of widening to ClockMode
+    const nestedLifecycles = Spec.suite("outer", [
+      Spec.suite("inner-shared", [needsDb]).pipe(Spec.provideShared(dbLayer)),
+      Spec.suite("inner-each", [needsDb]).pipe(Spec.provideEach(dbLayer, { freshOnRetry: false })),
+      Spec.suite("inner-beforeAll", [needsDb]).pipe(Spec.beforeAll(Effect.void, { label: "seed" })),
+      Spec.suite("inner-beforeEach", [liveSpec]).pipe(Spec.beforeEach(Effect.void))
+    ])
+    expect(nestedLifecycles).type.toBe<Spec.Spec<Db, "live">>()
+
+    // Conditional clock option produces "live" | "any" and still rejects virtual TestClock
+    const virtualOnly = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
+    const maybeLiveShared = needsDb.pipe(Spec.provideShared(dbLayer, { clock: cond ? "live" : undefined }))
+    expect(maybeLiveShared).type.toBe<Spec.Spec<never, "live" | "any">>()
+    expect(Spec.provideShared(dbLayer, { clock: cond ? "live" : undefined })).type.not.toBeCallableWith(virtualOnly)
 
     // Spec.forEach wraps leaf test Effects with exact R elimination/propagation in data-last and data-first
     const forEachPipe = needsDbAndCache.pipe(
