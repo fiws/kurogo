@@ -12,9 +12,9 @@
  * import { NodeRuntime, NodeServices } from "@effect/platform-node"
  * import { Effect } from "effect"
  * import * as Socket from "effect/socket/Socket"
- * import { Play, PlayHarness, Runner, Spec } from "kurogo/testing"
+ * import { Play, PlayFixture, Runner, Spec } from "kurogo/testing"
  *
- * const homepageSpec = Spec.given("homepage", PlayHarness.open({ url: "http://127.0.0.1:3000" }), [
+ * const homepageSpec = Spec.given("homepage", PlayFixture.open({ url: "http://127.0.0.1:3000" }), [
  *   Spec.test("shows title", () =>
  *     Effect.gen(function*() {
  *       const play = yield* Play.Play
@@ -23,8 +23,8 @@
  * ]).pipe(
  *   Spec.matrix(
  *     {
- *       chromium: PlayHarness.chromium(),
- *       firefox: PlayHarness.firefox()
+ *       chromium: PlayFixture.chromium(),
+ *       firefox: PlayFixture.firefox()
  *     },
  *     { tagPrefix: "browser" }
  *   )
@@ -62,7 +62,7 @@ import type * as Types from "effect/Types"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
 import * as Planner from "./internal/planner.ts"
-import type * as PlayHarness from "./PlayHarness.ts"
+import type * as PlayFixture from "./PlayFixture.ts"
 import * as Reporter from "./Reporter.ts"
 import type * as Spec from "./Spec.ts"
 
@@ -141,7 +141,7 @@ export interface RunOptions {
   readonly seed?: number | undefined
   /** Replay token from a previous `PropertyFalsified` failure, forwarded to `Spec.prop`. */
   readonly replay?: string | undefined
-  /** Reject runs containing `Spec.only` before building any harness (recommended in CI). */
+  /** Reject runs containing `Spec.only` before building any fixture (recommended in CI). */
   readonly forbidOnly?: boolean | undefined
   /** Stop scheduling new tests after the first failed or blocked test. */
   readonly bail?: boolean | undefined
@@ -163,7 +163,7 @@ export interface CliOptions extends RunOptions {
   readonly json: boolean
   /** Print CLI usage help and exit without running tests. */
   readonly help?: boolean | undefined
-  /** List matched tests without building harnesses or running tests. */
+  /** List matched tests without building fixtures or running tests. */
   readonly list?: boolean | undefined
   /** Unknown or malformed CLI arguments (surfaced as `PreRunViolation` by {@link runCli}). */
   readonly errors: ReadonlyArray<string>
@@ -197,7 +197,7 @@ export type ListedTest = typeof ListedTest.Type
 
 /**
  * Structured dry-run test inventory returned by {@link list} without building
- * harnesses or executing tests.
+ * fixtures or executing tests.
  *
  * @stability experimental
  * @category schemas
@@ -239,7 +239,7 @@ type PlanSpecsRequirements<S extends PlanSpecsInput> = S extends ReadonlyArray<S
  *
  * Any remaining Effect service requirements `R` on `specs` (such as
  * `NodeServices` or `Socket.WebSocketConstructor` required by browser or server
- * harnesses) are preserved in `RunPlan<RPlatform>` and provided once when
+ * fixtures) are preserved in `RunPlan<RPlatform>` and provided once when
  * running via {@link run}, {@link stream}, or {@link runCli}.
  *
  * @stability experimental
@@ -249,7 +249,7 @@ type PlanSpecsRequirements<S extends PlanSpecsInput> = S extends ReadonlyArray<S
 export const plan = <const Specs extends PlanSpecsInput>(config: {
   readonly specs: Specs
   readonly artifactsDir?: string | undefined
-  readonly defaultArtifactPolicy?: PlayHarness.ArtifactPolicy | undefined
+  readonly defaultArtifactPolicy?: PlayFixture.ArtifactPolicy | undefined
   readonly defaultTimeout?: Duration.Input | undefined
   readonly defaultTeardownTimeout?: Duration.Input | undefined
   readonly concurrency?: number | undefined
@@ -295,7 +295,7 @@ export const formatHelp = (): string =>
     "      --forbid-only          Fail before running if any Spec.only marker is present",
     "  -x, --bail                 Stop scheduling new tests after the first failure",
     "      --artifacts-dir <dir>  Directory where failure artifacts are written",
-    "      --list                 List matched tests without building harnesses or running tests",
+    "      --list                 List matched tests without building fixtures or running tests",
     "      --json                 Emit machine-readable JSON output",
     "  -h, --help                 Show this help message and exit"
   ].join("\n")
@@ -482,7 +482,7 @@ const listPlanInternal = (
 
 /**
  * Evaluates test selection and pre-run validations for a {@link RunPlan}
- * without building any harnesses or executing any tests.
+ * without building any fixtures or executing any tests.
  *
  * @stability experimental
  * @category execution
@@ -569,7 +569,7 @@ const setRuntimeExitCode = (code: number): void => {
 /**
  * Executes a {@link RunPlan} as a one-shot CLI entrypoint: parses CLI flags
  * (defaults to `process.argv.slice(2)`), handles `--help`/`-h` and `--list`
- * without building harnesses or running tests, reports unknown/invalid flags
+ * without building fixtures or running tests, reports unknown/invalid flags
  * as `PreRunViolation`, selects {@link Reporter.json} or
  * {@link Reporter.terminal}, and sets `process.exitCode = 1` if any test
  * failed, was blocked, or triggered pre-run / teardown failures.

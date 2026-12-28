@@ -7,13 +7,13 @@ import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
 import { BrowserPool } from "kurogo"
 import {
+  AppServer,
   Assert,
-  Harness,
+  Fixture,
   Play,
-  PlayHarness,
+  PlayFixture,
   type Reporter,
   Runner,
-  ServerHarness,
   Spec,
   type Workbench
 } from "kurogo/testing"
@@ -35,18 +35,18 @@ declare const foreignCase: Case.Case<
   never
 >
 
-declare const dbRunHarness: Harness.Harness<Db, never, never, "run", "any">
-declare const cacheRunHarness: Harness.Harness<Cache, never, never, "run", "any">
-declare const dbAttemptHarness: Harness.Harness<Db, never, never, "attempt", "any">
-declare const cacheSuiteNeedsDb: Harness.Harness<Cache, never, Db, "suite", "any">
-declare const cacheRunNeedsDb: Harness.Harness<Cache, never, Db, "run", "any">
-declare const poolHarness: Harness.Harness<BrowserPool.BrowserPool, never, never, "run", "live">
-declare const appServerHarness: Harness.Harness<ServerHarness.AppServer, never, never, "run", "live">
-declare const anyAppServerHarness: Harness.Harness<ServerHarness.AppServer, never, never, "run", "any">
+declare const dbRunFixture: Fixture.Fixture<Db, never, never, "run", "any">
+declare const cacheRunFixture: Fixture.Fixture<Cache, never, never, "run", "any">
+declare const dbAttemptFixture: Fixture.Fixture<Db, never, never, "attempt", "any">
+declare const cacheSuiteNeedsDb: Fixture.Fixture<Cache, never, Db, "suite", "any">
+declare const cacheRunNeedsDb: Fixture.Fixture<Cache, never, Db, "run", "any">
+declare const poolFixture: Fixture.Fixture<BrowserPool.BrowserPool, never, never, "run", "live">
+declare const appServerFixture: Fixture.Fixture<AppServer.AppServer, never, never, "run", "live">
+declare const anyAppServerFixture: Fixture.Fixture<AppServer.AppServer, never, never, "run", "any">
 declare const dbLayerNeedingFs: Layer.Layer<Db, never, FsDep>
 declare const cacheOnlyLayer: Layer.Layer<Cache>
-declare const outerAttemptFixture: Spec.Fixture<number, "attempt">
-declare const outerSuiteFixture: Spec.Fixture<number, "suite">
+declare const outerAttemptHandle: Spec.Handle<number, "attempt">
+declare const outerSuiteHandle: Spec.Handle<number, "suite">
 declare const cond: boolean
 
 describe("kurogo/testing compile-time guarantees", () => {
@@ -60,7 +60,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(needsDb).type.toBe<Spec.Spec<Db, "any">>()
     expect(Spec.runnable).type.not.toBeCallableWith(needsDb)
 
-    const closed = needsDb.pipe(Spec.provide(dbRunHarness))
+    const closed = needsDb.pipe(Spec.provide(dbRunFixture))
     expect(closed).type.toBe<Spec.Spec<never, "any">>()
     expect(Spec.runnable(closed)).type.toBe<Spec.Spec<never, "any">>()
   })
@@ -94,40 +94,40 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.prop).type.not.toBeCallableWith("promise prop", [Schema.Int], async () => {})
   })
 
-  it("enforces four-tier monotonicity on Harness.provide, provideMerge, and union tiers", () => {
-    const valid = cacheSuiteNeedsDb.pipe(Harness.provide(dbRunHarness))
-    expect(valid).type.toBe<Harness.Harness<Cache, never, never, "suite", "any">>()
+  it("enforces four-tier ordering on Fixture.provide, provideMerge, and union tiers", () => {
+    const valid = cacheSuiteNeedsDb.pipe(Fixture.provide(dbRunFixture))
+    expect(valid).type.toBe<Fixture.Fixture<Cache, never, never, "suite", "any">>()
 
-    const merged = cacheSuiteNeedsDb.pipe(Harness.provideMerge(dbRunHarness))
-    expect(merged).type.toBe<Harness.Harness<Db | Cache, never, never, "suite", "any">>()
+    const merged = cacheSuiteNeedsDb.pipe(Fixture.provideMerge(dbRunFixture))
+    expect(merged).type.toBe<Fixture.Fixture<Db | Cache, never, never, "suite", "any">>()
 
-    expect(Harness.provide(dbAttemptHarness)).type.not.toBeCallableWith(cacheRunNeedsDb)
-    expect(Harness.provide(dbAttemptHarness)).type.not.toBeCallableWith(cacheSuiteNeedsDb)
-    expect(Harness.provideMerge(dbAttemptHarness)).type.not.toBeCallableWith(cacheRunNeedsDb)
+    expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(cacheRunNeedsDb)
+    expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(cacheSuiteNeedsDb)
+    expect(Fixture.provideMerge(dbAttemptFixture)).type.not.toBeCallableWith(cacheRunNeedsDb)
 
     // Union tiers must remain sound
-    expect<Harness.TierOrder<"run" | "attempt", "suite">>().type.not.toBeAssignableFrom<unknown>()
-    expect<Harness.MergeClock<"any" | "live", "virtual">>().type.toBe<never>()
-    expect<Harness.Harness.Out<never>>().type.toBe<never>()
-    expect<Harness.Harness.In<never>>().type.toBe<never>()
+    expect<Fixture.TierOrder<"run" | "attempt", "suite">>().type.not.toBeAssignableFrom<unknown>()
+    expect<Fixture.MergeClock<"any" | "live", "virtual">>().type.toBe<never>()
+    expect<Fixture.Fixture.Out<never>>().type.toBe<never>()
+    expect<Fixture.Fixture.In<never>>().type.toBe<never>()
   })
 
-  it("anchors Harness.override Out from target and propagates replacement In requirements", () => {
-    const validOverride = Harness.override(dbRunHarness, dbLayerNeedingFs)
-    expect(validOverride).type.toBe<Harness.HarnessOverride<Db, never, FsDep, "run", "any">>()
+  it("anchors Fixture.override Out from target and propagates replacement In requirements", () => {
+    const validOverride = Fixture.override(dbRunFixture, dbLayerNeedingFs)
+    expect(validOverride).type.toBe<Fixture.FixtureOverride<Db, never, FsDep, "run", "any">>()
 
     // Empty or wrong-service layers MUST be rejected at compile time
-    expect(Harness.override).type.not.toBeCallableWith(dbRunHarness, Layer.empty)
-    expect(Harness.override).type.not.toBeCallableWith(dbRunHarness, cacheOnlyLayer)
+    expect(Fixture.override).type.not.toBeCallableWith(dbRunFixture, Layer.empty)
+    expect(Fixture.override).type.not.toBeCallableWith(dbRunFixture, cacheOnlyLayer)
   })
 
-  it("forbids mixing virtual TestClock with live browser harnesses across provide, provideAttempt, given, matrix, and plan", () => {
+  it("forbids mixing virtual TestClock with live browser fixtures across provide, provideEach, provideShared, beforeAll, beforeEach, given, and matrix", () => {
     const virtualTest = Spec.test("virtual", () => Assert.isTrue(true)).pipe(
-      Spec.provide(Harness.testClock())
+      Spec.provide(Fixture.testClock())
     )
     expect(virtualTest).type.toBe<Spec.Spec<never, "virtual">>()
 
-    const livePlaySpec = Spec.given("Play", PlayHarness.open({ html: "<p>hi</p>" }), [
+    const livePlaySpec = Spec.given("Play", PlayFixture.open({ html: "<p>hi</p>" }), [
       Spec.test("sees play", () =>
         Effect.gen(function*() {
           const play = yield* Play.Play
@@ -136,48 +136,52 @@ describe("kurogo/testing compile-time guarantees", () => {
     ])
     expect(livePlaySpec).type.toBe<Spec.Spec<BrowserPool.BrowserPool, "live">>()
 
-    expect(Spec.provide(poolHarness)).type.not.toBeCallableWith(virtualTest)
-    expect(Spec.provide(Harness.testClock())).type.not.toBeCallableWith(livePlaySpec)
+    expect(Spec.provide(poolFixture)).type.not.toBeCallableWith(virtualTest)
+    expect(Spec.provide(Fixture.testClock())).type.not.toBeCallableWith(livePlaySpec)
 
-    const closedLive = livePlaySpec.pipe(Spec.provide(poolHarness))
+    const closedLive = livePlaySpec.pipe(Spec.provide(poolFixture))
     expect(closedLive).type.toBe<Spec.Spec<never, "live">>()
-    expect(Spec.provide(Harness.testClock())).type.not.toBeCallableWith(closedLive)
+    expect(Spec.provide(Fixture.testClock())).type.not.toBeCallableWith(closedLive)
 
-    // provideAttempt enforces ClockMode
-    expect(Spec.provideAttempt(Layer.empty, { clock: "live" })).type.not.toBeCallableWith(virtualTest)
-    const liveViaProvideAttempt = Spec.test("x", () => Assert.isTrue(true)).pipe(
-      Spec.provideAttempt(Layer.empty, { clock: "live" })
+    // provideEach, provideShared, beforeAll, beforeEach enforce ClockMode
+    expect(Spec.provideEach(Layer.empty, { clock: "live" })).type.not.toBeCallableWith(virtualTest)
+    expect(Spec.provideShared(Layer.empty, { clock: "live" })).type.not.toBeCallableWith(virtualTest)
+    expect(Spec.beforeAll(Effect.void, { clock: "live" })).type.not.toBeCallableWith(virtualTest)
+    expect(Spec.beforeEach(Effect.void, { clock: "live" })).type.not.toBeCallableWith(virtualTest)
+
+    const liveViaProvideEach = Spec.test("x", () => Assert.isTrue(true)).pipe(
+      Spec.provideEach(Layer.empty, { clock: "live" })
     )
-    expect(liveViaProvideAttempt).type.toBe<Spec.Spec<never, "live">>()
-    expect(Spec.provide(Harness.testClock())).type.not.toBeCallableWith(liveViaProvideAttempt)
+    expect(liveViaProvideEach).type.toBe<Spec.Spec<never, "live">>()
+    expect(Spec.provide(Fixture.testClock())).type.not.toBeCallableWith(liveViaProvideEach)
 
     // Spec.matrix supports multi-service provideMerge entries AND enforces ClockMode
-    const multiEntry = Harness.provideMerge(poolHarness, appServerHarness)
+    const multiEntry = Fixture.provideMerge(poolFixture, appServerFixture)
     const needsBoth = Spec.test("needs both", () =>
       Effect.gen(function*() {
         const p = yield* BrowserPool.BrowserPool
-        const s = yield* ServerHarness.AppServer
+        const s = yield* AppServer.AppServer
         yield* Assert.isDefined(p)
         yield* Assert.isDefined(s)
       }))
-    expect(needsBoth).type.toBe<Spec.Spec<BrowserPool.BrowserPool | ServerHarness.AppServer, "any">>()
+    expect(needsBoth).type.toBe<Spec.Spec<BrowserPool.BrowserPool | AppServer.AppServer, "any">>()
     const matrixSatisfied = needsBoth.pipe(Spec.matrix({ a: multiEntry }))
     expect(matrixSatisfied).type.toBe<Spec.Spec<never, "live">>()
-    expect(Spec.matrix({ chrome: poolHarness })).type.not.toBeCallableWith(virtualTest)
+    expect(Spec.matrix({ chrome: poolFixture })).type.not.toBeCallableWith(virtualTest)
     expect(Spec.matrix).type.not.toBeCallableWith({})
 
     // Spec.suite rejects mixed live + virtual children
     expect(Spec.suite).type.not.toBeCallableWith("mixed", [virtualTest, closedLive])
 
     // Explicit bridgeLiveClock escape hatch allows hybrid composition
-    const bridged = Harness.bridgeLiveClock(Harness.testClock())
-    expect(bridged).type.toBe<Harness.Harness<TestClock.TestClock, never, never, "attempt", "any">>()
+    const bridged = Fixture.bridgeLiveClock(Fixture.testClock())
+    expect(bridged).type.toBe<Fixture.Fixture<TestClock.TestClock, never, never, "attempt", "any">>()
     const hybrid = closedLive.pipe(Spec.provide(bridged))
     expect(hybrid).type.toBe<Spec.Spec<never, "live">>()
   })
 
-  it("types lexical Spec.given fixtures, tier monotonicity, clock checks, and harness tuples", () => {
-    // Default attempt-tier lexical fixture discharges FixtureTier<"attempt">
+  it("types lexical Spec.given handles, tier ordering, clock checks, and fixture tuples", () => {
+    // Default attempt-tier lexical handle discharges HandleTier<"attempt">
     const attemptTree = Spec.given("with order", Effect.succeed("ord_1"), (OrderId) => [
       Spec.test("reads order id", () =>
         Effect.gen(function*() {
@@ -206,33 +210,33 @@ describe("kurogo/testing compile-time guarantees", () => {
       ]
     )
     expect(tieredTree).type.toBe<Spec.Spec<Db, "any">>()
-    expect(Spec.runnable(tieredTree.pipe(Spec.provide(dbRunHarness)))).type.toBe<Spec.Spec<never, "any">>()
+    expect(Spec.runnable(tieredTree.pipe(Spec.provide(dbRunFixture)))).type.toBe<Spec.Spec<never, "any">>()
 
-    // Tier inversion rejected at compile time: suite fixture cannot depend on attempt fixture
+    // Tier inversion rejected at compile time: suite handle cannot depend on attempt handle
     expect(Spec.given).type.not.toBeCallableWith(
       "bad suite",
-      { tier: "suite", acquire: Effect.map(outerAttemptFixture, (n) => n + 1) },
+      { tier: "suite", acquire: Effect.map(outerAttemptHandle, (n) => n + 1) },
       () => []
     )
     expect(Spec.given).type.not.toBeCallableWith(
       "bad run",
-      { tier: "run", acquire: Effect.map(outerSuiteFixture, (n) => n + 1) },
+      { tier: "run", acquire: Effect.map(outerSuiteHandle, (n) => n + 1) },
       []
     )
     expect(Spec.given).type.not.toBeCallableWith(
       "bad test",
-      { tier: "test", acquire: Effect.map(outerAttemptFixture, (n) => n + 1) },
+      { tier: "test", acquire: Effect.map(outerAttemptHandle, (n) => n + 1) },
       () => []
     )
 
-    // Helper spec requiring FixtureTier<"suite"> cannot escape or be satisfied by an "attempt" fixture
-    const dangling = Spec.test("reads suite fixture", () =>
-      Effect.flatMap(outerSuiteFixture, (n) => Assert.strictEqual(n, 1)))
+    // Helper spec requiring HandleTier<"suite"> cannot escape or be satisfied by an "attempt" handle
+    const dangling = Spec.test("reads suite handle", () =>
+      Effect.flatMap(outerSuiteHandle, (n) => Assert.strictEqual(n, 1)))
     expect(Spec.runnable).type.not.toBeCallableWith(dangling)
     expect(Spec.runnable).type.not.toBeCallableWith(
       Spec.given("wrong tier", Effect.succeed("x"), () => [dangling])
     )
-    // Conditional tier ("suite" | "attempt") does NOT falsely satisfy FixtureTier<"suite">
+    // Conditional tier ("suite" | "attempt") does NOT falsely satisfy HandleTier<"suite">
     expect(Spec.runnable).type.not.toBeCallableWith(
       Spec.given(
         "maybe suite",
@@ -241,10 +245,10 @@ describe("kurogo/testing compile-time guarantees", () => {
       )
     )
 
-    // Clock conflicts on FixtureOptions rejected at compile time
-    const virtualChild = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Harness.testClock()))
+    // Clock conflicts on GivenOptions rejected at compile time
+    const virtualChild = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
     expect(Spec.given).type.not.toBeCallableWith(
-      "live fixture",
+      "live handle",
       { tier: "suite", clock: "live", acquire: Effect.succeed(1) },
       () => [virtualChild]
     )
@@ -270,8 +274,8 @@ describe("kurogo/testing compile-time guarantees", () => {
     )
     expect(sideEffectSpec).type.toBe<Spec.Spec<Db, "any">>()
 
-    // Non-empty harness tuple wires outer-to-inner and checks clock conflicts
-    const tupleSatisfied = Spec.given("db + cache", [dbRunHarness, cacheSuiteNeedsDb], [
+    // Non-empty fixture tuple wires outer-to-inner and checks clock conflicts
+    const tupleSatisfied = Spec.given("db + cache", [dbRunFixture, cacheSuiteNeedsDb], [
       Spec.test("uses both", () =>
         Effect.gen(function*() {
           const db = yield* Db
@@ -283,7 +287,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.given).type.not.toBeCallableWith("empty", [], [Spec.test("ok", () => Assert.isTrue(true))])
     expect(Spec.given).type.not.toBeCallableWith(
       "mixed tuple clocks",
-      [poolHarness, Harness.testClock()],
+      [poolFixture, Fixture.testClock()],
       [Spec.test("ok", () => Assert.isTrue(true))]
     )
   })
@@ -309,42 +313,42 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Assert.satisfies(unknownVal, isStr, "string")).type.toBe<Effect.Effect<string, Assert.AssertionFailure>>()
   })
 
-  it("checks PlayHarness workbench HTML guard, withAppServer clock widening, Spec.override, Spec.matrix overrides, and Runner.plan RPlatform propagation", () => {
-    // Non-HTML case rejected by PlayHarness.workbench
-    expect(PlayHarness.workbench).type.not.toBeCallableWith(foreignCase)
+  it("checks PlayFixture workbench HTML guard, withAppServer clock widening, Spec.override, Spec.matrix overrides, and Runner.plan RPlatform propagation", () => {
+    // Non-HTML case rejected by PlayFixture.workbench
+    expect(PlayFixture.workbench).type.not.toBeCallableWith(foreignCase)
 
-    // Both "live" and "any" AppServer harnesses work with withAppServer & workbenchFromServer
-    const withAny = poolHarness.pipe(PlayHarness.withAppServer(anyAppServerHarness))
-    expect(withAny).type.toBe<Harness.Harness<BrowserPool.BrowserPool, never, never, "run", "live">>()
-    const wbAny = PlayHarness.workbenchFromServer(anyAppServerHarness)
-    expect(wbAny).type.toBe<Harness.Harness<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live">>()
+    // Both "live" and "any" AppServer fixtures work with withAppServer & workbenchFromServer
+    const withAny = poolFixture.pipe(PlayFixture.withAppServer(anyAppServerFixture))
+    expect(withAny).type.toBe<Fixture.Fixture<BrowserPool.BrowserPool, never, never, "run", "live">>()
+    const wbAny = PlayFixture.workbenchFromServer(anyAppServerFixture)
+    expect(wbAny).type.toBe<Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live">>()
 
-    const needsPool = Spec.given("browser", PlayHarness.open({ html: "<div/>" }), [
+    const needsPool = Spec.given("browser", PlayFixture.open({ html: "<div/>" }), [
       Spec.test("ok", () => Assert.isTrue(true))
     ])
 
     // Runner.plan accepts either a single Spec or an array of Specs and propagates remaining R into RunPlan<RPlatform>
-    const singlePlan = Runner.plan({ specs: needsPool.pipe(Spec.provide(poolHarness)) })
+    const singlePlan = Runner.plan({ specs: needsPool.pipe(Spec.provide(poolFixture)) })
     expect(singlePlan).type.toBe<Runner.RunPlan<never>>()
 
     const unprovidedPlan = Runner.plan({ specs: [needsPool] })
     expect(unprovidedPlan).type.toBe<Runner.RunPlan<BrowserPool.BrowserPool>>()
 
     // Spec.override introducing FsDep propagates into Spec and RunPlan<FsDep>
-    const fsOverride = Harness.override(dbRunHarness, dbLayerNeedingFs)
-    const overriddenSpec = needsPool.pipe(Spec.provide(poolHarness), Spec.override(fsOverride))
+    const fsOverride = Fixture.override(dbRunFixture, dbLayerNeedingFs)
+    const overriddenSpec = needsPool.pipe(Spec.provide(poolFixture), Spec.override(fsOverride))
     expect(overriddenSpec).type.toBe<Spec.Spec<FsDep, "live">>()
-    const overriddenDirect = Spec.override(needsPool.pipe(Spec.provide(poolHarness)), fsOverride)
+    const overriddenDirect = Spec.override(needsPool.pipe(Spec.provide(poolFixture)), fsOverride)
     expect(overriddenDirect).type.toBe<Spec.Spec<FsDep, "live">>()
     const planWithOverride = Runner.plan({ specs: overriddenSpec })
     expect(planWithOverride).type.toBe<Runner.RunPlan<FsDep>>()
 
-    // Spec.matrix supports HarnessOverride entries, MatrixOptions concurrency, and propagates replacement In
+    // Spec.matrix supports FixtureOverride entries, MatrixOptions concurrency, and propagates replacement In
     const matrixOverrideSpec = needsPool.pipe(
-      Spec.provide(poolHarness),
+      Spec.provide(poolFixture),
       Spec.matrix(
         {
-          real: Harness.override(dbRunHarness, Layer.empty as unknown as Layer.Layer<Db>),
+          real: Fixture.override(dbRunFixture, Layer.empty as unknown as Layer.Layer<Db>),
           fs: fsOverride
         },
         { tagPrefix: "mode", concurrency: "sequential" }
@@ -352,7 +356,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     )
     expect(matrixOverrideSpec).type.toBe<Spec.Spec<FsDep, "live">>()
 
-    // Mixed Harness + HarnessOverride in Spec.matrix does NOT falsely eliminate R
+    // Mixed Fixture + FixtureOverride in Spec.matrix does NOT falsely eliminate R
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
@@ -360,22 +364,22 @@ describe("kurogo/testing compile-time guarantees", () => {
       }))
     const mixedMatrix = needsDb.pipe(
       Spec.matrix({
-        provided: dbRunHarness,
+        provided: dbRunFixture,
         overridden: fsOverride
       })
     )
     expect(Spec.runnable).type.not.toBeCallableWith(mixedMatrix)
 
     // Mixed-clock top-level siblings (unit TestClock spec + live browser spec) are allowed in Runner.plan
-    const virtualOnly = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Harness.testClock()))
+    const virtualOnly = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
     const mixedPlan = Runner.plan({
-      specs: [virtualOnly, needsPool.pipe(Spec.provide(poolHarness))]
+      specs: [virtualOnly, needsPool.pipe(Spec.provide(poolFixture))]
     })
     expect(mixedPlan).type.toBe<Runner.RunPlan<never>>()
 
     // Live override + virtual TestClock spec rejected by Spec.override and Spec.matrix
-    const livePoolOverride = Harness.override(
-      poolHarness,
+    const livePoolOverride = Fixture.override(
+      poolFixture,
       Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>
     )
     expect(Spec.override(livePoolOverride)).type.not.toBeCallableWith(virtualOnly)
@@ -383,29 +387,29 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.matrix({ live: livePoolOverride })).type.not.toBeCallableWith(virtualOnly)
   })
 
-  it("checks Round 2 fixes: Spec.step duals, Spec.matrix union/clock guards, Spec.each clocks, Spec.prop never, Assert data-last tags, and HarnessOptions<C>", () => {
+  it("checks Spec.step duals, Spec.matrix union/clock guards, Spec.each clocks, Spec.prop never, Assert data-last tags, and FixtureOptions<C>", () => {
     // Spec.step preserves Effect type in both data-first and data-last forms
     const directStep = Spec.step("a", Assert.isTrue(true))
     const pipedStep = Assert.isTrue(true).pipe(Spec.step("b"))
     expect(directStep).type.toBe<Effect.Effect<void, Assert.AssertionFailure>>()
     expect(pipedStep).type.toBe<Effect.Effect<void, Assert.AssertionFailure>>()
 
-    // Spec.matrix union harness entry does not falsely eliminate services
-    const eitherHarness = cond ? dbRunHarness : cacheRunHarness
+    // Spec.matrix union fixture entry does not falsely eliminate services
+    const eitherFixture = cond ? dbRunFixture : cacheRunFixture
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
         yield* Assert.strictEqual(yield* db.query(), "ok")
       }))
-    const matrixWithUnion = needsDb.pipe(Spec.matrix({ branch: eitherHarness }))
+    const matrixWithUnion = needsDb.pipe(Spec.matrix({ branch: eitherFixture }))
     expect(Spec.runnable).type.not.toBeCallableWith(matrixWithUnion)
 
     // Data-first Spec.matrix rejects mixed clocks at the call site
-    const virtualTest = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Harness.testClock()))
-    expect(Spec.matrix).type.not.toBeCallableWith(virtualTest, { chrome: poolHarness })
+    const virtualTest = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
+    expect(Spec.matrix).type.not.toBeCallableWith(virtualTest, { chrome: poolFixture })
 
     // Spec.each rejects mixed live/virtual clocks at the call site
-    const closedLive = Spec.test("l", () => Assert.isTrue(true)).pipe(Spec.provide(poolHarness))
+    const closedLive = Spec.test("l", () => Assert.isTrue(true)).pipe(Spec.provide(poolFixture))
     expect(Spec.each).type.not.toBeCallableWith(
       "mixed",
       { a: 1, b: 2 },
@@ -430,85 +434,85 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Assert.effectFailsWithTag("NonExistentTag")).type.not.toBeCallableWith(mixedEffect)
     expect(Assert.effectFailsWithTag("NonExistentTag")).type.not.toBeCallableWith(Effect.succeed(42))
 
-    // Harness.run accepts exported HarnessOptions<C> values
-    const opts: Harness.HarnessOptions<"live"> = { clock: "live" }
-    const fromOpts = Harness.run("db-opts", Layer.empty, opts)
-    expect(fromOpts).type.toBe<Harness.Harness<never, never, never, "run", "live" | "any">>()
+    // Fixture.run accepts exported FixtureOptions<C> values
+    const opts: Fixture.FixtureOptions<"live"> = { clock: "live" }
+    const fromOpts = Fixture.run("db-opts", Layer.empty, opts)
+    expect(fromOpts).type.toBe<Fixture.Fixture<never, never, never, "run", "live" | "any">>()
   })
 
-  it("checks Round 3 fixes: Harness.override unions & In, ServerHarness tier overloads, MergeClock unions, and PlayHarness.withAppServer any-clock pools", () => {
-    // Harness.override rejects Layer.empty and partial layers on union target
-    const unionTarget = cond ? dbRunHarness : cacheRunHarness
-    expect(Harness.override).type.not.toBeCallableWith(unionTarget, Layer.empty)
-    expect(Harness.override).type.not.toBeCallableWith(unionTarget, cacheOnlyLayer)
+  it("checks Fixture.override unions & In, AppServer tier overloads, MergeClock unions, and PlayFixture.withAppServer any-clock pools", () => {
+    // Fixture.override rejects Layer.empty and partial layers on union target
+    const unionTarget = cond ? dbRunFixture : cacheRunFixture
+    expect(Fixture.override).type.not.toBeCallableWith(unionTarget, Layer.empty)
+    expect(Fixture.override).type.not.toBeCallableWith(unionTarget, cacheOnlyLayer)
 
-    // Harness.override preserves replacement In2 even when target is widened in covariant In
-    const widenedTarget: Harness.Harness<Db, unknown, unknown, "run", "any"> = dbRunHarness
-    const ov = Harness.override(widenedTarget, dbLayerNeedingFs)
+    // Fixture.override preserves replacement In2 even when target is widened in covariant In
+    const widenedTarget: Fixture.Fixture<Db, unknown, unknown, "run", "any"> = dbRunFixture
+    const ov = Fixture.override(widenedTarget, dbLayerNeedingFs)
     const closedSpec = Spec.test("uses db", () => Effect.flatMap(Db, (db) => Assert.isDefined(db)).pipe(Effect.asVoid))
-      .pipe(Spec.provide(dbRunHarness))
+      .pipe(Spec.provide(dbRunFixture))
     const planWithWidenedOverride = Runner.plan({
       specs: closedSpec.pipe(Spec.override(ov))
     })
     expect(planWithWidenedOverride).type.toBe<Runner.RunPlan<FsDep>>()
 
-    // ServerHarness.inProcess & command optional/conditional tier produces T | "run" and rejects attempt upstreams
+    // AppServer.inProcess & command optional/conditional tier produces T | "run" and rejects attempt upstreams
     const httpServerLayer = Layer.empty as unknown as Layer.Layer<HttpServer.HttpServer>
-    const maybeInProcess = ServerHarness.inProcess("api", httpServerLayer, {
+    const maybeInProcess = AppServer.inProcess("api", httpServerLayer, {
       tier: cond ? "attempt" : undefined
     })
     expect(maybeInProcess).type.toBe<
-      Harness.Harness<ServerHarness.AppServer, ServerHarness.ServerStartupError, never, "attempt" | "run", "live">
+      Fixture.Fixture<AppServer.AppServer, AppServer.ServerStartupError, never, "attempt" | "run", "live">
     >()
-    expect(Harness.provide(dbAttemptHarness)).type.not.toBeCallableWith(maybeInProcess)
+    expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(maybeInProcess)
 
-    const cmdOpts: ServerHarness.CommandServerOptions<never, "attempt"> = {
+    const cmdOpts: AppServer.CommandServerOptions<never, "attempt"> = {
       command: "node",
       ready: { _tag: "Http", url: "http://127.0.0.1:3000" }
     }
-    const maybeCmd = ServerHarness.command("cmd-api", cmdOpts)
+    const maybeCmd = AppServer.command("cmd-api", cmdOpts)
     expect(maybeCmd).type.toBe<
-      Harness.Harness<
-        ServerHarness.AppServer,
-        ServerHarness.ServerStartupError,
+      Fixture.Fixture<
+        AppServer.AppServer,
+        AppServer.ServerStartupError,
         ChildProcessSpawner.ChildProcessSpawner,
         "attempt" | "run",
         "live"
       >
     >()
-    expect(Harness.provide(dbAttemptHarness)).type.not.toBeCallableWith(maybeCmd)
+    expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(maybeCmd)
 
     // MergeClock preserves "any" on union pairs
-    expect<Harness.MergeClock<"any" | "virtual", "any" | "virtual">>().type.toBe<"any" | "virtual">()
-    expect<Harness.MergeClock<"any" | "live", "any" | "live">>().type.toBe<"any" | "live">()
+    expect<Fixture.MergeClock<"any" | "virtual", "any" | "virtual">>().type.toBe<"any" | "virtual">()
+    expect<Fixture.MergeClock<"any" | "live", "any" | "live">>().type.toBe<"any" | "live">()
 
-    // PlayHarness.withAppServer accepts "any"-clock BrowserPool while still rejecting "virtual"
-    const anyClockPool = Harness.run("any-pool", Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>)
-    const virtualClockPool = Harness.run(
+    // PlayFixture.withAppServer accepts "any"-clock BrowserPool while still rejecting "virtual"
+    const anyClockPool = Fixture.run("any-pool", Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>)
+    const virtualClockPool = Fixture.run(
       "virt-pool",
       Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>,
       { clock: "virtual" }
     )
-    const wiredAny = anyClockPool.pipe(PlayHarness.withAppServer(appServerHarness))
-    expect(wiredAny).type.toBe<Harness.Harness<BrowserPool.BrowserPool, never, never, "run", "live">>()
-    expect(PlayHarness.withAppServer(appServerHarness)).type.not.toBeCallableWith(virtualClockPool)
+    const wiredAny = anyClockPool.pipe(PlayFixture.withAppServer(appServerFixture))
+    expect(wiredAny).type.toBe<Fixture.Fixture<BrowserPool.BrowserPool, never, never, "run", "live">>()
+    expect(PlayFixture.withAppServer(appServerFixture)).type.not.toBeCallableWith(virtualClockPool)
 
     // Unbranded raw object literals cannot bypass Spec.override or Spec.matrix
-    expect(Spec.override).type.not.toBeCallableWith({ targetId: dbRunHarness.id, replacement: cacheRunHarness })
+    expect(Spec.override).type.not.toBeCallableWith({ targetId: dbRunFixture.id, replacement: cacheRunFixture })
     expect(Spec.override).type.not.toBeCallableWith(closedSpec, {
-      targetId: dbRunHarness.id,
-      replacement: cacheRunHarness
+      targetId: dbRunFixture.id,
+      replacement: cacheRunFixture
     })
     expect(Spec.matrix).type.not.toBeCallableWith({
-      bad: { targetId: dbRunHarness.id, replacement: cacheRunHarness }
+      bad: { targetId: dbRunFixture.id, replacement: cacheRunFixture }
     })
   })
 
-  it("enforces Spec.given harness-tuple tier monotonicity while permitting independent mixed-tier tuples", () => {
-    const dbSuiteHarness = Harness.suite("db-suite", Layer.empty as unknown as Layer.Layer<Db>)
-    const dbTestHarness = Harness.test("db-test", Layer.empty as unknown as Layer.Layer<Db>)
-    const cacheSuiteHarness = Harness.suite("cache-suite", Layer.empty as unknown as Layer.Layer<Cache>)
-    const fsRunHarness = Harness.run("fs-run", Layer.empty as unknown as Layer.Layer<FsDep>)
+  it("enforces Spec.given fixture-tuple tier ordering while permitting independent mixed-tier tuples", () => {
+    const dbSuiteFixture = Fixture.suite("db-suite", Layer.empty as unknown as Layer.Layer<Db>)
+    const dbTestFixture = Fixture.test("db-test", Layer.empty as unknown as Layer.Layer<Db>)
+    const cacheSuiteFixture = Fixture.suite("cache-suite", Layer.empty as unknown as Layer.Layer<Cache>)
+    const fsRunFixture = Fixture.run("fs-run", Layer.empty as unknown as Layer.Layer<FsDep>)
     const usesDbAndCache = Spec.test("uses db + cache", () =>
       Effect.gen(function*() {
         const db = yield* Db
@@ -518,60 +522,66 @@ describe("kurogo/testing compile-time guarantees", () => {
     const leaf = Spec.test("ok", () => Assert.isTrue(true))
 
     // Adjacent tier inversions: shorter-lived outer providing service required by longer-lived inner
-    expect(Spec.given).type.not.toBeCallableWith("attempt -> suite", [dbAttemptHarness, cacheSuiteNeedsDb], [leaf])
-    expect(Spec.given).type.not.toBeCallableWith("attempt -> run", [dbAttemptHarness, cacheRunNeedsDb], [leaf])
-    expect(Spec.given).type.not.toBeCallableWith("suite -> run", [dbSuiteHarness, cacheRunNeedsDb], [leaf])
-    expect(Spec.given).type.not.toBeCallableWith("test -> suite", [dbTestHarness, cacheSuiteNeedsDb], [leaf])
+    expect(Spec.given).type.not.toBeCallableWith("attempt -> suite", [dbAttemptFixture, cacheSuiteNeedsDb], [leaf])
+    expect(Spec.given).type.not.toBeCallableWith("attempt -> run", [dbAttemptFixture, cacheRunNeedsDb], [leaf])
+    expect(Spec.given).type.not.toBeCallableWith("suite -> run", [dbSuiteFixture, cacheRunNeedsDb], [leaf])
+    expect(Spec.given).type.not.toBeCallableWith("test -> suite", [dbTestFixture, cacheSuiteNeedsDb], [leaf])
 
-    // Non-adjacent tier inversions (intervening unrelated harness does not mask the violation)
+    // Non-adjacent tier inversions (intervening unrelated fixture does not mask the violation)
     expect(Spec.given).type.not.toBeCallableWith(
       "attempt -> unrelated -> suite",
-      [dbAttemptHarness, fsRunHarness, cacheSuiteNeedsDb],
+      [dbAttemptFixture, fsRunFixture, cacheSuiteNeedsDb],
       [leaf]
     )
     expect(Spec.given).type.not.toBeCallableWith(
       "suite -> unrelated -> run",
-      [dbSuiteHarness, fsRunHarness, cacheRunNeedsDb],
+      [dbSuiteFixture, fsRunFixture, cacheRunNeedsDb],
       [leaf]
     )
 
-    // Union outer harness containing a shorter-lived branch is also rejected
-    const maybeAttemptDb = cond ? dbAttemptHarness : dbRunHarness
+    // Union outer fixture containing a shorter-lived branch is also rejected
+    const maybeAttemptDb = cond ? dbAttemptFixture : dbRunFixture
     expect(Spec.given).type.not.toBeCallableWith(
       "union outer -> suite",
       [maybeAttemptDb, cacheSuiteNeedsDb],
       [leaf]
     )
 
-    // Shadowing by an intervening longer-lived harness makes inner dependency valid
+    // Shadowing by an intervening longer-lived fixture makes inner dependency valid
     const shadowedValid = Spec.given(
       "shadowed db",
-      [dbAttemptHarness, dbRunHarness, cacheSuiteNeedsDb],
+      [dbAttemptFixture, dbRunFixture, cacheSuiteNeedsDb],
       [usesDbAndCache]
     )
     expect(Spec.runnable(shadowedValid)).type.toBe<Spec.Spec<never, "any">>()
 
     // Independent mixed-tier tuples (shorter-lived outer + longer-lived inner with no dependency) are accepted
-    const independentRun = Spec.given("attempt + independent run", [dbAttemptHarness, cacheRunHarness], [
+    const independentRun = Spec.given("attempt + independent run", [dbAttemptFixture, cacheRunFixture], [
       usesDbAndCache
     ])
     expect(independentRun).type.toBe<Spec.Spec<never, "any">>()
     expect(Spec.runnable(independentRun)).type.toBe<Spec.Spec<never, "any">>()
 
-    const independentSuite = Spec.given("attempt + independent suite", [dbAttemptHarness, cacheSuiteHarness], [
+    const independentSuite = Spec.given("attempt + independent suite", [dbAttemptFixture, cacheSuiteFixture], [
       usesDbAndCache
     ])
     expect(independentSuite).type.toBe<Spec.Spec<never, "any">>()
     expect(Spec.runnable(independentSuite)).type.toBe<Spec.Spec<never, "any">>()
   })
 
-  it("supports dual Spec.tag, new SuiteOptions fields, and Spec.provide* buildTimeout/teardownTimeout options", () => {
+  it("supports Spec.provideShared, Spec.provideEach, Spec.beforeAll, Spec.beforeEach, and Spec.forEach", () => {
+    const needsDbAndCache = Spec.test("uses db + cache", () =>
+      Effect.gen(function*() {
+        const db = yield* Db
+        const cache = yield* Cache
+        yield* Assert.strictEqual(yield* db.query(), yield* cache.get())
+      }))
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
         yield* Assert.strictEqual(yield* db.query(), "ok")
       }))
-    const liveSpec = Spec.test("live", () => Assert.isTrue(true)).pipe(Spec.provide(poolHarness))
+    const liveSpec = Spec.test("live", () => Assert.isTrue(true)).pipe(Spec.provide(poolFixture))
 
     // Dual Spec.tag: data-first and data-last (both .pipe and pipe())
     const taggedDataFirst = Spec.tag(needsDb, "unit", "fast")
@@ -581,7 +591,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(taggedPipeFn).type.toBe<Spec.Spec<Db, "any">>()
     expect(taggedDotPipe).type.toBe<Spec.Spec<never, "live">>()
 
-    // SuiteOptions new optional fields
+    // SuiteOptions optional fields
     const failureSchedule: Schedule.Schedule<number, Reporter.TestFailure> = Schedule.recurs(2)
     const suiteOpts: Spec.SuiteOptions = {
       retrySchedule: failureSchedule,
@@ -605,55 +615,91 @@ describe("kurogo/testing compile-time guarantees", () => {
       retrySchedule: badSchedule
     })
 
-    // Spec.provideAttempt / provideTest / provideSuite / provideRun buildTimeout & teardownTimeout
+    // Spec.provideShared & Spec.provideEach (data-last and data-first, with freshOnRetry & capacity)
     const dbLayer = Layer.empty as unknown as Layer.Layer<Db>
-    const viaAttemptPipe = needsDb.pipe(
-      Spec.provideAttempt(dbLayer, { buildTimeout: "5 seconds", teardownTimeout: "2 seconds" })
+    const viaSharedPipe = needsDb.pipe(
+      Spec.provideShared(dbLayer, {
+        label: "shared-db",
+        capacity: { _tag: "Slots", permits: 4 },
+        buildTimeout: "10 seconds",
+        teardownTimeout: "5 seconds"
+      })
     )
-    const viaAttemptDirect = Spec.provideAttempt(needsDb, dbLayer, {
-      label: "db-attempt",
+    const viaSharedDirect = Spec.provideShared(needsDb, dbLayerNeedingFs, {
       clock: "live",
-      buildTimeout: 5000,
-      teardownTimeout: 2000
-    })
-    expect(viaAttemptPipe).type.toBe<Spec.Spec<never, "any">>()
-    expect(viaAttemptDirect).type.toBe<Spec.Spec<never, "live">>()
-
-    const viaTestPipe = needsDb.pipe(
-      Spec.provideTest(dbLayer, { buildTimeout: "5 seconds", teardownTimeout: "2 seconds" })
-    )
-    const viaTestDirect = Spec.provideTest(needsDb, dbLayer, {
-      buildTimeout: 5000,
-      teardownTimeout: "3 seconds"
-    })
-    expect(viaTestPipe).type.toBe<Spec.Spec<never, "any">>()
-    expect(viaTestDirect).type.toBe<Spec.Spec<never, "any">>()
-
-    const viaSuitePipe = needsDb.pipe(
-      Spec.provideSuite(dbLayer, { buildTimeout: "10 seconds", teardownTimeout: "5 seconds" })
-    )
-    const viaSuiteDirect = Spec.provideSuite(needsDb, dbLayer, {
-      clock: "live",
+      capacity: { _tag: "Exclusive" },
       buildTimeout: "10 seconds",
       teardownTimeout: "5 seconds"
     })
-    expect(viaSuitePipe).type.toBe<Spec.Spec<never, "any">>()
-    expect(viaSuiteDirect).type.toBe<Spec.Spec<never, "live">>()
+    expect(viaSharedPipe).type.toBe<Spec.Spec<never, "any">>()
+    expect(viaSharedDirect).type.toBe<Spec.Spec<FsDep, "live">>()
 
-    const viaRunPipe = needsDb.pipe(
-      Spec.provideRun("shared/db", dbLayer, { buildTimeout: "30 seconds", teardownTimeout: "15 seconds" })
+    const viaEachPipe = needsDb.pipe(
+      Spec.provideEach(dbLayer, {
+        freshOnRetry: false,
+        buildTimeout: "5 seconds",
+        teardownTimeout: "2 seconds"
+      })
     )
-    const viaRunDirect = Spec.provideRun(needsDb, "shared/db", dbLayer, {
+    const viaEachDirect = Spec.provideEach(needsDb, dbLayerNeedingFs, {
+      label: "db-each",
       clock: "live",
-      buildTimeout: "30 seconds",
-      teardownTimeout: "15 seconds"
+      freshOnRetry: true,
+      buildTimeout: 5000,
+      teardownTimeout: 2000
     })
-    expect(viaRunPipe).type.toBe<Spec.Spec<never, "any">>()
-    expect(viaRunDirect).type.toBe<Spec.Spec<never, "live">>()
+    expect(viaEachPipe).type.toBe<Spec.Spec<never, "any">>()
+    expect(viaEachDirect).type.toBe<Spec.Spec<FsDep, "live">>()
 
     // Non-Duration buildTimeout is rejected
-    expect(Spec.provideAttempt).type.not.toBeCallableWith(dbLayer, { buildTimeout: true })
-    expect(Spec.provideRun).type.not.toBeCallableWith("shared/db", dbLayer, { teardownTimeout: true })
+    expect(Spec.provideEach).type.not.toBeCallableWith(dbLayer, { buildTimeout: true })
+    expect(Spec.provideShared).type.not.toBeCallableWith(dbLayer, { teardownTimeout: true })
+
+    // Spec.beforeAll & Spec.beforeEach propagate R, strip Scope, and enforce ClockMode
+    const scopedSetup = Effect.acquireRelease(
+      Effect.flatMap(FsDep, (fs) => Effect.succeed(fs.read())),
+      () => Effect.void
+    )
+    const withBeforeAll = needsDb.pipe(Spec.beforeAll(scopedSetup, { label: "seed" }))
+    const withBeforeAllDirect = Spec.beforeAll(needsDb, scopedSetup, { clock: "live" })
+    expect(withBeforeAll).type.toBe<Spec.Spec<Db | FsDep, "any">>()
+    expect(withBeforeAllDirect).type.toBe<Spec.Spec<Db | FsDep, "live">>()
+
+    const withBeforeEach = needsDb.pipe(Spec.beforeEach(scopedSetup, { freshOnRetry: false }))
+    const withBeforeEachDirect = Spec.beforeEach(needsDb, scopedSetup, { clock: "live" })
+    expect(withBeforeEach).type.toBe<Spec.Spec<Db | FsDep, "any">>()
+    expect(withBeforeEachDirect).type.toBe<Spec.Spec<Db | FsDep, "live">>()
+
+    // Spec.forEach wraps leaf test Effects with exact R elimination/propagation in data-last and data-first
+    const forEachPipe = needsDbAndCache.pipe(
+      Spec.forEach((test) => test.pipe(Effect.provide(Layer.fresh(dbLayerNeedingFs))))
+    )
+    expect(forEachPipe).type.toBe<Spec.Spec<Cache | FsDep, "any">>()
+
+    const forEachDirect = Spec.forEach(
+      needsDbAndCache,
+      (test) => test.pipe(Effect.provide(Layer.fresh(dbLayerNeedingFs)))
+    )
+    expect(forEachDirect).type.toBe<Spec.Spec<Cache | FsDep, "any">>()
+
+    const forEachScoped = liveSpec.pipe(
+      Spec.forEach((test) =>
+        Effect.gen(function*() {
+          yield* Effect.acquireRelease(Effect.void, () => Effect.void)
+          yield* test.pipe(Effect.withSpan("wrapped"))
+        })
+      )
+    )
+    expect(forEachScoped).type.toBe<Spec.Spec<never, "live">>()
+
+    // Spec.forEach rejects non-void, Promise, and nested Effect returns
+    expect(Spec.forEach((test) => Effect.as(test, 42))).type.not.toBeCallableWith(needsDb)
+    expect(Spec.forEach).type.not.toBeCallableWith(
+      needsDb,
+      (test: Effect.Effect<void, unknown, Db>) => Effect.as(test, 42)
+    )
+    expect(Spec.forEach).type.not.toBeCallableWith(needsDb, async () => {})
+    expect(Spec.forEach((test) => Effect.succeed(test))).type.not.toBeCallableWith(needsDb)
   })
 
   it("types multi-value RunOptions, Runner.parseArgs, Runner.list, and Runner.formatHelp", () => {
@@ -681,7 +727,7 @@ describe("kurogo/testing compile-time guarantees", () => {
 
     // Runner.list returns Runner.ListReport (even for RunPlan<RPlatform> with platform requirements)
     const platformPlan = Runner.plan({
-      specs: simpleSpec.pipe(Spec.override(Harness.override(dbRunHarness, dbLayerNeedingFs)))
+      specs: simpleSpec.pipe(Spec.override(Fixture.override(dbRunFixture, dbLayerNeedingFs)))
     })
     const listedDefault = Runner.list(plan)
     const listedFiltered = Runner.list(plan, multiOpts)

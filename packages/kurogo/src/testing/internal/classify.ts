@@ -12,11 +12,11 @@ import * as PubSub from "effect/PubSub"
 import * as Queue from "effect/Queue"
 import * as Semaphore from "effect/Semaphore"
 import * as TxRef from "effect/TxRef"
+import * as AppServer from "../AppServer.ts"
 import * as Assert from "../Assert.ts"
 import * as Expect from "../Expect.ts"
 import * as Play from "../Play.ts"
 import type * as Reporter from "../Reporter.ts"
-import * as ServerHarness from "../ServerHarness.ts"
 import * as Runtime from "./runtime.ts"
 
 /** @internal */
@@ -107,11 +107,11 @@ export const classifyCause = (
         message: err.message
       }
     }
-    if (ServerHarness.isServerStartupError(err)) {
+    if (AppServer.isServerStartupError(err)) {
       return {
-        _tag: "HarnessCrashed",
+        _tag: "FixtureCrashed",
         phase: "execution",
-        harnessId: err.id,
+        fixtureId: err.id,
         message: err.message
       }
     }

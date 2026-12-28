@@ -10,6 +10,12 @@
  * @stability experimental
  * @since 0.1.0
  */
+export * as AppServer from "./AppServer.ts"
+
+/**
+ * @stability experimental
+ * @since 0.1.0
+ */
 export * as Assert from "./Assert.ts"
 
 /**
@@ -28,7 +34,7 @@ export * as Expect from "./Expect.ts"
  * @stability experimental
  * @since 0.1.0
  */
-export * as Harness from "./Harness.ts"
+export * as Fixture from "./Fixture.ts"
 
 /**
  * @stability experimental
@@ -46,7 +52,7 @@ export * as Play from "./Play.ts"
  * @stability experimental
  * @since 0.1.0
  */
-export * as PlayHarness from "./PlayHarness.ts"
+export * as PlayFixture from "./PlayFixture.ts"
 
 /**
  * @stability experimental
@@ -59,12 +65,6 @@ export * as Reporter from "./Reporter.ts"
  * @since 0.1.0
  */
 export * as Runner from "./Runner.ts"
-
-/**
- * @stability experimental
- * @since 0.1.0
- */
-export * as ServerHarness from "./ServerHarness.ts"
 
 /**
  * @stability experimental

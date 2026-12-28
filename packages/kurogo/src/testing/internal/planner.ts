@@ -2,7 +2,7 @@ import type * as Duration from "effect/Duration"
 import type * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
-import type * as PlayHarness from "../PlayHarness.ts"
+import type * as PlayFixture from "../PlayFixture.ts"
 import type * as Reporter from "../Reporter.ts"
 import type * as Spec from "../Spec.ts"
 import * as Ast from "./ast.ts"
@@ -12,7 +12,7 @@ import * as InternalPlayPreset from "./playPreset.ts"
 export interface RunPlanInternal {
   readonly specs: ReadonlyArray<Ast.SpecNode>
   readonly artifactsDir?: string | undefined
-  readonly defaultArtifactPolicy: PlayHarness.ArtifactPolicy
+  readonly defaultArtifactPolicy: PlayFixture.ArtifactPolicy
   readonly defaultTimeout: Duration.Input
   readonly defaultTeardownTimeout: Duration.Input
   readonly defaultConcurrency: number
@@ -41,7 +41,7 @@ export interface EffectiveConfig {
   readonly only: boolean
   readonly skipReason?: string | undefined
   readonly skipForTags: ReadonlyArray<{ readonly tag: string; readonly reason: string }>
-  readonly artifacts: PlayHarness.ArtifactPolicy
+  readonly artifacts: PlayFixture.ArtifactPolicy
   readonly allowZeroAssertions: boolean
   readonly allowZeroAssertionsReason?: string | undefined
   readonly detectLeakedFibers: boolean
@@ -49,23 +49,28 @@ export interface EffectiveConfig {
 
 /** @internal */
 export interface ScopedOverride {
-  readonly harness: Ast.HarnessInternal
+  readonly fixture: Ast.FixtureInternal
   readonly matrixScopeKey: string
 }
 
 /** @internal */
-export interface ScopedHarness {
-  readonly harness: Ast.HarnessInternal
+export interface ScopedFixture {
+  readonly fixture: Ast.FixtureInternal
   readonly matrixScopeKey: string
   readonly suiteBindingKey?: string | undefined
-  readonly suiteBindingKeys?: ReadonlyMap<Ast.HarnessInternal, string> | undefined
+  readonly suiteBindingKeys?: ReadonlyMap<Ast.FixtureInternal, string> | undefined
 }
 
 /** @internal */
 export interface SuiteBinding {
   readonly key: string
-  readonly harness: Ast.HarnessInternal
+  readonly fixture: Ast.FixtureInternal
 }
+
+/** @internal */
+export type SharedBinding =
+  | { readonly _tag: "Suite"; readonly key: string; readonly fixtureId: string }
+  | { readonly _tag: "MatrixRun"; readonly key: string }
 
 /** @internal */
 export interface ConcurrencyBinding {
@@ -110,87 +115,89 @@ export interface PlannedTest {
   readonly propInputs?: ReadonlyArray<Spec.PropInput> | undefined
   readonly propRun?: ((values: ReadonlyArray<unknown>) => Effect.Effect<unknown, unknown, unknown>) | undefined
   readonly propOptions?: Spec.PropOptions | undefined
-  readonly harnesses: ReadonlyArray<ScopedHarness>
+  readonly fixtures: ReadonlyArray<ScopedFixture>
+  readonly wrappers: ReadonlyArray<Ast.TestWrapper>
   readonly matrixBindings: ReadonlyArray<string>
   readonly suiteBindings: ReadonlyArray<SuiteBinding>
+  readonly sharedOrder: ReadonlyArray<SharedBinding>
   readonly concurrencyBindings: ReadonlyArray<ConcurrencyBinding>
   readonly overridesById: ReadonlyMap<string, ScopedOverride>
   readonly config: EffectiveConfig
 }
 
 /** @internal */
-export const collectAllHarnesses = (
-  harnesses: ReadonlyArray<Ast.HarnessInternal>,
+export const collectAllFixtures = (
+  fixtures: ReadonlyArray<Ast.FixtureInternal>,
   overridesById?: ReadonlyMap<string, ScopedOverride> | undefined
-): Array<Ast.HarnessInternal> => {
-  const out: Array<Ast.HarnessInternal> = []
-  const seen = new Set<Ast.HarnessInternal>()
-  const walk = (raw: Ast.HarnessInternal) => {
-    const h = overridesById?.get(raw.id)?.harness ?? raw
-    if (seen.has(h)) return
-    seen.add(h)
-    for (const up of h.upstreams) walk(up.harness)
-    out.push(h)
+): Array<Ast.FixtureInternal> => {
+  const out: Array<Ast.FixtureInternal> = []
+  const seen = new Set<Ast.FixtureInternal>()
+  const walk = (raw: Ast.FixtureInternal) => {
+    const f = overridesById?.get(raw.id)?.fixture ?? raw
+    if (seen.has(f)) return
+    seen.add(f)
+    for (const up of f.upstreams) walk(up.fixture)
+    out.push(f)
   }
-  for (const h of harnesses) walk(h)
+  for (const f of fixtures) walk(f)
   return out
 }
 
 /** @internal */
-export const unwrapScopedHarnesses = (
-  scoped: ReadonlyArray<ScopedHarness>
-): ReadonlyArray<Ast.HarnessInternal> => scoped.map((entry) => entry.harness)
+export const unwrapScopedFixtures = (
+  scoped: ReadonlyArray<ScopedFixture>
+): ReadonlyArray<Ast.FixtureInternal> => scoped.map((entry) => entry.fixture)
 
 /** @internal */
 export const detectClockConflict = (
-  scopedHarnesses: ReadonlyArray<ScopedHarness>,
+  scopedFixtures: ReadonlyArray<ScopedFixture>,
   overridesById: ReadonlyMap<string, ScopedOverride>
 ): string | undefined => {
-  const all = collectAllHarnesses(unwrapScopedHarnesses(scopedHarnesses), overridesById)
-  const virtualH = all.find((h) => h.clock === "virtual")
-  const liveH = all.find((h) => h.clock === "live")
-  if (virtualH !== undefined && liveH !== undefined) {
-    return `Clock conflict: virtual harness "${virtualH.id}" cannot run with live harness "${liveH.id}"`
+  const all = collectAllFixtures(unwrapScopedFixtures(scopedFixtures), overridesById)
+  const virtualF = all.find((f) => f.clock === "virtual")
+  const liveF = all.find((f) => f.clock === "live")
+  if (virtualF !== undefined && liveF !== undefined) {
+    return `Clock conflict: virtual fixture "${virtualF.id}" cannot run with live fixture "${liveF.id}"`
   }
   return undefined
 }
 
 /** @internal */
 export const getTestClockKind = (
-  scopedHarnesses: ReadonlyArray<ScopedHarness>,
+  scopedFixtures: ReadonlyArray<ScopedFixture>,
   overridesById: ReadonlyMap<string, ScopedOverride>
 ): "none" | "strict-virtual" | "bridged" => {
-  const all = collectAllHarnesses(unwrapScopedHarnesses(scopedHarnesses), overridesById)
-  const strict = all.find((h) => h.clock === "virtual")
+  const all = collectAllFixtures(unwrapScopedFixtures(scopedFixtures), overridesById)
+  const strict = all.find((f) => f.clock === "virtual")
   if (strict !== undefined) return "strict-virtual"
-  const bridged = all.find((h) => h.isTestClock === true)
+  const bridged = all.find((f) => f.isTestClock === true)
   return bridged !== undefined ? "bridged" : "none"
 }
 
 const coalesceAdjacentPlayPresets = (
-  scopedHarnesses: ReadonlyArray<ScopedHarness>
-): ReadonlyArray<ScopedHarness> => {
-  const result: Array<ScopedHarness> = []
-  for (const entry of scopedHarnesses) {
+  scopedFixtures: ReadonlyArray<ScopedFixture>
+): ReadonlyArray<ScopedFixture> => {
+  const result: Array<ScopedFixture> = []
+  for (const entry of scopedFixtures) {
     const prev = result[result.length - 1]
     if (
       prev !== undefined &&
       prev.matrixScopeKey === entry.matrixScopeKey &&
-      prev.harness.playPreset !== undefined &&
-      entry.harness.playPreset !== undefined &&
-      prev.harness.upstreams.length === 0 &&
-      entry.harness.upstreams.length === 0
+      prev.fixture.playPreset !== undefined &&
+      entry.fixture.playPreset !== undefined &&
+      prev.fixture.upstreams.length === 0 &&
+      entry.fixture.upstreams.length === 0
     ) {
-      const mergedConfig = Ast.mergePlayPresetConfig(prev.harness.playPreset, {
-        options: entry.harness.playPreset.options,
-        context: entry.harness.playPreset.context,
-        onFailureHooks: entry.harness.playPreset.onFailureHooks,
-        initScripts: entry.harness.playPreset.initScripts
+      const mergedConfig = Ast.mergePlayPresetConfig(prev.fixture.playPreset, {
+        options: entry.fixture.playPreset.options,
+        context: entry.fixture.playPreset.context,
+        onFailureHooks: entry.fixture.playPreset.onFailureHooks,
+        initScripts: entry.fixture.playPreset.initScripts
       })
       result[result.length - 1] = {
         matrixScopeKey: prev.matrixScopeKey,
-        harness: {
-          ...prev.harness,
+        fixture: {
+          ...prev.fixture,
           layer: InternalPlayPreset.buildPlayPresetLayer(mergedConfig),
           playPreset: mergedConfig
         }
@@ -226,44 +233,49 @@ export const flattenSpecs = (
 
   const appendSuiteBindings = (
     existing: ReadonlyArray<SuiteBinding>,
-    rawHarness: Ast.HarnessInternal,
+    existingOrder: ReadonlyArray<SharedBinding>,
+    rawFixture: Ast.FixtureInternal,
     overridesById: ReadonlyMap<string, ScopedOverride>
   ): {
     readonly suiteBindings: ReadonlyArray<SuiteBinding>
+    readonly sharedOrder: ReadonlyArray<SharedBinding>
     readonly suiteBindingKey?: string | undefined
-    readonly suiteBindingKeys?: ReadonlyMap<Ast.HarnessInternal, string> | undefined
+    readonly suiteBindingKeys?: ReadonlyMap<Ast.FixtureInternal, string> | undefined
   } => {
-    const resolvedRoot = overridesById.get(rawHarness.id)?.harness ?? rawHarness
-    const allSuiteHarnesses = collectAllHarnesses([rawHarness], overridesById).filter((h) => h.tier === "suite")
-    if (allSuiteHarnesses.length === 0) return { suiteBindings: existing }
+    const resolvedRoot = overridesById.get(rawFixture.id)?.fixture ?? rawFixture
+    const allSuiteFixtures = collectAllFixtures([rawFixture], overridesById).filter((f) => f.tier === "suite")
+    if (allSuiteFixtures.length === 0) return { suiteBindings: existing, sharedOrder: existingOrder }
     const next = [...existing]
-    const keysMap = new Map<Ast.HarnessInternal, string>()
+    const nextOrder = [...existingOrder]
+    const keysMap = new Map<Ast.FixtureInternal, string>()
     let rootKey: string | undefined = undefined
-    for (const sh of allSuiteHarnesses) {
-      if (sh !== resolvedRoot) {
-        // Reuse the innermost enclosing SuiteBinding for an upstream suite harness already bound
+    for (const sf of allSuiteFixtures) {
+      if (sf !== resolvedRoot) {
+        // Reuse the innermost enclosing SuiteBinding for an upstream suite fixture already bound
         let matchedKey: string | undefined = undefined
         for (let i = existing.length - 1; i >= 0; i--) {
           const b = existing[i]
-          if (b.harness === sh || b.harness.id === sh.id) {
+          if (b.fixture === sf || (b.fixture.explicitId && sf.explicitId && b.fixture.id === sf.id)) {
             matchedKey = b.key
             break
           }
         }
         if (matchedKey !== undefined) {
-          keysMap.set(sh, matchedKey)
+          keysMap.set(sf, matchedKey)
           continue
         }
       }
-      const key = `suite#${++suiteProvideCounter}:${sh.id}`
-      next.push({ key, harness: sh })
-      keysMap.set(sh, key)
-      if (sh === resolvedRoot) {
+      const key = `suite#${++suiteProvideCounter}:${sf.id}`
+      next.push({ key, fixture: sf })
+      nextOrder.push({ _tag: "Suite", key, fixtureId: sf.id })
+      keysMap.set(sf, key)
+      if (sf === resolvedRoot) {
         rootKey = key
       }
     }
     return {
       suiteBindings: next,
+      sharedOrder: nextOrder,
       ...(rootKey !== undefined ? { suiteBindingKey: rootKey } : {}),
       suiteBindingKeys: keysMap
     }
@@ -274,8 +286,10 @@ export const flattenSpecs = (
     path: ReadonlyArray<string>,
     matrixKey: string,
     matrixBindings: ReadonlyArray<string>,
-    harnesses: ReadonlyArray<ScopedHarness>,
+    fixtures: ReadonlyArray<ScopedFixture>,
+    wrappers: ReadonlyArray<Ast.TestWrapper>,
     suiteBindings: ReadonlyArray<SuiteBinding>,
+    sharedOrder: ReadonlyArray<SharedBinding>,
     concurrencyBindings: ReadonlyArray<ConcurrencyBinding>,
     overridesById: ReadonlyMap<string, ScopedOverride>,
     cfg: EffectiveConfig
@@ -330,8 +344,10 @@ export const flattenSpecs = (
             nextPath,
             matrixKey,
             matrixBindings,
-            harnesses,
+            fixtures,
+            wrappers,
             suiteBindings,
+            sharedOrder,
             nextConcurrencyBindings,
             overridesById,
             nextCfg
@@ -340,11 +356,11 @@ export const flattenSpecs = (
         return collapseUnits("Parallel", childUnits)
       }
       case "Provide": {
-        const bound = appendSuiteBindings(suiteBindings, node.harness, overridesById)
-        const nextHarnesses: ReadonlyArray<ScopedHarness> = [
-          ...harnesses,
+        const bound = appendSuiteBindings(suiteBindings, sharedOrder, node.fixture, overridesById)
+        const nextFixtures: ReadonlyArray<ScopedFixture> = [
+          ...fixtures,
           {
-            harness: node.harness,
+            fixture: node.fixture,
             matrixScopeKey: matrixKey,
             ...(bound.suiteBindingKey !== undefined ? { suiteBindingKey: bound.suiteBindingKey } : {}),
             ...(bound.suiteBindingKeys !== undefined ? { suiteBindingKeys: bound.suiteBindingKeys } : {})
@@ -355,8 +371,10 @@ export const flattenSpecs = (
           path,
           matrixKey,
           matrixBindings,
-          nextHarnesses,
+          nextFixtures,
+          wrappers,
           bound.suiteBindings,
+          bound.sharedOrder,
           concurrencyBindings,
           overridesById,
           cfg
@@ -365,27 +383,44 @@ export const flattenSpecs = (
       case "Override": {
         const nextOverrides = new Map(overridesById)
         for (const ov of node.overrides) {
-          nextOverrides.set(ov.targetId, { harness: ov.replacement, matrixScopeKey: matrixKey })
+          nextOverrides.set(ov.targetId, { fixture: ov.replacement, matrixScopeKey: matrixKey })
         }
         return visit(
           node.child,
           path,
           matrixKey,
           matrixBindings,
-          harnesses,
+          fixtures,
+          wrappers,
           suiteBindings,
+          sharedOrder,
           concurrencyBindings,
           nextOverrides,
           cfg
         )
       }
+      case "ForEach": {
+        return visit(
+          node.child,
+          path,
+          matrixKey,
+          matrixBindings,
+          fixtures,
+          [...wrappers, node.wrap],
+          suiteBindings,
+          sharedOrder,
+          concurrencyBindings,
+          overridesById,
+          cfg
+        )
+      }
       case "Matrix": {
         const hasRunEntry = node.entries.some(([, entry]) => {
-          if (entry._tag === "Harness") {
-            return collectAllHarnesses([entry.harness], overridesById).some((h) => h.tier === "run")
+          if (entry._tag === "Fixture") {
+            return collectAllFixtures([entry.fixture], overridesById).some((f) => f.tier === "run")
           }
           return entry.override.replacement.tier === "run" ||
-            collectAllHarnesses([entry.override.replacement], overridesById).some((h) => h.tier === "run")
+            collectAllFixtures([entry.override.replacement], overridesById).some((f) => f.tier === "run")
         })
         const mode = node.concurrency ?? (hasRunEntry ? "sequential" : "parallel")
 
@@ -395,14 +430,18 @@ export const flattenSpecs = (
           const branchPath = [...path, `[${entryName}]`]
           const nextMatrixKey = matrixKey.length > 0 ? `${matrixKey}|${branchTag}` : branchTag
           const nextMatrixBindings = [...matrixBindings, nextMatrixKey]
+          const branchOrderWithMatrix: ReadonlyArray<SharedBinding> = [
+            ...sharedOrder,
+            { _tag: "MatrixRun", key: nextMatrixKey }
+          ]
           const branchCfg: EffectiveConfig = { ...cfg, tags: [...cfg.tags, branchTag] }
 
-          if (entry._tag === "Harness") {
-            const bound = appendSuiteBindings(suiteBindings, entry.harness, overridesById)
-            const nextHarnesses: ReadonlyArray<ScopedHarness> = [
-              ...harnesses,
+          if (entry._tag === "Fixture") {
+            const bound = appendSuiteBindings(suiteBindings, branchOrderWithMatrix, entry.fixture, overridesById)
+            const nextFixtures: ReadonlyArray<ScopedFixture> = [
+              ...fixtures,
               {
-                harness: entry.harness,
+                fixture: entry.fixture,
                 matrixScopeKey: nextMatrixKey,
                 ...(bound.suiteBindingKey !== undefined ? { suiteBindingKey: bound.suiteBindingKey } : {}),
                 ...(bound.suiteBindingKeys !== undefined ? { suiteBindingKeys: bound.suiteBindingKeys } : {})
@@ -414,8 +453,10 @@ export const flattenSpecs = (
                 branchPath,
                 nextMatrixKey,
                 nextMatrixBindings,
-                nextHarnesses,
+                nextFixtures,
+                wrappers,
                 bound.suiteBindings,
+                bound.sharedOrder,
                 concurrencyBindings,
                 overridesById,
                 branchCfg
@@ -424,7 +465,7 @@ export const flattenSpecs = (
           } else {
             const nextOverrides = new Map(overridesById)
             nextOverrides.set(entry.override.targetId, {
-              harness: entry.override.replacement,
+              fixture: entry.override.replacement,
               matrixScopeKey: nextMatrixKey
             })
             branchUnits.push(
@@ -433,8 +474,10 @@ export const flattenSpecs = (
                 branchPath,
                 nextMatrixKey,
                 nextMatrixBindings,
-                harnesses,
+                fixtures,
+                wrappers,
                 suiteBindings,
+                branchOrderWithMatrix,
                 concurrencyBindings,
                 nextOverrides,
                 branchCfg
@@ -505,8 +548,10 @@ export const flattenSpecs = (
           path,
           matrixKey,
           matrixBindings,
-          harnesses,
+          fixtures,
+          wrappers,
           suiteBindings,
+          sharedOrder,
           nextConcurrencyBindings,
           overridesById,
           nextCfg
@@ -544,7 +589,7 @@ export const flattenSpecs = (
           detectLeakedFibers: opts?.detectLeakedFibers ?? cfg.detectLeakedFibers
         }
 
-        const coalesced = coalesceAdjacentPlayPresets(harnesses)
+        const coalesced = coalesceAdjacentPlayPresets(fixtures)
         const testPath = [...path, node.name]
         const id = `t#${++testCounter}`
 
@@ -556,9 +601,11 @@ export const flattenSpecs = (
             site: node.site,
             kind: "test",
             runTest: node.run,
-            harnesses: coalesced,
+            fixtures: coalesced,
+            wrappers,
             matrixBindings,
             suiteBindings,
+            sharedOrder,
             concurrencyBindings,
             overridesById,
             config: effective
@@ -572,9 +619,11 @@ export const flattenSpecs = (
             propInputs: node.inputs,
             propRun: node.run,
             propOptions: node.options,
-            harnesses: coalesced,
+            fixtures: coalesced,
+            wrappers,
             matrixBindings,
             suiteBindings,
+            sharedOrder,
             concurrencyBindings,
             overridesById,
             config: effective
@@ -587,7 +636,7 @@ export const flattenSpecs = (
   }
 
   const emptyOverrides: ReadonlyMap<string, ScopedOverride> = new Map()
-  const rootUnits = nodes.map((node) => visit(node, [], "", [], [], [], [], emptyOverrides, baseConfig))
+  const rootUnits = nodes.map((node) => visit(node, [], "", [], [], [], [], [], [], emptyOverrides, baseConfig))
 
   return {
     tests,
@@ -644,7 +693,7 @@ const pruneExecution = (
 
 /**
  * Resolves, validates, filters, and narrows a `RunPlanInternal` with `options`
- * without building any harnesses or executing tests. Shared by `executePlan`
+ * without building any fixtures or executing tests. Shared by `executePlan`
  * and `Runner.list`.
  *
  * @internal

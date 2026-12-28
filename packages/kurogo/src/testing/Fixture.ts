@@ -1,17 +1,20 @@
 /**
- * Reusable test setup harnesses with explicit lifetimes for `kurogo/testing`.
+ * Runner-aware test fixtures with explicit lifetimes, resource capacity limits,
+ * and clock domain checks for `kurogo/testing`.
  *
- * A {@link Harness} wraps an Effect `Layer` with a lifecycle (`"run"`,
- * `"suite"`, `"test"`, or `"attempt"`) and clock mode (`"any" | "live" | "virtual"`).
- * The runner builds and cleans up each harness automatically at the right boundary,
- * and TypeScript prevents longer-lived harnesses from depending on shorter-lived
- * ones or mixing virtual and live clocks.
+ * For everyday test setup, pass plain Effect `Layer`s and `Effect`s directly to
+ * `Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`, `Spec.beforeEach`,
+ * or `Spec.forEach`. Reach for {@link Fixture} when building reusable resources
+ * that need runner-level metadata—such as browser pool concurrency slots
+ * (`PlayFixture.chromium`), managed app servers (`AppServer.command`), virtual
+ * clocks ({@link testClock}), or cross-file deduplication and {@link override}
+ * targets.
  *
- * **Example** (Composing harnesses across lifetimes and overriding in a spec)
+ * **Example** (Defining a reusable fixture with capacity limits and an override)
  *
  * ```ts
  * import { Context, Effect, Layer } from "effect"
- * import { Harness } from "kurogo/testing"
+ * import { Fixture } from "kurogo/testing"
  *
  * class Database extends Context.Service<Database, {
  *   readonly query: (sql: string) => Effect.Effect<ReadonlyArray<string>>
@@ -21,25 +24,26 @@
  *   readonly db: Database["Service"]
  * }>()("app/RequestTx") {}
  *
- * // Built once for the entire run
- * const DbHarness = Harness.run(
+ * // Shared across the entire run with an explicit concurrency cap
+ * const DbFixture = Fixture.run(
  *   "app/Database",
- *   Layer.succeed(Database, { query: () => Effect.succeed(["row-1"]) })
+ *   Layer.succeed(Database, { query: () => Effect.succeed(["row-1"]) }),
+ *   { capacity: { _tag: "Slots", permits: 4 } }
  * )
  *
- * // Built fresh on every test attempt, using the run-level database
- * const TxHarness = Harness.attempt(
+ * // Built fresh on every test attempt, wired to the run-level database
+ * const TxFixture = Fixture.attempt(
  *   "app/RequestTx",
  *   Layer.effect(RequestTx, Effect.map(Database, (db) => ({ db })))
- * ).pipe(Harness.provide(DbHarness))
+ * ).pipe(Fixture.provide(DbFixture))
  *
  * // Typed replacement for Spec.override or Spec.matrix
- * const MemoryDbOverride = Harness.override(
- *   DbHarness,
+ * const MemoryDbOverride = Fixture.override(
+ *   DbFixture,
  *   Layer.succeed(Database, { query: () => Effect.succeed(["fake-row"]) })
  * )
  *
- * void TxHarness
+ * void TxFixture
  * void MemoryDbOverride
  * ```
  *
@@ -58,16 +62,16 @@ import type * as Types from "effect/Types"
 import * as Ast from "./internal/ast.ts"
 
 /**
- * Runtime type identifier for {@link Harness} values.
+ * Runtime type identifier for {@link Fixture} values.
  *
  * @stability experimental
  * @category type IDs
  * @since 0.1.0
  */
-export const HarnessTypeId = Ast.HarnessTypeId
+export const FixtureTypeId = Ast.FixtureTypeId
 
 /**
- * Explicit lifecycle tier for a {@link Harness}, ordered from longest-lived
+ * Explicit lifecycle tier for a {@link Fixture}, ordered from longest-lived
  * (`"run"`) to shortest-lived (`"attempt"`).
  *
  * @stability experimental
@@ -77,7 +81,7 @@ export const HarnessTypeId = Ast.HarnessTypeId
 export type Tier = "run" | "suite" | "test" | "attempt"
 
 /**
- * Upstream lifecycle tiers allowed to feed a downstream `T`-tier harness.
+ * Upstream lifecycle tiers allowed to feed a downstream `T`-tier fixture.
  *
  * @stability experimental
  * @category utility types
@@ -113,11 +117,11 @@ export type TierOrder<Upstream extends Tier, Downstream extends Tier> = [
     : never
 ] extends [never] ? unknown
   : {
-    readonly __tierError: `TierInversion: '${Downstream}' harness cannot depend on shorter-lived '${Upstream}' harness`
+    readonly __tierError: `TierInversion: '${Downstream}' fixture cannot depend on shorter-lived '${Upstream}' fixture`
   }
 
 /**
- * Clock domain tracked statically across harnesses and specs.
+ * Clock domain tracked statically across fixtures and specs.
  *
  * @stability experimental
  * @category models
@@ -152,7 +156,7 @@ export type MergeClock<A extends ClockMode, B extends ClockMode> =
  */
 export type ClockCompat<A extends ClockMode, B extends ClockMode> = [MergeClock<A, B>] extends [never] ? {
     readonly __clockError:
-      "ClockModeConflict: cannot mix virtual TestClock with live browser/IO harnesses (use play.clock for browser fake timers)"
+      "ClockModeConflict: cannot mix virtual TestClock with live browser/IO fixtures (use play.clock for browser fake timers)"
   }
   : unknown
 
@@ -170,39 +174,39 @@ export type ResourceCapacity =
   | { readonly _tag: "Exclusive" }
 
 /**
- * Lifecycle, concurrency, and timeout options for constructing a {@link Harness}.
+ * Lifecycle, concurrency, and timeout options for constructing a {@link Fixture}.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface HarnessOptions<C extends ClockMode = "any"> {
-  /** Clock domain required by this harness. Defaults to `"any"`. */
+export interface FixtureOptions<C extends ClockMode = "any"> {
+  /** Clock domain required by this fixture. Defaults to `"any"`. */
   readonly clock?: C | undefined
   /** Scheduler concurrency permits acquired before an attempt's timeout starts. */
   readonly capacity?: ResourceCapacity | undefined
-  /** Maximum live-clock duration allowed to build this harness layer. */
+  /** Maximum live-clock duration allowed to build this fixture layer. */
   readonly buildTimeout?: Duration.Input | undefined
   /** Maximum live-clock grace period allowed for Scope teardown finalizers. */
   readonly teardownTimeout?: Duration.Input | undefined
 }
 
 /**
- * Typed, tiered `Layer` harness deduplicated by explicit `id` inside
- * tier-scoped `Layer.MemoMap`s.
+ * Typed, runner-managed `Layer` fixture deduplicated by explicit `id` inside
+ * tier-scoped stores.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface Harness<
+export interface Fixture<
   in Out,
   out E = never,
   out In = never,
   out T extends Tier = Tier,
   out C extends ClockMode = ClockMode
 > extends Pipeable.Pipeable, Inspectable.Inspectable {
-  readonly [HarnessTypeId]: {
+  readonly [FixtureTypeId]: {
     readonly _Out: Types.Contravariant<Out>
     readonly _E: Types.Covariant<E>
     readonly _In: Types.Covariant<In>
@@ -216,105 +220,105 @@ export interface Harness<
 }
 
 /**
- * Utility types for extracting components of a {@link Harness}.
+ * Utility types for extracting components of a {@link Fixture}.
  *
  * @stability experimental
  * @since 0.1.0
  */
-export declare namespace Harness {
+export declare namespace Fixture {
   /**
-   * Any harness regardless of service types.
+   * Any fixture regardless of service types.
    *
    * @category utility types
    * @since 0.1.0
    */
-  export type Any = Harness<never, unknown, unknown, Tier, ClockMode>
+  export type Any = Fixture<never, unknown, unknown, Tier, ClockMode>
 
   /**
-   * Services provided by `H` (distributive over unions, `never` on `never`).
+   * Services provided by `F` (distributive over unions, `never` on `never`).
    *
    * @category utility types
    * @since 0.1.0
    */
-  export type Out<H> = H extends Harness<infer O, unknown, unknown, Tier, ClockMode> ? O : never
+  export type Out<F> = F extends Fixture<infer O, unknown, unknown, Tier, ClockMode> ? O : never
 
   /**
-   * Typed layer construction errors of `H`.
+   * Typed layer construction errors of `F`.
    *
    * @category utility types
    * @since 0.1.0
    */
-  export type Error<H> = H extends Harness<never, infer E, unknown, Tier, ClockMode> ? E : never
+  export type Error<F> = F extends Fixture<never, infer E, unknown, Tier, ClockMode> ? E : never
 
   /**
-   * Services required by `H`.
+   * Services required by `F`.
    *
    * @category utility types
    * @since 0.1.0
    */
-  export type In<H> = H extends Harness<never, unknown, infer I, Tier, ClockMode> ? I : never
+  export type In<F> = F extends Fixture<never, unknown, infer I, Tier, ClockMode> ? I : never
 
   /**
-   * Lifecycle tier of `H`.
+   * Lifecycle tier of `F`.
    *
    * @category utility types
    * @since 0.1.0
    */
-  export type TierOf<H> = H extends Harness<never, unknown, unknown, infer T, ClockMode> ? T : never
+  export type TierOf<F> = F extends Fixture<never, unknown, unknown, infer T, ClockMode> ? T : never
 
   /**
-   * Clock domain of `H`.
+   * Clock domain of `F`.
    *
    * @category utility types
    * @since 0.1.0
    */
-  export type ClockOf<H> = H extends Harness<never, unknown, unknown, Tier, infer C> ? C : never
+  export type ClockOf<F> = F extends Fixture<never, unknown, unknown, Tier, infer C> ? C : never
 }
 
 /**
- * Runtime type identifier for {@link HarnessOverride} values created via
+ * Runtime type identifier for {@link FixtureOverride} values created via
  * {@link override}.
  *
  * @stability experimental
  * @category type IDs
  * @since 0.1.0
  */
-export const HarnessOverrideTypeId = "~kurogo/testing/HarnessOverride" as const
+export const FixtureOverrideTypeId = "~kurogo/testing/FixtureOverride" as const
 
 /**
- * Typed replacement binding for a specific {@link Harness} node applied via
+ * Typed replacement binding for a specific {@link Fixture} node applied via
  * `Spec.override` or `Spec.matrix`.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface HarnessOverride<
+export interface FixtureOverride<
   in Out,
   out E = never,
   out In = never,
   out T extends Tier = Tier,
   out C extends ClockMode = ClockMode
 > {
-  readonly [HarnessOverrideTypeId]: typeof HarnessOverrideTypeId
+  readonly [FixtureOverrideTypeId]: typeof FixtureOverrideTypeId
   readonly targetId: string
-  readonly replacement: Harness<Out, E, In, T, C>
+  readonly replacement: Fixture<Out, E, In, T, C>
 }
 
 /**
- * Utility types for extracting components of a {@link HarnessOverride}.
+ * Utility types for extracting components of a {@link FixtureOverride}.
  *
  * @stability experimental
  * @since 0.1.0
  */
-export declare namespace HarnessOverride {
+export declare namespace FixtureOverride {
   /**
-   * Any harness override regardless of service types.
+   * Any fixture override regardless of service types.
    *
    * @category utility types
    * @since 0.1.0
    */
-  export type Any = HarnessOverride<never, unknown, unknown, Tier, ClockMode>
+  export type Any = FixtureOverride<never, unknown, unknown, Tier, ClockMode>
 
   /**
    * Services provided by the overridden target.
@@ -322,7 +326,7 @@ export declare namespace HarnessOverride {
    * @category utility types
    * @since 0.1.0
    */
-  export type Out<O> = O extends HarnessOverride<infer Out, unknown, unknown, Tier, ClockMode> ? Out : never
+  export type Out<O> = O extends FixtureOverride<infer Out, unknown, unknown, Tier, ClockMode> ? Out : never
 
   /**
    * Typed layer construction errors of the replacement.
@@ -330,7 +334,7 @@ export declare namespace HarnessOverride {
    * @category utility types
    * @since 0.1.0
    */
-  export type Error<O> = O extends HarnessOverride<never, infer E, unknown, Tier, ClockMode> ? E : never
+  export type Error<O> = O extends FixtureOverride<never, infer E, unknown, Tier, ClockMode> ? E : never
 
   /**
    * Services required by the replacement layer.
@@ -338,7 +342,7 @@ export declare namespace HarnessOverride {
    * @category utility types
    * @since 0.1.0
    */
-  export type In<O> = O extends HarnessOverride<never, unknown, infer In, Tier, ClockMode> ? In : never
+  export type In<O> = O extends FixtureOverride<never, unknown, infer In, Tier, ClockMode> ? In : never
 
   /**
    * Lifecycle tier of the overridden target.
@@ -346,7 +350,7 @@ export declare namespace HarnessOverride {
    * @category utility types
    * @since 0.1.0
    */
-  export type TierOf<O> = O extends HarnessOverride<never, unknown, unknown, infer T, ClockMode> ? T : never
+  export type TierOf<O> = O extends FixtureOverride<never, unknown, unknown, infer T, ClockMode> ? T : never
 
   /**
    * Clock domain of the overridden target.
@@ -354,31 +358,31 @@ export declare namespace HarnessOverride {
    * @category utility types
    * @since 0.1.0
    */
-  export type ClockOf<O> = O extends HarnessOverride<never, unknown, unknown, Tier, infer C> ? C : never
+  export type ClockOf<O> = O extends FixtureOverride<never, unknown, unknown, Tier, infer C> ? C : never
 }
 
 /**
- * Returns whether a value is a {@link Harness}.
+ * Returns whether a value is a {@link Fixture}.
  *
  * @stability experimental
  * @category guards
  * @since 0.1.0
  */
-export const isHarness = (u: unknown): u is Harness.Any => Predicate.hasProperty(u, HarnessTypeId)
+export const isFixture = (u: unknown): u is Fixture.Any => Predicate.hasProperty(u, FixtureTypeId)
 
 /**
- * Returns whether a value is a {@link HarnessOverride}.
+ * Returns whether a value is a {@link FixtureOverride}.
  *
  * @stability experimental
  * @category guards
  * @since 0.1.0
  */
-export const isHarnessOverride = (u: unknown): u is HarnessOverride.Any =>
-  Predicate.hasProperty(u, HarnessOverrideTypeId)
+export const isFixtureOverride = (u: unknown): u is FixtureOverride.Any =>
+  Predicate.hasProperty(u, FixtureOverrideTypeId)
 
 /**
- * Declares a `"run"`-tier harness built once across the entire test run and
- * torn down LIFO when the run completes.
+ * Declares a `"run"`-tier fixture built once across the entire test run (or
+ * once per `Spec.matrix` branch) and torn down when it completes.
  *
  * @stability experimental
  * @category constructors
@@ -388,26 +392,26 @@ export const run: {
   <Out, E = never, In = never>(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<never> | undefined
-  ): Harness<Out, E, In, "run", "any">
+    options?: FixtureOptions<never> | undefined
+  ): Fixture<Out, E, In, "run", "any">
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options: HarnessOptions<C> & { readonly clock: C }
-  ): Harness<Out, E, In, "run", C>
+    options: FixtureOptions<C> & { readonly clock: C }
+  ): Fixture<Out, E, In, "run", C>
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<C> | undefined
-  ): Harness<Out, E, In, "run", C | "any">
+    options?: FixtureOptions<C> | undefined
+  ): Fixture<Out, E, In, "run", C | "any">
 } = <Out, E = never, In = never, C extends ClockMode = "any">(
   id: string,
   layer: Layer.Layer<Out, E, In>,
-  options?: HarnessOptions<C> | undefined
-): Harness<Out, E, In, "run", C> => Ast.makeTierHarness("run", id, layer, options)
+  options?: FixtureOptions<C> | undefined
+): Fixture<Out, E, In, "run", C> => Ast.makeTierFixture("run", id, layer, options)
 
 /**
- * Declares a `"suite"`-tier harness built once per enclosing suite subtree.
+ * Declares a `"suite"`-tier fixture built once per enclosing spec subtree.
  *
  * @stability experimental
  * @category constructors
@@ -417,27 +421,27 @@ export const suite: {
   <Out, E = never, In = never>(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<never> | undefined
-  ): Harness<Out, E, In, "suite", "any">
+    options?: FixtureOptions<never> | undefined
+  ): Fixture<Out, E, In, "suite", "any">
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options: HarnessOptions<C> & { readonly clock: C }
-  ): Harness<Out, E, In, "suite", C>
+    options: FixtureOptions<C> & { readonly clock: C }
+  ): Fixture<Out, E, In, "suite", C>
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<C> | undefined
-  ): Harness<Out, E, In, "suite", C | "any">
+    options?: FixtureOptions<C> | undefined
+  ): Fixture<Out, E, In, "suite", C | "any">
 } = <Out, E = never, In = never, C extends ClockMode = "any">(
   id: string,
   layer: Layer.Layer<Out, E, In>,
-  options?: HarnessOptions<C> | undefined
-): Harness<Out, E, In, "suite", C> => Ast.makeTierHarness("suite", id, layer, options)
+  options?: FixtureOptions<C> | undefined
+): Fixture<Out, E, In, "suite", C> => Ast.makeTierFixture("suite", id, layer, options)
 
 /**
- * Declares a `"test"`-tier harness built once per logical test (preserved across
- * retries of the same test unless rebuilt at `"attempt"` tier).
+ * Declares a `"test"`-tier fixture built once per logical test (preserved
+ * across retries of the same test).
  *
  * @stability experimental
  * @category constructors
@@ -447,26 +451,26 @@ export const test: {
   <Out, E = never, In = never>(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<never> | undefined
-  ): Harness<Out, E, In, "test", "any">
+    options?: FixtureOptions<never> | undefined
+  ): Fixture<Out, E, In, "test", "any">
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options: HarnessOptions<C> & { readonly clock: C }
-  ): Harness<Out, E, In, "test", C>
+    options: FixtureOptions<C> & { readonly clock: C }
+  ): Fixture<Out, E, In, "test", C>
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<C> | undefined
-  ): Harness<Out, E, In, "test", C | "any">
+    options?: FixtureOptions<C> | undefined
+  ): Fixture<Out, E, In, "test", C | "any">
 } = <Out, E = never, In = never, C extends ClockMode = "any">(
   id: string,
   layer: Layer.Layer<Out, E, In>,
-  options?: HarnessOptions<C> | undefined
-): Harness<Out, E, In, "test", C> => Ast.makeTierHarness("test", id, layer, options)
+  options?: FixtureOptions<C> | undefined
+): Fixture<Out, E, In, "test", C> => Ast.makeTierFixture("test", id, layer, options)
 
 /**
- * Declares an `"attempt"`-tier harness rebuilt cleanly on every test execution
+ * Declares an `"attempt"`-tier fixture rebuilt cleanly on every test execution
  * and every retry attempt.
  *
  * @stability experimental
@@ -477,28 +481,28 @@ export const attempt: {
   <Out, E = never, In = never>(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<never> | undefined
-  ): Harness<Out, E, In, "attempt", "any">
+    options?: FixtureOptions<never> | undefined
+  ): Fixture<Out, E, In, "attempt", "any">
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options: HarnessOptions<C> & { readonly clock: C }
-  ): Harness<Out, E, In, "attempt", C>
+    options: FixtureOptions<C> & { readonly clock: C }
+  ): Fixture<Out, E, In, "attempt", C>
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
-    options?: HarnessOptions<C> | undefined
-  ): Harness<Out, E, In, "attempt", C | "any">
+    options?: FixtureOptions<C> | undefined
+  ): Fixture<Out, E, In, "attempt", C | "any">
 } = <Out, E = never, In = never, C extends ClockMode = "any">(
   id: string,
   layer: Layer.Layer<Out, E, In>,
-  options?: HarnessOptions<C> | undefined
-): Harness<Out, E, In, "attempt", C> => Ast.makeTierHarness("attempt", id, layer, options)
+  options?: FixtureOptions<C> | undefined
+): Fixture<Out, E, In, "attempt", C> => Ast.makeTierFixture("attempt", id, layer, options)
 
 /**
- * Wires `upstream` into `downstream` while keeping each harness at its own
- * lifecycle tier inside the `Layer.MemoMap` graph. Rejects tier inversions and
- * `"live"`/`"virtual"` clock conflicts at compile time.
+ * Wires `upstream` into `downstream` while keeping each fixture at its own
+ * lifecycle tier. Rejects tier inversions and `"live"`/`"virtual"` clock
+ * conflicts at compile time.
  *
  * @stability experimental
  * @category combinators
@@ -506,13 +510,13 @@ export const attempt: {
  */
 export const provide: {
   <OutUp, EUp, InUp, TUp extends Tier, CUp extends ClockMode>(
-    upstream: Harness<OutUp, EUp, InUp, TUp, CUp>
+    upstream: Fixture<OutUp, EUp, InUp, TUp, CUp>
   ): <OutDown, EDown, InDown, TDown extends Tier, CDown extends ClockMode>(
     downstream:
-      & Harness<OutDown, EDown, InDown, TDown, CDown>
+      & Fixture<OutDown, EDown, InDown, TDown, CDown>
       & TierOrder<TUp, TDown>
       & ClockCompat<CUp, CDown>
-  ) => Harness<
+  ) => Fixture<
     OutDown,
     EUp | EDown,
     InUp | Exclude<InDown, OutUp>,
@@ -532,11 +536,11 @@ export const provide: {
     CUp extends ClockMode
   >(
     downstream:
-      & Harness<OutDown, EDown, InDown, TDown, CDown>
+      & Fixture<OutDown, EDown, InDown, TDown, CDown>
       & TierOrder<TUp, TDown>
       & ClockCompat<CUp, CDown>,
-    upstream: Harness<OutUp, EUp, InUp, TUp, CUp>
-  ): Harness<
+    upstream: Fixture<OutUp, EUp, InUp, TUp, CUp>
+  ): Fixture<
     OutDown,
     EUp | EDown,
     InUp | Exclude<InDown, OutUp>,
@@ -545,9 +549,9 @@ export const provide: {
   >
 } = Function.dual(
   2,
-  (downstream: Harness.Any, upstream: Harness.Any): Harness.Any =>
-    Ast.makeHarnessObject(
-      Ast.attachUpstream(Ast.getHarnessInternal(upstream), Ast.getHarnessInternal(downstream), false)
+  (downstream: Fixture.Any, upstream: Fixture.Any): Fixture.Any =>
+    Ast.makeFixtureObject(
+      Ast.attachUpstream(Ast.getFixtureInternal(upstream), Ast.getFixtureInternal(downstream), false)
     )
 )
 
@@ -560,13 +564,13 @@ export const provide: {
  */
 export const provideMerge: {
   <OutUp, EUp, InUp, TUp extends Tier, CUp extends ClockMode>(
-    upstream: Harness<OutUp, EUp, InUp, TUp, CUp>
+    upstream: Fixture<OutUp, EUp, InUp, TUp, CUp>
   ): <OutDown, EDown, InDown, TDown extends Tier, CDown extends ClockMode>(
     downstream:
-      & Harness<OutDown, EDown, InDown, TDown, CDown>
+      & Fixture<OutDown, EDown, InDown, TDown, CDown>
       & TierOrder<TUp, TDown>
       & ClockCompat<CUp, CDown>
-  ) => Harness<
+  ) => Fixture<
     OutUp | OutDown,
     EUp | EDown,
     InUp | Exclude<InDown, OutUp>,
@@ -586,11 +590,11 @@ export const provideMerge: {
     CUp extends ClockMode
   >(
     downstream:
-      & Harness<OutDown, EDown, InDown, TDown, CDown>
+      & Fixture<OutDown, EDown, InDown, TDown, CDown>
       & TierOrder<TUp, TDown>
       & ClockCompat<CUp, CDown>,
-    upstream: Harness<OutUp, EUp, InUp, TUp, CUp>
-  ): Harness<
+    upstream: Fixture<OutUp, EUp, InUp, TUp, CUp>
+  ): Fixture<
     OutUp | OutDown,
     EUp | EDown,
     InUp | Exclude<InDown, OutUp>,
@@ -599,14 +603,14 @@ export const provideMerge: {
   >
 } = Function.dual(
   2,
-  (downstream: Harness.Any, upstream: Harness.Any): Harness.Any =>
-    Ast.makeHarnessObject(
-      Ast.attachUpstream(Ast.getHarnessInternal(upstream), Ast.getHarnessInternal(downstream), true)
+  (downstream: Fixture.Any, upstream: Fixture.Any): Fixture.Any =>
+    Ast.makeFixtureObject(
+      Ast.attachUpstream(Ast.getFixtureInternal(upstream), Ast.getFixtureInternal(downstream), true)
     )
 )
 
 /**
- * Declares a typed replacement for a specific {@link Harness} node applied via
+ * Declares a typed replacement for a specific {@link Fixture} node applied via
  * `Spec.override` or `Spec.matrix` while preserving downstream dependency edges.
  *
  * `Out` is anchored strictly from `target` via `Types.NoInfer<Out>`, rejecting
@@ -616,24 +620,24 @@ export const provideMerge: {
  * @category combinators
  * @since 0.1.0
  */
-export const override = <H extends Harness.Any, E2, In2>(
-  target: H,
-  replacement: Layer.Layer<Harness.Out<Types.NoInfer<H>>, E2, In2>,
-  options?: Pick<HarnessOptions<Harness.ClockOf<H>>, "capacity" | "buildTimeout" | "teardownTimeout"> | undefined
-): HarnessOverride<Harness.Out<H>, E2, In2, Harness.TierOf<H>, Harness.ClockOf<H>> => {
-  const targetInternal = Ast.getHarnessInternal(target)
-  const replacementHarness = Ast.makeTierHarness<
-    Harness.Out<H>,
+export const override = <F extends Fixture.Any, E2, In2>(
+  target: F,
+  replacement: Layer.Layer<Fixture.Out<Types.NoInfer<F>>, E2, In2>,
+  options?: Pick<FixtureOptions<Fixture.ClockOf<F>>, "capacity" | "buildTimeout" | "teardownTimeout"> | undefined
+): FixtureOverride<Fixture.Out<F>, E2, In2, Fixture.TierOf<F>, Fixture.ClockOf<F>> => {
+  const targetInternal = Ast.getFixtureInternal(target)
+  const replacementFixture = Ast.makeTierFixture<
+    Fixture.Out<F>,
     E2,
     In2,
-    Harness.TierOf<H>,
-    Harness.ClockOf<H>
+    Fixture.TierOf<F>,
+    Fixture.ClockOf<F>
   >(
-    target.tier as Harness.TierOf<H>,
+    target.tier as Fixture.TierOf<F>,
     target.id,
-    replacement as unknown as Layer.Layer<Harness.Out<H>, E2, In2>,
+    replacement as unknown as Layer.Layer<Fixture.Out<F>, E2, In2>,
     {
-      clock: target.clock as Harness.ClockOf<H>,
+      clock: target.clock as Fixture.ClockOf<F>,
       capacity: options?.capacity ?? targetInternal.capacity,
       ...(options?.buildTimeout !== undefined
         ? { buildTimeout: options.buildTimeout }
@@ -648,16 +652,16 @@ export const override = <H extends Harness.Any, E2, In2>(
     }
   )
   return {
-    [HarnessOverrideTypeId]: HarnessOverrideTypeId,
+    [FixtureOverrideTypeId]: FixtureOverrideTypeId,
     targetId: target.id,
-    replacement: replacementHarness
+    replacement: replacementFixture
   }
 }
 
 /**
- * Attempt-scoped deterministic `TestClock` harness (`ClockMode = "virtual"`).
+ * Attempt-scoped deterministic `TestClock` fixture (`ClockMode = "virtual"`).
  *
- * Cannot be combined with `"live"` harnesses (such as browser pools or `Play`)
+ * Cannot be combined with `"live"` fixtures (such as browser pools or `Play`)
  * at compile time.
  *
  * @stability experimental
@@ -666,8 +670,8 @@ export const override = <H extends Harness.Any, E2, In2>(
  */
 export const testClock = (
   options?: TestClock.TestClock.Options | undefined
-): Harness<TestClock.TestClock, never, never, "attempt", "virtual"> =>
-  Ast.makeTierHarness(
+): Fixture<TestClock.TestClock, never, never, "attempt", "virtual"> =>
+  Ast.makeTierFixture(
     "attempt",
     "kurogo/testing/TestClock",
     TestClock.layer(options),
@@ -676,19 +680,19 @@ export const testClock = (
   )
 
 /**
- * Attempt-scoped `TestConsole` harness capturing `Console.*` output per attempt.
+ * Attempt-scoped `TestConsole` fixture capturing `Console.*` output per attempt.
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const testConsole = (): Harness<TestConsole.TestConsole, never, never, "attempt", "any"> =>
-  Ast.makeTierHarness("attempt", "kurogo/testing/TestConsole", TestConsole.layer, { clock: "any" })
+export const testConsole = (): Fixture<TestConsole.TestConsole, never, never, "attempt", "any"> =>
+  Ast.makeTierFixture("attempt", "kurogo/testing/TestConsole", TestConsole.layer, { clock: "any" })
 
-const downgradeVirtualClock = (node: Ast.HarnessInternal): Ast.HarnessInternal => {
+const downgradeVirtualClock = (node: Ast.FixtureInternal): Ast.FixtureInternal => {
   const nextUpstreams = node.upstreams.map((edge) => {
-    const nextHarness = downgradeVirtualClock(edge.harness)
-    return nextHarness === edge.harness ? edge : { ...edge, harness: nextHarness }
+    const nextFixture = downgradeVirtualClock(edge.fixture)
+    return nextFixture === edge.fixture ? edge : { ...edge, fixture: nextFixture }
   })
   const upstreamsChanged = nextUpstreams.some((u, i) => u !== node.upstreams[i])
   if (node.clock !== "virtual" && !upstreamsChanged) return node
@@ -700,16 +704,16 @@ const downgradeVirtualClock = (node: Ast.HarnessInternal): Ast.HarnessInternal =
 }
 
 /**
- * Explicit escape hatch permitting a `"virtual"`-clock harness to be composed
- * alongside `"live"` harnesses (for hybrid tests driving a real browser against
+ * Explicit escape hatch permitting a `"virtual"`-clock fixture to be composed
+ * alongside `"live"` fixtures (for hybrid tests driving a real browser against
  * an in-process server with isolated virtual time).
  *
- * **Example** (Bridging virtual `TestClock` alongside a live harness)
+ * **Example** (Bridging virtual `TestClock` alongside a live fixture)
  *
  * ```ts
- * import { Harness } from "kurogo/testing"
+ * import { Fixture } from "kurogo/testing"
  *
- * const BridgedClock = Harness.bridgeLiveClock(Harness.testClock())
+ * const BridgedClock = Fixture.bridgeLiveClock(Fixture.testClock())
  * void BridgedClock
  * ```
  *
@@ -718,8 +722,8 @@ const downgradeVirtualClock = (node: Ast.HarnessInternal): Ast.HarnessInternal =
  * @since 0.1.0
  */
 export const bridgeLiveClock = <Out, E, In, T extends Tier>(
-  harness: Harness<Out, E, In, T, "virtual">
-): Harness<Out, E, In, T, "any"> => {
-  const internal = Ast.getHarnessInternal(harness)
-  return Ast.makeHarnessObject<Harness<Out, E, In, T, "any">>(downgradeVirtualClock(internal))
+  fixture: Fixture<Out, E, In, T, "virtual">
+): Fixture<Out, E, In, T, "any"> => {
+  const internal = Ast.getFixtureInternal(fixture)
+  return Ast.makeFixtureObject<Fixture<Out, E, In, T, "any">>(downgradeVirtualClock(internal))
 }

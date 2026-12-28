@@ -259,7 +259,7 @@ export const isPlay = (u: unknown): u is Play => Predicate.hasProperty(u, PlayTy
 
 /**
  * Service tag providing a runner-managed {@link Play} cursor inside `Effect.gen`
- * tests (paired with `PlayHarness.open` or `PlayHarness.workbench`).
+ * tests (paired with `PlayFixture.open` or `PlayFixture.workbench`).
  *
  * @see {@link open} to acquire a standalone scoped `Play` cursor from a `BrowserPool`
  * @see {@link make} to attach a standalone scoped `Play` cursor to an existing `Page`

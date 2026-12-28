@@ -1,28 +1,28 @@
 /**
- * Managed browser, `Play`, and `Workbench` harnesses for `kurogo/testing`.
+ * Managed browser, `Play`, and `Workbench` fixtures for `kurogo/testing`.
  *
  * Provides `"attempt"`-tier composable {@link PlayPreset}s (deep-merging routes,
  * held `Network.define` gates, cookies, `onFailure` hooks, and `AppServer` base
  * URLs into one isolated page checkout per attempt), `"attempt"`-tier
- * `Workbench` case openers, and `"run"`-tier browser pool harnesses with
- * automatically derived {@link Harness.ResourceCapacity} permits.
+ * `Workbench` case openers, and `"run"`-tier browser pool fixtures with
+ * automatically derived {@link Fixture.ResourceCapacity} permits.
  *
- * **Example** (Composing a `PlayPreset`, `AppServer`, and `Workbench` harness)
+ * **Example** (Composing a `PlayPreset`, `AppServer`, and `Workbench` fixture)
  *
  * ```ts
  * import { Effect } from "effect"
  * import { Locator } from "kurogo"
- * import { Play, PlayHarness, ServerHarness, Spec } from "kurogo/testing"
+ * import { AppServer, Play, PlayFixture, Spec } from "kurogo/testing"
  *
- * const BasePlay = PlayHarness.open({
+ * const BasePlay = PlayFixture.open({
  *   failOnPageError: true,
  *   viewport: { width: 1280, height: 800 }
  * })
  *
  * const CheckoutPlay = BasePlay.extend({ url: "/checkout" })
  *
- * const App = ServerHarness.external("app/Server", "http://127.0.0.1:3000")
- * const Wb = PlayHarness.workbenchFromServer(App)
+ * const App = AppServer.external("app/Server", "http://127.0.0.1:3000")
+ * const Wb = PlayFixture.workbenchFromServer(App)
  *
  * export const checkoutSpec = Spec.given("checkout page", CheckoutPlay, [
  *   Spec.test("renders submit button", () =>
@@ -32,12 +32,12 @@
  *     }))
  * ]).pipe(
  *   Spec.provide(App),
- *   Spec.provide(PlayHarness.chromium({ max: 2, maxPagesPerBrowser: 4 }))
+ *   Spec.provide(PlayFixture.chromium({ max: 2, maxPagesPerBrowser: 4 }))
  * )
  *
  * export const componentSpec = Spec.given(
  *   "saved todo case",
- *   PlayHarness.workbench("TodoItem/saved", { failOnPageError: true }),
+ *   PlayFixture.workbench("TodoItem/saved", { failOnPageError: true }),
  *   [
  *     Spec.test("shows saved label", () =>
  *       Effect.gen(function*() {
@@ -67,17 +67,17 @@ import * as Chromium from "../browsers/Chromium.ts"
 import * as Firefox from "../browsers/Firefox.ts"
 import * as TinyBrowser from "../browsers/TinyBrowser.ts"
 import * as Page from "../Page.ts"
-import * as Harness from "./Harness.ts"
+import * as AppServer from "./AppServer.ts"
+import * as Fixture from "./Fixture.ts"
 import * as Ast from "./internal/ast.ts"
 import * as InternalPlayPreset from "./internal/playPreset.ts"
 import * as Play from "./Play.ts"
-import * as ServerHarness from "./ServerHarness.ts"
 import * as Workbench from "./Workbench.ts"
 
 const DEFAULT_MAX_PAGES_PER_BROWSER = 16
 
 /**
- * Runtime type identifier for {@link PlayPreset} harnesses.
+ * Runtime type identifier for {@link PlayPreset} fixtures.
  *
  * @stability experimental
  * @category type IDs
@@ -96,7 +96,7 @@ export const PlayPresetTypeId = Ast.PlayPresetTypeId
 export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
 
 /**
- * Composable `"attempt"`-tier harness providing {@link Play.Play}.
+ * Composable `"attempt"`-tier fixture providing {@link Play.Play}.
  *
  * Calling {@link PlayPreset.extend} deep-merges `extraHeaders`, `hold`, `record`,
  * `routes`, `cookies`, `initScript`, `onFailure`, and `context` options so derived
@@ -107,7 +107,7 @@ export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
  * @since 0.1.0
  */
 export interface PlayPreset<out R = never>
-  extends Harness.Harness<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">
+  extends Fixture.Fixture<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">
 {
   readonly [PlayPresetTypeId]: typeof PlayPresetTypeId
   /** Deep-merges additional `Play` preconditions into a single page checkout. */
@@ -129,7 +129,7 @@ export const isPlayPreset = (u: unknown): u is PlayPreset<unknown> => Predicate.
 
 const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/testing/PlayPreset"): PlayPreset<R> => {
   const layer = InternalPlayPreset.buildPlayPresetLayer(config)
-  const base = Ast.makeTierHarness<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">(
+  const base = Ast.makeTierFixture<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">(
     "attempt",
     id,
     layer,
@@ -157,7 +157,7 @@ const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/testing/Pl
  * Creates a composable `"attempt"`-tier {@link PlayPreset} providing
  * {@link Play.Play}.
  *
- * If an {@link ServerHarness.AppServer} is present in context and
+ * If an {@link AppServer.AppServer} is present in context and
  * `context.baseUrl` is not explicitly set, `AppServer.url` is automatically
  * injected as `baseUrl`.
  *
@@ -184,7 +184,7 @@ export const open = <RRoutes = never, RDialogs = never, RFailure = never>(
 }
 
 /**
- * Creates an `"attempt"`-tier harness checking out an isolated raw
+ * Creates an `"attempt"`-tier fixture checking out an isolated raw
  * {@link Page.Page} from {@link BrowserPool.BrowserPool}.
  *
  * @stability experimental
@@ -193,15 +193,15 @@ export const open = <RRoutes = never, RDialogs = never, RFailure = never>(
  */
 export const page = (
   options?: BrowserContext.ContextOptions | undefined
-): Harness.Harness<Page.Page, BrowserError.BrowserError, BrowserPool.BrowserPool, "attempt", "live"> =>
-  Ast.makeTierHarness(
+): Fixture.Fixture<Page.Page, BrowserError.BrowserError, BrowserPool.BrowserPool, "attempt", "live"> =>
+  Ast.makeTierFixture(
     "attempt",
     "kurogo/testing/Page",
     Layer.effect(
       Page.Page,
       Effect.gen(function*() {
         const pool = yield* BrowserPool.BrowserPool
-        const appServer = yield* Effect.serviceOption(ServerHarness.AppServer)
+        const appServer = yield* Effect.serviceOption(AppServer.AppServer)
         const baseUrl = options?.baseUrl ?? (Option.isSome(appServer) ? appServer.value.url : undefined)
         const merged: BrowserContext.ContextOptions | undefined = options !== undefined || baseUrl !== undefined
           ? {
@@ -217,7 +217,7 @@ export const page = (
   )
 
 /**
- * Creates an `"attempt"`-tier harness mounting an `effect/ui` `Case` via
+ * Creates an `"attempt"`-tier fixture mounting an `effect/ui` `Case` via
  * {@link Workbench.Workbench} and providing {@link Play.Play}.
  *
  * @stability experimental
@@ -236,7 +236,7 @@ export const workbench = <
       readonly context?: BrowserContext.ContextOptions | undefined
     })
     | undefined
-): Harness.Harness<
+): Fixture.Fixture<
   Play.Play,
   Play.PlayError,
   Workbench.Workbench | RRoutes | RDialogs | RFailure,
@@ -244,7 +244,7 @@ export const workbench = <
   "live"
 > => {
   const caseName = Predicate.isString(target) ? target : target.name
-  return Ast.makeTierHarness(
+  return Ast.makeTierFixture(
     "attempt",
     `kurogo/testing/WorkbenchCase/${caseName}`,
     Layer.effect(
@@ -257,7 +257,7 @@ export const workbench = <
 }
 
 /**
- * Creates a shared `"run"`-tier {@link Workbench.Workbench} harness targeting
+ * Creates a shared `"run"`-tier {@link Workbench.Workbench} fixture targeting
  * a static URL (leaving {@link BrowserPool.BrowserPool} open for matrix swapping).
  *
  * @stability experimental
@@ -271,8 +271,8 @@ export const workbenchUrl = (
     readonly bare?: boolean | undefined
     readonly waitForReady?: boolean | undefined
   } | undefined
-): Harness.Harness<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live"> =>
-  Harness.run(
+): Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live"> =>
+  Fixture.run(
     options?.id ?? `kurogo/testing/Workbench(${url})`,
     Workbench.layer({
       url,
@@ -283,8 +283,8 @@ export const workbenchUrl = (
   )
 
 /**
- * Derives a {@link Workbench.Workbench} harness directly from an
- * {@link ServerHarness.AppServer} harness, forwarding its dynamic URL into
+ * Derives a {@link Workbench.Workbench} fixture directly from an
+ * {@link AppServer.AppServer} fixture, forwarding its dynamic URL into
  * `Workbench.layer(...)` while keeping {@link BrowserPool.BrowserPool} open for
  * cross-browser `Spec.matrix` branches.
  *
@@ -293,15 +293,15 @@ export const workbenchUrl = (
  * @since 0.1.0
  */
 export const workbenchFromServer = <E, In, T extends "run" | "suite">(
-  server: Harness.Harness<ServerHarness.AppServer, E, In, T, "any" | "live">,
+  server: Fixture.Fixture<AppServer.AppServer, E, In, T, "any" | "live">,
   options?: {
     readonly id?: string | undefined
     readonly bare?: boolean | undefined
     readonly waitForReady?: boolean | undefined
   } | undefined
-): Harness.Harness<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live"> => {
+): Fixture.Fixture<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live"> => {
   const wbLayer = Layer.unwrap(
-    Effect.map(ServerHarness.AppServer, (appServer) =>
+    Effect.map(AppServer.AppServer, (appServer) =>
       Workbench.layer({
         url: appServer.url,
         ...(options?.bare !== undefined ? { bare: options.bare } : {}),
@@ -309,58 +309,58 @@ export const workbenchFromServer = <E, In, T extends "run" | "suite">(
       }))
   )
   const id = options?.id ?? `kurogo/testing/Workbench(${server.id})`
-  return Ast.makeHarnessObject<Harness.Harness<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live">>({
+  return Ast.makeFixtureObject<Fixture.Fixture<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live">>({
     id,
     explicitId: true,
     tier: server.tier,
     clock: "live",
     capacity: { _tag: "Unbounded" },
     layer: wbLayer,
-    upstreams: [{ harness: Ast.getHarnessInternal(server), merge: false }]
+    upstreams: [{ fixture: Ast.getFixtureInternal(server), merge: false }]
   })
 }
 
-const poolCapacity = (options?: BrowserPool.PoolOptions | undefined): Harness.ResourceCapacity => {
+const poolCapacity = (options?: BrowserPool.PoolOptions | undefined): Fixture.ResourceCapacity => {
   const min = options?.min ?? 1
   const max = options?.max ?? Math.max(min, 1)
   const maxPages = options?.maxPagesPerBrowser ?? DEFAULT_MAX_PAGES_PER_BROWSER
   return { _tag: "Slots", permits: Math.max(1, max * maxPages) }
 }
 
-interface BrowserPoolHarnessOptions {
+interface BrowserPoolFixtureOptions {
   readonly id?: string | undefined
-  readonly buildTimeout?: Harness.HarnessOptions["buildTimeout"] | undefined
-  readonly teardownTimeout?: Harness.HarnessOptions["teardownTimeout"] | undefined
+  readonly buildTimeout?: Fixture.FixtureOptions["buildTimeout"] | undefined
+  readonly teardownTimeout?: Fixture.FixtureOptions["teardownTimeout"] | undefined
 }
 
-const makeBrowserPoolHarness = <In>(
+const makeBrowserPoolFixture = <In>(
   defaultId: string,
   layer: Layer.Layer<BrowserPool.BrowserPool, never, In>,
   poolOpts: BrowserPool.PoolOptions,
-  harnessOpts: BrowserPoolHarnessOptions
-): Harness.Harness<BrowserPool.BrowserPool, never, In, "run", "live"> =>
-  Harness.run(
-    harnessOpts.id ?? defaultId,
+  fixtureOpts: BrowserPoolFixtureOptions
+): Fixture.Fixture<BrowserPool.BrowserPool, never, In, "run", "live"> =>
+  Fixture.run(
+    fixtureOpts.id ?? defaultId,
     layer,
     {
       clock: "live",
       capacity: poolCapacity(poolOpts),
-      buildTimeout: harnessOpts.buildTimeout ?? "30 seconds",
-      teardownTimeout: harnessOpts.teardownTimeout ?? "15 seconds"
+      buildTimeout: fixtureOpts.buildTimeout ?? "30 seconds",
+      teardownTimeout: fixtureOpts.teardownTimeout ?? "15 seconds"
     }
   )
 
 /**
- * Creates a `"run"`-tier Chromium {@link BrowserPool.BrowserPool} harness with
- * automatically derived {@link Harness.ResourceCapacity} permits.
+ * Creates a `"run"`-tier Chromium {@link BrowserPool.BrowserPool} fixture with
+ * automatically derived {@link Fixture.ResourceCapacity} permits.
  *
  * @stability experimental
  * @category browsers
  * @since 0.1.0
  */
 export const chromium = (
-  options?: (Chromium.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolHarnessOptions) | undefined
-): Harness.Harness<
+  options?: (Chromium.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolFixtureOptions) | undefined
+): Fixture.Fixture<
   BrowserPool.BrowserPool,
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem,
@@ -368,7 +368,7 @@ export const chromium = (
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
-  return makeBrowserPoolHarness(
+  return makeBrowserPoolFixture(
     "kurogo/testing/BrowserPool/Chromium",
     Chromium.layerPool(poolOpts),
     poolOpts,
@@ -377,16 +377,16 @@ export const chromium = (
 }
 
 /**
- * Creates a `"run"`-tier Firefox {@link BrowserPool.BrowserPool} harness with
- * automatically derived {@link Harness.ResourceCapacity} permits.
+ * Creates a `"run"`-tier Firefox {@link BrowserPool.BrowserPool} fixture with
+ * automatically derived {@link Fixture.ResourceCapacity} permits.
  *
  * @stability experimental
  * @category browsers
  * @since 0.1.0
  */
 export const firefox = (
-  options?: (Firefox.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolHarnessOptions) | undefined
-): Harness.Harness<
+  options?: (Firefox.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolFixtureOptions) | undefined
+): Fixture.Fixture<
   BrowserPool.BrowserPool,
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Socket.WebSocketConstructor,
@@ -394,7 +394,7 @@ export const firefox = (
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
-  return makeBrowserPoolHarness(
+  return makeBrowserPoolFixture(
     "kurogo/testing/BrowserPool/Firefox",
     Firefox.layerPool(poolOpts),
     poolOpts,
@@ -403,16 +403,16 @@ export const firefox = (
 }
 
 /**
- * Creates a `"run"`-tier TinyBrowser {@link BrowserPool.BrowserPool} harness
- * with automatically derived {@link Harness.ResourceCapacity} permits.
+ * Creates a `"run"`-tier TinyBrowser {@link BrowserPool.BrowserPool} fixture
+ * with automatically derived {@link Fixture.ResourceCapacity} permits.
  *
  * @stability experimental
  * @category browsers
  * @since 0.1.0
  */
 export const tinyBrowser = (
-  options?: (TinyBrowser.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolHarnessOptions) | undefined
-): Harness.Harness<
+  options?: (TinyBrowser.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolFixtureOptions) | undefined
+): Fixture.Fixture<
   BrowserPool.BrowserPool,
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Socket.WebSocketConstructor,
@@ -420,7 +420,7 @@ export const tinyBrowser = (
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
-  return makeBrowserPoolHarness(
+  return makeBrowserPoolFixture(
     "kurogo/testing/BrowserPool/TinyBrowser",
     TinyBrowser.layerPool(poolOpts),
     poolOpts,
@@ -429,8 +429,8 @@ export const tinyBrowser = (
 }
 
 /**
- * Attaches an {@link ServerHarness.AppServer} harness's URL directly as
- * `defaultContext.baseUrl` on a {@link BrowserPool.BrowserPool} harness.
+ * Attaches an {@link AppServer.AppServer} fixture's URL directly as
+ * `defaultContext.baseUrl` on a {@link BrowserPool.BrowserPool} fixture.
  *
  * @stability experimental
  * @category combinators
@@ -438,41 +438,41 @@ export const tinyBrowser = (
  */
 export const withAppServer: {
   <E, In, T extends "run" | "suite">(
-    server: Harness.Harness<ServerHarness.AppServer, E, In, T, "any" | "live">
-  ): <EPool, InPool, TPool extends Harness.Tier>(
+    server: Fixture.Fixture<AppServer.AppServer, E, In, T, "any" | "live">
+  ): <EPool, InPool, TPool extends Fixture.Tier>(
     pool:
-      & Harness.Harness<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
-      & Harness.TierOrder<T, TPool>
-  ) => Harness.Harness<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">
-  <EPool, InPool, TPool extends Harness.Tier, E, In, T extends "run" | "suite">(
+      & Fixture.Fixture<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
+      & Fixture.TierOrder<T, TPool>
+  ) => Fixture.Fixture<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">
+  <EPool, InPool, TPool extends Fixture.Tier, E, In, T extends "run" | "suite">(
     pool:
-      & Harness.Harness<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
-      & Harness.TierOrder<T, TPool>,
-    server: Harness.Harness<ServerHarness.AppServer, E, In, T, "any" | "live">
-  ): Harness.Harness<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">
+      & Fixture.Fixture<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
+      & Fixture.TierOrder<T, TPool>,
+    server: Fixture.Fixture<AppServer.AppServer, E, In, T, "any" | "live">
+  ): Fixture.Fixture<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">
 } = Function.dual(
   2,
   (
-    pool: Harness.Harness<BrowserPool.BrowserPool, unknown, unknown, Harness.Tier, "any" | "live">,
-    server: Harness.Harness<ServerHarness.AppServer, unknown, unknown, "run" | "suite", "any" | "live">
+    pool: Fixture.Fixture<BrowserPool.BrowserPool, unknown, unknown, Fixture.Tier, "any" | "live">,
+    server: Fixture.Fixture<AppServer.AppServer, unknown, unknown, "run" | "suite", "any" | "live">
   ) => {
-    const poolInternal = Ast.getHarnessInternal(pool)
-    const serverInternal = Ast.getHarnessInternal(server)
+    const poolInternal = Ast.getFixtureInternal(pool)
+    const serverInternal = Ast.getFixtureInternal(server)
     const decoratedLayer = Layer.unwrap(
       Effect.map(
-        ServerHarness.AppServer,
+        AppServer.AppServer,
         (appServer) =>
           (poolInternal.layer as unknown as Layer.Layer<BrowserPool.BrowserPool, unknown, unknown>).pipe(
             BrowserPool.withDefaultContext({ baseUrl: appServer.url })
           )
       )
     )
-    return Ast.makeHarnessObject({
+    return Ast.makeFixtureObject({
       ...poolInternal,
       clock: "live",
       id: `${poolInternal.id}@${serverInternal.id}`,
       layer: decoratedLayer,
-      upstreams: [{ harness: serverInternal, merge: false }, ...poolInternal.upstreams]
+      upstreams: [{ fixture: serverInternal, merge: false }, ...poolInternal.upstreams]
     })
   }
 )

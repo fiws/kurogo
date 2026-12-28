@@ -9,15 +9,15 @@ import type * as BrowserContext from "../../BrowserContext.ts"
 import * as Intercept from "../../Intercept.ts"
 import * as InternalEncoding from "../../internal/encoding.ts"
 import type * as Page from "../../Page.ts"
-import type * as Harness from "../Harness.ts"
+import type * as Fixture from "../Fixture.ts"
 import type * as Network from "../Network.ts"
 import type * as Play from "../Play.ts"
-import type * as PlayHarness from "../PlayHarness.ts"
+import type * as PlayFixture from "../PlayFixture.ts"
 import type * as Reporter from "../Reporter.ts"
 import type * as Spec from "../Spec.ts"
 
 /** @internal */
-export const HarnessTypeId = "~kurogo/testing/Harness" as const
+export const FixtureTypeId = "~kurogo/testing/Fixture" as const
 
 /** @internal */
 export const SpecTypeId = "~kurogo/testing/Spec" as const
@@ -26,12 +26,12 @@ export const SpecTypeId = "~kurogo/testing/Spec" as const
 export const PlayPresetTypeId = "~kurogo/testing/PlayPreset" as const
 
 /** @internal */
-export const HarnessInternalSymbol = Symbol.for("kurogo/testing/HarnessInternal")
+export const FixtureInternalSymbol = Symbol.for("kurogo/testing/FixtureInternal")
 
 const SpecNodeSymbol = Symbol.for("kurogo/testing/SpecNode")
 
 /** @internal */
-export const TierRank: Readonly<Record<Harness.Tier, number>> = {
+export const TierRank: Readonly<Record<Fixture.Tier, number>> = {
   run: 0,
   suite: 1,
   test: 2,
@@ -53,31 +53,31 @@ export interface PlayPresetConfig {
 }
 
 /** @internal */
-export interface HarnessUpstreamEdge {
-  readonly harness: HarnessInternal
+export interface FixtureUpstreamEdge {
+  readonly fixture: FixtureInternal
   readonly merge: boolean
 }
 
 /** @internal */
-export interface HarnessInternal {
+export interface FixtureInternal {
   readonly id: string
   readonly explicitId: boolean
-  readonly tier: Harness.Tier
-  readonly clock: Harness.ClockMode
-  readonly capacity: Harness.ResourceCapacity
+  readonly tier: Fixture.Tier
+  readonly clock: Fixture.ClockMode
+  readonly capacity: Fixture.ResourceCapacity
   readonly buildTimeout?: Duration.Input | undefined
   readonly buildTimeoutGraceMs?: number | undefined
   readonly teardownTimeout?: Duration.Input | undefined
   readonly layer: Layer.Layer<never, unknown, unknown>
-  readonly upstreams: ReadonlyArray<HarnessUpstreamEdge>
+  readonly upstreams: ReadonlyArray<FixtureUpstreamEdge>
   readonly playPreset?: PlayPresetConfig | undefined
   readonly isTestClock?: boolean | undefined
 }
 
 /** @internal */
-export interface HarnessOverrideInternal {
+export interface FixtureOverrideInternal {
   readonly targetId: string
-  readonly replacement: HarnessInternal
+  readonly replacement: FixtureInternal
 }
 
 /** @internal */
@@ -95,14 +95,19 @@ export type TransformKind =
   | { readonly _tag: "SkipForTag"; readonly tag: string; readonly reason: string }
   | { readonly _tag: "SkipIf"; readonly predicate: () => boolean; readonly reason: string }
   | { readonly _tag: "Concurrency"; readonly mode: number | "sequential" }
-  | { readonly _tag: "Artifacts"; readonly policy: PlayHarness.ArtifactPolicy }
+  | { readonly _tag: "Artifacts"; readonly policy: PlayFixture.ArtifactPolicy }
   | { readonly _tag: "AllowZeroAssertions"; readonly reason: string }
   | { readonly _tag: "DetectLeakedFibers"; readonly enabled: boolean }
 
 /** @internal */
 export type MatrixEntryInternal =
-  | { readonly _tag: "Harness"; readonly harness: HarnessInternal }
-  | { readonly _tag: "Override"; readonly override: HarnessOverrideInternal }
+  | { readonly _tag: "Fixture"; readonly fixture: FixtureInternal }
+  | { readonly _tag: "Override"; readonly override: FixtureOverrideInternal }
+
+/** @internal */
+export type TestWrapper = (
+  effect: Effect.Effect<unknown, unknown, unknown>
+) => Effect.Effect<unknown, unknown, unknown>
 
 /** @internal */
 export type SpecNode =
@@ -129,12 +134,12 @@ export type SpecNode =
   }
   | {
     readonly _tag: "Provide"
-    readonly harness: HarnessInternal
+    readonly fixture: FixtureInternal
     readonly child: SpecNode
   }
   | {
     readonly _tag: "Override"
-    readonly overrides: ReadonlyArray<HarnessOverrideInternal>
+    readonly overrides: ReadonlyArray<FixtureOverrideInternal>
     readonly child: SpecNode
   }
   | {
@@ -145,18 +150,23 @@ export type SpecNode =
     readonly child: SpecNode
   }
   | {
+    readonly _tag: "ForEach"
+    readonly wrap: TestWrapper
+    readonly child: SpecNode
+  }
+  | {
     readonly _tag: "Transform"
     readonly transform: TransformKind
     readonly child: SpecNode
   }
 
-const mergeClockModes = (a: Harness.ClockMode, b: Harness.ClockMode): Harness.ClockMode => {
+const mergeClockModes = (a: Fixture.ClockMode, b: Fixture.ClockMode): Fixture.ClockMode => {
   if (a === "any") return b
   if (b === "any") return a
   return a === b ? a : "live"
 }
 
-const narrowerTier = (a: Harness.Tier, b: Harness.Tier): Harness.Tier => TierRank[a] <= TierRank[b] ? b : a
+const narrowerTier = (a: Fixture.Tier, b: Fixture.Tier): Fixture.Tier => TierRank[a] <= TierRank[b] ? b : a
 
 const normalizeRoutes = (
   routes: Intercept.Route<unknown> | ReadonlyArray<Intercept.Route<unknown>> | undefined
@@ -298,7 +308,7 @@ export const mergePlayPresetConfig = (
 }
 
 /** @internal */
-export const HarnessVariance = {
+export const FixtureVariance = {
   _Out: (_: unknown) => undefined,
   _E: (_: never) => _,
   _In: (_: never) => _,
@@ -311,12 +321,12 @@ const SpecVariance = {
   _C: (_: never) => _
 }
 
-const HarnessProto = {
-  [HarnessTypeId]: HarnessVariance,
+const FixtureProto = {
+  [FixtureTypeId]: FixtureVariance,
   ...Inspectable.BaseProto,
-  toJSON(this: Harness.Harness.Any) {
+  toJSON(this: Fixture.Fixture.Any) {
     return {
-      _id: "kurogo/testing/Harness",
+      _id: "kurogo/testing/Fixture",
       id: this.id,
       tier: this.tier,
       clock: this.clock
@@ -342,9 +352,9 @@ const SpecProto = {
 }
 
 /** @internal */
-export const makeHarnessObject = <H>(internal: HarnessInternal): H => {
-  const obj = Object.create(HarnessProto)
-  obj[HarnessInternalSymbol] = internal
+export const makeFixtureObject = <H>(internal: FixtureInternal): H => {
+  const obj = Object.create(FixtureProto)
+  obj[FixtureInternalSymbol] = internal
   obj.id = internal.id
   obj.tier = internal.tier
   obj.clock = internal.clock
@@ -353,25 +363,25 @@ export const makeHarnessObject = <H>(internal: HarnessInternal): H => {
 }
 
 /** @internal */
-export const makeTierHarnessInternal = <
+export const makeTierFixtureInternal = <
   Out,
   E,
   In,
-  T extends Harness.Tier,
-  C extends Harness.ClockMode
+  T extends Fixture.Tier,
+  C extends Fixture.ClockMode
 >(
   tier: T,
   id: string,
   layer: Layer.Layer<Out, E, In>,
-  options?: Harness.HarnessOptions<C> | undefined,
+  options?: Fixture.FixtureOptions<C> | undefined,
   extra?: {
     readonly explicitId?: boolean | undefined
     readonly isTestClock?: boolean | undefined
     readonly buildTimeoutGraceMs?: number | undefined
-    readonly upstreams?: ReadonlyArray<HarnessUpstreamEdge> | undefined
+    readonly upstreams?: ReadonlyArray<FixtureUpstreamEdge> | undefined
     readonly playPreset?: PlayPresetConfig | undefined
   } | undefined
-): HarnessInternal => ({
+): FixtureInternal => ({
   id,
   explicitId: extra?.explicitId ?? true,
   tier,
@@ -387,33 +397,33 @@ export const makeTierHarnessInternal = <
 })
 
 /** @internal */
-export const makeTierHarness = <
+export const makeTierFixture = <
   Out,
   E,
   In,
-  T extends Harness.Tier,
-  C extends Harness.ClockMode
+  T extends Fixture.Tier,
+  C extends Fixture.ClockMode
 >(
   tier: T,
   id: string,
   layer: Layer.Layer<Out, E, In>,
-  options?: Harness.HarnessOptions<C> | undefined,
+  options?: Fixture.FixtureOptions<C> | undefined,
   extra?: {
     readonly explicitId?: boolean | undefined
     readonly isTestClock?: boolean | undefined
     readonly buildTimeoutGraceMs?: number | undefined
-    readonly upstreams?: ReadonlyArray<HarnessUpstreamEdge> | undefined
+    readonly upstreams?: ReadonlyArray<FixtureUpstreamEdge> | undefined
     readonly playPreset?: PlayPresetConfig | undefined
   } | undefined
-): Harness.Harness<Out, E, In, T, C> =>
-  makeHarnessObject<Harness.Harness<Out, E, In, T, C>>(makeTierHarnessInternal(tier, id, layer, options, extra))
+): Fixture.Fixture<Out, E, In, T, C> =>
+  makeFixtureObject<Fixture.Fixture<Out, E, In, T, C>>(makeTierFixtureInternal(tier, id, layer, options, extra))
 
 /** @internal */
-export const getHarnessInternal = (harness: unknown): HarnessInternal => {
-  if (Predicate.hasProperty(harness, HarnessInternalSymbol)) {
-    return harness[HarnessInternalSymbol] as HarnessInternal
+export const getFixtureInternal = (fixture: unknown): FixtureInternal => {
+  if (Predicate.hasProperty(fixture, FixtureInternalSymbol)) {
+    return fixture[FixtureInternalSymbol] as FixtureInternal
   }
-  throw new TypeError("Expected a kurogo/testing Harness")
+  throw new TypeError("Expected a kurogo/testing Fixture")
 }
 
 /** @internal */
@@ -434,14 +444,14 @@ export const getSpecNode = (spec: unknown): SpecNode => {
 
 /** @internal */
 export const attachUpstream = (
-  upstream: HarnessInternal,
-  downstream: HarnessInternal,
+  upstream: FixtureInternal,
+  downstream: FixtureInternal,
   mergeUpstreams = false
-): HarnessInternal => ({
+): FixtureInternal => ({
   ...downstream,
   id: `${downstream.id}${mergeUpstreams ? "<+" : "<-"}${upstream.id}`,
   tier: mergeUpstreams ? narrowerTier(upstream.tier, downstream.tier) : downstream.tier,
   clock: mergeClockModes(upstream.clock, downstream.clock),
   // Prepend outer upstream so outer providers build before inner providers (matching Layer.provide)
-  upstreams: [{ harness: upstream, merge: mergeUpstreams }, ...downstream.upstreams]
+  upstreams: [{ fixture: upstream, merge: mergeUpstreams }, ...downstream.upstreams]
 })

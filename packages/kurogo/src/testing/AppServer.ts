@@ -1,5 +1,5 @@
 /**
- * Managed application server harnesses for `kurogo/testing`.
+ * Managed application server fixtures for `kurogo/testing`.
  *
  * All three server modes — in-process Effect `HttpServer` layers
  * ({@link inProcess}), spawned external CLI commands ({@link command}), and
@@ -10,22 +10,22 @@
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Assert, ServerHarness, Spec } from "kurogo/testing"
+ * import { AppServer, Assert, Spec } from "kurogo/testing"
  *
- * const ViteServer = ServerHarness.command("app/Vite", {
+ * const ViteServer = AppServer.command("app/Vite", {
  *   command: "pnpm",
  *   args: ["vite", "--port", "0"],
  *   ready: { _tag: "LogUrl", pattern: /Local:\s+(https?:\/\/\S+)/ },
  *   buildTimeout: "30 seconds"
  * })
  *
- * const StagingServer = ServerHarness.external("app/Staging", "http://127.0.0.1:3000", {
+ * const StagingServer = AppServer.external("app/Staging", "http://127.0.0.1:3000", {
  *   healthPath: "/health"
  * })
  *
  * export const serverSpec = Spec.test("reads dynamic server URL", () =>
  *   Effect.gen(function*() {
- *     const server = yield* ServerHarness.AppServer
+ *     const server = yield* AppServer.AppServer
  *     yield* Assert.matches(server.url, /^https?:\/\//)
  *   })).pipe(Spec.provide(ViteServer))
  *
@@ -52,7 +52,7 @@ import type * as Redacted from "effect/Redacted"
 import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
-import type * as Harness from "./Harness.ts"
+import type * as Fixture from "./Fixture.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Runtime from "./internal/runtime.ts"
 
@@ -70,7 +70,7 @@ const FORCE_KILL_REAP_HEADROOM_MS = 1250
  * @category type IDs
  * @since 0.1.0
  */
-export const ServerStartupErrorTypeId = "~kurogo/testing/ServerHarness/ServerStartupError" as const
+export const ServerStartupErrorTypeId = "~kurogo/testing/AppServer/ServerStartupError" as const
 
 /**
  * Service exposing a running application server's resolved base URL, bounded
@@ -88,15 +88,15 @@ export class AppServer extends Context.Service<AppServer, {
 }>()("kurogo/testing/AppServer") {}
 
 /**
- * Structured error raised when a `ServerHarness` fails to boot, exits
- * prematurely, or crashes mid-run.
+ * Structured error raised when an {@link AppServer} fixture fails to boot,
+ * exits prematurely, or crashes mid-run.
  *
  * @stability experimental
  * @category errors
  * @since 0.1.0
  */
 export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
-  "kurogo/testing/ServerHarness/ServerStartupError"
+  "kurogo/testing/AppServer/ServerStartupError"
 )("ServerStartupError", {
   id: Schema.String,
   reason: Schema.Literals(["exited-early", "crashed", "timeout", "spawn-failed", "invalid-address"]),
@@ -108,8 +108,8 @@ export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
 
   override get message(): string {
     const header = this.exitCode !== undefined
-      ? `Server harness "${this.id}" failed (${this.reason}, exitCode=${this.exitCode})`
-      : `Server harness "${this.id}" failed (${this.reason})`
+      ? `App server "${this.id}" failed (${this.reason}, exitCode=${this.exitCode})`
+      : `App server "${this.id}" failed (${this.reason})`
     const parts = [header]
     if (this.cause !== undefined) {
       const formatted = Runtime.formatUnknown(this.cause)
@@ -165,7 +165,7 @@ export type ReadinessProbe =
  * @category models
  * @since 0.1.0
  */
-export interface CommandServerOptions<R = never, T extends Harness.Tier = "run"> {
+export interface CommandServerOptions<R = never, T extends Fixture.Tier = "run"> {
   readonly command: string
   readonly args?: ReadonlyArray<string> | undefined
   readonly cwd?: string | undefined
@@ -270,7 +270,7 @@ const formatHttpAddress = (address: HttpServer.HttpServer["Service"]["address"])
 /**
  * Wraps an in-process Effect `HttpServer` layer (such as `HttpRouter.serve(...)`
  * backed by `NodeHttpServer.layer(createServer, { port: 0 })`) as a typed
- * {@link AppServer} harness.
+ * {@link AppServer} fixture.
  *
  * **Details**
  *
@@ -291,8 +291,8 @@ export const inProcess: {
       readonly buildTimeout?: Duration.Input | undefined
       readonly teardownTimeout?: Duration.Input | undefined
     } | undefined
-  ): Harness.Harness<AppServer, E | ServerStartupError, R, "run", "live">
-  <E, R, T extends Harness.Tier>(
+  ): Fixture.Fixture<AppServer, E | ServerStartupError, R, "run", "live">
+  <E, R, T extends Fixture.Tier>(
     id: string,
     serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
     options: {
@@ -300,8 +300,8 @@ export const inProcess: {
       readonly buildTimeout?: Duration.Input | undefined
       readonly teardownTimeout?: Duration.Input | undefined
     }
-  ): Harness.Harness<AppServer, E | ServerStartupError, R, T, "live">
-  <E, R, T extends Harness.Tier = "run">(
+  ): Fixture.Fixture<AppServer, E | ServerStartupError, R, T, "live">
+  <E, R, T extends Fixture.Tier = "run">(
     id: string,
     serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
     options?: {
@@ -309,8 +309,8 @@ export const inProcess: {
       readonly buildTimeout?: Duration.Input | undefined
       readonly teardownTimeout?: Duration.Input | undefined
     } | undefined
-  ): Harness.Harness<AppServer, E | ServerStartupError, R, T | "run", "live">
-} = (<E, R, T extends Harness.Tier = "run">(
+  ): Fixture.Fixture<AppServer, E | ServerStartupError, R, T | "run", "live">
+} = (<E, R, T extends Fixture.Tier = "run">(
   id: string,
   serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
   options?: {
@@ -318,7 +318,7 @@ export const inProcess: {
     readonly buildTimeout?: Duration.Input | undefined
     readonly teardownTimeout?: Duration.Input | undefined
   } | undefined
-): Harness.Harness<AppServer, E | ServerStartupError, R, Harness.Tier, "live"> => {
+): Fixture.Fixture<AppServer, E | ServerStartupError, R, Fixture.Tier, "live"> => {
   const tier = (options?.tier ?? "run") as T
   const builtLayer: Layer.Layer<AppServer, E | ServerStartupError, R> = Layer.effect(
     AppServer,
@@ -340,7 +340,7 @@ export const inProcess: {
     })
   ).pipe(Layer.provide(serverLayer))
 
-  return Ast.makeTierHarness(tier, id, builtLayer, {
+  return Ast.makeTierFixture(tier, id, builtLayer, {
     clock: "live",
     ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
     ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
@@ -351,7 +351,7 @@ export const inProcess: {
  * Spawns an external CLI server process (`vite`, `pnpm dev`, Go/Rust binary,
  * etc.) in a managed `Scope`, waits for {@link ReadinessProbe}, drains stdout
  * and stderr continuously into a bounded ring buffer, and terminates the
- * process cleanly (SIGTERM -> `teardownTimeout` -> SIGKILL) when the harness
+ * process cleanly (SIGTERM -> `teardownTimeout` -> SIGKILL) when the fixture
  * tier closes.
  *
  * @stability experimental
@@ -362,23 +362,23 @@ export const command: {
   <R = never>(
     id: string,
     options: Omit<CommandServerOptions<R, "run">, "tier"> & { readonly tier?: undefined }
-  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, "run", "live">
-  <R = never, T extends Harness.Tier = "run">(
+  ): Fixture.Fixture<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, "run", "live">
+  <R = never, T extends Fixture.Tier = "run">(
     id: string,
     options: CommandServerOptions<R, T> & { readonly tier: T }
-  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T, "live">
-  <R = never, T extends Harness.Tier = "run">(
+  ): Fixture.Fixture<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T, "live">
+  <R = never, T extends Fixture.Tier = "run">(
     id: string,
     options: CommandServerOptions<R, T>
-  ): Harness.Harness<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T | "run", "live">
-} = (<R = never, T extends Harness.Tier = "run">(
+  ): Fixture.Fixture<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T | "run", "live">
+} = (<R = never, T extends Fixture.Tier = "run">(
   id: string,
   options: CommandServerOptions<R, T>
-): Harness.Harness<
+): Fixture.Fixture<
   AppServer,
   ServerStartupError,
   ChildProcessSpawner.ChildProcessSpawner | R,
-  Harness.Tier,
+  Fixture.Tier,
   "live"
 > => {
   const tier = (options.tier ?? "run") as T
@@ -560,7 +560,7 @@ export const command: {
     })
   )
 
-  return Ast.makeTierHarness(
+  return Ast.makeTierFixture(
     tier,
     id,
     layer,
@@ -571,8 +571,8 @@ export const command: {
 
 /**
  * Connects to an already-running server at `url`, optionally verifying a health
- * endpoint once during harness build so a down target fails fast once instead of
- * timing out every test.
+ * endpoint once during fixture build so a down target fails fast once instead
+ * of timing out every test.
  *
  * @stability experimental
  * @category constructors
@@ -586,7 +586,7 @@ export const external = (
     readonly expectedStatus?: number | ((status: number) => boolean) | undefined
     readonly buildTimeout?: Duration.Input | undefined
   } | undefined
-): Harness.Harness<AppServer, ServerStartupError, never, "run", "live"> => {
+): Fixture.Fixture<AppServer, ServerStartupError, never, "run", "live"> => {
   const buildTimeout = options?.buildTimeout ?? "10 seconds"
   const layer = Layer.effect(
     AppServer,
@@ -615,7 +615,7 @@ export const external = (
     })
   )
 
-  return Ast.makeTierHarness(
+  return Ast.makeTierFixture(
     "run",
     id,
     layer,

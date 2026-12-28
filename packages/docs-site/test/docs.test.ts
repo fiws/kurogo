@@ -52,8 +52,8 @@ describe("AppRoute", () => {
     assert.strictEqual(homeHref("quick-start"), "/#quick-start")
     assert.strictEqual(testRunnerHref(), "/test-runner")
     assert.strictEqual(
-      testRunnerHref("understanding-harnesses"),
-      "/test-runner#understanding-harnesses"
+      testRunnerHref("setup-and-cleanup-spec-lifecycles"),
+      "/test-runner#setup-and-cleanup-spec-lifecycles"
     )
     assert.strictEqual(troubleshootingHref(), "/troubleshooting")
     assert.strictEqual(
@@ -68,8 +68,8 @@ describe("AppRoute", () => {
     assert.strictEqual(resolveSiteHref("/", "quick-start"), "/#quick-start")
     assert.strictEqual(resolveSiteHref("/test-runner"), "/test-runner")
     assert.strictEqual(
-      resolveSiteHref("/test-runner", "understanding-harnesses"),
-      "/test-runner#understanding-harnesses"
+      resolveSiteHref("/test-runner", "setup-and-cleanup-spec-lifecycles"),
+      "/test-runner#setup-and-cleanup-spec-lifecycles"
     )
     assert.strictEqual(
       resolveSiteHref("/test-runner#running-from-the-cli"),
@@ -543,8 +543,8 @@ describe("buildDocsSiteData", () => {
     assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
 
     assert.strictEqual(data.testRunner.title, "Test Runner (kurogo/testing)")
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "understanding-harnesses"))
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "app-servers-serverharness"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "setup-and-cleanup-spec-lifecycles"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "app-servers-appserver"))
     assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "using-it-as-a-regular-effect-test-runner"))
     assert.isTrue(data.testRunner.codeBlocks.length >= 6)
 

@@ -716,7 +716,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       {
         id: "guide:test-runner",
         title: testRunner.title,
-        subtitle: "Guide · Harnesses, Spec, Assert, ServerHarness, PlayHarness, Runner",
+        subtitle: "Guide · Spec, Fixtures, Assert, AppServer, PlayFixture, Runner",
         kind: "guide",
         path: "/test-runner",
         hash: null,

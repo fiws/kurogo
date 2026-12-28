@@ -105,7 +105,7 @@ layer(poolLayer, {
 
 When running a `kurogo/testing` manifest in CI:
 
-- Pass `sandbox: !process.env.CI` to `PlayHarness.chromium({ sandbox: !process.env.CI })` or `PlayHarness.tinyBrowser({ sandbox: !process.env.CI })`.
+- Pass `sandbox: !process.env.CI` to `PlayFixture.chromium({ sandbox: !process.env.CI })` or `PlayFixture.tinyBrowser({ sandbox: !process.env.CI })`.
 - Pass `--forbid-only` so accidental `Spec.only` calls fail fast before any browser launches, `--json` for machine-readable `RunReport` output, and `--artifacts-dir` to persist failure screenshots, DOM snapshots, transcripts, and server logs.
 
 ```sh

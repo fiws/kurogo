@@ -20,12 +20,12 @@ const BAIL_SIGNAL = Symbol.for("kurogo/testing/BailSignal")
 
 const maxTeardownMs = (
   defaultMs: number,
-  harnesses: ReadonlyArray<Ast.HarnessInternal>
+  fixtures: ReadonlyArray<Ast.FixtureInternal>
 ): number => {
   let max = defaultMs
-  for (const h of harnesses) {
-    if (h.teardownTimeout !== undefined) {
-      const ms = Duration.toMillis(Duration.fromInputUnsafe(h.teardownTimeout))
+  for (const f of fixtures) {
+    if (f.teardownTimeout !== undefined) {
+      const ms = Duration.toMillis(Duration.fromInputUnsafe(f.teardownTimeout))
       if (ms > max) max = ms
     }
   }
@@ -78,68 +78,97 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   let bailed = false
 
   const tests = plannedRun.plannedTests
-  const inlineIds = new WeakMap<Ast.HarnessInternal, number>()
+  const inlineIds = new WeakMap<Ast.FixtureInternal, number>()
   let inlineCounter = 0
-  const overrideIds = new WeakMap<Ast.HarnessInternal, number>()
+  const overrideIds = new WeakMap<Ast.FixtureInternal, number>()
   let overrideCounter = 0
 
-  const getOverrideSeq = (h: Ast.HarnessInternal): number => {
-    let seq = overrideIds.get(h)
+  const getInlineSeq = (f: Ast.FixtureInternal): number => {
+    let seq = inlineIds.get(f)
+    if (seq === undefined) {
+      seq = ++inlineCounter
+      inlineIds.set(f, seq)
+    }
+    return seq
+  }
+
+  const getOverrideSeq = (f: Ast.FixtureInternal): number => {
+    let seq = overrideIds.get(f)
     if (seq === undefined) {
       seq = ++overrideCounter
-      overrideIds.set(h, seq)
+      overrideIds.set(f, seq)
     }
     return seq
   }
 
   const getCapacityKey = (
-    h: Ast.HarnessInternal,
+    f: Ast.FixtureInternal,
     overridesById: ReadonlyMap<string, Planner.ScopedOverride>
   ): string => {
-    const ov = overridesById.get(h.id)
-    if (ov !== undefined && ov.harness === h) {
-      return `cap:${h.id}~ov#${getOverrideSeq(h)}`
+    const ov = overridesById.get(f.id)
+    if (ov !== undefined && ov.fixture === f) {
+      return `cap:${f.id}~ov#${getOverrideSeq(f)}`
     }
-    return `cap:${h.id}`
+    if (!f.explicitId) {
+      return `cap:${f.id}#${getInlineSeq(f)}`
+    }
+    return `cap:${f.id}`
   }
 
-  const globalRunHarnesses: Array<Ast.HarnessInternal> = []
+  const globalRunFixtures: Array<Ast.FixtureInternal> = []
   const matrixTeardownByKey = new Map<string, number>()
   const matrixCounts = new Map<string, number>()
   const suiteStores = new Map<string, {
     readonly store: Stores.TierStore
-    readonly harnessId: string
+    readonly fixtureId: string
     remaining: number
   }>()
+  const sharedRegistryOrder: Array<
+    | { readonly _tag: "Suite"; readonly key: string }
+    | { readonly _tag: "MatrixRun"; readonly key: string }
+  > = []
+  const registeredSharedKeys = new Set<string>()
   const semaphores = new Map<string, Semaphore.Semaphore>()
 
   for (const test of tests) {
     if (test.config.skipReason !== undefined) continue
-    if (Planner.detectClockConflict(test.harnesses, test.overridesById) !== undefined) continue
+    if (Planner.detectClockConflict(test.fixtures, test.overridesById) !== undefined) continue
+
+    for (const entry of test.sharedOrder) {
+      const regKey = `${entry._tag}:${entry.key}`
+      if (!registeredSharedKeys.has(regKey)) {
+        registeredSharedKeys.add(regKey)
+        sharedRegistryOrder.push(
+          entry._tag === "Suite"
+            ? { _tag: "Suite", key: entry.key }
+            : { _tag: "MatrixRun", key: entry.key }
+        )
+      }
+    }
 
     for (const mk of test.matrixBindings) {
       matrixCounts.set(mk, (matrixCounts.get(mk) ?? 0) + 1)
     }
 
-    for (const sh of test.harnesses) {
-      const resolved = Planner.collectAllHarnesses([sh.harness], test.overridesById)
-      for (const h of resolved) {
-        if (h.tier === "run") {
-          const ov = test.overridesById.get(h.id)
-          const mk = ov !== undefined && ov.harness === h && ov.matrixScopeKey.length > 0
+    for (const sf of test.fixtures) {
+      const resolved = Planner.collectAllFixtures([sf.fixture], test.overridesById)
+      for (const f of resolved) {
+        if (f.tier === "run") {
+          const ov = test.overridesById.get(f.id)
+          const mk = ov !== undefined && ov.fixture === f && ov.matrixScopeKey.length > 0
             ? ov.matrixScopeKey
-            : sh.matrixScopeKey
+            : sf.matrixScopeKey
           if (mk.length > 0) {
             const prev = matrixTeardownByKey.get(mk) ?? defaultTeardownMs
-            matrixTeardownByKey.set(mk, maxTeardownMs(prev, [h]))
+            matrixTeardownByKey.set(mk, maxTeardownMs(prev, [f]))
           } else {
-            globalRunHarnesses.push(h)
+            globalRunFixtures.push(f)
           }
         }
-        if (h.capacity._tag !== "Unbounded") {
-          const semKey = getCapacityKey(h, test.overridesById)
+        if (f.capacity._tag !== "Unbounded") {
+          const semKey = getCapacityKey(f, test.overridesById)
           if (!semaphores.has(semKey)) {
-            const permits = h.capacity._tag === "Exclusive" ? 1 : Math.max(1, h.capacity.permits)
+            const permits = f.capacity._tag === "Exclusive" ? 1 : Math.max(1, f.capacity.permits)
             semaphores.set(semKey, Semaphore.makeUnsafe(permits))
           }
         }
@@ -151,10 +180,10 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       if (existing !== undefined) {
         existing.remaining += 1
       } else {
-        const tdMs = maxTeardownMs(defaultTeardownMs, [sb.harness])
+        const tdMs = maxTeardownMs(defaultTeardownMs, [sb.fixture])
         suiteStores.set(sb.key, {
           store: Stores.makeTierStore(tdMs, true),
-          harnessId: sb.harness.id,
+          fixtureId: sb.fixture.id,
           remaining: 1
         })
       }
@@ -167,7 +196,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
   }
 
-  const runStore = Stores.makeTierStore(maxTeardownMs(defaultTeardownMs, globalRunHarnesses), true)
+  const runStore = Stores.makeTierStore(maxTeardownMs(defaultTeardownMs, globalRunFixtures), true)
   const matrixRunStores = new Map<string, {
     readonly store: Stores.TierStore
     remaining: number
@@ -224,7 +253,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         return yield* recordAndEmitResult(skippedResult)
       }
 
-      const clockConflict = Planner.detectClockConflict(planned.harnesses, planned.overridesById)
+      const clockConflict = Planner.detectClockConflict(planned.fixtures, planned.overridesById)
       if (clockConflict !== undefined) {
         const conflictResult: Reporter.TestResult = {
           id: planned.id,
@@ -263,18 +292,18 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         }
       }
 
-      const allTestHarnesses = Planner.collectAllHarnesses(
-        Planner.unwrapScopedHarnesses(planned.harnesses),
+      const allTestFixtures = Planner.collectAllFixtures(
+        Planner.unwrapScopedFixtures(planned.fixtures),
         planned.overridesById
       )
       const baseTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.teardownTimeout))
       const testTeardownMs = maxTeardownMs(
         baseTeardownMs,
-        allTestHarnesses.filter((h) => h.tier === "test")
+        allTestFixtures.filter((f) => f.tier === "test")
       )
       const attemptTeardownMs = maxTeardownMs(
         baseTeardownMs,
-        allTestHarnesses.filter((h) => h.tier === "attempt")
+        allTestFixtures.filter((f) => f.tier === "attempt")
       )
       const testTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.timeout))
 
@@ -284,23 +313,23 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       // Canonical three-level lock order prevents deadlocks and head-of-line blocking:
       // Level 1: subtree concurrency bindings (held across retries & testStore teardown so
       //          sequential suites preserve strict test-by-test ordering and LIFO teardown).
-      // Level 2: harness ResourceCapacity permits (acquired per attempt before TestStarted & timeout).
+      // Level 2: fixture ResourceCapacity permits (acquired per attempt before TestStarted & timeout).
       // Level 3: global concurrency semaphore (innermost leaf lock bounding active test attempts).
       const subtreeSemaphoreKeys = Array.from(
         new Set(planned.concurrencyBindings.map((cb) => cb.key))
       ).sort()
       const capacitySemaphoreKeys = Array.from(
         new Set(
-          allTestHarnesses
-            .filter((h) => h.capacity._tag !== "Unbounded")
-            .map((h) => getCapacityKey(h, planned.overridesById))
+          allTestFixtures
+            .filter((f) => f.capacity._tag !== "Unbounded")
+            .map((f) => getCapacityKey(f, planned.overridesById))
         )
       ).sort()
 
       const withSubtreePermits = wrapSemaphores(subtreeSemaphoreKeys)
       const withCapacityPermits = wrapSemaphores(capacitySemaphoreKeys)
 
-      const buildEnv: Omit<Stores.HarnessBuildEnv, "onAppServer"> = {
+      const buildEnv: Omit<Stores.FixtureBuildEnv, "onAppServer"> = {
         overridesById: planned.overridesById,
         platformContext: platformContext as Context.Context<unknown>,
         liveClock,
@@ -448,42 +477,43 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       const decrementSharedStores = Effect.fnUntraced(function*(sharedScopeExit: Exit.Exit<unknown, unknown>) {
         if (sharedDecremented) return
         sharedDecremented = true
-        for (let i = planned.suiteBindings.length - 1; i >= 0; i--) {
-          const sb = planned.suiteBindings[i]
-          const entry = suiteStores.get(sb.key)
-          if (entry !== undefined) {
-            entry.remaining -= 1
-            if (entry.remaining === 0) {
-              suiteStores.delete(sb.key)
-              const suiteTd = yield* Stores.closeScopeWithLiveTimeout(
-                entry.store.scope,
-                sharedScopeExit,
-                liveClock,
-                entry.store.teardownBudgetMs,
-                sb.harness.id
-              )
-              if (suiteTd !== undefined) {
-                teardownFailures.push(suiteTd)
+        // Close shared suite and matrix-run stores in exact reverse lexical order (innermost first)
+        for (let i = planned.sharedOrder.length - 1; i >= 0; i--) {
+          const item = planned.sharedOrder[i]
+          if (item._tag === "Suite") {
+            const entry = suiteStores.get(item.key)
+            if (entry !== undefined) {
+              entry.remaining -= 1
+              if (entry.remaining === 0) {
+                suiteStores.delete(item.key)
+                const suiteTd = yield* Stores.closeScopeWithLiveTimeout(
+                  entry.store.scope,
+                  sharedScopeExit,
+                  liveClock,
+                  entry.store.teardownBudgetMs,
+                  item.fixtureId
+                )
+                if (suiteTd !== undefined) {
+                  teardownFailures.push(suiteTd)
+                }
               }
             }
-          }
-        }
-        for (let i = planned.matrixBindings.length - 1; i >= 0; i--) {
-          const mk = planned.matrixBindings[i]
-          const entry = matrixRunStores.get(mk)
-          if (entry !== undefined) {
-            entry.remaining -= 1
-            if (entry.remaining === 0) {
-              matrixRunStores.delete(mk)
-              const matrixTd = yield* Stores.closeScopeWithLiveTimeout(
-                entry.store.scope,
-                sharedScopeExit,
-                liveClock,
-                entry.store.teardownBudgetMs,
-                `${mk}:run`
-              )
-              if (matrixTd !== undefined) {
-                teardownFailures.push(matrixTd)
+          } else {
+            const entry = matrixRunStores.get(item.key)
+            if (entry !== undefined) {
+              entry.remaining -= 1
+              if (entry.remaining === 0) {
+                matrixRunStores.delete(item.key)
+                const matrixTd = yield* Stores.closeScopeWithLiveTimeout(
+                  entry.store.scope,
+                  sharedScopeExit,
+                  liveClock,
+                  entry.store.teardownBudgetMs,
+                  `${item.key}:run`
+                )
+                if (matrixTd !== undefined) {
+                  teardownFailures.push(matrixTd)
+                }
               }
             }
           }
@@ -586,30 +616,35 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     Effect.onExit((exit) =>
       Effect.gen(function*() {
         const scopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit) ? exit : Exit.void
-        const remainingSuites = Array.from(suiteStores.entries()).reverse()
-        suiteStores.clear()
-        for (const [, entry] of remainingSuites) {
-          const td = yield* Stores.closeScopeWithLiveTimeout(
-            entry.store.scope,
-            scopeExit,
-            liveClock,
-            entry.store.teardownBudgetMs,
-            entry.harnessId
-          )
-          if (td !== undefined) teardownFailures.push(td)
-        }
-
-        const remainingMatrixRuns = Array.from(matrixRunStores.entries()).reverse()
-        matrixRunStores.clear()
-        for (const [mk, entry] of remainingMatrixRuns) {
-          const td = yield* Stores.closeScopeWithLiveTimeout(
-            entry.store.scope,
-            scopeExit,
-            liveClock,
-            entry.store.teardownBudgetMs,
-            `${mk}:run`
-          )
-          if (td !== undefined) teardownFailures.push(td)
+        for (let i = sharedRegistryOrder.length - 1; i >= 0; i--) {
+          const item = sharedRegistryOrder[i]
+          if (item._tag === "Suite") {
+            const entry = suiteStores.get(item.key)
+            if (entry !== undefined) {
+              suiteStores.delete(item.key)
+              const td = yield* Stores.closeScopeWithLiveTimeout(
+                entry.store.scope,
+                scopeExit,
+                liveClock,
+                entry.store.teardownBudgetMs,
+                entry.fixtureId
+              )
+              if (td !== undefined) teardownFailures.push(td)
+            }
+          } else {
+            const entry = matrixRunStores.get(item.key)
+            if (entry !== undefined) {
+              matrixRunStores.delete(item.key)
+              const td = yield* Stores.closeScopeWithLiveTimeout(
+                entry.store.scope,
+                scopeExit,
+                liveClock,
+                entry.store.teardownBudgetMs,
+                `${item.key}:run`
+              )
+              if (td !== undefined) teardownFailures.push(td)
+            }
+          }
         }
 
         const runTd = yield* Stores.closeScopeWithLiveTimeout(

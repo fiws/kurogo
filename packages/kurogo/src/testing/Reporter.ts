@@ -42,7 +42,7 @@ import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Schema from "effect/Schema"
-import type * as Harness from "./Harness.ts"
+import type * as Fixture from "./Fixture.ts"
 import * as Play from "./Play.ts"
 
 /**
@@ -54,11 +54,11 @@ import * as Play from "./Play.ts"
  */
 export const FailurePhase = Schema.Literals([
   "pre-run",
-  "harness-build",
+  "fixture-build",
   "execution",
   "invariant-check",
   "teardown",
-  "harness-teardown"
+  "fixture-teardown"
 ])
 
 /**
@@ -190,22 +190,22 @@ export const TestFailure = Schema.Union([
     message: Schema.String
   }),
   Schema.Struct({
-    _tag: Schema.tag("HarnessBuildFailure"),
-    phase: Schema.Literal("harness-build"),
-    harnessId: Schema.String,
+    _tag: Schema.tag("FixtureBuildFailure"),
+    phase: Schema.Literal("fixture-build"),
+    fixtureId: Schema.String,
     tier: Schema.Literals(["run", "suite", "test", "attempt"]),
     message: Schema.String
   }),
   Schema.Struct({
-    _tag: Schema.tag("BlockedByHarness"),
-    phase: Schema.Literal("harness-build"),
-    harnessId: Schema.String,
+    _tag: Schema.tag("BlockedByFixture"),
+    phase: Schema.Literal("fixture-build"),
+    fixtureId: Schema.String,
     message: Schema.String
   }),
   Schema.Struct({
-    _tag: Schema.tag("HarnessCrashed"),
+    _tag: Schema.tag("FixtureCrashed"),
     phase: Schema.Literal("execution"),
-    harnessId: Schema.String,
+    fixtureId: Schema.String,
     message: Schema.String
   }),
   Schema.Struct({
@@ -265,8 +265,8 @@ export const TestFailure = Schema.Union([
   }),
   Schema.Struct({
     _tag: Schema.tag("TeardownFailure"),
-    phase: Schema.Literals(["teardown", "harness-teardown"]),
-    harnessId: Schema.optional(Schema.String),
+    phase: Schema.Literals(["teardown", "fixture-teardown"]),
+    fixtureId: Schema.optional(Schema.String),
     timedOut: Schema.Boolean,
     message: Schema.String
   })
@@ -382,15 +382,15 @@ export type RunReport = typeof RunReport.Type
 export type RunnerEvent =
   | { readonly _tag: "RunStarted"; readonly totalTests: number }
   | {
-    readonly _tag: "HarnessBuilt"
-    readonly harnessId: string
-    readonly tier: Harness.Tier
+    readonly _tag: "FixtureBuilt"
+    readonly fixtureId: string
+    readonly tier: Fixture.Tier
     readonly durationMs: number
     readonly branch?: string | undefined
   }
   | {
-    readonly _tag: "HarnessFailed"
-    readonly harnessId: string
+    readonly _tag: "FixtureFailed"
+    readonly fixtureId: string
     readonly failure: TestFailure
     readonly branch?: string | undefined
   }
@@ -547,15 +547,15 @@ const formatFailureBlock = (result: TestResult): string => {
 
 const firstLineOf = (text: string): string => text.split(/\r?\n/, 1)[0]?.trim() ?? ""
 
-const formatHarnessFailureBlock = (
-  harnessId: string,
+const formatFixtureFailureBlock = (
+  fixtureId: string,
   failure: TestFailure,
   branch?: string | undefined
 ): string => {
   const prefix = branch !== undefined ? `[${branch}] ` : ""
-  const tierPart = failure._tag === "HarnessBuildFailure" ? ` [${failure.tier}]` : ""
+  const tierPart = failure._tag === "FixtureBuildFailure" ? ` [${failure.tier}]` : ""
   const lines: Array<string> = [
-    `  HARNESS FAIL ${prefix}${harnessId}${tierPart}`,
+    `  FIXTURE FAIL ${prefix}${fixtureId}${tierPart}`,
     `    [${failure._tag} @ ${failure.phase}]`
   ]
   for (const line of failure.message.split(/\r?\n/)) {
@@ -579,17 +579,17 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
       switch (event._tag) {
         case "RunStarted":
           return Console.log(`kurogo/testing: running ${event.totalTests} test(s)`)
-        case "HarnessBuilt": {
+        case "FixtureBuilt": {
           if (event.tier !== "run" && event.tier !== "suite") {
             return Effect.void
           }
           const prefix = event.branch !== undefined ? `[${event.branch}] ` : ""
           return Console.log(
-            `  READY ${prefix}${event.harnessId} [${event.tier}] (${Math.round(event.durationMs)}ms)`
+            `  READY ${prefix}${event.fixtureId} [${event.tier}] (${Math.round(event.durationMs)}ms)`
           )
         }
-        case "HarnessFailed":
-          return Console.error(formatHarnessFailureBlock(event.harnessId, event.failure, event.branch))
+        case "FixtureFailed":
+          return Console.error(formatFixtureFailureBlock(event.fixtureId, event.failure, event.branch))
         case "TestFinished": {
           const r = event.result
           if (r.status === "passed") {

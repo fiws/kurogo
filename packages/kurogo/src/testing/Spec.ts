@@ -1,22 +1,27 @@
 /**
  * First-class immutable test specification AST (`Spec<R, C>`) and composable
- * scoping/branching combinators for `kurogo/testing`.
+ * lifecycle, scoping, and branching combinators for `kurogo/testing`.
  *
- * Separates **tree structure** (`Spec.suite`, `Spec.given`, `Spec.each`,
- * `Spec.provide`, `Spec.matrix`, aspects) from **test execution** (standard
- * `Effect.gen` bodies + `Spec.step` grouping). Every `Spec` tracks its required
- * Effect services `R` and {@link Harness.ClockMode} `C` at compile time.
+ * Separates **tree structure and setup lifecycles** (`Spec.suite`,
+ * `Spec.merge`, `Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`,
+ * `Spec.beforeEach`, `Spec.forEach`, `Spec.given`, `Spec.provide`,
+ * `Spec.matrix`, aspects) from **test execution** (standard `Effect.gen` bodies
+ * + `Spec.step` grouping). Every `Spec` tracks its required Effect services `R`
+ * and {@link Fixture.ClockMode} `C` at compile time.
  *
- * **Example** (Composing suites, tables, property tests, steps, and aspects)
+ * **Example** (Composing suites, plain `Layer` setup, tables, property tests, and aspects)
  *
  * ```ts
- * import { Effect, Schema } from "effect"
+ * import { Context, Effect, Layer, Schema } from "effect"
  * import { Assert, Spec } from "kurogo/testing"
+ *
+ * class Config extends Context.Service<Config, { readonly base: number }>()("example/Config") {}
  *
  * export const mathSpec = Spec.suite("math", [
  *   Spec.test("tracks hierarchical steps", () =>
  *     Effect.gen(function*() {
- *       const sum = yield* Spec.step("add", Effect.succeed(2 + 2))
+ *       const { base } = yield* Config
+ *       const sum = yield* Spec.step("add", Effect.succeed(base + 2))
  *       yield* Assert.strictEqual(sum, 4)
  *     })),
  *
@@ -27,6 +32,7 @@
  *   Spec.prop("addition commutes", [Schema.Int, Schema.Int], (a, b) =>
  *     Assert.strictEqual(a + b, b + a))
  * ]).pipe(
+ *   Spec.provideShared(Layer.succeed(Config, { base: 2 })),
  *   Spec.timeout("5 seconds"),
  *   Spec.retry(1),
  *   Spec.tag("unit")
@@ -49,10 +55,10 @@ import type * as Schedule from "effect/Schedule"
 import type * as Schema from "effect/Schema"
 import type * as Scope from "effect/Scope"
 import type * as Types from "effect/Types"
-import * as Harness from "./Harness.ts"
+import * as Fixture from "./Fixture.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Runtime from "./internal/runtime.ts"
-import type * as PlayHarness from "./PlayHarness.ts"
+import type * as PlayFixture from "./PlayFixture.ts"
 import type * as Reporter from "./Reporter.ts"
 
 /**
@@ -65,63 +71,98 @@ import type * as Reporter from "./Reporter.ts"
 export const SpecTypeId = Ast.SpecTypeId
 
 /**
- * Type identifier for a lexically scoped {@link Fixture}'s tier marker.
+ * Type identifier for a lexically scoped {@link Handle}'s tier marker.
  *
  * @stability experimental
  * @category type IDs
  * @since 0.1.0
  */
-export const FixtureTierId = "~kurogo/testing/Spec/FixtureTier" as const
+export const HandleTierId = "~kurogo/testing/Spec/HandleTier" as const
 
 /**
  * Phantom service marker recording the lifecycle tier `T` of a lexically scoped
- * {@link Fixture} created by {@link given}.
+ * {@link Handle} created by {@link given}.
  *
- * Never looked up at runtime (each fixture reads its own unique internal
+ * Never looked up at runtime (each handle reads its own unique internal
  * `Context.Service`); exists solely in the `R` channel so enclosing
- * {@link given} blocks discharge their own tier and wider-tier fixtures reject
- * narrower-tier outer fixtures at compile time.
+ * {@link given} blocks discharge their own tier and longer-lived handles reject
+ * shorter-lived outer handles at compile time.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface FixtureTier<T extends Harness.Tier = Harness.Tier> {
-  readonly [FixtureTierId]: Types.Invariant<T>
+export interface HandleTier<T extends Fixture.Tier = Fixture.Tier> {
+  readonly [HandleTierId]: Types.Invariant<T>
 }
 
 /**
  * Yieldable accessor passed to the callback of a lexical {@link given} block.
  *
- * `yield* fixture` inside descendant `Effect.gen` tests or nested {@link given}
+ * `yield* handle` inside descendant `Effect.gen` tests or nested {@link given}
  * `acquire` effects to read the scoped value `A` built at lifecycle tier `T`.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Fixture<A, T extends Harness.Tier = "attempt"> = Effect.Effect<A, never, FixtureTier<T>>
+export type Handle<A, T extends Fixture.Tier = "attempt"> = Effect.Effect<A, never, HandleTier<T>>
 
 /**
- * Tiered fixture descriptor accepted by {@link given} when configuring a
+ * Tiered setup descriptor accepted by {@link given} when configuring a
  * lifecycle tier (`"run"`, `"suite"`, `"test"`, or `"attempt"`), clock domain,
- * resource capacity, or build/teardown timeouts for a local fixture.
+ * resource capacity, or build/teardown timeouts for inline setup.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface FixtureOptions<
+export interface GivenOptions<
   A = unknown,
   E = unknown,
   R = unknown,
-  T extends Harness.Tier = Harness.Tier,
-  C extends Harness.ClockMode = Harness.ClockMode
-> extends Harness.HarnessOptions<C> {
-  /** Scoped effect producing the fixture value (or performing setup). */
+  T extends Fixture.Tier = Fixture.Tier,
+  C extends Fixture.ClockMode = Fixture.ClockMode
+> extends Fixture.FixtureOptions<C> {
+  /** Scoped effect producing the handle value (or performing setup). */
   readonly acquire: Effect.Effect<A, E, R>
   /** Lifecycle tier at which `acquire` runs. Defaults to `"attempt"`. */
   readonly tier?: T | undefined
+}
+
+/**
+ * Options for {@link provideShared} and {@link beforeAll}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ProvideLayerOptions<CH extends Fixture.ClockMode = "any"> {
+  /** Display label used in reporter output and failure messages. */
+  readonly label?: string | undefined
+  /** Clock domain required by this setup. Defaults to `"any"`. */
+  readonly clock?: CH | undefined
+  /** Scheduler concurrency permits acquired before an attempt's timeout starts. */
+  readonly capacity?: Fixture.ResourceCapacity | undefined
+  /** Maximum live-clock duration allowed to run setup. */
+  readonly buildTimeout?: Duration.Input | undefined
+  /** Maximum live-clock grace period allowed for Scope teardown finalizers. */
+  readonly teardownTimeout?: Duration.Input | undefined
+}
+
+/**
+ * Options for {@link provideEach} and {@link beforeEach}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ProvideEachOptions<CH extends Fixture.ClockMode = "any"> extends ProvideLayerOptions<CH> {
+  /**
+   * When `false`, setup runs once per logical test and stays alive across
+   * retries instead of rebuilding on each attempt. Defaults to `true`.
+   */
+  readonly freshOnRetry?: boolean | undefined
 }
 
 type CheckEffectSuccess<A> = 0 extends 1 & A ? { readonly __bodyError: "Test Effect must not succeed with `any`" }
@@ -162,7 +203,7 @@ export interface TestOptions {
   readonly retries?: number | undefined
   readonly retrySchedule?: Schedule.Schedule<unknown, Reporter.TestFailure, unknown> | undefined
   readonly tags?: ReadonlyArray<string> | undefined
-  readonly artifacts?: PlayHarness.ArtifactPolicy | undefined
+  readonly artifacts?: PlayFixture.ArtifactPolicy | undefined
   readonly allowZeroAssertions?: boolean | undefined
   readonly allowZeroAssertionsReason?: string | undefined
   readonly detectLeakedFibers?: boolean | undefined
@@ -184,7 +225,7 @@ export interface SuiteOptions {
   readonly retrySchedule?: Schedule.Schedule<unknown, Reporter.TestFailure, unknown> | undefined
   readonly tags?: ReadonlyArray<string> | undefined
   readonly concurrency?: number | "sequential" | "inherit" | undefined
-  readonly artifacts?: PlayHarness.ArtifactPolicy | undefined
+  readonly artifacts?: PlayFixture.ArtifactPolicy | undefined
   readonly allowZeroAssertions?: boolean | undefined
   readonly allowZeroAssertionsReason?: string | undefined
   readonly detectLeakedFibers?: boolean | undefined
@@ -230,13 +271,13 @@ export type PropValue<I> = I extends Arbitrary.Arbitrary<infer A> ? A
 
 /**
  * Immutable, first-class test specification requiring Effect services `R` and
- * operating in {@link Harness.ClockMode} `C`.
+ * operating in {@link Fixture.ClockMode} `C`.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export interface Spec<out R = never, out C extends Harness.ClockMode = "any">
+export interface Spec<out R = never, out C extends Fixture.ClockMode = "any">
   extends Pipeable.Pipeable, Inspectable.Inspectable
 {
   readonly [SpecTypeId]: {
@@ -259,7 +300,7 @@ export declare namespace Spec {
    * @category utility types
    * @since 0.1.0
    */
-  export type Any = Spec<unknown, Harness.ClockMode>
+  export type Any = Spec<unknown, Fixture.ClockMode>
 
   /**
    * Required Effect services `R` of `S`.
@@ -267,7 +308,7 @@ export declare namespace Spec {
    * @category utility types
    * @since 0.1.0
    */
-  export type Requirements<S> = S extends Spec<infer R, Harness.ClockMode> ? R : never
+  export type Requirements<S> = S extends Spec<infer R, Fixture.ClockMode> ? R : never
 
   /**
    * Static clock mode `C` of `S`.
@@ -287,48 +328,47 @@ export declare namespace Spec {
  */
 export const isSpec = (u: unknown): u is Spec.Any => Predicate.hasProperty(u, SpecTypeId)
 
-type CombineClockUnion<C extends Harness.ClockMode> = "live" extends C ? "virtual" extends C ? never : "live"
+type CombineClockUnion<C extends Fixture.ClockMode> = "live" extends C ? "virtual" extends C ? never : "live"
   : "virtual" extends C ? "virtual"
   : "any"
 
-type CheckChildrenClock<C extends Harness.ClockMode> = [CombineClockUnion<C>] extends [never] ? {
+type CheckChildrenClock<C extends Fixture.ClockMode> = [CombineClockUnion<C>] extends [never] ? {
     readonly __childrenClockError:
       "ClockModeConflict: cannot mix 'live' and 'virtual' TestClock specs in the same group"
   }
   : unknown
 
-type CheckHarnessesClock<C extends Harness.ClockMode> = [CombineClockUnion<C>] extends [never] ? {
-    readonly __harnessesClockError:
-      "ClockModeConflict: cannot mix 'live' and 'virtual' harnesses in the same Spec.given"
+type CheckFixturesClock<C extends Fixture.ClockMode> = [CombineClockUnion<C>] extends [never] ? {
+    readonly __fixturesClockError: "ClockModeConflict: cannot mix 'live' and 'virtual' fixtures in the same Spec.given"
   }
   : unknown
 
-type GateClockCompat<ChildClock extends Harness.ClockMode, HarnessClock extends Harness.ClockMode> =
+type GateClockCompat<ChildClock extends Fixture.ClockMode, FixtureClock extends Fixture.ClockMode> =
   [CombineClockUnion<ChildClock>] extends [never] ? unknown
-    : [CombineClockUnion<HarnessClock>] extends [never] ? unknown
-    : Harness.ClockCompat<CombineClockUnion<ChildClock>, CombineClockUnion<HarnessClock>>
+    : [CombineClockUnion<FixtureClock>] extends [never] ? unknown
+    : Fixture.ClockCompat<CombineClockUnion<ChildClock>, CombineClockUnion<FixtureClock>>
 
 type ProvideTupleR<
-  Harnesses extends ReadonlyArray<Harness.Harness.Any>,
+  Fixtures extends ReadonlyArray<Fixture.Fixture.Any>,
   R
-> = Harnesses extends readonly [
-  infer Head extends Harness.Harness.Any,
-  ...infer Tail extends ReadonlyArray<Harness.Harness.Any>
-] ? Exclude<ProvideTupleR<Tail, R>, Harness.Harness.Out<Head>> | Harness.Harness.In<Head>
+> = Fixtures extends readonly [
+  infer Head extends Fixture.Fixture.Any,
+  ...infer Tail extends ReadonlyArray<Fixture.Fixture.Any>
+] ? Exclude<ProvideTupleR<Tail, R>, Fixture.Fixture.Out<Head>> | Fixture.Fixture.In<Head>
   : R
 
-type GuaranteedHarnessOut<H> = [H] extends [never] ? never
-  : [H] extends [Harness.Harness<infer O, unknown, unknown, Harness.Tier, Harness.ClockMode>] ? O
+type GuaranteedFixtureOut<F> = [F] extends [never] ? never
+  : [F] extends [Fixture.Fixture<infer O, unknown, unknown, Fixture.Tier, Fixture.ClockMode>] ? O
   : never
 
-type HarnessPairTierError<
-  Up extends Harness.Harness.Any,
-  Down extends Harness.Harness.Any,
+type FixturePairTierError<
+  Up extends Fixture.Fixture.Any,
+  Down extends Fixture.Fixture.Any,
   Shadowed
-> = Up extends infer U extends Harness.Harness.Any
-  ? Down extends infer D extends Harness.Harness.Any
-    ? [Extract<Exclude<Harness.Harness.In<D>, Shadowed>, Harness.Harness.Out<U>>] extends [never] ? never
-    : Harness.TierOrder<Harness.Harness.TierOf<U>, Harness.Harness.TierOf<D>> extends {
+> = Up extends infer U extends Fixture.Fixture.Any
+  ? Down extends infer D extends Fixture.Fixture.Any
+    ? [Extract<Exclude<Fixture.Fixture.In<D>, Shadowed>, Fixture.Fixture.Out<U>>] extends [never] ? never
+    : Fixture.TierOrder<Fixture.Fixture.TierOf<U>, Fixture.Fixture.TierOf<D>> extends {
       readonly __tierError: infer Msg extends string
     } ? Msg
     : never
@@ -336,60 +376,60 @@ type HarnessPairTierError<
   : never
 
 type HeadAgainstTailTierError<
-  Head extends Harness.Harness.Any,
-  Tail extends ReadonlyArray<Harness.Harness.Any>,
+  Head extends Fixture.Fixture.Any,
+  Tail extends ReadonlyArray<Fixture.Fixture.Any>,
   Shadowed = never
 > = Tail extends readonly [
-  infer Next extends Harness.Harness.Any,
-  ...infer Rest extends ReadonlyArray<Harness.Harness.Any>
+  infer Next extends Fixture.Fixture.Any,
+  ...infer Rest extends ReadonlyArray<Fixture.Fixture.Any>
 ] ?
-    | HarnessPairTierError<Head, Next, Shadowed>
-    | HeadAgainstTailTierError<Head, Rest, Shadowed | GuaranteedHarnessOut<Next>>
+    | FixturePairTierError<Head, Next, Shadowed>
+    | HeadAgainstTailTierError<Head, Rest, Shadowed | GuaranteedFixtureOut<Next>>
   : Tail extends readonly [] ? never
-  : HarnessPairTierError<Head, Tail[number], Shadowed>
+  : FixturePairTierError<Head, Tail[number], Shadowed>
 
-type HarnessesTierErrors<
-  Harnesses extends ReadonlyArray<Harness.Harness.Any>
-> = Harnesses extends readonly [
-  infer Head extends Harness.Harness.Any,
-  ...infer Tail extends ReadonlyArray<Harness.Harness.Any>
-] ? HeadAgainstTailTierError<Head, Tail> | HarnessesTierErrors<Tail>
+type FixturesTierErrors<
+  Fixtures extends ReadonlyArray<Fixture.Fixture.Any>
+> = Fixtures extends readonly [
+  infer Head extends Fixture.Fixture.Any,
+  ...infer Tail extends ReadonlyArray<Fixture.Fixture.Any>
+] ? HeadAgainstTailTierError<Head, Tail> | FixturesTierErrors<Tail>
   : never
 
-type CheckHarnessesTierOrder<
-  Harnesses extends ReadonlyArray<Harness.Harness.Any>
-> = [HarnessesTierErrors<Harnesses>] extends [never] ? unknown
-  : { readonly __harnessesTierError: HarnessesTierErrors<Harnesses> }
+type CheckFixturesTierOrder<
+  Fixtures extends ReadonlyArray<Fixture.Fixture.Any>
+> = [FixturesTierErrors<Fixtures>] extends [never] ? unknown
+  : { readonly __fixturesTierError: FixturesTierErrors<Fixtures> }
 
-type ExtractFixtureTier<R> = R extends FixtureTier<infer T> ? T : never
+type ExtractHandleTier<R> = R extends HandleTier<infer T> ? T : never
 
-type CheckAcquireFixtureTiers<R, TDown extends Harness.Tier> = [ExtractFixtureTier<R>] extends [never] ? unknown
-  : Harness.TierOrder<ExtractFixtureTier<R>, TDown>
+type CheckAcquireHandleTiers<R, TDown extends Fixture.Tier> = [ExtractHandleTier<R>] extends [never] ? unknown
+  : Fixture.TierOrder<ExtractHandleTier<R>, TDown>
 
-type FixtureTierOf<Config> = "tier" extends keyof Config
+type GivenTierOf<Config> = "tier" extends keyof Config
   ? Config extends { readonly tier?: infer T } ? undefined extends T ? Exclude<T, undefined> | "attempt"
-    : [T] extends [Harness.Tier] ? T
+    : [T] extends [Fixture.Tier] ? T
     : "attempt"
   : "attempt"
   : "attempt"
 
-type FixtureClockOf<Config> = "clock" extends keyof Config
+type GivenClockOf<Config> = "clock" extends keyof Config
   ? Config extends { readonly clock?: infer C } ? undefined extends C ? Exclude<C, undefined> | "any"
-    : [C] extends [Harness.ClockMode] ? C
+    : [C] extends [Fixture.ClockMode] ? C
     : "any"
   : "any"
   : "any"
 
 /**
- * Allowed entry value for {@link matrix}: either a {@link Harness.Harness}
- * provided to that branch or a {@link Harness.HarnessOverride} swapping an
- * existing harness inside the spec.
+ * Allowed entry value for {@link matrix}: either a {@link Fixture.Fixture}
+ * provided to that branch or a {@link Fixture.FixtureOverride} swapping an
+ * existing fixture inside the spec.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type MatrixEntry = Harness.Harness.Any | Harness.HarnessOverride.Any
+export type MatrixEntry = Fixture.Fixture.Any | Fixture.FixtureOverride.Any
 
 /**
  * Configuration options for {@link matrix}.
@@ -410,16 +450,16 @@ export interface MatrixOptions {
   readonly concurrency?: "sequential" | "parallel" | undefined
 }
 
-type MatrixEntryIn<E> = E extends Harness.Harness<never, unknown, infer In, Harness.Tier, Harness.ClockMode> ? In
-  : E extends Harness.HarnessOverride<never, unknown, infer In, Harness.Tier, Harness.ClockMode> ? In
+type MatrixEntryIn<E> = E extends Fixture.Fixture<never, unknown, infer In, Fixture.Tier, Fixture.ClockMode> ? In
+  : E extends Fixture.FixtureOverride<never, unknown, infer In, Fixture.Tier, Fixture.ClockMode> ? In
   : never
 
-type MatrixEntryClock<E> = E extends Harness.Harness<never, unknown, unknown, Harness.Tier, infer C> ? C
-  : E extends Harness.HarnessOverride<never, unknown, unknown, Harness.Tier, infer C> ? C
+type MatrixEntryClock<E> = E extends Fixture.Fixture<never, unknown, unknown, Fixture.Tier, infer C> ? C
+  : E extends Fixture.FixtureOverride<never, unknown, unknown, Fixture.Tier, infer C> ? C
   : "any"
 
 type ExcludeMatrixEntryOut<R, E> = [E] extends [never] ? R
-  : E extends Harness.Harness<infer O, unknown, unknown, Harness.Tier, Harness.ClockMode> ? Exclude<R, O>
+  : E extends Fixture.Fixture<infer O, unknown, unknown, Fixture.Tier, Fixture.ClockMode> ? Exclude<R, O>
   : R
 
 type MatrixRemaining<R, Entries extends Readonly<Record<string, MatrixEntry>>> = [keyof Entries] extends [never] ? R
@@ -533,21 +573,21 @@ export const merge = <const Children extends ReadonlyArray<Spec.Any>>(
     children: children.map((child) => Ast.getSpecNode(child))
   })
 
-let nextFixtureId = 0
+let nextHandleId = 0
 
 /**
  * Unified top-down tree scoping and branching combinator.
  *
  * Accepts:
- * - A {@link Harness.Harness} or {@link PlayHarness.PlayPreset} (or a non-empty
- *   tuple of harnesses applied outer-to-inner under one suite label) with a
+ * - A {@link Fixture.Fixture} or {@link PlayFixture.PlayPreset} (or a non-empty
+ *   tuple of fixtures applied outer-to-inner under one suite label) with a
  *   children array.
- * - An inline `Effect` (default `"attempt"` tier) or {@link FixtureOptions}
+ * - An inline `Effect` (default `"attempt"` tier) or {@link GivenOptions}
  *   object (`{ tier?, acquire, clock?, capacity?, buildTimeout?, teardownTimeout? }`)
- *   with either a callback `(fixture) => children` yielding a lexically scoped
- *   {@link Fixture} handle, or a plain children array for side-effecting setup.
+ *   with either a callback `(handle) => children` yielding a lexically scoped
+ *   {@link Handle} value, or a plain children array for side-effecting setup.
  *
- * **Example** (Nested `Spec.given` fixtures across lifetimes)
+ * **Example** (Nested `Spec.given` handles across lifetimes)
  *
  * ```ts
  * import { Effect } from "effect"
@@ -585,12 +625,12 @@ export const given: {
     Out,
     E,
     In,
-    T extends Harness.Tier,
-    CH extends Harness.ClockMode,
+    T extends Fixture.Tier,
+    CH extends Fixture.ClockMode,
     const Children extends ReadonlyArray<Spec.Any>
   >(
     label: string,
-    harness: Harness.Harness<Out, E, In, T, CH>,
+    fixture: Fixture.Fixture<Out, E, In, T, CH>,
     children:
       & Children
       & CheckChildrenClock<Spec.ClockOf<Children[number]>>
@@ -598,31 +638,31 @@ export const given: {
     options?: SuiteOptions | undefined
   ): Spec<
     Exclude<Spec.Requirements<Children[number]>, Out> | In,
-    Harness.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, CH>
+    Fixture.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, CH>
   >
 
   <
-    const Harnesses extends readonly [Harness.Harness.Any, ...ReadonlyArray<Harness.Harness.Any>],
+    const Fixtures extends readonly [Fixture.Fixture.Any, ...ReadonlyArray<Fixture.Fixture.Any>],
     const Children extends ReadonlyArray<Spec.Any>
   >(
     label: string,
-    harnesses:
-      & Harnesses
-      & CheckHarnessesClock<Harness.Harness.ClockOf<Harnesses[number]>>
-      & CheckHarnessesTierOrder<Harnesses>,
+    fixtures:
+      & Fixtures
+      & CheckFixturesClock<Fixture.Fixture.ClockOf<Fixtures[number]>>
+      & CheckFixturesTierOrder<Fixtures>,
     children:
       & Children
       & CheckChildrenClock<Spec.ClockOf<Children[number]>>
       & GateClockCompat<
         Spec.ClockOf<Children[number]>,
-        CombineClockUnion<Harness.Harness.ClockOf<Harnesses[number]>>
+        CombineClockUnion<Fixture.Fixture.ClockOf<Fixtures[number]>>
       >,
     options?: SuiteOptions | undefined
   ): Spec<
-    ProvideTupleR<Harnesses, Spec.Requirements<Children[number]>>,
-    Harness.MergeClock<
+    ProvideTupleR<Fixtures, Spec.Requirements<Children[number]>>,
+    Fixture.MergeClock<
       CombineClockUnion<Spec.ClockOf<Children[number]>>,
-      CombineClockUnion<Harness.Harness.ClockOf<Harnesses[number]>>
+      CombineClockUnion<Fixture.Fixture.ClockOf<Fixtures[number]>>
     >
   >
 
@@ -630,11 +670,11 @@ export const given: {
     label: string,
     acquire: Effect.Effect<A, E, R>,
     build: (
-      fixture: Fixture<A, "attempt">
+      handle: Handle<A, "attempt">
     ) => Children & CheckChildrenClock<Types.NoInfer<Spec.ClockOf<Children[number]>>>,
     options?: SuiteOptions | undefined
   ): Spec<
-    Exclude<Spec.Requirements<Children[number]>, FixtureTier<"attempt">> | Exclude<R, Scope.Scope>,
+    Exclude<Spec.Requirements<Children[number]>, HandleTier<"attempt">> | Exclude<R, Scope.Scope>,
     CombineClockUnion<Spec.ClockOf<Children[number]>>
   >
 
@@ -649,52 +689,52 @@ export const given: {
   >
 
   <
-    const Config extends FixtureOptions,
+    const Config extends GivenOptions,
     const Children extends ReadonlyArray<Spec.Any>
   >(
     label: string,
-    fixture: Config & CheckAcquireFixtureTiers<Effect.Services<Config["acquire"]>, FixtureTierOf<Config>>,
+    setup: Config & CheckAcquireHandleTiers<Effect.Services<Config["acquire"]>, GivenTierOf<Config>>,
     build: (
-      fixture: Fixture<Effect.Success<Config["acquire"]>, FixtureTierOf<Config>>
+      handle: Handle<Effect.Success<Config["acquire"]>, GivenTierOf<Config>>
     ) =>
       & Children
       & CheckChildrenClock<Types.NoInfer<Spec.ClockOf<Children[number]>>>
-      & GateClockCompat<Types.NoInfer<Spec.ClockOf<Children[number]>>, FixtureClockOf<Config>>,
+      & GateClockCompat<Types.NoInfer<Spec.ClockOf<Children[number]>>, GivenClockOf<Config>>,
     options?: SuiteOptions | undefined
   ): Spec<
-    | Exclude<Spec.Requirements<Children[number]>, FixtureTier<FixtureTierOf<Config>>>
+    | Exclude<Spec.Requirements<Children[number]>, HandleTier<GivenTierOf<Config>>>
     | Exclude<Effect.Services<Config["acquire"]>, Scope.Scope>,
-    Harness.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, FixtureClockOf<Config>>
+    Fixture.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, GivenClockOf<Config>>
   >
 
   <
-    const Config extends FixtureOptions,
+    const Config extends GivenOptions,
     const Children extends ReadonlyArray<Spec.Any>
   >(
     label: string,
-    fixture: Config & CheckAcquireFixtureTiers<Effect.Services<Config["acquire"]>, FixtureTierOf<Config>>,
+    setup: Config & CheckAcquireHandleTiers<Effect.Services<Config["acquire"]>, GivenTierOf<Config>>,
     children:
       & Children
       & CheckChildrenClock<Spec.ClockOf<Children[number]>>
-      & GateClockCompat<Spec.ClockOf<Children[number]>, FixtureClockOf<Config>>,
+      & GateClockCompat<Spec.ClockOf<Children[number]>, GivenClockOf<Config>>,
     options?: SuiteOptions | undefined
   ): Spec<
     Spec.Requirements<Children[number]> | Exclude<Effect.Services<Config["acquire"]>, Scope.Scope>,
-    Harness.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, FixtureClockOf<Config>>
+    Fixture.MergeClock<CombineClockUnion<Spec.ClockOf<Children[number]>>, GivenClockOf<Config>>
   >
 } = ((
   label: string,
   source:
-    | Harness.Harness.Any
-    | ReadonlyArray<Harness.Harness.Any>
+    | Fixture.Fixture.Any
+    | ReadonlyArray<Fixture.Fixture.Any>
     | Effect.Effect<unknown, unknown, unknown>
-    | FixtureOptions,
+    | GivenOptions,
   childrenOrBuild:
     | ReadonlyArray<Spec.Any>
-    | ((fixture: Fixture<unknown, Harness.Tier>) => ReadonlyArray<Spec.Any>),
+    | ((handle: Handle<unknown, Fixture.Tier>) => ReadonlyArray<Spec.Any>),
   options?: SuiteOptions | undefined
 ): Spec.Any => {
-  if (Harness.isHarness(source)) {
+  if (Fixture.isFixture(source)) {
     const suiteNode: Ast.SpecNode = {
       _tag: "Suite",
       name: label,
@@ -703,7 +743,7 @@ export const given: {
     }
     return Ast.makeSpecObject(label, {
       _tag: "Provide",
-      harness: Ast.getHarnessInternal(source),
+      fixture: Ast.getFixtureInternal(source),
       child: suiteNode
     })
   }
@@ -718,38 +758,38 @@ export const given: {
     for (let i = source.length - 1; i >= 0; i--) {
       node = {
         _tag: "Provide",
-        harness: Ast.getHarnessInternal(source[i]),
+        fixture: Ast.getFixtureInternal(source[i]),
         child: node
       }
     }
     return Ast.makeSpecObject(label, node)
   }
 
-  const fixtureSource = source as Effect.Effect<unknown, unknown, unknown> | FixtureOptions
-  const isDirectEffect = Effect.isEffect(fixtureSource)
-  const tier: Harness.Tier = isDirectEffect ? "attempt" : (fixtureSource.tier ?? "attempt")
-  const acquire = isDirectEffect ? fixtureSource : fixtureSource.acquire
-  const harnessOptions: Harness.HarnessOptions<Harness.ClockMode> | undefined = isDirectEffect
+  const setupSource = source as Effect.Effect<unknown, unknown, unknown> | GivenOptions
+  const isDirectEffect = Effect.isEffect(setupSource)
+  const tier: Fixture.Tier = isDirectEffect ? "attempt" : (setupSource.tier ?? "attempt")
+  const acquire = isDirectEffect ? setupSource : setupSource.acquire
+  const fixtureOptions: Fixture.FixtureOptions<Fixture.ClockMode> | undefined = isDirectEffect
     ? undefined
     : {
-      ...(fixtureSource.clock !== undefined ? { clock: fixtureSource.clock } : {}),
-      ...(fixtureSource.capacity !== undefined ? { capacity: fixtureSource.capacity } : {}),
-      ...(fixtureSource.buildTimeout !== undefined ? { buildTimeout: fixtureSource.buildTimeout } : {}),
-      ...(fixtureSource.teardownTimeout !== undefined ? { teardownTimeout: fixtureSource.teardownTimeout } : {})
+      ...(setupSource.clock !== undefined ? { clock: setupSource.clock } : {}),
+      ...(setupSource.capacity !== undefined ? { capacity: setupSource.capacity } : {}),
+      ...(setupSource.buildTimeout !== undefined ? { buildTimeout: setupSource.buildTimeout } : {}),
+      ...(setupSource.teardownTimeout !== undefined ? { teardownTimeout: setupSource.teardownTimeout } : {})
     }
 
-  const id = `kurogo/testing/Spec/fixture/${tier}/${label}#${++nextFixtureId}`
-  let harness: Ast.HarnessInternal
+  const id = `kurogo/testing/Spec/given/${tier}/${label}#${++nextHandleId}`
+  let fixture: Ast.FixtureInternal
   let children: ReadonlyArray<Spec.Any>
 
   if (typeof childrenOrBuild === "function") {
-    const tag = Context.Service<FixtureTier<Harness.Tier>, unknown>(id)
+    const tag = Context.Service<HandleTier<Fixture.Tier>, unknown>(id)
     const layer = Layer.effect(tag, acquire)
-    harness = Ast.makeTierHarnessInternal(tier, id, layer, harnessOptions)
-    children = childrenOrBuild(tag as unknown as Fixture<unknown, Harness.Tier>)
+    fixture = Ast.makeTierFixtureInternal(tier, id, layer, fixtureOptions)
+    children = childrenOrBuild(tag as unknown as Handle<unknown, Fixture.Tier>)
   } else {
     const layer = Layer.effectDiscard(acquire)
-    harness = Ast.makeTierHarnessInternal(tier, id, layer, harnessOptions)
+    fixture = Ast.makeTierFixtureInternal(tier, id, layer, fixtureOptions)
     children = childrenOrBuild
   }
 
@@ -761,14 +801,14 @@ export const given: {
   }
   return Ast.makeSpecObject(label, {
     _tag: "Provide",
-    harness,
+    fixture,
     child: suiteNode
   })
 }) as typeof given
 
 /**
  * Expands a named table of rows into child specs under `name`, preserving full
- * `R` and normalized {@link Harness.ClockMode} inference.
+ * `R` and normalized {@link Fixture.ClockMode} inference.
  *
  * @stability experimental
  * @category constructors
@@ -793,12 +833,12 @@ export const each: {
     build: (row: Row, key: string) => Spec<R, "any" | "virtual">,
     options?: SuiteOptions | undefined
   ): Spec<R, "virtual">
-} = (<const Row, R, C extends Harness.ClockMode>(
+} = (<const Row, R, C extends Fixture.ClockMode>(
   name: string,
   rows: Readonly<Record<string, Row>>,
   build: (row: Row, key: string) => Spec<R, C>,
   options?: SuiteOptions | undefined
-): Spec<R, Harness.ClockMode> => {
+): Spec<R, Fixture.ClockMode> => {
   const children = Object.entries(rows).map(([key, row]) => {
     const built = build(row, key)
     const node = Ast.getSpecNode(built)
@@ -815,256 +855,249 @@ export const each: {
 }) as typeof each
 
 /**
- * Satisfies services `Out` in a `Spec` using a tiered {@link Harness.Harness}.
+ * Satisfies services `Out` in a `Spec` using a runner-aware
+ * {@link Fixture.Fixture} (such as `PlayFixture.chromium()`, `PlayFixture.open()`,
+ * `AppServer.command()`, or `Fixture.testClock()`).
  *
- * The harness builds and tears down at its own declared tier (`run`, `suite`,
- * `test`, or `attempt`), and clock compatibility is checked statically.
+ * The fixture builds and tears down at its own declared lifetime, and clock
+ * compatibility is checked statically.
  *
  * @stability experimental
  * @category layers
  * @since 0.1.0
  */
 export const provide: {
-  <Out, E, In, T extends Harness.Tier, CH extends Harness.ClockMode>(
-    harness: Harness.Harness<Out, E, In, T, CH>
-  ): <R, CS extends Harness.ClockMode>(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
-  ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
-  <R, CS extends Harness.ClockMode, Out, E, In, T extends Harness.Tier, CH extends Harness.ClockMode>(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
-    harness: Harness.Harness<Out, E, In, T, CH>
-  ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
+  <Out, E, In, T extends Fixture.Tier, CH extends Fixture.ClockMode>(
+    fixture: Fixture.Fixture<Out, E, In, T, CH>
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
+  ) => Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, Out, E, In, T extends Fixture.Tier, CH extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+    fixture: Fixture.Fixture<Out, E, In, T, CH>
+  ): Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
 } = Function.dual(
   2,
-  (self: Spec.Any, harness: Harness.Harness.Any): Spec.Any =>
+  (self: Spec.Any, fixture: Fixture.Fixture.Any): Spec.Any =>
     Ast.makeSpecObject(self.name, {
       _tag: "Provide",
-      harness: Ast.getHarnessInternal(harness),
+      fixture: Ast.getFixtureInternal(fixture),
       child: Ast.getSpecNode(self)
     })
 )
 
 const wrapInlineLayer = (
   self: Spec.Any,
-  tier: Harness.Tier,
+  tier: Fixture.Tier,
+  defaultLabel: string,
   layer: Layer.Layer<never, unknown, unknown>,
-  options?: {
-    readonly id?: string | undefined
-    readonly label?: string | undefined
-    readonly clock?: Harness.ClockMode | undefined
-    readonly buildTimeout?: Duration.Input | undefined
-    readonly teardownTimeout?: Duration.Input | undefined
-  } | undefined
+  options?: ProvideLayerOptions<Fixture.ClockMode> | undefined
 ): Spec.Any => {
-  const explicitId = options?.id !== undefined
-  const harness = Ast.makeTierHarnessInternal(
+  const fixture = Ast.makeTierFixtureInternal(
     tier,
-    options?.id ?? options?.label ?? `inline/${tier}`,
+    options?.label ?? defaultLabel,
     layer,
     {
       clock: options?.clock ?? "any",
+      ...(options?.capacity !== undefined ? { capacity: options.capacity } : {}),
       ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
       ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
     },
-    { explicitId }
+    { explicitId: false }
   )
   return Ast.makeSpecObject(self.name, {
     _tag: "Provide",
-    harness,
+    fixture,
     child: Ast.getSpecNode(self)
   })
 }
 
 /**
- * Shorthand providing a plain `Layer` at `"attempt"` tier (rebuilt on every
- * test execution and retry), checking {@link Harness.ClockMode} compatibility.
+ * Provides a plain Effect `Layer` built **once** for this `Spec` subtree and
+ * torn down cleanly when all tests inside it finish.
+ *
+ * Place it on the root `Spec.merge([...])` to share a resource across the whole
+ * run, on a child `Spec.suite(...)` to share it across that suite, or inside a
+ * `Spec.matrix` branch to share it per branch.
  *
  * @stability experimental
  * @category layers
  * @since 0.1.0
  */
-export const provideAttempt: {
-  <Out, E, In, CH extends Harness.ClockMode = "any">(
+export const provideShared: {
+  <Out, E, In, CH extends Fixture.ClockMode = "any">(
     layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): <R, CS extends Harness.ClockMode>(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
-  ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
-  <R, CS extends Harness.ClockMode, Out, E, In, CH extends Harness.ClockMode = "any">(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
+    options?: ProvideLayerOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
+  ) => Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode = "any">(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
     layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
+    options?: ProvideLayerOptions<CH> | undefined
+  ): Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
     self: Spec.Any,
     layer: Layer.Layer<never, unknown, unknown>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: Harness.ClockMode | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): Spec.Any => wrapInlineLayer(self, "attempt", layer, options)
+    options?: ProvideLayerOptions<Fixture.ClockMode> | undefined
+  ): Spec.Any => wrapInlineLayer(self, "suite", "provideShared", layer, options)
 )
 
 /**
- * Shorthand providing a plain `Layer` at `"test"` tier (rebuilt once per logical
- * test), checking {@link Harness.ClockMode} compatibility.
+ * Provides a plain Effect `Layer` built **fresh before every test attempt**
+ * (including retries) and torn down right after failure artifacts are captured.
+ *
+ * Pass `{ freshOnRetry: false }` to build the layer once per test and keep it
+ * alive across retries of that test.
  *
  * @stability experimental
  * @category layers
  * @since 0.1.0
  */
-export const provideTest: {
-  <Out, E, In, CH extends Harness.ClockMode = "any">(
+export const provideEach: {
+  <Out, E, In, CH extends Fixture.ClockMode = "any">(
     layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): <R, CS extends Harness.ClockMode>(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
-  ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
-  <R, CS extends Harness.ClockMode, Out, E, In, CH extends Harness.ClockMode = "any">(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
+    options?: ProvideEachOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
+  ) => Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, Out, E, In, CH extends Fixture.ClockMode = "any">(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
     layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
+    options?: ProvideEachOptions<CH> | undefined
+  ): Spec<Exclude<R, Out> | In, Fixture.MergeClock<CS, CH>>
 } = Function.dual(
   (args) => isSpec(args[0]),
   (
     self: Spec.Any,
     layer: Layer.Layer<never, unknown, unknown>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: Harness.ClockMode | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): Spec.Any => wrapInlineLayer(self, "test", layer, options)
-)
-
-/**
- * Shorthand providing a plain `Layer` at `"suite"` tier (shared across tests in
- * this subtree), checking {@link Harness.ClockMode} compatibility.
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const provideSuite: {
-  <Out, E, In, CH extends Harness.ClockMode = "any">(
-    layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): <R, CS extends Harness.ClockMode>(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
-  ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
-  <R, CS extends Harness.ClockMode, Out, E, In, CH extends Harness.ClockMode = "any">(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
-    layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
-} = Function.dual(
-  (args) => isSpec(args[0]),
-  (
-    self: Spec.Any,
-    layer: Layer.Layer<never, unknown, unknown>,
-    options?: {
-      readonly label?: string | undefined
-      readonly clock?: Harness.ClockMode | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): Spec.Any => wrapInlineLayer(self, "suite", layer, options)
-)
-
-/**
- * Shorthand providing a plain `Layer` at `"run"` tier keyed by explicit `id`
- * (shared across all specs in the run), checking {@link Harness.ClockMode}
- * compatibility.
- *
- * @stability experimental
- * @category layers
- * @since 0.1.0
- */
-export const provideRun: {
-  <Out, E, In, CH extends Harness.ClockMode = "any">(
-    id: string,
-    layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): <R, CS extends Harness.ClockMode>(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>
-  ) => Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
-  <R, CS extends Harness.ClockMode, Out, E, In, CH extends Harness.ClockMode = "any">(
-    self: Spec<R, CS> & Harness.ClockCompat<CS, CH>,
-    id: string,
-    layer: Layer.Layer<Out, E, In>,
-    options?: {
-      readonly clock?: CH | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
-  ): Spec<Exclude<R, Out> | In, Harness.MergeClock<CS, CH>>
-} = Function.dual(
-  (args) => isSpec(args[0]),
-  (
-    self: Spec.Any,
-    id: string,
-    layer: Layer.Layer<never, unknown, unknown>,
-    options?: {
-      readonly clock?: Harness.ClockMode | undefined
-      readonly buildTimeout?: Duration.Input | undefined
-      readonly teardownTimeout?: Duration.Input | undefined
-    } | undefined
+    options?: ProvideEachOptions<Fixture.ClockMode> | undefined
   ): Spec.Any =>
-    wrapInlineLayer(self, "run", layer, {
-      id,
-      clock: options?.clock,
-      buildTimeout: options?.buildTimeout,
-      teardownTimeout: options?.teardownTimeout
+    wrapInlineLayer(
+      self,
+      options?.freshOnRetry === false ? "test" : "attempt",
+      "provideEach",
+      layer,
+      options
+    )
+)
+
+/**
+ * Runs a plain scoped `Effect` **once** before any test in this `Spec` subtree.
+ * Any `Effect.acquireRelease` or `Effect.addFinalizer` cleanups run
+ * automatically when all tests in the subtree finish.
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.1.0
+ */
+export const beforeAll: {
+  <A, E, REff, CH extends Fixture.ClockMode = "any">(
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideLayerOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
+  ) => Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode = "any">(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideLayerOptions<CH> | undefined
+  ): Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
+} = Function.dual(
+  (args) => isSpec(args[0]),
+  (
+    self: Spec.Any,
+    effect: Effect.Effect<unknown, unknown, unknown>,
+    options?: ProvideLayerOptions<Fixture.ClockMode> | undefined
+  ): Spec.Any => wrapInlineLayer(self, "suite", "beforeAll", Layer.effectDiscard(effect), options)
+)
+
+/**
+ * Runs a plain scoped `Effect` **before every test attempt** (including
+ * retries). Any `Effect.acquireRelease` or `Effect.addFinalizer` cleanups run
+ * automatically right after each attempt (after failure artifacts are
+ * captured).
+ *
+ * Pass `{ freshOnRetry: false }` to run setup once per test and keep its
+ * finalizers until retries finish.
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.1.0
+ */
+export const beforeEach: {
+  <A, E, REff, CH extends Fixture.ClockMode = "any">(
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideEachOptions<CH> | undefined
+  ): <R, CS extends Fixture.ClockMode>(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>
+  ) => Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
+  <R, CS extends Fixture.ClockMode, A, E, REff, CH extends Fixture.ClockMode = "any">(
+    self: Spec<R, CS> & Fixture.ClockCompat<CS, CH>,
+    effect: Effect.Effect<A, E, REff>,
+    options?: ProvideEachOptions<CH> | undefined
+  ): Spec<R | Exclude<REff, Scope.Scope>, Fixture.MergeClock<CS, CH>>
+} = Function.dual(
+  (args) => isSpec(args[0]),
+  (
+    self: Spec.Any,
+    effect: Effect.Effect<unknown, unknown, unknown>,
+    options?: ProvideEachOptions<Fixture.ClockMode> | undefined
+  ): Spec.Any =>
+    wrapInlineLayer(
+      self,
+      options?.freshOnRetry === false ? "test" : "attempt",
+      "beforeEach",
+      Layer.effectDiscard(effect),
+      options
+    )
+)
+
+/**
+ * Low-level combinator that wraps every leaf test's `Effect` inside this
+ * `Spec`.
+ *
+ * Ideal for Effect-to-Effect wrappers such as `Effect.withSpan`,
+ * `Effect.annotateLogs`, `Logger.withMinimumLogLevel`, `Effect.provideService`,
+ * or `Effect.tapError`. For providing `Layer`s, prefer {@link provideShared} or
+ * {@link provideEach} so setup stays outside test timeouts, feeds inner setup
+ * hooks, and tears down after failure screenshots are captured.
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.1.0
+ */
+export const forEach: {
+  <R, A, E2, R2, C extends Fixture.ClockMode = "any">(
+    wrap: (test: Effect.Effect<void, unknown, R>) => Effect.Effect<A, E2, R2>
+  ): (self: Spec<R, C> & CheckEffectSuccess<A>) => Spec<Exclude<R2, Scope.Scope>, C>
+  <R, C extends Fixture.ClockMode, Ret extends Effect.Effect<void, unknown, unknown>>(
+    self: Spec<R, C>,
+    wrap: (test: Effect.Effect<void, unknown, R>) => Ret,
+    ...rest: 0 extends 1 & Ret ? [error: { readonly __bodyError: "Test body must not return `any`" }]
+      : [Ret] extends [never] ? [error: { readonly __bodyError: "Test body must return an Effect<void, E, R>" }]
+      : [unknown] extends [CheckEffectSuccess<Effect.Success<Ret>>] ? []
+      : [error: CheckEffectSuccess<Effect.Success<Ret>>]
+  ): Spec<Exclude<Effect.Services<Ret>, Scope.Scope>, C>
+} = Function.dual(
+  (args) => isSpec(args[0]),
+  (self: Spec.Any, wrap: Ast.TestWrapper): Spec.Any =>
+    Ast.makeSpecObject(self.name, {
+      _tag: "ForEach",
+      wrap,
+      child: Ast.getSpecNode(self)
     })
 )
 
 /**
- * Replaces one or more {@link Harness.Harness} nodes inside a `Spec` with typed
- * {@link Harness.HarnessOverride} replacements created via
- * {@link Harness.override}.
+ * Replaces one or more {@link Fixture.Fixture} nodes inside a `Spec` with typed
+ * {@link Fixture.FixtureOverride} replacements created via
+ * {@link Fixture.override}.
  *
  * Propagates any additional services required by the replacement layers into
- * `Spec`'s `R` channel and enforces {@link Harness.ClockMode} compatibility.
+ * `Spec`'s `R` channel and enforces {@link Fixture.ClockMode} compatibility.
  *
  * @stability experimental
  * @category layers
@@ -1073,57 +1106,57 @@ export const provideRun: {
 export const override: {
   <
     const Overrides extends readonly [
-      Harness.HarnessOverride.Any,
-      ...ReadonlyArray<Harness.HarnessOverride.Any>
+      Fixture.FixtureOverride.Any,
+      ...ReadonlyArray<Fixture.FixtureOverride.Any>
     ]
   >(
     ...overrides:
       & Overrides
-      & CheckChildrenClock<Harness.HarnessOverride.ClockOf<Overrides[number]>>
-  ): <R, CS extends Harness.ClockMode>(
+      & CheckChildrenClock<Fixture.FixtureOverride.ClockOf<Overrides[number]>>
+  ): <R, CS extends Fixture.ClockMode>(
     self:
       & Spec<R, CS>
-      & GateClockCompat<Harness.HarnessOverride.ClockOf<Overrides[number]>, CS>
+      & GateClockCompat<Fixture.FixtureOverride.ClockOf<Overrides[number]>, CS>
   ) => Spec<
-    R | Harness.HarnessOverride.In<Overrides[number]>,
-    Harness.MergeClock<CS, CombineClockUnion<Harness.HarnessOverride.ClockOf<Overrides[number]>>>
+    R | Fixture.FixtureOverride.In<Overrides[number]>,
+    Fixture.MergeClock<CS, CombineClockUnion<Fixture.FixtureOverride.ClockOf<Overrides[number]>>>
   >
   <
     R,
-    CS extends Harness.ClockMode,
+    CS extends Fixture.ClockMode,
     const Overrides extends readonly [
-      Harness.HarnessOverride.Any,
-      ...ReadonlyArray<Harness.HarnessOverride.Any>
+      Fixture.FixtureOverride.Any,
+      ...ReadonlyArray<Fixture.FixtureOverride.Any>
     ]
   >(
     self: Spec<R, CS>,
     ...overrides:
       & Overrides
-      & CheckChildrenClock<Harness.HarnessOverride.ClockOf<Overrides[number]>>
-      & GateClockCompat<Harness.HarnessOverride.ClockOf<Overrides[number]>, CS>
+      & CheckChildrenClock<Fixture.FixtureOverride.ClockOf<Overrides[number]>>
+      & GateClockCompat<Fixture.FixtureOverride.ClockOf<Overrides[number]>, CS>
   ): Spec<
-    R | Harness.HarnessOverride.In<Overrides[number]>,
-    Harness.MergeClock<CS, CombineClockUnion<Harness.HarnessOverride.ClockOf<Overrides[number]>>>
+    R | Fixture.FixtureOverride.In<Overrides[number]>,
+    Fixture.MergeClock<CS, CombineClockUnion<Fixture.FixtureOverride.ClockOf<Overrides[number]>>>
   >
 } = Function.dual(
   (args) => isSpec(args[0]),
-  (self: Spec.Any, ...overrides: ReadonlyArray<Harness.HarnessOverride.Any>): Spec.Any =>
+  (self: Spec.Any, ...overrides: ReadonlyArray<Fixture.FixtureOverride.Any>): Spec.Any =>
     Ast.makeSpecObject(self.name, {
       _tag: "Override",
       overrides: overrides.map((ov) => ({
         targetId: ov.targetId,
-        replacement: Ast.getHarnessInternal(ov.replacement)
+        replacement: Ast.getFixtureInternal(ov.replacement)
       })),
       child: Ast.getSpecNode(self)
     })
 )
 
 /**
- * Clones a `Spec` across a non-empty named matrix of harnesses or harness
+ * Clones a `Spec` across a non-empty named matrix of fixtures or fixture
  * overrides (such as Chromium and Firefox pools, viewport presets, or
- * `Harness.override` variants), tagging each branch with `${tagPrefix}:${key}`,
+ * `Fixture.override` variants), tagging each branch with `${tagPrefix}:${key}`,
  * eliminating services provided by every entry, and enforcing
- * {@link Harness.ClockMode} compatibility statically.
+ * {@link Fixture.ClockMode} compatibility statically.
  *
  * Branches with `"run"`-tier entries execute sequentially by default, closing
  * each branch's run-level resources before starting the next. Branches with
@@ -1134,9 +1167,9 @@ export const override: {
  *
  * ```ts
  * import { Effect } from "effect"
- * import { Play, PlayHarness, Spec } from "kurogo/testing"
+ * import { Play, PlayFixture, Spec } from "kurogo/testing"
  *
- * const smokeSpec = Spec.given("homepage", PlayHarness.open({ url: "http://127.0.0.1:3000" }), [
+ * const smokeSpec = Spec.given("homepage", PlayFixture.open({ url: "http://127.0.0.1:3000" }), [
  *   Spec.test("loads title", () =>
  *     Effect.gen(function*() {
  *       const play = yield* Play.Play
@@ -1145,8 +1178,8 @@ export const override: {
  * ]).pipe(
  *   Spec.matrix(
  *     {
- *       chromium: PlayHarness.chromium(),
- *       firefox: PlayHarness.firefox()
+ *       chromium: PlayFixture.chromium(),
+ *       firefox: PlayFixture.firefox()
  *     },
  *     { tagPrefix: "browser" }
  *   )
@@ -1166,15 +1199,15 @@ export const matrix: {
       & NonEmptyEntries<Entries>
       & CheckChildrenClock<MatrixEntryClock<Entries[keyof Entries]>>,
     options?: MatrixOptions | undefined
-  ): <R, CS extends Harness.ClockMode>(
+  ): <R, CS extends Fixture.ClockMode>(
     self:
       & Spec<R, CS>
       & GateClockCompat<MatrixEntryClock<Entries[keyof Entries]>, CS>
   ) => Spec<
     MatrixRemaining<R, Entries> | MatrixEntryIn<Entries[keyof Entries]>,
-    Harness.MergeClock<CS, CombineClockUnion<MatrixEntryClock<Entries[keyof Entries]>>>
+    Fixture.MergeClock<CS, CombineClockUnion<MatrixEntryClock<Entries[keyof Entries]>>>
   >
-  <R, CS extends Harness.ClockMode, const Entries extends Readonly<Record<string, MatrixEntry>>>(
+  <R, CS extends Fixture.ClockMode, const Entries extends Readonly<Record<string, MatrixEntry>>>(
     self: Spec<R, CS>,
     entries:
       & Entries
@@ -1184,7 +1217,7 @@ export const matrix: {
     options?: MatrixOptions | undefined
   ): Spec<
     MatrixRemaining<R, Entries> | MatrixEntryIn<Entries[keyof Entries]>,
-    Harness.MergeClock<CS, CombineClockUnion<MatrixEntryClock<Entries[keyof Entries]>>>
+    Fixture.MergeClock<CS, CombineClockUnion<MatrixEntryClock<Entries[keyof Entries]>>>
   >
 } = Function.dual(
   (args) => isSpec(args[0]),
@@ -1196,22 +1229,22 @@ export const matrix: {
     Ast.makeSpecObject(self.name, {
       _tag: "Matrix",
       entries: Object.entries(entries).map(([key, entry]) =>
-        Harness.isHarnessOverride(entry)
+        Fixture.isFixtureOverride(entry)
           ? [
             key,
             {
               _tag: "Override" as const,
               override: {
                 targetId: entry.targetId,
-                replacement: Ast.getHarnessInternal(entry.replacement)
+                replacement: Ast.getFixtureInternal(entry.replacement)
               }
             }
           ] as const
           : [
             key,
             {
-              _tag: "Harness" as const,
-              harness: Ast.getHarnessInternal(entry)
+              _tag: "Fixture" as const,
+              fixture: Ast.getFixtureInternal(entry)
             }
           ] as const
       ),
@@ -1221,7 +1254,7 @@ export const matrix: {
     })
 )
 
-const wrapTransform = <R, C extends Harness.ClockMode>(
+const wrapTransform = <R, C extends Fixture.ClockMode>(
   self: Spec<R, C>,
   transform: Ast.TransformKind
 ): Spec<R, C> =>
@@ -1241,11 +1274,11 @@ const wrapTransform = <R, C extends Harness.ClockMode>(
  * @since 0.1.0
  */
 export const timeout: {
-  (duration: Duration.Input): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C>
+  (duration: Duration.Input): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C> =>
     wrapTransform(self, { _tag: "Timeout", duration })
 )
 
@@ -1257,35 +1290,35 @@ export const timeout: {
  * @since 0.1.0
  */
 export const teardownTimeout: {
-  (duration: Duration.Input): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C>
+  (duration: Duration.Input): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, duration: Duration.Input): Spec<R, C> =>
     wrapTransform(self, { _tag: "TeardownTimeout", duration })
 )
 
 /**
  * Retries failing test attempts cleanly (tearing down and rebuilding all
- * `"attempt"`-tier harnesses such as `Play` and `TestClock` between attempts),
- * supporting either a retry count or an Effect `Schedule` (executed on the
- * live clock).
+ * attempt-scoped setup such as `Play`, `Spec.provideEach`, and `TestClock`
+ * between attempts), supporting either a retry count or an Effect `Schedule`
+ * (executed on the live clock).
  *
  * @stability experimental
  * @category aspects
  * @since 0.1.0
  */
 export const retry: {
-  (policy: number | Schedule.Schedule<unknown, Reporter.TestFailure, unknown>): <R, C extends Harness.ClockMode>(
+  (policy: number | Schedule.Schedule<unknown, Reporter.TestFailure, unknown>): <R, C extends Fixture.ClockMode>(
     self: Spec<R, C>
   ) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(
+  <R, C extends Fixture.ClockMode>(
     self: Spec<R, C>,
     policy: number | Schedule.Schedule<unknown, Reporter.TestFailure, unknown>
   ): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(
+  <R, C extends Fixture.ClockMode>(
     self: Spec<R, C>,
     policy: number | Schedule.Schedule<unknown, Reporter.TestFailure, unknown>
   ): Spec<R, C> =>
@@ -1304,23 +1337,23 @@ export const retry: {
  * @since 0.1.0
  */
 export const tag: {
-  (...tags: ReadonlyArray<string>): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, ...tags: ReadonlyArray<string>): Spec<R, C>
+  (...tags: ReadonlyArray<string>): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, ...tags: ReadonlyArray<string>): Spec<R, C>
 } = Function.dual(
   (args) => isSpec(args[0]),
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, ...tags: ReadonlyArray<string>): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, ...tags: ReadonlyArray<string>): Spec<R, C> =>
     wrapTransform(self, { _tag: "Tag", tags })
 )
 
 /**
  * Marks tests in this `Spec` as focused (`--forbid-only` rejects runs
- * containing focused specs before building any harnesses).
+ * containing focused specs before building any fixtures).
  *
  * @stability experimental
  * @category aspects
  * @since 0.1.0
  */
-export const only = <R, C extends Harness.ClockMode>(self: Spec<R, C>): Spec<R, C> =>
+export const only = <R, C extends Fixture.ClockMode>(self: Spec<R, C>): Spec<R, C> =>
   wrapTransform(self, { _tag: "Only" })
 
 /**
@@ -1331,11 +1364,11 @@ export const only = <R, C extends Harness.ClockMode>(self: Spec<R, C>): Spec<R, 
  * @since 0.1.0
  */
 export const skip: {
-  (reason: string): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C>
+  (reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C> =>
     wrapTransform(self, { _tag: "Skip", reason })
 )
 
@@ -1347,11 +1380,11 @@ export const skip: {
  * @since 0.1.0
  */
 export const skipForTag: {
-  (tagName: string, reason: string): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, tagName: string, reason: string): Spec<R, C>
+  (tagName: string, reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, tagName: string, reason: string): Spec<R, C>
 } = Function.dual(
   3,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, tagName: string, reason: string): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, tagName: string, reason: string): Spec<R, C> =>
     wrapTransform(self, { _tag: "SkipForTag", tag: tagName, reason })
 )
 
@@ -1363,11 +1396,11 @@ export const skipForTag: {
  * @since 0.1.0
  */
 export const skipIf: {
-  (predicate: () => boolean, reason: string): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, predicate: () => boolean, reason: string): Spec<R, C>
+  (predicate: () => boolean, reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, predicate: () => boolean, reason: string): Spec<R, C>
 } = Function.dual(
   3,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, predicate: () => boolean, reason: string): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, predicate: () => boolean, reason: string): Spec<R, C> =>
     wrapTransform(self, { _tag: "SkipIf", predicate, reason })
 )
 
@@ -1378,7 +1411,7 @@ export const skipIf: {
  * @category aspects
  * @since 0.1.0
  */
-export const sequential = <R, C extends Harness.ClockMode>(self: Spec<R, C>): Spec<R, C> =>
+export const sequential = <R, C extends Fixture.ClockMode>(self: Spec<R, C>): Spec<R, C> =>
   wrapTransform(self, { _tag: "Concurrency", mode: "sequential" })
 
 /**
@@ -1390,11 +1423,11 @@ export const sequential = <R, C extends Harness.ClockMode>(self: Spec<R, C>): Sp
  * @since 0.1.0
  */
 export const concurrency: {
-  (limit: number): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, limit: number): Spec<R, C>
+  (limit: number): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, limit: number): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, limit: number): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, limit: number): Spec<R, C> =>
     wrapTransform(self, { _tag: "Concurrency", mode: limit })
 )
 
@@ -1406,11 +1439,11 @@ export const concurrency: {
  * @since 0.1.0
  */
 export const artifacts: {
-  (policy: PlayHarness.ArtifactPolicy): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, policy: PlayHarness.ArtifactPolicy): Spec<R, C>
+  (policy: PlayFixture.ArtifactPolicy): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, policy: PlayFixture.ArtifactPolicy): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, policy: PlayHarness.ArtifactPolicy): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, policy: PlayFixture.ArtifactPolicy): Spec<R, C> =>
     wrapTransform(self, { _tag: "Artifacts", policy })
 )
 
@@ -1423,11 +1456,11 @@ export const artifacts: {
  * @since 0.1.0
  */
 export const allowZeroAssertions: {
-  (reason: string): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C>
+  (reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, reason: string): Spec<R, C> =>
     wrapTransform(self, { _tag: "AllowZeroAssertions", reason })
 )
 
@@ -1440,11 +1473,11 @@ export const allowZeroAssertions: {
  * @since 0.1.0
  */
 export const detectLeakedFibers: {
-  (enabled: boolean): <R, C extends Harness.ClockMode>(self: Spec<R, C>) => Spec<R, C>
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, enabled: boolean): Spec<R, C>
+  (enabled: boolean): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, enabled: boolean): Spec<R, C>
 } = Function.dual(
   2,
-  <R, C extends Harness.ClockMode>(self: Spec<R, C>, enabled: boolean): Spec<R, C> =>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, enabled: boolean): Spec<R, C> =>
     wrapTransform(self, { _tag: "DetectLeakedFibers", enabled })
 )
 
@@ -1482,4 +1515,4 @@ export const step: {
  * @category constructors
  * @since 0.1.0
  */
-export const runnable = <C extends Harness.ClockMode>(spec: Spec<never, C>): Spec<never, C> => spec
+export const runnable = <C extends Fixture.ClockMode>(spec: Spec<never, C>): Spec<never, C> => spec

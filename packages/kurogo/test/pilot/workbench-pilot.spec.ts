@@ -4,7 +4,7 @@ import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
 import { BrowserPool, Locator, Page } from "kurogo"
-import { Assert, Dialogs, Harness, Play, PlayHarness, Reporter, Runner, ServerHarness, Spec } from "kurogo/testing"
+import { AppServer, Assert, Dialogs, Fixture, Play, PlayFixture, Reporter, Runner, Spec } from "kurogo/testing"
 import {
   makeCdpDialogMock,
   makeCdpFrameInfo,
@@ -50,8 +50,8 @@ const TodoCases = Case.make(TodoItem, {
   saved: { props: { id: "t1" }, model: { saved: true }, layer: SaveTodo.toLayer(() => Effect.never) }
 })
 
-const makeMockPoolHarness = (id: string, onNavigate?: (url: string) => void) =>
-  Harness.run(
+const makeMockPoolFixture = (id: string, onNavigate?: (url: string) => void) =>
+  Fixture.run(
     id,
     Layer.unwrap(
       Effect.map(
@@ -88,7 +88,7 @@ const makeMockPoolHarness = (id: string, onNavigate?: (url: string) => void) =>
     { clock: "live", capacity: { _tag: "Slots", permits: 4 } }
   )
 
-const BasePlay = PlayHarness.open({
+const BasePlay = PlayFixture.open({
   failOnPageError: true,
   viewport: { width: 1280, height: 800 }
 })
@@ -103,19 +103,19 @@ const loadStatusLabel = Effect.gen(function*() {
   return "saved" as const
 })
 
-const SharedMockPool = makeMockPoolHarness("pilot/SharedMockBrowserPool")
+const SharedMockPool = makeMockPoolFixture("pilot/SharedMockBrowserPool")
 
 export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/testing", [
   Spec.test("mounts Workbench case via workbenchFromServer and outer BrowserPool", () =>
     Effect.gen(function*() {
       const seenUrls: Array<string> = []
-      const pool = makeMockPoolHarness("pilot/WbMatrixPool", (url) => seenUrls.push(url))
-      const fakeServer = ServerHarness.external("pilot/WbFakeServer", "http://127.0.0.1:5173")
-      const wb = PlayHarness.workbenchFromServer(fakeServer, { id: "pilot/WbFromServer" })
+      const pool = makeMockPoolFixture("pilot/WbMatrixPool", (url) => seenUrls.push(url))
+      const fakeServer = AppServer.external("pilot/WbFakeServer", "http://127.0.0.1:5173")
+      const wb = PlayFixture.workbenchFromServer(fakeServer, { id: "pilot/WbFromServer" })
 
       const inner = Spec.given(
         "Workbench TodoItem saved case",
-        PlayHarness.workbench(TodoCases.saved, { failOnPageError: true }),
+        PlayFixture.workbench(TodoCases.saved, { failOnPageError: true }),
         [
           Spec.test("renders saved state", () =>
             Effect.gen(function*() {
@@ -132,15 +132,15 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       yield* Assert.isTrue(seenUrls.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
     })),
 
-  Spec.test("resolves relative URLs via PlayHarness.withAppServer", () =>
+  Spec.test("resolves relative URLs via PlayFixture.withAppServer", () =>
     Effect.gen(function*() {
       const seenUrls: Array<string> = []
-      const server = ServerHarness.external("pilot/AppBase", "http://127.0.0.1:4567")
-      const pool = makeMockPoolHarness("pilot/AppBasePool", (url) => seenUrls.push(url)).pipe(
-        PlayHarness.withAppServer(server)
+      const server = AppServer.external("pilot/AppBase", "http://127.0.0.1:4567")
+      const pool = makeMockPoolFixture("pilot/AppBasePool", (url) => seenUrls.push(url)).pipe(
+        PlayFixture.withAppServer(server)
       )
 
-      const inner = Spec.given("relative page", PlayHarness.open({ url: "/dashboard" }), [
+      const inner = Spec.given("relative page", PlayFixture.open({ url: "/dashboard" }), [
         Spec.test("loads relative url against AppServer", () =>
           Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))
       ]).pipe(Spec.provide(pool))
@@ -187,14 +187,14 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
     Effect.gen(function*() {
       const poolAVisits: Array<string> = []
       const poolBVisits: Array<string> = []
-      const poolA = makeMockPoolHarness("pilot/MatrixPoolA", (url) => poolAVisits.push(url))
-      const poolB = makeMockPoolHarness("pilot/MatrixPoolB", (url) => poolBVisits.push(url))
-      const fakeServer = ServerHarness.external("pilot/MatrixFakeServer", "http://127.0.0.1:5174")
-      const wb = PlayHarness.workbenchFromServer(fakeServer, { id: "pilot/MatrixWbFromServer" })
+      const poolA = makeMockPoolFixture("pilot/MatrixPoolA", (url) => poolAVisits.push(url))
+      const poolB = makeMockPoolFixture("pilot/MatrixPoolB", (url) => poolBVisits.push(url))
+      const fakeServer = AppServer.external("pilot/MatrixFakeServer", "http://127.0.0.1:5174")
+      const wb = PlayFixture.workbenchFromServer(fakeServer, { id: "pilot/MatrixWbFromServer" })
 
       const inner = Spec.given(
         "Workbench branch",
-        PlayHarness.workbench(TodoCases.saved),
+        PlayFixture.workbench(TodoCases.saved),
         [
           Spec.test("renders saved", () =>
             Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toHaveText("saved")))
@@ -235,14 +235,14 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
   Spec.test("preserves both outer and inner onFailure hooks when coalescing adjacent PlayPresets", () =>
     Effect.gen(function*() {
       const firedHooks: Array<string> = []
-      const outer = PlayHarness.open({
+      const outer = PlayFixture.open({
         failOnPageError: true,
         onFailure: () =>
           Effect.sync(() => {
             firedHooks.push("outer")
           })
       })
-      const innerPreset = PlayHarness.open({
+      const innerPreset = PlayFixture.open({
         url: "http://127.0.0.1:3000/status",
         onFailure: () =>
           Effect.sync(() => {
@@ -322,7 +322,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
   Spec.test("flags unconsumed side-effecting Spec.given Dialogs.expect at Play scope end", () =>
     Effect.gen(function*() {
-      const dialogMockHarness = Harness.run(
+      const dialogMockFixture = Fixture.run(
         "pilot/DialogMockPool",
         Layer.unwrap(
           Effect.map(
@@ -333,7 +333,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         { clock: "live" }
       )
 
-      const inner = Spec.given("dialog page", PlayHarness.open(), [
+      const inner = Spec.given("dialog page", PlayFixture.open(), [
         Spec.given(
           "with confirm handler",
           Effect.flatMap(
@@ -344,7 +344,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             Spec.test("exits without triggering expected dialog", () => Assert.isTrue(true))
           ]
         )
-      ]).pipe(Spec.provide(dialogMockHarness))
+      ]).pipe(Spec.provide(dialogMockFixture))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
       yield* Assert.strictEqual(report.failed, 1)
@@ -366,7 +366,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         }
       })
 
-      const hungScreenshotPool = Harness.run(
+      const hungScreenshotPool = Fixture.run(
         "pilot/HungScreenshotPool",
         Layer.unwrap(
           Effect.map(
@@ -390,7 +390,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         { clock: "live" }
       )
 
-      const inner = Spec.given("slow page", PlayHarness.open({ url: "http://127.0.0.1:3000/slow" }), [
+      const inner = Spec.given("slow page", PlayFixture.open({ url: "http://127.0.0.1:3000/slow" }), [
         Spec.test("hangs inside a named step", () =>
           Spec.step(
             "waiting on stuck UI",
@@ -432,9 +432,9 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       ).pipe(Effect.provide(NodeServices.layer))
     })),
 
-  Spec.test("captures screenshot, DOM, and diagnostics for raw PlayHarness.page() on failure, timeout, and always", () =>
+  Spec.test("captures screenshot, DOM, and diagnostics for raw PlayFixture.page() on failure, timeout, and always", () =>
     Effect.gen(function*() {
-      const failingPageSpec = Spec.given("raw page fail", PlayHarness.page(), [
+      const failingPageSpec = Spec.given("raw page fail", PlayFixture.page(), [
         Spec.test("fails assertion on raw page", () =>
           Effect.gen(function*() {
             const page = yield* Page.Page
@@ -443,7 +443,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           }))
       ]).pipe(Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
 
-      const timeoutPageSpec = Spec.given("raw page timeout", PlayHarness.page(), [
+      const timeoutPageSpec = Spec.given("raw page timeout", PlayFixture.page(), [
         Spec.test("times out on raw page", () =>
           Effect.gen(function*() {
             const page = yield* Page.Page
@@ -453,7 +453,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           }))
       ]).pipe(Spec.provide(SharedMockPool), Spec.timeout("60 millis"), Spec.artifacts("on-failure"))
 
-      const alwaysPageSpec = Spec.given("raw page always", PlayHarness.page(), [
+      const alwaysPageSpec = Spec.given("raw page always", PlayFixture.page(), [
         Spec.test("passes on raw page with always policy", () =>
           Effect.gen(function*() {
             const page = yield* Page.Page
@@ -484,7 +484,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
   Spec.test("deep-merges extraHeaders, accumulates initScripts in order before navigation, and preserves base waitUntil in PlayPreset.extend", () =>
     Effect.gen(function*() {
       const commands: Array<SentCommand> = []
-      const dclOnlyPool = Harness.run(
+      const dclOnlyPool = Fixture.run(
         "pilot/PlayPresetExtendPool",
         Layer.unwrap(
           Effect.map(
@@ -528,7 +528,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         { clock: "live" }
       )
 
-      const basePreset = PlayHarness.open({
+      const basePreset = PlayFixture.open({
         url: "http://127.0.0.1:3000/base",
         extraHeaders: { "X-Base": "keep-base", "X-Shared": "base-value" },
         initScript: () => {
@@ -632,11 +632,11 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         }
       })
 
-      const inner = Spec.given("outer play", PlayHarness.open({ url: "http://127.0.0.1:3000/outer" }), [
+      const inner = Spec.given("outer play", PlayFixture.open({ url: "http://127.0.0.1:3000/outer" }), [
         Spec.given("non-adjacent barrier", Effect.succeed("gap"), () => [
           Spec.given(
             "inner play with ignored context",
-            PlayHarness.open({ context: { locale: "de-DE", colorScheme: "dark" } }),
+            PlayFixture.open({ context: { locale: "de-DE", colorScheme: "dark" } }),
             [
               Spec.test("still runs against existing Play", () =>
                 Effect.flatMap(Play.Play, (play) => play.expect(Locator.css(".status")).toBeVisible()))

@@ -10,17 +10,17 @@ import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Scope from "effect/Scope"
-import type * as Harness from "../Harness.ts"
+import * as AppServer from "../AppServer.ts"
+import type * as Fixture from "../Fixture.ts"
 import * as Play from "../Play.ts"
 import type * as Reporter from "../Reporter.ts"
-import * as ServerHarness from "../ServerHarness.ts"
 import * as Ast from "./ast.ts"
 import * as Classify from "./classify.ts"
 
 /** @internal */
 export interface TierBuildRecord {
   readonly tierContexts?: TierContexts | undefined
-  readonly appServers?: ReadonlyArray<ServerHarness.AppServer["Service"]> | undefined
+  readonly appServers?: ReadonlyArray<AppServer.AppServer["Service"]> | undefined
   readonly failure?: Reporter.TestFailure | undefined
 }
 
@@ -35,13 +35,13 @@ export interface TierStore {
 
 /**
  * Ordered sequence of tier-tagged context outputs preserving both lexical
- * outer-to-inner precedence (so inner wider-tier harnesses still shadow outer
- * narrower-tier harnesses) and narrower-to-wider tier isolation.
+ * outer-to-inner precedence (so inner wider-tier fixtures still shadow outer
+ * narrower-tier fixtures) and narrower-to-wider tier isolation.
  *
  * @internal
  */
 export type TierContexts = ReadonlyArray<{
-  readonly tier: Harness.Tier
+  readonly tier: Fixture.Tier
   readonly context: Context.Context<never>
 }>
 
@@ -51,7 +51,7 @@ export const emptyTierContexts: TierContexts = []
 /** @internal */
 export const addToTierContexts = (
   contexts: TierContexts,
-  tier: Harness.Tier,
+  tier: Fixture.Tier,
   added: Context.Context<never>
 ): TierContexts => [...contexts, { tier, context: added }]
 
@@ -61,13 +61,13 @@ export const mergeTierContexts = (a: TierContexts, b: TierContexts): TierContext
 /**
  * Merges accumulated ambient contexts in lexical insertion order for all entries
  * with rank `<= TierRank[maxTier]`, ensuring narrower-tier services can never
- * leak into wider-tier harness builds while preserving inner-wins shadowing.
+ * leak into wider-tier fixture builds while preserving inner-wins shadowing.
  *
  * @internal
  */
 export const mergeTierContextsUpTo = (
   contexts: TierContexts,
-  maxTier: Harness.Tier
+  maxTier: Fixture.Tier
 ): Context.Context<never> => {
   const maxRank = Ast.TierRank[maxTier]
   let acc = Context.empty()
@@ -105,7 +105,7 @@ const wrapTrackedMemoMap = (
 
 /**
  * Creates a `TierStore` managing single-flight deduplication via `store.entries`.
- * Each cache-miss harness build receives a fresh unparented `Layer.MemoMap` so
+ * Each cache-miss fixture build receives a fresh unparented `Layer.MemoMap` so
  * internal layer diamonds still deduplicate within that build while reusing the
  * same `Layer` object across distinct upstreams, tiers, or matrix branches never
  * returns stale cached instances.
@@ -201,7 +201,7 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
     exit: Exit.Exit<unknown, unknown>,
     liveClock: Clock.Clock,
     teardownMs: number,
-    harnessId?: string | undefined
+    fixtureId?: string | undefined
   ): Effect.fn.Return<Reporter.TestFailure | undefined> {
     const closeFiber = yield* Effect.forkDetach(Effect.exit(Scope.close(scope, exit)))
     const raceResult = yield* Effect.raceFirst(
@@ -212,10 +212,10 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
       yield* Effect.forkDetach(Fiber.interrupt(closeFiber))
       return {
         _tag: "TeardownFailure",
-        phase: harnessId !== undefined ? "harness-teardown" : "teardown",
-        ...(harnessId !== undefined ? { harnessId } : {}),
+        phase: fixtureId !== undefined ? "fixture-teardown" : "teardown",
+        ...(fixtureId !== undefined ? { fixtureId } : {}),
         timedOut: true,
-        message: `Scope teardown exceeded ${teardownMs}ms${harnessId !== undefined ? ` (${harnessId})` : ""}`
+        message: `Scope teardown exceeded ${teardownMs}ms${fixtureId !== undefined ? ` (${fixtureId})` : ""}`
       } satisfies Reporter.TestFailure
     }
     if (Exit.isFailure(raceResult.closeExit)) {
@@ -225,8 +225,8 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
       }
       return {
         _tag: "TeardownFailure",
-        phase: harnessId !== undefined ? "harness-teardown" : "teardown",
-        ...(harnessId !== undefined ? { harnessId } : {}),
+        phase: fixtureId !== undefined ? "fixture-teardown" : "teardown",
+        ...(fixtureId !== undefined ? { fixtureId } : {}),
         timedOut: false,
         message: Cause.pretty(raceResult.closeExit.cause)
       } satisfies Reporter.TestFailure
@@ -237,9 +237,9 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
 )
 
 /** @internal */
-export interface HarnessContextResult {
+export interface FixtureContextResult {
   readonly tierContexts: TierContexts
-  readonly appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>
+  readonly appServers: ReadonlyArray<AppServer.AppServer["Service"]>
   readonly failure?: Reporter.TestFailure | undefined
   readonly blocked?: boolean | undefined
 }
@@ -254,21 +254,21 @@ export interface TierStoreBundle {
 }
 
 /** @internal */
-export interface HarnessBuildEnv {
+export interface FixtureBuildEnv {
   readonly overridesById: ReadonlyMap<
     string,
-    { readonly harness: Ast.HarnessInternal; readonly matrixScopeKey: string }
+    { readonly fixture: Ast.FixtureInternal; readonly matrixScopeKey: string }
   >
   readonly platformContext: Context.Context<unknown>
   readonly liveClock: Clock.Clock
   readonly defaultTeardownMs: number
   readonly defaultTestTimeoutMs: number
-  readonly inlineIds: WeakMap<Ast.HarnessInternal, number>
+  readonly inlineIds: WeakMap<Ast.FixtureInternal, number>
   readonly nextInlineId: () => number
-  readonly overrideIds: WeakMap<Ast.HarnessInternal, number>
+  readonly overrideIds: WeakMap<Ast.FixtureInternal, number>
   readonly nextOverrideId: () => number
   readonly emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>
-  readonly onAppServer: (server: ServerHarness.AppServer["Service"]) => Effect.Effect<void>
+  readonly onAppServer: (server: AppServer.AppServer["Service"]) => Effect.Effect<void>
 }
 
 const firstLineOf = (message: string): string => {
@@ -280,57 +280,57 @@ const firstLineOf = (message: string): string => {
 }
 
 const getOverrideSeq = (
-  harness: Ast.HarnessInternal,
-  overrideIds: WeakMap<Ast.HarnessInternal, number>,
+  fixture: Ast.FixtureInternal,
+  overrideIds: WeakMap<Ast.FixtureInternal, number>,
   nextOverrideId: () => number
 ): number => {
-  let seq = overrideIds.get(harness)
+  let seq = overrideIds.get(fixture)
   if (seq === undefined) {
     seq = nextOverrideId()
-    overrideIds.set(harness, seq)
+    overrideIds.set(fixture, seq)
   }
   return seq
 }
 
 const getEffectiveUpstreamKey = (
-  rawHarness: Ast.HarnessInternal,
-  env: HarnessBuildEnv,
-  seen: Set<Ast.HarnessInternal> = new Set()
+  rawFixture: Ast.FixtureInternal,
+  env: FixtureBuildEnv,
+  seen: Set<Ast.FixtureInternal> = new Set()
 ): string => {
-  const ov = env.overridesById.get(rawHarness.id)
-  const harness = ov !== undefined ? ov.harness : rawHarness
+  const ov = env.overridesById.get(rawFixture.id)
+  const fixture = ov !== undefined ? ov.fixture : rawFixture
   const selfTag = ov !== undefined
-    ? `${harness.id}~ov#${getOverrideSeq(harness, env.overrideIds, env.nextOverrideId)}`
-    : harness.id
-  if (seen.has(harness) || harness.upstreams.length === 0) return selfTag
-  seen.add(harness)
-  const ups = harness.upstreams.map((up) => `${getEffectiveUpstreamKey(up.harness, env, seen)}${up.merge ? "+" : ""}`)
-  seen.delete(harness)
+    ? `${fixture.id}~ov#${getOverrideSeq(fixture, env.overrideIds, env.nextOverrideId)}`
+    : fixture.id
+  if (seen.has(fixture) || fixture.upstreams.length === 0) return selfTag
+  seen.add(fixture)
+  const ups = fixture.upstreams.map((up) => `${getEffectiveUpstreamKey(up.fixture, env, seen)}${up.merge ? "+" : ""}`)
+  seen.delete(fixture)
   return `${selfTag}(${ups.join(",")})`
 }
 
 const getCacheKey = (
-  harness: Ast.HarnessInternal,
+  fixture: Ast.FixtureInternal,
   isOverridden: boolean,
   effectiveMatrixKey: string,
-  env: HarnessBuildEnv,
+  env: FixtureBuildEnv,
   upstreamKeys: ReadonlyArray<string>
 ): string => {
   let baseKey: string
   if (isOverridden) {
-    baseKey = `${harness.id}~ov#${getOverrideSeq(harness, env.overrideIds, env.nextOverrideId)}`
-  } else if (harness.explicitId) {
-    baseKey = harness.id
+    baseKey = `${fixture.id}~ov#${getOverrideSeq(fixture, env.overrideIds, env.nextOverrideId)}`
+  } else if (fixture.explicitId) {
+    baseKey = fixture.id
   } else {
-    let seq = env.inlineIds.get(harness)
+    let seq = env.inlineIds.get(fixture)
     if (seq === undefined) {
       seq = env.nextInlineId()
-      env.inlineIds.set(harness, seq)
+      env.inlineIds.set(fixture, seq)
     }
-    baseKey = `${harness.id}#${seq}`
+    baseKey = `${fixture.id}#${seq}`
   }
   const parts = [baseKey]
-  if (harness.tier === "run" && effectiveMatrixKey.length > 0) {
+  if (fixture.tier === "run" && effectiveMatrixKey.length > 0) {
     parts.push(`@${effectiveMatrixKey}`)
   }
   if (upstreamKeys.length > 0) {
@@ -340,46 +340,46 @@ const getCacheKey = (
 }
 
 /**
- * Builds `rawHarness` at its declared lifecycle tier inside `stores`, keeping
+ * Builds `rawFixture` at its declared lifecycle tier inside `stores`, keeping
  * ambient services partitioned by tier (so narrower-tier services never leak
  * into wider-tier builds or wider-tier upstreams), isolating matrix-scoped
- * `"run"` harnesses in per-branch stores, and guarding single-flight cache
+ * `"run"` fixtures in per-branch stores, and guarding single-flight cache
  * construction with `Effect.uninterruptibleMask`.
  *
  * @internal
  */
-export const buildHarnessInStores = (
-  rawHarness: Ast.HarnessInternal,
+export const buildFixtureInStores = (
+  rawFixture: Ast.FixtureInternal,
   matrixScopeKey: string,
   stores: TierStoreBundle,
   tierContexts: TierContexts,
   attemptHooksContext: Context.Context<never>,
-  env: HarnessBuildEnv,
+  env: FixtureBuildEnv,
   suiteBindingKey?: string | undefined,
-  suiteBindingKeys?: ReadonlyMap<Ast.HarnessInternal, string> | undefined
-): Effect.Effect<HarnessContextResult> =>
+  suiteBindingKeys?: ReadonlyMap<Ast.FixtureInternal, string> | undefined
+): Effect.Effect<FixtureContextResult> =>
   Effect.suspend(() => {
-    const ov = env.overridesById.get(rawHarness.id)
-    const harness = ov !== undefined ? ov.harness : rawHarness
+    const ov = env.overridesById.get(rawFixture.id)
+    const fixture = ov !== undefined ? ov.fixture : rawFixture
     const isOverridden = ov !== undefined
     const effectiveMatrixKey = ov !== undefined && ov.matrixScopeKey.length > 0
       ? ov.matrixScopeKey
       : matrixScopeKey
-    const resolvedSuiteKey = suiteBindingKey ?? suiteBindingKeys?.get(harness)
-    const store: TierStore = harness.tier === "run"
+    const resolvedSuiteKey = suiteBindingKey ?? suiteBindingKeys?.get(fixture)
+    const store: TierStore = fixture.tier === "run"
       ? (effectiveMatrixKey.length > 0 ? stores.matrixRunByKey.get(effectiveMatrixKey) ?? stores.run : stores.run)
-      : harness.tier === "suite"
+      : fixture.tier === "suite"
       ? (resolvedSuiteKey !== undefined ? stores.suiteByKey.get(resolvedSuiteKey) : undefined) ?? stores.test
-      : harness.tier === "test"
+      : fixture.tier === "test"
       ? stores.test
       : stores.attempt
 
-    const isSharedTier = harness.tier === "run" || harness.tier === "suite"
-    const shouldDedupe = harness.tier !== "attempt" || (harness.explicitId && harness.playPreset === undefined)
-    const upstreamKeyList = harness.upstreams.map((up) =>
-      `${getEffectiveUpstreamKey(up.harness, env)}${up.merge ? "+" : ""}`
+    const isSharedTier = fixture.tier === "run" || fixture.tier === "suite"
+    const shouldDedupe = fixture.tier !== "attempt" || (fixture.explicitId && fixture.playPreset === undefined)
+    const upstreamKeyList = fixture.upstreams.map((up) =>
+      `${getEffectiveUpstreamKey(up.fixture, env)}${up.merge ? "+" : ""}`
     )
-    const cacheKey = getCacheKey(harness, isOverridden, effectiveMatrixKey, env, upstreamKeyList)
+    const cacheKey = getCacheKey(fixture, isOverridden, effectiveMatrixKey, env, upstreamKeyList)
 
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
@@ -395,22 +395,22 @@ export const buildHarnessInStores = (
                   tierContexts: emptyTierContexts,
                   appServers: [],
                   failure: {
-                    _tag: "BlockedByHarness",
-                    phase: "harness-build",
-                    harnessId: harness.id,
-                    message: `Blocked by failed ${harness.tier} harness "${harness.id}": ${
+                    _tag: "BlockedByFixture",
+                    phase: "fixture-build",
+                    fixtureId: fixture.id,
+                    message: `Blocked by failed ${fixture.tier} fixture "${fixture.id}": ${
                       firstLineOf(record.failure.message)
                     }`
                   },
                   blocked: true
-                } satisfies HarnessContextResult
+                } satisfies FixtureContextResult
               }
               return {
                 tierContexts: emptyTierContexts,
                 appServers: [],
                 failure: record.failure,
                 blocked: false
-              } satisfies HarnessContextResult
+              } satisfies FixtureContextResult
             }
             const cachedServers = record.appServers ?? []
             for (const srv of cachedServers) {
@@ -419,23 +419,23 @@ export const buildHarnessInStores = (
             return {
               tierContexts: record.tierContexts ?? emptyTierContexts,
               appServers: cachedServers
-            } satisfies HarnessContextResult
+            } satisfies FixtureContextResult
           }
           deferred = Deferred.makeUnsafe<TierBuildRecord>()
           store.entries.set(cacheKey, deferred)
         }
 
-        let newlyBuiltAppServer: ServerHarness.AppServer["Service"] | undefined = undefined
+        let newlyBuiltAppServer: AppServer.AppServer["Service"] | undefined = undefined
 
         const buildWork = Effect.gen(function*() {
           let mergedUpstreamTierContexts = emptyTierContexts
           let declaredUpstreamsContext = Context.empty()
           let buildTierContexts = tierContexts
-          const collectedServers: Array<ServerHarness.AppServer["Service"]> = []
+          const collectedServers: Array<AppServer.AppServer["Service"]> = []
 
-          for (const up of harness.upstreams) {
-            const upResult = yield* buildHarnessInStores(
-              up.harness,
+          for (const up of fixture.upstreams) {
+            const upResult = yield* buildFixtureInStores(
+              up.fixture,
               effectiveMatrixKey,
               stores,
               buildTierContexts,
@@ -457,31 +457,31 @@ export const buildHarnessInStores = (
           }
 
           const buildStartMs = env.liveClock.currentTimeMillisUnsafe()
-          const rawBuildTimeoutMs = harness.buildTimeout !== undefined
-            ? Duration.toMillis(Duration.fromInputUnsafe(harness.buildTimeout))
-            : harness.tier === "attempt" || harness.tier === "test"
+          const rawBuildTimeoutMs = fixture.buildTimeout !== undefined
+            ? Duration.toMillis(Duration.fromInputUnsafe(fixture.buildTimeout))
+            : fixture.tier === "attempt" || fixture.tier === "test"
             ? env.defaultTestTimeoutMs
             : undefined
           const buildTimeoutMs = rawBuildTimeoutMs !== undefined
-            ? rawBuildTimeoutMs + (harness.buildTimeoutGraceMs ?? 0)
+            ? rawBuildTimeoutMs + (fixture.buildTimeoutGraceMs ?? 0)
             : undefined
-          const buildTeardownMs = harness.teardownTimeout !== undefined
-            ? Duration.toMillis(Duration.fromInputUnsafe(harness.teardownTimeout))
+          const buildTeardownMs = fixture.teardownTimeout !== undefined
+            ? Duration.toMillis(Duration.fromInputUnsafe(fixture.teardownTimeout))
             : store.teardownBudgetMs
 
-          // Ambient context includes ONLY tiers <= harness.tier plus declared upstream outputs,
+          // Ambient context includes ONLY tiers <= fixture.tier plus declared upstream outputs,
           // so narrower-tier services can never leak into wider-tier builds.
           const ambientForTier = Context.merge(
-            mergeTierContextsUpTo(buildTierContexts, harness.tier),
+            mergeTierContextsUpTo(buildTierContexts, fixture.tier),
             declaredUpstreamsContext
           )
 
           // Only attempt-tier layers receive per-attempt RunnerHooksRef.
-          const effectiveServices = harness.tier === "attempt"
+          const effectiveServices = fixture.tier === "attempt"
             ? Context.merge(env.platformContext, Context.merge(attemptHooksContext, ambientForTier))
             : Context.merge(env.platformContext, ambientForTier)
 
-          const buildEffect = Layer.buildWithMemoMap(harness.layer, makeBuildMemoMap(store), store.scope).pipe(
+          const buildEffect = Layer.buildWithMemoMap(fixture.layer, makeBuildMemoMap(store), store.scope).pipe(
             Effect.provideContext(effectiveServices)
           )
 
@@ -520,19 +520,19 @@ export const buildHarnessInStores = (
 
           if (timedOut) {
             const failure: Reporter.TestFailure = {
-              _tag: "HarnessBuildFailure",
-              phase: "harness-build",
-              harnessId: harness.id,
-              tier: harness.tier,
-              message: `Harness "${harness.id}" build timed out after ${rawBuildTimeoutMs}ms`
+              _tag: "FixtureBuildFailure",
+              phase: "fixture-build",
+              fixtureId: fixture.id,
+              tier: fixture.tier,
+              message: `Fixture "${fixture.id}" build timed out after ${rawBuildTimeoutMs}ms`
             }
-            yield* env.emit({ _tag: "HarnessFailed", harnessId: harness.id, failure, ...branchMeta })
+            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
               failure,
               blocked: isSharedTier
-            } satisfies HarnessContextResult
+            } satisfies FixtureContextResult
           }
 
           if (Exit.isFailure(buildExit)) {
@@ -540,22 +540,22 @@ export const buildHarnessInStores = (
               return yield* Effect.failCause(buildExit.cause as Cause.Cause<never>)
             }
             const failure: Reporter.TestFailure = {
-              _tag: "HarnessBuildFailure",
-              phase: "harness-build",
-              harnessId: harness.id,
-              tier: harness.tier,
+              _tag: "FixtureBuildFailure",
+              phase: "fixture-build",
+              fixtureId: fixture.id,
+              tier: fixture.tier,
               message: Cause.pretty(buildExit.cause)
             }
-            yield* env.emit({ _tag: "HarnessFailed", harnessId: harness.id, failure, ...branchMeta })
+            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
               failure,
               blocked: isSharedTier
-            } satisfies HarnessContextResult
+            } satisfies FixtureContextResult
           }
 
-          const ownAppServer = Context.getOption(buildExit.value, ServerHarness.AppServer)
+          const ownAppServer = Context.getOption(buildExit.value, AppServer.AppServer)
           if (Option.isSome(ownAppServer)) {
             collectedServers.push(ownAppServer.value)
             newlyBuiltAppServer = ownAppServer.value
@@ -563,15 +563,15 @@ export const buildHarnessInStores = (
 
           const resultTierContexts = addToTierContexts(
             mergedUpstreamTierContexts,
-            harness.tier,
+            fixture.tier,
             buildExit.value
           )
 
           if (isSharedTier) {
             yield* env.emit({
-              _tag: "HarnessBuilt",
-              harnessId: harness.id,
-              tier: harness.tier,
+              _tag: "FixtureBuilt",
+              fixtureId: fixture.id,
+              tier: fixture.tier,
               durationMs: buildDurationMs,
               ...branchMeta
             })
@@ -579,7 +579,7 @@ export const buildHarnessInStores = (
           return {
             tierContexts: resultTierContexts,
             appServers: collectedServers
-          } satisfies HarnessContextResult
+          } satisfies FixtureContextResult
         })
 
         const workExit = yield* Effect.exit(restore(buildWork))
@@ -591,10 +591,10 @@ export const buildHarnessInStores = (
               yield* Deferred.failCause(deferred, workExit.cause)
             } else {
               const defectFailure: Reporter.TestFailure = {
-                _tag: "HarnessBuildFailure",
-                phase: "harness-build",
-                harnessId: harness.id,
-                tier: harness.tier,
+                _tag: "FixtureBuildFailure",
+                phase: "fixture-build",
+                fixtureId: fixture.id,
+                tier: fixture.tier,
                 message: Cause.pretty(workExit.cause)
               }
               yield* Deferred.succeed(deferred, { failure: defectFailure })

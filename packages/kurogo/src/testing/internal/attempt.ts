@@ -14,9 +14,9 @@ import * as Scope from "effect/Scope"
 import type * as Supervisor from "effect/Supervisor"
 import type * as TestClock from "effect/testing/TestClock"
 import * as Page from "../../Page.ts"
+import type * as AppServer from "../AppServer.ts"
 import * as Play from "../Play.ts"
 import type * as Reporter from "../Reporter.ts"
-import type * as ServerHarness from "../ServerHarness.ts"
 import type * as Spec from "../Spec.ts"
 import * as Classify from "./classify.ts"
 import * as Planner from "./planner.ts"
@@ -57,7 +57,7 @@ export interface ExecuteAttemptParams {
   readonly attemptNumber: number
   readonly stores: Stores.TierStoreBundle
   readonly getOuterScopes: () => ReadonlyArray<Scope.Scope>
-  readonly buildEnv: Omit<Stores.HarnessBuildEnv, "onAppServer">
+  readonly buildEnv: Omit<Stores.FixtureBuildEnv, "onAppServer">
   readonly fsOption: Option.Option<FileSystem.FileSystem>
   readonly artifactsRoot: string | undefined
   readonly cliSeed: number | undefined
@@ -116,7 +116,7 @@ const makeWriteArtifact = (
   })
 
 const collectServerLogs = Effect.fnUntraced(function*(
-  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>
+  appServers: ReadonlyArray<AppServer.AppServer["Service"]>
 ): Effect.fn.Return<Array<string>> {
   const serverLogs: Array<string> = []
   for (const srv of appServers) {
@@ -133,7 +133,7 @@ const collectServerLogs = Effect.fnUntraced(function*(
 
 const captureServerLogsArtifact = Effect.fnUntraced(function*(
   prefix: string,
-  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>,
+  appServers: ReadonlyArray<AppServer.AppServer["Service"]>,
   writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
 ) {
   if (appServers.length === 0) return
@@ -147,7 +147,7 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
   page: Page.Page,
   prefix: string,
   diagnosticsPayload: Record<string, unknown>,
-  appServers: ReadonlyArray<ServerHarness.AppServer["Service"]>,
+  appServers: ReadonlyArray<AppServer.AppServer["Service"]>,
   liveClock: Clock.Clock,
   probeBudgetMs: number,
   writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
@@ -280,11 +280,11 @@ export const executeAttempt = Effect.fnUntraced(function*(
   >()
   // Refcounted map handles duplicate concurrent/nested step labels safely
   const activeStepLabelCounts = new Map<string, number>()
-  const appServerSet = new Set<ServerHarness.AppServer["Service"]>()
-  const serverCrashDeferred = Deferred.makeUnsafe<ServerHarness.ServerStartupError>()
+  const appServerSet = new Set<AppServer.AppServer["Service"]>()
+  const serverCrashDeferred = Deferred.makeUnsafe<AppServer.ServerStartupError>()
   const crashWatchScope = Scope.makeUnsafe()
 
-  const buildEnv: Stores.HarnessBuildEnv = {
+  const buildEnv: Stores.FixtureBuildEnv = {
     ...baseBuildEnv,
     onAppServer: (server) =>
       Effect.suspend(() => {
@@ -437,23 +437,23 @@ export const executeAttempt = Effect.fnUntraced(function*(
       )
     })
 
-  const toCrashFailure = (error: ServerHarness.ServerStartupError): Reporter.TestFailure => ({
-    _tag: "HarnessCrashed",
+  const toCrashFailure = (error: AppServer.ServerStartupError): Reporter.TestFailure => ({
+    _tag: "FixtureCrashed",
     phase: "execution",
-    harnessId: error.id,
+    fixtureId: error.id,
     message: error.message
   })
 
-  const pollCrashedServer: Effect.Effect<Option.Option<ServerHarness.ServerStartupError>> = Effect.flatMap(
+  const pollCrashedServer: Effect.Effect<Option.Option<AppServer.ServerStartupError>> = Effect.flatMap(
     Deferred.poll(serverCrashDeferred),
     (opt) => Option.isSome(opt) ? Effect.map(opt.value, Option.some) : Effect.succeed(Option.none())
   )
 
   const attemptWork = Effect.gen(function*() {
-    // Build harnesses in lexical outer-to-inner order while partitioning outputs into
+    // Build fixtures in lexical outer-to-inner order while partitioning outputs into
     // TierContexts: outer cross-tier provideMerge services remain visible to inner
     // wider-tier consumers, while narrower-tier services never leak into wider tiers.
-    for (const entry of planned.harnesses) {
+    for (const entry of planned.fixtures) {
       const preCrash = yield* pollCrashedServer
       if (Option.isSome(preCrash)) {
         buildFailure = toCrashFailure(preCrash.value)
@@ -462,8 +462,8 @@ export const executeAttempt = Effect.fnUntraced(function*(
       }
       const buildRace = yield* Effect.raceFirst(
         Effect.map(
-          Stores.buildHarnessInStores(
-            entry.harness,
+          Stores.buildFixtureInStores(
+            entry.fixture,
             entry.matrixScopeKey,
             stores,
             tierContexts,
@@ -513,7 +513,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         shouldCaptureOnFailure() &&
         !diagnosticsCaptured &&
         allServers.length > 0 &&
-        buildFailure._tag !== "BlockedByHarness"
+        buildFailure._tag !== "BlockedByFixture"
       ) {
         diagnosticsCaptured = true
         yield* captureServerLogsArtifact("failure", allServers, writeArtifact).pipe(
@@ -529,7 +529,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       }
     }
 
-    const testClockKind = Planner.getTestClockKind(planned.harnesses, buildEnv.overridesById)
+    const testClockKind = Planner.getTestClockKind(planned.fixtures, buildEnv.overridesById)
     const activeClock = Context.get(serviceContext, Clock.Clock)
     const activeTestClock: TestClock.TestClock | undefined = testClockKind !== "none" &&
         Predicate.hasProperty(activeClock, "stateUnsafe") &&
@@ -578,9 +578,16 @@ export const executeAttempt = Effect.fnUntraced(function*(
       )
     )
 
-    const runBodyEffect: Effect.Effect<unknown, unknown, unknown> = planned.kind === "test"
+    let runBodyEffect: Effect.Effect<unknown, unknown, unknown> = planned.kind === "test"
       ? Effect.suspend(() => planned.runTest!())
       : runPropertyBody(planned, cliSeed, cliReplay)
+
+    // Fold Spec.forEach wrappers from innermost to outermost so outer wrappers enclose inner ones
+    for (let i = planned.wrappers.length - 1; i >= 0; i--) {
+      const wrap = planned.wrappers[i]
+      const inner = runBodyEffect
+      runBodyEffect = Effect.suspend(() => wrap(inner))
+    }
 
     const supervisedBody = Effect.provideContext(
       Effect.withSupervisor(runBodyEffect, supervisor),
@@ -598,7 +605,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     )
 
     const allServers = Array.from(appServerSet)
-    const crashRace: Effect.Effect<{ readonly _tag: "Crash"; readonly error: ServerHarness.ServerStartupError }> =
+    const crashRace: Effect.Effect<{ readonly _tag: "Crash"; readonly error: AppServer.ServerStartupError }> =
       allServers.length > 0
         ? Effect.map(Deferred.await(serverCrashDeferred), (error) => ({ _tag: "Crash" as const, error }))
         : Effect.never
@@ -710,7 +717,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     const playOpt = Context.getOption(serviceContext, Play.Play)
     const pageOpt = Context.getOption(serviceContext, Page.Page)
 
-    // When a test fails without Play.Play in attempt scope (e.g. raw PlayHarness.page(),
+    // When a test fails without Play.Play in attempt scope (e.g. raw PlayFixture.page(),
     // Play.open scoped inside the body, or AppServer-only tests), capture diagnostics before teardown.
     if (attemptFailure !== undefined && shouldCaptureOnFailure() && !diagnosticsCaptured && Option.isNone(playOpt)) {
       if (Option.isSome(pageOpt)) {

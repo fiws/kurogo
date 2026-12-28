@@ -4,8 +4,8 @@ import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import type * as BrowserContext from "../../BrowserContext.ts"
 import * as BrowserPool from "../../BrowserPool.ts"
+import * as AppServer from "../AppServer.ts"
 import * as Play from "../Play.ts"
-import * as ServerHarness from "../ServerHarness.ts"
 import type * as Ast from "./ast.ts"
 
 const splitNavigationOptions = (
@@ -46,7 +46,7 @@ export const buildPlayPresetLayer = (
     Play.Play,
     Effect.gen(function*() {
       const existingPlay = yield* Effect.serviceOption(Play.Play)
-      const appServer = yield* Effect.serviceOption(ServerHarness.AppServer)
+      const appServer = yield* Effect.serviceOption(AppServer.AppServer)
 
       const combinedOnFailure = config.onFailureHooks.length > 0
         ? (ctx: Play.FailureContext) =>

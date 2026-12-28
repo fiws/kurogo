@@ -4,7 +4,7 @@ import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as TestClock from "effect/testing/TestClock"
 import * as TestConsole from "effect/testing/TestConsole"
-import { Assert, Harness, Reporter, Runner, ServerHarness, Spec } from "kurogo/testing"
+import { AppServer, Assert, Fixture, Reporter, Runner, Spec } from "kurogo/testing"
 import * as NodeHttp from "node:http"
 
 class DomainFailure extends Schema.TaggedError<DomainFailure>()("DomainFailure", {
@@ -37,7 +37,7 @@ const makeCounterLayer = () =>
   )
 
 const runSubPlan = (
-  specs: ReadonlyArray<Spec.Spec<never, Harness.ClockMode>>,
+  specs: ReadonlyArray<Spec.Spec<never, Fixture.ClockMode>>,
   options?: Runner.RunOptions
 ): Effect.Effect<Reporter.RunReport> =>
   Runner.run(Runner.plan({ specs }), options).pipe(
@@ -54,7 +54,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         let attemptBuilds = 0
         const closeOrder: Array<string> = []
 
-        const runHarness = Harness.run(
+        const runHarness = Fixture.run(
           "test/lifecycle/run",
           Layer.effect(
             SharedTag,
@@ -155,17 +155,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         ])
       })),
 
-    Spec.test("supports Harness.provideMerge across run -> suite tiers and dependent suite-tier Spec.given", () =>
+    Spec.test("supports Fixture.provideMerge across run -> suite tiers and dependent suite-tier Spec.given", () =>
       Effect.gen(function*() {
-        const runShared = Harness.run("test/merge/run", Layer.succeed(SharedTag, { buildId: 77 }))
-        const suiteDependent = Harness.suite(
+        const runShared = Fixture.run("test/merge/run", Layer.succeed(SharedTag, { buildId: 77 }))
+        const suiteDependent = Fixture.suite(
           "test/merge/suite",
           Layer.effect(
             DependentTag,
             Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId * 2 }))
           )
         )
-        const merged = suiteDependent.pipe(Harness.provideMerge(runShared))
+        const merged = suiteDependent.pipe(Fixture.provideMerge(runShared))
 
         const inner = Spec.test("reads both upstream and downstream from provideMerge", () =>
           Effect.gen(function*() {
@@ -237,8 +237,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ]
         ).pipe(Spec.sequential)
 
-        const runShared = Harness.run("test/tuple/run", Layer.succeed(SharedTag, { buildId: 12 }))
-        const suiteDep = Harness.suite(
+        const runShared = Fixture.run("test/tuple/run", Layer.succeed(SharedTag, { buildId: 12 }))
+        const suiteDep = Fixture.suite(
           "test/tuple/suite",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => ({ fromShared: s.buildId * 3 })))
         )
@@ -260,10 +260,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.equal(tupleResult?.path, ["combined", "wires outer-to-inner under one suite path segment"])
       })),
 
-    Spec.test("preserves typed HarnessBuildFailure, enforces buildTimeout, and marks dependents BlockedByHarness", () =>
+    Spec.test("preserves typed FixtureBuildFailure, enforces buildTimeout, and marks dependents BlockedByFixture", () =>
       Effect.gen(function*() {
         let buildAttempts = 0
-        const brokenRun = Harness.run(
+        const brokenRun = Fixture.run(
           "test/broken-run",
           Layer.effect(
             SharedTag,
@@ -274,7 +274,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
 
-        const slowBuild = Harness.run(
+        const slowBuild = Fixture.run(
           "test/slow-build",
           Layer.effect(
             DependentTag,
@@ -294,9 +294,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const report = yield* runSubPlan([brokenSpec, slowSpec])
         yield* Assert.strictEqual(buildAttempts, 1)
         yield* Assert.strictEqual(report.blocked, 3)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "HarnessBuildFailure")
-        yield* Assert.strictEqual(report.results[1]?.failure?._tag, "BlockedByHarness")
-        yield* Assert.strictEqual(report.results[2]?.failure?._tag, "HarnessBuildFailure")
+        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "FixtureBuildFailure")
+        yield* Assert.strictEqual(report.results[1]?.failure?._tag, "BlockedByFixture")
+        yield* Assert.strictEqual(report.results[2]?.failure?._tag, "FixtureBuildFailure")
         yield* Assert.includes(report.results[2]?.failure?.message ?? "", "timed out")
       })),
 
@@ -307,7 +307,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         // 4 tests x 60ms with 1 permit = 240ms total wall time > 120ms body timeout!
         // Only passes if timeout starts AFTER permit acquisition.
-        const bounded = Harness.run(
+        const bounded = Fixture.run(
           "test/bounded-pool",
           Layer.succeed(SharedTag, { buildId: 1 }),
           { capacity: { _tag: "Slots", permits: 1 } }
@@ -356,7 +356,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         let closeExitInterrupted = false
         const closedDeferred = yield* Deferred.make<void>()
 
-        const runHarness = Harness.run(
+        const runHarness = Fixture.run(
           "test/stream-cancel-run",
           Layer.effect(
             SharedTag,
@@ -413,10 +413,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.passed, 1)
       })),
 
-    Spec.test("downgrades upstream TestClock in Harness.bridgeLiveClock and prevents narrower-tier leaks into wider upstreams", () =>
+    Spec.test("downgrades upstream TestClock in Fixture.bridgeLiveClock and prevents narrower-tier leaks into wider upstreams", () =>
       Effect.gen(function*() {
         let seenLiveClockInRunUpstream = false
-        const runUpstream = Harness.run(
+        const runUpstream = Fixture.run(
           "test/wider-upstream-clock",
           Layer.effect(
             SharedTag,
@@ -430,20 +430,20 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           { clock: "live", buildTimeout: "2 seconds" }
         )
 
-        const attemptConsumer = Harness.attempt(
+        const attemptConsumer = Fixture.attempt(
           "test/attempt-with-run-upstream",
           Layer.effect(
             DependentTag,
             Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId }))
           )
-        ).pipe(Harness.provide(runUpstream))
+        ).pipe(Fixture.provide(runUpstream))
 
-        // Composite harness wrapping TestClock upstream, then bridged via Harness.bridgeLiveClock
-        const compositeClock = Harness.attempt(
+        // Composite harness wrapping TestClock upstream, then bridged via Fixture.bridgeLiveClock
+        const compositeClock = Fixture.attempt(
           "test/composite-virtual",
           Layer.succeed(Engine, { name: "virtual-svc" })
-        ).pipe(Harness.provideMerge(Harness.testClock()))
-        const bridgedComposite = Harness.bridgeLiveClock(compositeClock)
+        ).pipe(Fixture.provideMerge(Fixture.testClock()))
+        const bridgedComposite = Fixture.bridgeLiveClock(compositeClock)
 
         const inner = Spec.test("composite bridged clock + wider upstream", () =>
           Effect.gen(function*() {
@@ -468,17 +468,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           SharedTag,
           Effect.sync(() => ({ buildId: ++builds }))
         )
-        const runH = Harness.run("test/reuse-layer/run", sharedLayer)
-        const attemptH = Harness.attempt("test/reuse-layer/attempt", sharedLayer)
+        const runH = Fixture.run("test/reuse-layer/run", sharedLayer)
+        const attemptH = Fixture.attempt("test/reuse-layer/attempt", sharedLayer)
 
         const derivedLayer = Layer.effect(
           DependentTag,
           Effect.map(Engine, (e) => DependentTag.of({ fromShared: e.name.length }))
         )
-        const derivedH = Harness.run("test/reuse-layer/derived", derivedLayer)
-        const engDefault = Harness.run("test/reuse-layer/eng-default", Layer.succeed(Engine, { name: "x" }))
-        const engAlpha = Harness.run("test/reuse-layer/eng-alpha", Layer.succeed(Engine, { name: "alpha" }))
-        const engBeta = Harness.run("test/reuse-layer/eng-beta", Layer.succeed(Engine, { name: "beta-two" }))
+        const derivedH = Fixture.run("test/reuse-layer/derived", derivedLayer)
+        const engDefault = Fixture.run("test/reuse-layer/eng-default", Layer.succeed(Engine, { name: "x" }))
+        const engAlpha = Fixture.run("test/reuse-layer/eng-alpha", Layer.succeed(Engine, { name: "alpha" }))
+        const engBeta = Fixture.run("test/reuse-layer/eng-beta", Layer.succeed(Engine, { name: "beta-two" }))
 
         const seenDerived: Array<number> = []
         const t1 = Spec.test("run build", () => Effect.flatMap(SharedTag, (s) => Assert.strictEqual(s.buildId, 1)))
@@ -507,21 +507,21 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.equal(seenDerived, [1, 5, 8])
       })),
 
-    Spec.test("preserves callSite in piped Assert duals and respects Harness.override capacity", () =>
+    Spec.test("preserves callSite in piped Assert duals and respects Fixture.override capacity", () =>
       Effect.gen(function*() {
         const failExit = yield* Effect.exit(Effect.succeed(1).pipe(Assert.effectFails()))
         const failure = yield* Assert.failsWithTag(failExit, "AssertionFailure")
         const site = yield* Assert.isDefined(failure.callSite)
         yield* Assert.includes(site, "runner-self.spec.ts")
 
-        // Verify Harness.override capacity removes upstream Exclusive throttling
-        const realDb = Harness.run("test/cap-override/db", Layer.succeed(SharedTag, { buildId: 1 }), {
+        // Verify Fixture.override capacity removes upstream Exclusive throttling
+        const realDb = Fixture.run("test/cap-override/db", Layer.succeed(SharedTag, { buildId: 1 }), {
           capacity: { _tag: "Exclusive" }
         })
-        const repo = Harness.attempt(
+        const repo = Fixture.attempt(
           "test/cap-override/repo",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId })))
-        ).pipe(Harness.provide(realDb))
+        ).pipe(Fixture.provide(realDb))
 
         let active = 0
         let maxActive = 0
@@ -539,7 +539,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const plan = Runner.plan({
           specs: Spec.merge([makeConcurrentTest("c1"), makeConcurrentTest("c2"), makeConcurrentTest("c3")]).pipe(
             Spec.override(
-              Harness.override(realDb, Layer.succeed(SharedTag, { buildId: 2 }), {
+              Fixture.override(realDb, Layer.succeed(SharedTag, { buildId: 2 }), {
                 capacity: { _tag: "Unbounded" }
               })
             )
@@ -550,24 +550,24 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.gt(maxActive, 1)
       })),
 
-    Spec.test("builds chained Harness.provide outer-first, avoids leaking non-merged upstreams, and preserves cross-tier provideMerge buckets", () =>
+    Spec.test("builds chained Fixture.provide outer-first, avoids leaking non-merged upstreams, and preserves cross-tier provideMerge buckets", () =>
       Effect.gen(function*() {
-        const db = Harness.run("test/chain/db", Layer.succeed(SharedTag, { buildId: 11 }))
-        const cache = Harness.suite(
+        const db = Fixture.run("test/chain/db", Layer.succeed(SharedTag, { buildId: 11 }))
+        const cache = Fixture.suite(
           "test/chain/cache",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId * 3 })))
         )
-        const app = Harness.attempt(
+        const app = Fixture.attempt(
           "test/chain/app",
           Layer.effect(Engine, Effect.map(DependentTag, (d) => ({ name: `dep-${d.fromShared}` })))
         )
         // Outer `db` must build BEFORE inner `cache`, matching Layer.provide order!
-        const chained = app.pipe(Harness.provide(cache), Harness.provide(db))
+        const chained = app.pipe(Fixture.provide(cache), Fixture.provide(db))
 
         // Cross-tier provideMerge: outer attempt harness re-exporting run-tier `db`,
         // followed by inner suite-tier `cache` consuming `SharedTag` at suite tier!
-        const attemptHelper = Harness.attempt("test/chain/helper", Layer.succeed(Engine, { name: "helper" }))
-        const mergedOuter = attemptHelper.pipe(Harness.provideMerge(db))
+        const attemptHelper = Fixture.attempt("test/chain/helper", Layer.succeed(Engine, { name: "helper" }))
+        const mergedOuter = attemptHelper.pipe(Fixture.provideMerge(db))
 
         const t1 = Spec.test("chained provide order without leaking non-merged upstreams", () =>
           Effect.gen(function*() {
@@ -595,16 +595,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("separates provide vs provideMerge cache keys, distinct-upstream MemoMaps, and cross-tier lexical shadowing", () =>
       Effect.gen(function*() {
-        const db1 = Harness.run("test/iso/db1", Layer.succeed(SharedTag, { buildId: 10 }))
-        const db2 = Harness.run("test/iso/db2", Layer.succeed(SharedTag, { buildId: 20 }))
-        const cache = Harness.run(
+        const db1 = Fixture.run("test/iso/db1", Layer.succeed(SharedTag, { buildId: 10 }))
+        const db2 = Fixture.run("test/iso/db2", Layer.succeed(SharedTag, { buildId: 20 }))
+        const cache = Fixture.run(
           "test/iso/cache",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId + 1 })))
         )
 
-        const cacheOnly = cache.pipe(Harness.provide(db1))
-        const cacheAndDb = cache.pipe(Harness.provideMerge(db1))
-        const cacheWithDb2 = cache.pipe(Harness.provide(db2))
+        const cacheOnly = cache.pipe(Fixture.provide(db1))
+        const cacheAndDb = cache.pipe(Fixture.provideMerge(db1))
+        const cacheWithDb2 = cache.pipe(Fixture.provide(db2))
 
         const t1 = Spec.test("provide does not leak db1", () =>
           Effect.gen(function*() {
@@ -621,14 +621,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             yield* Assert.strictEqual(db.buildId, 10)
           })).pipe(Spec.provide(cacheAndDb))
 
-        const t3 = Spec.test("same Harness wired to different upstream db2 does not return stale MemoMap entry", () =>
+        const t3 = Spec.test("same Fixture wired to different upstream db2 does not return stale MemoMap entry", () =>
           Effect.flatMap(DependentTag, (dep) => Assert.strictEqual(dep.fromShared, 21))).pipe(
             Spec.provide(cacheWithDb2)
           )
 
         // Outer test-tier harness shadowed lexically by inner run-tier harness providing same service
-        const outerTest = Harness.test("test/iso/outer-test", Layer.succeed(Engine, { name: "outer-test" }))
-        const innerRun = Harness.run("test/iso/inner-run", Layer.succeed(Engine, { name: "inner-run" }))
+        const outerTest = Fixture.test("test/iso/outer-test", Layer.succeed(Engine, { name: "outer-test" }))
+        const innerRun = Fixture.run("test/iso/inner-run", Layer.succeed(Engine, { name: "inner-run" }))
         const t4 = Spec.given("outer-test", outerTest, [
           Spec.given("inner-run", innerRun, [
             Spec.test("inner run-tier harness shadows outer test-tier harness lexically", () =>
@@ -644,7 +644,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
       Effect.gen(function*() {
         // 1. Spec.matrix with HarnessOverride entries + tag filtering
         const seenEngines: Array<string> = []
-        const defaultEngine = Harness.run("test/matrix-override/engine", Layer.succeed(Engine, { name: "default" }))
+        const defaultEngine = Fixture.run("test/matrix-override/engine", Layer.succeed(Engine, { name: "default" }))
         const engineSpec = Spec.test("checks engine", () =>
           Effect.gen(function*() {
             const e = yield* Engine
@@ -654,8 +654,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Spec.provide(defaultEngine),
             Spec.matrix(
               {
-                alpha: Harness.override(defaultEngine, Layer.succeed(Engine, { name: "alpha" })),
-                beta: Harness.override(defaultEngine, Layer.succeed(Engine, { name: "beta" }))
+                alpha: Fixture.override(defaultEngine, Layer.succeed(Engine, { name: "alpha" })),
+                beta: Fixture.override(defaultEngine, Layer.succeed(Engine, { name: "beta" }))
               },
               { tagPrefix: "engine" }
             )
@@ -673,11 +673,11 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.equal(seenEngines, ["beta"])
 
         // 2. Sibling Spec.override isolation (overridden subtree does not poison un-overridden sibling)
-        const baseDb = Harness.run("test/sibling-override/db", Layer.succeed(SharedTag, { buildId: 1 }))
-        const repo = Harness.run(
+        const baseDb = Fixture.run("test/sibling-override/db", Layer.succeed(SharedTag, { buildId: 1 }))
+        const repo = Fixture.run(
           "test/sibling-override/repo",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId * 10 })))
-        ).pipe(Harness.provide(baseDb))
+        ).pipe(Fixture.provide(baseDb))
         const readRepo = (expected: number) =>
           Spec.test(`reads ${expected}`, () =>
             Effect.flatMap(DependentTag, (d) => Assert.strictEqual(d.fromShared, expected))).pipe(Spec.provide(repo))
@@ -686,7 +686,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           specs: [
             Spec.suite("real", [readRepo(10)]),
             Spec.suite("fake", [readRepo(990)]).pipe(
-              Spec.override(Harness.override(baseDb, Layer.succeed(SharedTag, { buildId: 99 })))
+              Spec.override(Fixture.override(baseDb, Layer.succeed(SharedTag, { buildId: 99 })))
             )
           ]
         })
@@ -696,7 +696,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         // 3. Run-tier Spec.matrix runs sequentially by default, tearing down branch 1 before starting branch 2,
         //    while an outer run harness provided outside Spec.matrix stays open across both branches!
         const lifecycle: Array<string> = []
-        const outerServer = Harness.run(
+        const outerServer = Fixture.run(
           "test/matrix-lifecycle/outer-server",
           Layer.effect(
             SharedTag,
@@ -713,7 +713,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
         const makeBranchBrowser = (name: string) =>
-          Harness.run(
+          Fixture.run(
             `test/matrix-lifecycle/${name}`,
             Layer.effect(
               Engine,
@@ -771,7 +771,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         let attemptActive = 0
         let attemptMaxActive = 0
         const makeViewport = (name: string) =>
-          Harness.attempt(`test/matrix-attempt/${name}`, Layer.succeed(Engine, { name }))
+          Fixture.attempt(`test/matrix-attempt/${name}`, Layer.succeed(Engine, { name }))
         const viewportSpec = Spec.test("renders", () =>
           Effect.gen(function*() {
             yield* Engine
@@ -795,10 +795,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             const waiter = yield* Effect.sleep("5 seconds").pipe(Effect.as("done"), Effect.forkChild)
             yield* TestClock.adjust("5 seconds")
             yield* Assert.strictEqual(yield* Fiber.join(waiter), "done")
-          })).pipe(Spec.provide(Harness.testClock()))
+          })).pipe(Spec.provide(Fixture.testClock()))
         const liveSpec = Spec.test("live check", () =>
           Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "live"))).pipe(
-            Spec.provide(Harness.run("test/mixed/live", Layer.succeed(Engine, { name: "live" }), { clock: "live" }))
+            Spec.provide(Fixture.run("test/mixed/live", Layer.succeed(Engine, { name: "live" }), { clock: "live" }))
           )
         const mixedReport = yield* Runner.run(Runner.plan({ specs: [virtualSpec, liveSpec] })).pipe(
           Effect.provide(Reporter.silent)
@@ -811,7 +811,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         // 1. Explicit { concurrency: "parallel" } lets run-tier matrix branches overlap
         let active = 0
         let maxActive = 0
-        const makeRunBranch = (name: string) => Harness.run(`test/matrix-par/${name}`, Layer.succeed(Engine, { name }))
+        const makeRunBranch = (name: string) => Fixture.run(`test/matrix-par/${name}`, Layer.succeed(Engine, { name }))
         const parSpec = Spec.test("parallel branch", () =>
           Effect.gen(function*() {
             yield* Engine
@@ -833,11 +833,11 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.gt(maxActive, 1)
 
         // 2. A failing run-tier harness in branch 1 blocks branch 1 tests without blocking branch 2
-        const brokenBranch = Harness.run(
+        const brokenBranch = Fixture.run(
           "test/matrix-iso/broken",
           Layer.effect(Engine, Effect.fail(new Error("browser launch crashed")))
         )
-        const healthyBranch = Harness.run(
+        const healthyBranch = Fixture.run(
           "test/matrix-iso/healthy",
           Layer.succeed(Engine, { name: "ok" })
         )
@@ -865,7 +865,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           { timeout: "40 millis", teardownTimeout: "40 millis" }
         )
 
-        const hangingHarness = Harness.run(
+        const hangingHarness = Fixture.run(
           "test/uninterruptible-build",
           Layer.effectDiscard(Effect.uninterruptible(Deferred.await(buildGate))),
           { buildTimeout: "40 millis", teardownTimeout: "40 millis" }
@@ -885,7 +885,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.failed, 1)
         yield* Assert.strictEqual(report.blocked, 1)
         yield* Assert.strictEqual(report.results[0]?.failure?._tag, "TimeoutFailure")
-        yield* Assert.strictEqual(report.results[1]?.failure?._tag, "HarnessBuildFailure")
+        yield* Assert.strictEqual(report.results[1]?.failure?._tag, "FixtureBuildFailure")
       })),
 
     Spec.test("inner numeric Spec.retry(0) overrides an inherited suite retrySchedule", () =>
@@ -905,7 +905,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.results[0]?.attempts, 1)
       })),
 
-    Spec.test("allows live I/O waits alongside sleeping TestClock fibers in Harness.bridgeLiveClock tests", () =>
+    Spec.test("allows live I/O waits alongside sleeping TestClock fibers in Fixture.bridgeLiveClock tests", () =>
       Effect.gen(function*() {
         const inner = Spec.test("bridged hybrid I/O", () =>
           Effect.gen(function*() {
@@ -921,23 +921,23 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             yield* TestClock.adjust("1 minute")
             yield* Fiber.join(f)
             yield* Assert.isTrue(ticked)
-          })).pipe(Spec.provide(Harness.bridgeLiveClock(Harness.testClock())))
+          })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock())))
 
         const report = yield* runSubPlan([inner])
         yield* Assert.strictEqual(report.passed, 1)
       })),
 
-    Spec.test("marks test-tier build failures as failed (not blocked) and formats concise single-line BlockedByHarness for run/suite tiers", () =>
+    Spec.test("marks test-tier build failures as failed (not blocked) and formats concise single-line BlockedByFixture for run/suite tiers", () =>
       Effect.gen(function*() {
         let suiteBuilds = 0
         let runBuilds = 0
 
-        const brokenTestHarness = Harness.test(
+        const brokenTestHarness = Fixture.test(
           "test/broken-test-tier",
           Layer.effect(SharedTag, Effect.fail(new DomainFailure({ code: 418 })))
         )
 
-        const brokenSuiteHarness = Harness.suite(
+        const brokenSuiteHarness = Fixture.suite(
           "test/broken-suite-tier",
           Layer.effect(
             DependentTag,
@@ -948,7 +948,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
 
-        const brokenRunHarness = Harness.run(
+        const brokenRunHarness = Fixture.run(
           "test/broken-run-tier",
           Layer.effect(
             Engine,
@@ -982,17 +982,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         const testRes = report.results.find((r) => r.name === "test-tier failure")
         yield* Assert.strictEqual(testRes?.status, "failed")
-        yield* Assert.strictEqual(testRes?.failure?._tag, "HarnessBuildFailure")
-        if (testRes?.failure?._tag === "HarnessBuildFailure") {
+        yield* Assert.strictEqual(testRes?.failure?._tag, "FixtureBuildFailure")
+        if (testRes?.failure?._tag === "FixtureBuildFailure") {
           yield* Assert.strictEqual(testRes.failure.tier, "test")
         }
 
         const suiteFirst = report.results.find((r) => r.name === "s1")
         const suiteSecond = report.results.find((r) => r.name === "s2")
         yield* Assert.strictEqual(suiteFirst?.status, "blocked")
-        yield* Assert.strictEqual(suiteFirst?.failure?._tag, "HarnessBuildFailure")
+        yield* Assert.strictEqual(suiteFirst?.failure?._tag, "FixtureBuildFailure")
         yield* Assert.strictEqual(suiteSecond?.status, "blocked")
-        yield* Assert.strictEqual(suiteSecond?.failure?._tag, "BlockedByHarness")
+        yield* Assert.strictEqual(suiteSecond?.failure?._tag, "BlockedByFixture")
         const suiteBlockedMsg = suiteSecond?.failure?.message ?? ""
         yield* Assert.isFalse(suiteBlockedMsg.includes("\n"))
         yield* Assert.includes(suiteBlockedMsg, "suite init failed")
@@ -1001,9 +1001,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const runFirst = report.results.find((r) => r.name === "r1")
         const runSecond = report.results.find((r) => r.name === "r2")
         yield* Assert.strictEqual(runFirst?.status, "blocked")
-        yield* Assert.strictEqual(runFirst?.failure?._tag, "HarnessBuildFailure")
+        yield* Assert.strictEqual(runFirst?.failure?._tag, "FixtureBuildFailure")
         yield* Assert.strictEqual(runSecond?.status, "blocked")
-        yield* Assert.strictEqual(runSecond?.failure?._tag, "BlockedByHarness")
+        yield* Assert.strictEqual(runSecond?.failure?._tag, "BlockedByFixture")
         const runBlockedMsg = runSecond?.failure?.message ?? ""
         yield* Assert.isFalse(runBlockedMsg.includes("\n"))
         yield* Assert.includes(runBlockedMsg, "run init failed")
@@ -1013,27 +1013,27 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
     Spec.test("deduplicates explicit-id non-PlayPreset attempt-tier diamond harnesses once per attempt", () =>
       Effect.gen(function*() {
         let baseBuilds = 0
-        const baseAttempt = Harness.attempt(
+        const baseAttempt = Fixture.attempt(
           "test/diamond/attempt-base",
           Layer.effect(
             SharedTag,
             Effect.sync(() => ({ buildId: ++baseBuilds }))
           )
         )
-        const leftBranch = Harness.attempt(
+        const leftBranch = Fixture.attempt(
           "test/diamond/left",
           Layer.effect(
             DependentTag,
             Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId }))
           )
-        ).pipe(Harness.provide(baseAttempt))
-        const rightBranch = Harness.attempt(
+        ).pipe(Fixture.provide(baseAttempt))
+        const rightBranch = Fixture.attempt(
           "test/diamond/right",
           Layer.effect(
             Engine,
             Effect.map(SharedTag, (s) => Engine.of({ name: `build-${s.buildId}` }))
           )
-        ).pipe(Harness.provide(baseAttempt))
+        ).pipe(Fixture.provide(baseAttempt))
 
         const seenPairs: Array<readonly [number, string]> = []
         let attemptCount = 0
@@ -1148,7 +1148,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         let outerBuilds = 0
         let innerBuilds = 0
 
-        const outerSuiteHarness = Harness.suite(
+        const outerSuiteHarness = Fixture.suite(
           "test/shadow/same-id",
           Layer.effect(
             Engine,
@@ -1158,7 +1158,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             })
           )
         )
-        const innerSuiteHarness = Harness.suite(
+        const innerSuiteHarness = Fixture.suite(
           "test/shadow/same-id",
           Layer.effect(
             Engine,
@@ -1190,7 +1190,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.test("never reaches body", () => Assert.isTrue(true))
         ]).pipe(Spec.timeout("60 millis"))
 
-        const hungTestHarness = Harness.test(
+        const hungTestHarness = Fixture.test(
           "test/hung-default-timeout",
           Layer.effectDiscard(Effect.never)
         )
@@ -1204,15 +1204,15 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.blocked, 0)
 
         const givenFail = report.results[0]?.failure
-        yield* Assert.strictEqual(givenFail?._tag, "HarnessBuildFailure")
-        if (givenFail?._tag === "HarnessBuildFailure") {
+        yield* Assert.strictEqual(givenFail?._tag, "FixtureBuildFailure")
+        if (givenFail?._tag === "FixtureBuildFailure") {
           yield* Assert.strictEqual(givenFail.tier, "attempt")
           yield* Assert.includes(givenFail.message, "timed out after 60ms")
         }
 
         const testFail = report.results[1]?.failure
-        yield* Assert.strictEqual(testFail?._tag, "HarnessBuildFailure")
-        if (testFail?._tag === "HarnessBuildFailure") {
+        yield* Assert.strictEqual(testFail?._tag, "FixtureBuildFailure")
+        if (testFail?._tag === "FixtureBuildFailure") {
           yield* Assert.strictEqual(testFail.tier, "test")
           yield* Assert.includes(testFail.message, "timed out after 60ms")
         }
@@ -1220,7 +1220,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("excludes concurrency queue wait from test durationMs", () =>
       Effect.gen(function*() {
-        const exclusive = Harness.run(
+        const exclusive = Fixture.run(
           "test/duration-queue/exclusive",
           Layer.succeed(SharedTag, { buildId: 1 }),
           { capacity: { _tag: "Exclusive" } }
@@ -1251,7 +1251,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("records secondary teardown failures in report.teardownFailures even when the test already failed", () =>
       Effect.gen(function*() {
-        const failingAttemptHarness = Harness.attempt(
+        const failingAttemptHarness = Fixture.attempt(
           "test/secondary-td/attempt",
           Layer.effect(
             SharedTag,
@@ -1302,8 +1302,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             const lines = yield* TestConsole.logLines
             yield* Assert.equal(lines, ["woke-up"])
           })).pipe(
-            Spec.provide(Harness.testClock()),
-            Spec.provide(Harness.testConsole())
+            Spec.provide(Fixture.testClock()),
+            Spec.provide(Fixture.testConsole())
           )
 
         const report = yield* runSubPlan([inner])
@@ -1316,19 +1316,19 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             yield* Effect.sleep("5 minutes")
             yield* Assert.isTrue(true)
-          })).pipe(Spec.provide(Harness.testClock()), Spec.timeout("5 seconds"))
+          })).pipe(Spec.provide(Fixture.testClock()), Spec.timeout("5 seconds"))
 
         const strayPromise = Spec.test("stray promise wait", () =>
           Effect.gen(function*() {
             yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 15)))
             yield* Assert.isTrue(true)
-          })).pipe(Spec.provide(Harness.testClock()))
+          })).pipe(Spec.provide(Fixture.testClock()))
 
         const bridgedPromise = Spec.test("bridged promise wait", () =>
           Effect.gen(function*() {
             yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 15)))
             yield* Assert.isTrue(true)
-          })).pipe(Spec.provide(Harness.bridgeLiveClock(Harness.testClock())))
+          })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock())))
 
         const report = yield* runSubPlan([deadlocked, strayPromise, bridgedPromise])
         yield* Assert.strictEqual(report.passed, 1)
@@ -1368,7 +1368,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
     Spec.test("detects leaked detached fibers while ignoring forkScoped and outer-tier forkIn fibers", () =>
       Effect.gen(function*() {
         let outerFiberInterrupted = false
-        const outerService = Harness.run(
+        const outerService = Fixture.run(
           "test/outer-fork-in",
           Layer.effect(
             Counter,
@@ -1550,8 +1550,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         ]).pipe(
           Spec.matrix(
             {
-              alpha: Harness.run("engine/alpha", Layer.succeed(Engine, { name: "alpha" })),
-              beta: Harness.run("engine/beta", Layer.succeed(Engine, { name: "beta" }))
+              alpha: Fixture.run("engine/alpha", Layer.succeed(Engine, { name: "alpha" })),
+              beta: Fixture.run("engine/beta", Layer.succeed(Engine, { name: "beta" }))
             },
             { tagPrefix: "engine" }
           )
@@ -1690,35 +1690,285 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         }
       })),
 
-    Spec.test("provides plain Layers via Spec.provideAttempt, provideTest, provideSuite, and provideRun", () =>
+    Spec.test("provides plain Layers via Spec.provideShared, Spec.provideEach, and preserves LIFO teardown around Spec.matrix", () =>
       Effect.gen(function*() {
-        const attemptSpec = Spec.suite("attempt", [
+        // 1. Spec.provideEach rebuilds fresh on every test & retry by default, and stays alive with freshOnRetry: false
+        let freshAttemptRetries = 0
+        const eachFreshSpec = Spec.suite("each-fresh", [
           Spec.test("a1", () => Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 1)))),
-          Spec.test("a2", () => Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 1))))
-        ]).pipe(Spec.provideAttempt(makeCounterLayer()))
+          Spec.test("a2", () =>
+            Effect.gen(function*() {
+              const c = yield* Counter
+              const n = yield* c.inc
+              freshAttemptRetries += 1
+              if (freshAttemptRetries === 1) return yield* Assert.fail("retry fresh")
+              yield* Assert.strictEqual(n, 1)
+            })).pipe(Spec.retry(1))
+        ]).pipe(Spec.provideEach(makeCounterLayer()))
 
-        const suiteSpec = Spec.suite("suite", [
-          Spec.test("s1", () => Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 1)))),
-          Spec.test("s2", () => Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 2))))
-        ]).pipe(Spec.provideSuite(makeCounterLayer()), Spec.sequential)
-
-        const runSpec = Spec.suite("run", [
-          Spec.test("r1", () => Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 1)))),
-          Spec.test("r2", () => Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 2))))
-        ]).pipe(Spec.provideRun("pilot/shared-counter", makeCounterLayer()), Spec.sequential)
-
-        let testRetries = 0
-        const testSpec = Spec.test("t1", () =>
+        let preservedRetries = 0
+        const eachPreservedSpec = Spec.test("preserved-on-retry", () =>
           Effect.gen(function*() {
             const c = yield* Counter
             const n = yield* c.inc
-            testRetries += 1
-            if (testRetries === 1) return yield* Assert.fail("retry once")
+            preservedRetries += 1
+            if (preservedRetries === 1) return yield* Assert.fail("retry preserved")
             yield* Assert.strictEqual(n, 2)
-          })).pipe(Spec.retry(1), Spec.provideTest(makeCounterLayer()))
+          })).pipe(Spec.retry(1), Spec.provideEach(makeCounterLayer(), { freshOnRetry: false }))
 
-        const report = yield* runSubPlan([attemptSpec, suiteSpec, runSpec, testSpec])
-        yield* Assert.strictEqual(report.passed, 7)
+        // 2. Spec.provideShared shares one layer across multiple specs under Spec.merge
+        const sharedMergeSpec = Spec.merge([
+          Spec.suite("s1", [
+            Spec.test("first", () =>
+              Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 1))))
+          ]),
+          Spec.suite("s2", [
+            Spec.test("second", () =>
+              Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 2))))
+          ])
+        ]).pipe(Spec.provideShared(makeCounterLayer()), Spec.sequential)
+
+        // 3. Outer Spec.provideShared around Spec.matrix stays open across branches and tears down AFTER last branch (LIFO)
+        const lifecycleLog: Array<string> = []
+        const outerSharedLayer = Layer.effect(
+          SharedTag,
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              lifecycleLog.push("start:outer-shared")
+              return { buildId: 42 }
+            }),
+            () =>
+              Effect.sync(() => {
+                lifecycleLog.push("stop:outer-shared")
+              })
+          )
+        )
+        const makeBranch = (name: string) =>
+          Fixture.run(
+            `pilot/lifo-branch/${name}`,
+            Layer.effect(
+              Engine,
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  lifecycleLog.push(`start:${name}`)
+                  return { name }
+                }),
+                () =>
+                  Effect.sync(() => {
+                    lifecycleLog.push(`stop:${name}`)
+                  })
+              )
+            )
+          )
+        const matrixWithOuterShared = Spec.test("checks outer shared + branch", () =>
+          Effect.gen(function*() {
+            const shared = yield* SharedTag
+            const eng = yield* Engine
+            lifecycleLog.push(`run:${eng.name}:${shared.buildId}`)
+            yield* Assert.strictEqual(shared.buildId, 42)
+          })).pipe(
+            Spec.matrix({ first: makeBranch("first"), second: makeBranch("second") }),
+            Spec.provideShared(outerSharedLayer, { label: "outer-shared" })
+          )
+
+        // 4. Two separate inline Spec.provideShared({ capacity: Exclusive }) calls get isolated semaphores
+        let activeA = 0
+        let activeB = 0
+        let sawOverlapAcrossDistinctSpecs = false
+        const makeExclusiveSpec = (label: string, side: "a" | "b") =>
+          Spec.test(label, () =>
+            Effect.gen(function*() {
+              if (side === "a") activeA += 1
+              else activeB += 1
+              if (activeA > 0 && activeB > 0) sawOverlapAcrossDistinctSpecs = true
+              yield* Effect.sleep("40 millis")
+              if (side === "a") activeA -= 1
+              else activeB -= 1
+              yield* Assert.isTrue(true)
+            })).pipe(Spec.provideShared(Layer.empty, { capacity: { _tag: "Exclusive" } }))
+
+        const report = yield* runSubPlan([
+          eachFreshSpec,
+          eachPreservedSpec,
+          sharedMergeSpec,
+          matrixWithOuterShared,
+          makeExclusiveSpec("iso-a", "a"),
+          makeExclusiveSpec("iso-b", "b")
+        ])
+        yield* Assert.strictEqual(report.passed, 9)
+        yield* Assert.strictEqual(report.failed, 0)
+        yield* Assert.isTrue(sawOverlapAcrossDistinctSpecs)
+        yield* Assert.equal(lifecycleLog, [
+          "start:outer-shared",
+          "start:first",
+          "run:first:42",
+          "stop:first",
+          "start:second",
+          "run:second:42",
+          "stop:second",
+          "stop:outer-shared"
+        ])
+      })),
+
+    Spec.test("runs scoped Spec.beforeAll and Spec.beforeEach hooks with acquireRelease cleanup and retry control", () =>
+      Effect.gen(function*() {
+        const events: Array<string> = []
+        let eachAttemptCount = 0
+        let preservedEachCount = 0
+        let flakyRuns = 0
+
+        const hookSpec = Spec.suite("hooks", [
+          Spec.test("t1 retries with fresh beforeEach and preserved beforeEach", () =>
+            Effect.gen(function*() {
+              const c = yield* Counter
+              flakyRuns += 1
+              events.push(`t1:${flakyRuns}:${yield* c.get}`)
+              if (flakyRuns === 1) return yield* Assert.fail("transient")
+              yield* Assert.strictEqual(eachAttemptCount, 2)
+              yield* Assert.strictEqual(preservedEachCount, 1)
+            })).pipe(Spec.retry(1)),
+          Spec.test("t2 runs after t1 cleanup", () =>
+            Effect.gen(function*() {
+              const c = yield* Counter
+              events.push(`t2:${yield* c.get}`)
+              yield* Assert.strictEqual(eachAttemptCount, 3)
+              yield* Assert.strictEqual(preservedEachCount, 2)
+            }))
+        ]).pipe(
+          Spec.beforeEach(
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                eachAttemptCount += 1
+                events.push(`beforeEach:${eachAttemptCount}`)
+                return eachAttemptCount
+              }),
+              (n) =>
+                Effect.sync(() => {
+                  events.push(`afterEach:${n}`)
+                })
+            )
+          ),
+          Spec.beforeEach(
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                preservedEachCount += 1
+                events.push(`beforeTest:${preservedEachCount}`)
+                return preservedEachCount
+              }),
+              (n) =>
+                Effect.sync(() => {
+                  events.push(`afterTest:${n}`)
+                })
+            ),
+            { freshOnRetry: false }
+          ),
+          Spec.beforeAll(
+            Effect.flatMap(Counter, (c) =>
+              Effect.acquireRelease(
+                Effect.tap(c.inc, (n) =>
+                  Effect.sync(() => {
+                    events.push(`beforeAll:${n}`)
+                  })),
+                (n) =>
+                  Effect.sync(() => {
+                    events.push(`afterAll:${n}`)
+                  })
+              ))
+          ),
+          Spec.provideShared(makeCounterLayer()),
+          Spec.sequential
+        )
+
+        // Failing beforeAll blocks remaining tests in that subtree
+        const failingBeforeAll = Spec.suite("broken-beforeAll", [
+          Spec.test("b1", () => Assert.isTrue(true)),
+          Spec.test("b2", () => Assert.isTrue(true))
+        ]).pipe(
+          Spec.beforeAll(Effect.fail(new DomainFailure({ code: 503 })), { label: "seed-db" }),
+          Spec.sequential
+        )
+
+        const report = yield* runSubPlan([hookSpec, failingBeforeAll])
+        yield* Assert.strictEqual(report.passed, 2)
+        yield* Assert.strictEqual(report.blocked, 2)
+        yield* Assert.equal(events, [
+          "beforeAll:1",
+          "beforeTest:1",
+          "beforeEach:1",
+          "t1:1:1",
+          "afterEach:1",
+          "beforeEach:2",
+          "t1:2:1",
+          "afterEach:2",
+          "afterTest:1",
+          "beforeTest:2",
+          "beforeEach:3",
+          "t2:1",
+          "afterEach:3",
+          "afterTest:2",
+          "afterAll:1"
+        ])
+      })),
+
+    Spec.test("wraps leaf Spec.test and Spec.prop Effects via Spec.forEach in outer-to-inner order", () =>
+      Effect.gen(function*() {
+        const order: Array<string> = []
+        const wrappedSpec = Spec.suite("forEach", [
+          Spec.test("reads fresh Layer.fresh service per test", () =>
+            Effect.gen(function*() {
+              const c = yield* Counter
+              order.push("body:t1")
+              yield* Assert.strictEqual(yield* c.inc, 1)
+            })),
+          Spec.test("second test gets a fresh Layer.fresh instance too", () =>
+            Effect.gen(function*() {
+              const c = yield* Counter
+              order.push("body:t2")
+              yield* Assert.strictEqual(yield* c.inc, 1)
+            })),
+          Spec.prop("property test also receives Spec.forEach wrapper", [Schema.Int], (n) =>
+            Effect.gen(function*() {
+              const c = yield* Counter
+              yield* Assert.strictEqual(n + 0, n)
+              yield* Assert.gte(yield* c.inc, 1)
+            }), { runs: 5 })
+        ]).pipe(
+          Spec.forEach((test) =>
+            Effect.gen(function*() {
+              order.push("inner:before")
+              yield* Effect.acquireRelease(
+                Effect.void,
+                () =>
+                  Effect.sync(() => {
+                    order.push("inner:cleanup")
+                  })
+              )
+              yield* test.pipe(Effect.provide(Layer.fresh(makeCounterLayer())))
+              order.push("inner:after")
+            })
+          ),
+          Spec.forEach((test) =>
+            Effect.gen(function*() {
+              order.push("outer:before")
+              yield* test
+              order.push("outer:after")
+            })
+          ),
+          Spec.sequential
+        )
+
+        const report = yield* runSubPlan([wrappedSpec])
+        yield* Assert.strictEqual(report.passed, 3)
+        yield* Assert.strictEqual(report.failed, 0)
+        // Verify outer wraps inner around first test body, and Scope finalizer runs after body
+        yield* Assert.equal(order.slice(0, 6), [
+          "outer:before",
+          "inner:before",
+          "body:t1",
+          "inner:after",
+          "outer:after",
+          "inner:cleanup"
+        ])
       })),
 
     Spec.test("fans out events with Reporter.composite and encodes valid RunReport JSON with Reporter.json", () =>
@@ -2011,7 +2261,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         // 5. Runner.list and runCli (--help, --list, --list --json) never build harnesses or run tests
         let listHarnessBuilds = 0
-        const guardedHarness = Harness.run(
+        const guardedHarness = Fixture.run(
           "test/cli/never-build-on-list",
           Layer.effect(
             SharedTag,
@@ -2036,9 +2286,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.provide(guardedHarness),
           Spec.matrix(
             {
-              p1: Harness.run("test/cli/p1", Layer.empty),
-              p2: Harness.run("test/cli/p2", Layer.empty),
-              p3: Harness.run("test/cli/p3", Layer.empty)
+              p1: Fixture.run("test/cli/p1", Layer.empty),
+              p2: Fixture.run("test/cli/p2", Layer.empty),
+              p3: Fixture.run("test/cli/p3", Layer.empty)
             },
             { tagPrefix: "env" }
           )
@@ -2112,8 +2362,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ]).pipe(
             Spec.sequential,
             Spec.matrix({
-              b1: Harness.run("test/bail/b1", Layer.empty),
-              b2: Harness.run(
+              b1: Fixture.run("test/bail/b1", Layer.empty),
+              b2: Fixture.run(
                 "test/bail/b2",
                 Layer.effectDiscard(
                   Effect.sync(() => {
@@ -2261,10 +2511,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.includes(report.results[4]?.tags ?? [], "dual-last")
       })),
 
-    Spec.test("renders HarnessBuilt, HarnessFailed, single-line BLCK, seed, and No tests matched in Reporter.terminal", () =>
+    Spec.test("renders FixtureBuilt, FixtureFailed, single-line BLCK, seed, and No tests matched in Reporter.terminal", () =>
       Effect.gen(function*() {
-        const okRun = Harness.run("rep/ok-run", Layer.succeed(SharedTag, { buildId: 1 }))
-        const badRun = Harness.run(
+        const okRun = Fixture.run("rep/ok-run", Layer.succeed(SharedTag, { buildId: 1 }))
+        const badRun = Fixture.run(
           "rep/bad-run",
           Layer.effect(DependentTag, Effect.fail(new Error("first boom line\nsecond detail line")))
         )
@@ -2298,7 +2548,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         }).pipe(Effect.provide(TestConsole.layer))
 
         yield* Assert.includes(logText, "READY rep/ok-run [run]")
-        yield* Assert.includes(errText, "HARNESS FAIL rep/bad-run [run]")
+        yield* Assert.includes(errText, "FIXTURE FAIL rep/bad-run [run]")
         const blckLines = logText.split("\n").filter((line) => line.includes("BLCK "))
         yield* Assert.strictEqual(blckLines.length, 2)
         for (const line of blckLines) {
@@ -2309,46 +2559,46 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
       }))
   ]),
 
-  Spec.suite("ServerHarness (inProcess, command, external)", [
-    Spec.test("boots an in-process Effect HttpServer on ephemeral port 0 and validates ServerHarness.external", () =>
+  Spec.suite("AppServer (inProcess, command, external)", [
+    Spec.test("boots an in-process Effect HttpServer on ephemeral port 0 and validates AppServer.external", () =>
       Effect.gen(function*() {
         const routes = HttpRouter.add("GET", "/ping", HttpServerResponse.text("pong"))
         const httpLayer = HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
           Layer.provideMerge(NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }))
         )
-        const appHarness = ServerHarness.inProcess("test/in-process-api", httpLayer, { tier: "run" })
+        const appHarness = AppServer.inProcess("test/in-process-api", httpLayer, { tier: "run" })
 
         const inner = Spec.test("fetches live response and exercises external health check", () =>
           Effect.gen(function*() {
-            const app = yield* ServerHarness.AppServer
+            const app = yield* AppServer.AppServer
             const text = yield* Effect.tryPromise(() => fetch(`${app.url}/ping`).then((r) => r.text()))
             yield* Assert.strictEqual(text, "pong")
 
-            // Verify ServerHarness.external succeeds against healthy endpoint and fails fast on unreachable endpoint
-            const healthyExt = ServerHarness.external("test/ext-ok", app.url, {
+            // Verify AppServer.external succeeds against healthy endpoint and fails fast on unreachable endpoint
+            const healthyExt = AppServer.external("test/ext-ok", app.url, {
               healthPath: "/ping",
               buildTimeout: "2 seconds"
             })
             const extOk = yield* runSubPlan([
-              Spec.test("ext", () => Effect.flatMap(ServerHarness.AppServer, (s) => Assert.strictEqual(s.url, app.url)))
+              Spec.test("ext", () => Effect.flatMap(AppServer.AppServer, (s) => Assert.strictEqual(s.url, app.url)))
                 .pipe(
                   Spec.provide(healthyExt)
                 )
             ])
             yield* Assert.strictEqual(extOk.passed, 1)
 
-            const downExt = ServerHarness.external("test/ext-down", "http://127.0.0.1:1", {
+            const downExt = AppServer.external("test/ext-down", "http://127.0.0.1:1", {
               healthPath: "/health",
               buildTimeout: "150 millis"
             })
             const extDown = yield* runSubPlan([
               Spec.test("down", () =>
-                Effect.flatMap(ServerHarness.AppServer, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
+                Effect.flatMap(AppServer.AppServer, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
                   Spec.provide(downExt)
                 )
             ])
             yield* Assert.strictEqual(extDown.blocked, 1)
-            yield* Assert.strictEqual(extDown.results[0]?.failure?._tag, "HarnessBuildFailure")
+            yield* Assert.strictEqual(extDown.results[0]?.failure?._tag, "FixtureBuildFailure")
             yield* Assert.includes(extDown.results[0]?.failure?.message ?? "", "Health check failed")
           })).pipe(Spec.provide(appHarness))
 
@@ -2365,25 +2615,25 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "process.on('SIGTERM', () => { srv.close(() => process.exit(0)); });"
         ].join(" ")
 
-        const cmdServer = ServerHarness.command("test/cmd-server", {
+        const cmdServer = AppServer.command("test/cmd-server", {
           command: process.execPath,
           args: ["-e", okScript],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "5 seconds"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
-        const timeoutServer = ServerHarness.command("test/timeout-server", {
+        const timeoutServer = AppServer.command("test/timeout-server", {
           command: process.execPath,
           args: ["-e", "console.error('booting-slowly'); setTimeout(() => {}, 5000);"],
           ready: { _tag: "LogUrl", pattern: /NEVER_MATCHES\s+(\S+)/ },
           buildTimeout: "600 millis",
           teardownTimeout: "2 seconds"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
         const okInner = Spec.test("reaches spawned command server and reads logs", () =>
           Effect.gen(function*() {
-            const app = yield* ServerHarness.AppServer
+            const app = yield* AppServer.AppServer
             const body = yield* Effect.tryPromise(() => fetch(`${app.url}/ok`).then((r) => r.text()))
             yield* Assert.strictEqual(body, "hello-from-cmd:/ok")
             const logs = yield* app.recentLogs
@@ -2391,7 +2641,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           })).pipe(Spec.provide(cmdServer))
 
         const timeoutInner = Spec.test("times out with captured stderr logs", () =>
-          Effect.flatMap(ServerHarness.AppServer, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
+          Effect.flatMap(AppServer.AppServer, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
             Spec.provide(timeoutServer)
           )
 
@@ -2401,7 +2651,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.includes(report.results[1]?.failure?.message ?? "", "booting-slowly")
       })),
 
-    Spec.test("fails fast with HarnessCrashed if a spawned command server crashes mid-test", () =>
+    Spec.test("fails fast with FixtureCrashed if a spawned command server crashes mid-test", () =>
       Effect.gen(function*() {
         const script = [
           "const http = require('node:http');",
@@ -2412,27 +2662,27 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "});"
         ].join(" ")
 
-        const crashServer = ServerHarness.command("test/crash-server", {
+        const crashServer = AppServer.command("test/crash-server", {
           command: process.execPath,
           args: ["-e", script],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
         const inner = Spec.test("aborts immediately when server crashes", () =>
           Effect.gen(function*() {
-            yield* ServerHarness.AppServer
+            yield* AppServer.AppServer
             yield* Effect.sleep("5 seconds")
             yield* Assert.isTrue(true)
           })).pipe(Spec.provide(crashServer), Spec.timeout("5 seconds"))
 
         const report = yield* runSubPlan([inner])
         yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "HarnessCrashed")
+        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "FixtureCrashed")
         yield* Assert.includes(report.results[0]?.failure?.message ?? "", "fatal boom")
       })),
 
-    Spec.test("detects HarnessCrashed even when AppServer is wired as a non-merged upstream", () =>
+    Spec.test("detects FixtureCrashed even when AppServer is wired as a non-merged upstream", () =>
       Effect.gen(function*() {
         const script = [
           "const http = require('node:http');",
@@ -2443,20 +2693,20 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "});"
         ].join(" ")
 
-        const crashServer = ServerHarness.command("test/upstream-crash-server", {
+        const crashServer = AppServer.command("test/upstream-crash-server", {
           command: process.execPath,
           args: ["-e", script],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
-        const downstream = Harness.run(
+        const downstream = Fixture.run(
           "test/upstream-consumer",
           Layer.effect(
             DependentTag,
-            Effect.map(ServerHarness.AppServer, () => DependentTag.of({ fromShared: 1 }))
+            Effect.map(AppServer.AppServer, () => DependentTag.of({ fromShared: 1 }))
           )
-        ).pipe(Harness.provide(crashServer))
+        ).pipe(Fixture.provide(crashServer))
 
         const inner = Spec.test("aborts on upstream crash", () =>
           Effect.gen(function*() {
@@ -2467,7 +2717,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         const report = yield* runSubPlan([inner])
         yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "HarnessCrashed")
+        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "FixtureCrashed")
         yield* Assert.includes(report.results[0]?.failure?.message ?? "", "upstream fatal")
       })),
 
@@ -2486,17 +2736,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         ].join(" ")
 
         let grandchildPid: number | undefined = undefined
-        const stubbornServer = ServerHarness.command("test/stubborn-server", {
+        const stubbornServer = AppServer.command("test/stubborn-server", {
           command: process.execPath,
           args: ["-e", script],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "900 millis"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
         const inner = Spec.test("records grandchild pid before teardown", () =>
           Effect.gen(function*() {
-            const app = yield* ServerHarness.AppServer
+            const app = yield* AppServer.AppServer
             const logs = yield* app.recentLogs
             const match = logs.map((l) => /GRANDCHILD\s+(\d+)/.exec(l)).find((m) => m !== null)
             grandchildPid = match !== undefined && match !== null ? Number(match[1]) : undefined
@@ -2528,17 +2778,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "process.on('SIGTERM', () => { srv.close(() => process.exit(0)); });"
         ].join(" ")
 
-        const appServer = ServerHarness.command("test/logs-only-server", {
+        const appServer = AppServer.command("test/logs-only-server", {
           command: process.execPath,
           args: ["-e", script],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "5 seconds"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
         const inner = Spec.test("fails after hitting server", () =>
           Effect.gen(function*() {
-            const app = yield* ServerHarness.AppServer
+            const app = yield* AppServer.AppServer
             yield* Effect.tryPromise(() => fetch(`${app.url}/boom`).then((r) => r.text()))
             return yield* Assert.fail("expected failure")
           })).pipe(Spec.provide(appServer), Spec.artifacts("on-failure"))
@@ -2549,7 +2799,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.includes(artNames, "failure-server-logs.txt")
       })),
 
-    Spec.test("short-circuits downstream harness build on AppServer crash with HarnessCrashed and captures failure-server-logs.txt on downstream failures", () =>
+    Spec.test("short-circuits downstream harness build on AppServer crash with FixtureCrashed and captures failure-server-logs.txt on downstream failures", () =>
       Effect.gen(function*() {
         const crashingScript = [
           "const http = require('node:http');",
@@ -2560,14 +2810,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "});"
         ].join(" ")
 
-        const crashServer = ServerHarness.command("test/downstream-crash-server", {
+        const crashServer = AppServer.command("test/downstream-crash-server", {
           command: process.execPath,
           args: ["-e", crashingScript],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
-        const slowDownstream = Harness.attempt(
+        const slowDownstream = Fixture.attempt(
           "test/slow-downstream",
           Layer.effect(
             DependentTag,
@@ -2589,19 +2839,19 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "process.on('SIGTERM', () => { srv.close(() => process.exit(0)); });"
         ].join(" ")
 
-        const healthyServer = ServerHarness.command("test/downstream-fail-logs-server", {
+        const healthyServer = AppServer.command("test/downstream-fail-logs-server", {
           command: process.execPath,
           args: ["-e", healthyScript],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "5 seconds"
-        }).pipe(Harness.provide(Harness.run("NodeServices", NodeServices.layer)))
+        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
 
-        const failingDownstream = Harness.attempt(
+        const failingDownstream = Fixture.attempt(
           "test/failing-downstream",
           Layer.effect(
             Engine,
-            Effect.flatMap(ServerHarness.AppServer, () => Effect.fail(new DomainFailure({ code: 502 })))
+            Effect.flatMap(AppServer.AppServer, () => Effect.fail(new DomainFailure({ code: 502 })))
           )
         )
 
@@ -2617,13 +2867,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Assert.strictEqual(report.blocked, 0)
 
         const crashRes = report.results[0]
-        yield* Assert.strictEqual(crashRes?.failure?._tag, "HarnessCrashed")
+        yield* Assert.strictEqual(crashRes?.failure?._tag, "FixtureCrashed")
         yield* Assert.includes(crashRes?.failure?.message ?? "", "crash-during-downstream")
         yield* Assert.lt(crashRes?.durationMs ?? 9999, 2500)
         yield* Assert.includes((crashRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
 
         const failRes = report.results[1]
-        yield* Assert.strictEqual(failRes?.failure?._tag, "HarnessBuildFailure")
+        yield* Assert.strictEqual(failRes?.failure?._tag, "FixtureBuildFailure")
         yield* Assert.includes((failRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
       }))
   ])
