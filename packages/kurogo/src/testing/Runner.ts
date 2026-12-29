@@ -69,6 +69,8 @@ import type * as Types from "effect/Types"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
 import * as Planner from "./internal/planner.ts"
+import * as Protocol from "./internal/protocol.ts"
+import * as WorkerRuntime from "./internal/worker.ts"
 import type * as PlayFixture from "./PlayFixture.ts"
 import * as Reporter from "./Reporter.ts"
 import type * as Spec from "./Spec.ts"
@@ -262,6 +264,34 @@ const RunPlanProto = {
 }
 
 /**
+ * Entrypoint descriptor used by multi-worker execution (`workers > 1`) to
+ * spawn worker child processes.
+ *
+ * `kurogo test` and {@link runCli} populate this automatically. Provide it
+ * explicitly when calling {@link run} or {@link stream} programmatically with
+ * `workers > 1`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type WorkerEntry =
+  | {
+    readonly _tag: "Config"
+    readonly configPath: string
+    readonly binPath: string
+    readonly execPath: string
+    readonly execArgv: ReadonlyArray<string>
+  }
+  | {
+    readonly _tag: "Script"
+    readonly scriptPath: string
+    readonly execPath: string
+    readonly execArgv: ReadonlyArray<string>
+    readonly args?: ReadonlyArray<string> | undefined
+  }
+
+/**
  * Runtime options accepted by {@link run}, {@link stream}, {@link list}, and
  * {@link runCli}.
  *
@@ -286,8 +316,12 @@ export interface RunOptions {
   readonly bail?: boolean | undefined
   /** Directory path where failure screenshots, DOM snapshots, and diagnostics are written. */
   readonly artifactsDir?: string | undefined
-  /** Maximum concurrent tests (overrides plan default). */
+  /** Maximum concurrent tests per worker (overrides plan default). */
   readonly concurrency?: number | undefined
+  /** Number of worker processes (positive integer, overrides plan default). */
+  readonly workers?: number | undefined
+  /** Worker process entrypoint required when running with `workers > 1` programmatically. */
+  readonly workerEntry?: WorkerEntry | undefined
 }
 
 /**
@@ -392,6 +426,7 @@ export const plan = <const Specs extends PlanSpecsInput>(config: {
   readonly defaultTimeout?: Duration.Input | undefined
   readonly defaultTeardownTimeout?: Duration.Input | undefined
   readonly concurrency?: number | undefined
+  readonly workers?: number | undefined
 }): RunPlan<PlanSpecsRequirements<Specs>> => {
   const specList: ReadonlyArray<Spec.Spec.Any> = Array.isArray(config.specs)
     ? config.specs
@@ -403,7 +438,8 @@ export const plan = <const Specs extends PlanSpecsInput>(config: {
     defaultArtifactPolicy: config.defaultArtifactPolicy ?? "on-failure",
     defaultTimeout: config.defaultTimeout ?? "10 seconds",
     defaultTeardownTimeout: config.defaultTeardownTimeout ?? "15 seconds",
-    defaultConcurrency: config.concurrency ?? 8
+    defaultConcurrency: config.concurrency ?? 8,
+    defaultWorkers: config.workers ?? 1
   })
   return runPlan
 }
@@ -429,7 +465,8 @@ export const formatHelp = (): string =>
     "  -f, --filter <pattern>     Case-insensitive substring filter on test path (repeatable, OR)",
     "  -t, --tag <tag>            Run only tests with tag (repeatable, OR)",
     "      --file <path>          Run only tests from matching spec file or directory (repeatable, OR)",
-    "  -c, --concurrency <n>      Maximum concurrent tests (positive integer)",
+    "  -w, --workers <n>          Number of worker processes (positive integer, default 1)",
+    "  -c, --concurrency <n>      Maximum concurrent tests per worker (positive integer)",
     "      --seed <number>        Deterministic seed for Spec.prop property tests",
     "      --replay <token>       Replay token from a prior PropertyFalsified failure",
     "      --forbid-only          Fail before running if any Spec.only marker is present",
@@ -441,8 +478,8 @@ export const formatHelp = (): string =>
   ].join("\n")
 
 /**
- * Parses standard CLI arguments (`--filter`/`-f`, `--tag`/`-t`, `--seed`,
- * `--replay`, `--forbid-only`, `--bail`/`-x`, `--json`, `--list`,
+ * Parses standard CLI arguments (`--filter`/`-f`, `--tag`/`-t`, `--workers`/`-w`,
+ * `--seed`, `--replay`, `--forbid-only`, `--bail`/`-x`, `--json`, `--list`,
  * `--help`/`-h`, `--artifacts-dir`, `--concurrency`/`-c`), recording any
  * unknown or malformed flags in {@link CliOptions.errors}.
  *
@@ -463,6 +500,7 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   let help = false
   let artifactsDir: string | undefined = undefined
   let concurrency: number | undefined = undefined
+  let workers: number | undefined = undefined
   const errors: Array<string> = []
 
   const readValue = (
@@ -555,6 +593,20 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
         i = next
         break
       }
+      case "--workers":
+      case "-w": {
+        const [val, next] = readValue(i, flag, inline)
+        if (val !== undefined) {
+          const parsed = Number(val)
+          if (val.trim().length > 0 && Number.isInteger(parsed) && parsed > 0) {
+            workers = parsed
+          } else {
+            errors.push(`Invalid --workers value: "${val}" (expected positive integer)`)
+          }
+        }
+        i = next
+        break
+      }
       case "--forbid-only":
         if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         forbidOnly = true
@@ -600,7 +652,8 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
     ...(help ? { help: true } : {}),
     ...(listMode ? { list: true } : {}),
     ...(artifactsDir !== undefined ? { artifactsDir } : {}),
-    ...(concurrency !== undefined ? { concurrency } : {})
+    ...(concurrency !== undefined ? { concurrency } : {}),
+    ...(workers !== undefined ? { workers } : {})
   }
 }
 
@@ -732,6 +785,48 @@ const setRuntimeExitCode = (code: number): void => {
   }
 }
 
+const clearWorkerEnv = (): void => {
+  const proc = (globalThis as {
+    readonly process?: { readonly env?: Record<string, string | undefined> | undefined }
+  }).process
+  const env = proc?.env
+  if (env === undefined) return
+  for (const key of Object.values(Protocol.WORKER_ENV)) {
+    delete env[key]
+  }
+}
+
+const isTestHarnessScript = (scriptPath: string): boolean =>
+  /(?:^|[/\\])(?:vitest|tinypool|jest|mocha)[/\\]/.test(scriptPath)
+
+const readDefaultScriptWorkerEntry = (
+  forwardProcessArgs: boolean
+): WorkerEntry | undefined => {
+  const proc = (globalThis as {
+    readonly process?: {
+      readonly argv?: ReadonlyArray<string>
+      readonly execPath?: string
+      readonly execArgv?: ReadonlyArray<string>
+    }
+  }).process
+  const scriptPath = proc?.argv?.[1]
+  const execPath = proc?.execPath
+  if (scriptPath === undefined || scriptPath.length === 0 || execPath === undefined || execPath.length === 0) {
+    return undefined
+  }
+  if (isTestHarnessScript(scriptPath)) {
+    return undefined
+  }
+  const args = forwardProcessArgs && proc?.argv !== undefined ? proc.argv.slice(2) : undefined
+  return {
+    _tag: "Script",
+    scriptPath,
+    execPath,
+    execArgv: proc?.execArgv ?? [],
+    ...(args !== undefined && args.length > 0 ? { args } : {})
+  }
+}
+
 /**
  * Executes a {@link RunPlan} as a one-shot CLI entrypoint: parses CLI flags
  * (defaults to `process.argv.slice(2)`), handles `--help`/`-h` and `--list`
@@ -739,6 +834,9 @@ const setRuntimeExitCode = (code: number): void => {
  * as `PreRunViolation`, selects {@link Reporter.json} or
  * {@link Reporter.terminal}, and sets `process.exitCode = 1` if any test
  * failed, was blocked, or triggered pre-run / teardown failures.
+ *
+ * When invoked inside a spawned multi-worker child process (`workers > 1`),
+ * automatically runs the worker event loop instead of starting a coordinator.
  *
  * @stability experimental
  * @category cli
@@ -750,8 +848,29 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
     readonly argv?: ReadonlyArray<string> | undefined
     readonly reporter?: Layer.Layer<Reporter.TestReporter, ERep, RRep> | undefined
     readonly setExitCode?: boolean | undefined
+    readonly workerEntry?: WorkerEntry | undefined
   } | undefined
 ): Effect.fn.Return<Reporter.RunReport, ERep, RPlatform | RRep> {
+  const workerEnv = Protocol.readWorkerEnv()
+  if (workerEnv !== undefined) {
+    // Clear worker env vars before running so any subsequent Runner.runCli call
+    // in the same process does not try to reconnect to a finished coordinator.
+    clearWorkerEnv()
+    yield* WorkerRuntime.runWorker<RPlatform>(Planner.getPlanInternal(runPlan), { env: workerEnv })
+    return {
+      passed: 0,
+      flaky: 0,
+      failed: 0,
+      skipped: 0,
+      blocked: 0,
+      total: 0,
+      durationMs: 0,
+      preRunFailures: [],
+      teardownFailures: [],
+      results: []
+    }
+  }
+
   const cli = parseArgs(options?.argv ?? readRuntimeArgv())
 
   if (cli.help === true && cli.errors.length === 0) {
@@ -807,9 +926,11 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
   const reporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
     ((cli.json ? Reporter.json : Reporter.terminal) as Layer.Layer<Reporter.TestReporter, ERep, RRep>)
   const cwd = readRuntimeCwd()
+  const workerEntry = options?.workerEntry ?? readDefaultScriptWorkerEntry(options?.argv === undefined)
   const runOpts: Planner.RunOptionsInternal = {
     ...cli,
     ...(cwd !== undefined ? { cwd } : {}),
+    ...(workerEntry !== undefined ? { workerEntry } : {}),
     ...(cli.errors.length > 0 ? { preRunErrors: cli.errors } : {})
   }
   const report = yield* Effect.flatMap(Reporter.TestReporter, (reporter) =>

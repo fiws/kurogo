@@ -2,11 +2,14 @@ import type * as Duration from "effect/Duration"
 import type * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
+import type * as Scope from "effect/Scope"
 import type * as PlayFixture from "../PlayFixture.ts"
 import type * as Reporter from "../Reporter.ts"
+import type * as Runner from "../Runner.ts"
 import type * as Spec from "../Spec.ts"
 import * as Ast from "./ast.ts"
 import * as InternalPlayPreset from "./playPreset.ts"
+import type * as Protocol from "./protocol.ts"
 import * as Runtime from "./runtime.ts"
 
 const RunPlanRegistry = new WeakMap<object, RunPlanInternal>()
@@ -33,7 +36,21 @@ export interface RunPlanInternal {
   readonly defaultTimeout: Duration.Input
   readonly defaultTeardownTimeout: Duration.Input
   readonly defaultConcurrency: number
+  readonly defaultWorkers: number
 }
+
+/** @internal */
+export interface SpawnedWorkerHandle {
+  readonly exitCode: Effect.Effect<number, unknown>
+  readonly stderrTail: () => ReadonlyArray<string>
+  readonly kill: Effect.Effect<void>
+}
+
+/** @internal */
+export type CustomWorkerSpawner = (
+  env: Protocol.WorkerEnvConfig,
+  transport: Protocol.WorkerTransport
+) => Effect.Effect<SpawnedWorkerHandle, unknown, Scope.Scope>
 
 /** @internal */
 export interface RunOptionsInternal {
@@ -47,7 +64,13 @@ export interface RunOptionsInternal {
   readonly bail?: boolean | undefined
   readonly artifactsDir?: string | undefined
   readonly concurrency?: number | undefined
+  readonly workers?: number | undefined
+  readonly workerEntry?: Runner.WorkerEntry | undefined
   readonly preRunErrors?: ReadonlyArray<string> | undefined
+  /** Internal test hook: custom transport (e.g. in-memory) for multi-worker protocol testing. */
+  readonly _workerTransport?: Protocol.WorkerTransport | undefined
+  /** Internal test hook: custom spawner (e.g. in-process fibers) for multi-worker protocol testing. */
+  readonly _workerSpawner?: CustomWorkerSpawner | undefined
 }
 
 /** @internal */

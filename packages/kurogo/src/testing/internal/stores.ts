@@ -11,6 +11,7 @@ import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Queue from "effect/Queue"
 import * as RpcClient from "effect/rpc/RpcClient"
+import type * as RpcGroup from "effect/rpc/RpcGroup"
 import type * as RpcMessage from "effect/rpc/RpcMessage"
 import * as RpcSerialization from "effect/rpc/RpcSerialization"
 import * as RpcServer from "effect/rpc/RpcServer"
@@ -22,6 +23,7 @@ import * as Play from "../Play.ts"
 import type * as Reporter from "../Reporter.ts"
 import * as Ast from "./ast.ts"
 import * as Classify from "./classify.ts"
+import type * as Protocol from "./protocol.ts"
 
 const defaultCoordinatorWorkerInfo: Fixture.WorkerInfo = { index: 0, count: 1 }
 const rpcTextDecoder = new TextDecoder()
@@ -52,6 +54,7 @@ export interface TierStore {
 export type TierContexts = ReadonlyArray<{
   readonly tier: Fixture.Tier
   readonly context: Context.Context<never>
+  readonly globalKey?: string | undefined
 }>
 
 /** @internal */
@@ -61,8 +64,9 @@ export const emptyTierContexts: TierContexts = []
 export const addToTierContexts = (
   contexts: TierContexts,
   tier: Fixture.Tier,
-  added: Context.Context<never>
-): TierContexts => [...contexts, { tier, context: added }]
+  added: Context.Context<never>,
+  globalKey?: string | undefined
+): TierContexts => [...contexts, { tier, context: added, ...(globalKey !== undefined ? { globalKey } : {}) }]
 
 /** @internal */
 export const mergeTierContexts = (a: TierContexts, b: TierContexts): TierContexts => [...a, ...b]
@@ -266,6 +270,20 @@ export interface TierStoreBundle {
 }
 
 /** @internal */
+export interface RemoteGlobalBridge {
+  readonly acquire: (
+    fixtureKey: string,
+    ambientGlobalKeys: ReadonlyArray<string>
+  ) => Effect.Effect<Protocol.GlobalAcquireOutcome>
+  readonly makeRpcClient: (
+    endpointKey: string,
+    rpcs: RpcGroup.RpcGroup<any>,
+    scope: Scope.Scope,
+    effectiveServices: Context.Context<unknown>
+  ) => Effect.Effect<unknown, unknown>
+}
+
+/** @internal */
 export interface FixtureBuildEnv {
   readonly overridesById: ReadonlyMap<
     string,
@@ -281,6 +299,8 @@ export interface FixtureBuildEnv {
   readonly nextOverrideId: () => number
   readonly emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>
   readonly onAppServer: (server: AppServer.AppServer["Service"]) => Effect.Effect<void>
+  readonly remoteGlobal?: RemoteGlobalBridge | undefined
+  readonly workerId?: number | undefined
 }
 
 const firstLineOf = (message: string): string => {
@@ -512,6 +532,58 @@ const buildGlobalFixtureEffect = (
     )
   })
 
+const hydrateRemoteGlobalFixtureEffect = (
+  globalKind: Ast.GlobalFixtureKind,
+  outcome: Exclude<Protocol.GlobalAcquireOutcome, { readonly _tag: "Failed" }>,
+  remoteGlobal: RemoteGlobalBridge,
+  store: TierStore,
+  effectiveServices: Context.Context<unknown>
+): Effect.Effect<Context.Context<never>, unknown> =>
+  Effect.suspend(() => {
+    const fixtureScope = Scope.forkUnsafe(store.scope, "sequential")
+    const work: Effect.Effect<Context.Context<never>, unknown> = (() => {
+      if (outcome._tag === "Setup" || globalKind._tag === "Setup") {
+        return Effect.succeed(Context.empty())
+      }
+      if (outcome._tag === "Value" && globalKind._tag === "Value") {
+        return Effect.gen(function*() {
+          const jsonCodec = Schema.toCodecJson(globalKind.schema)
+          const decoded = yield* Schema.decodeUnknownEffect(jsonCodec)(outcome.payload).pipe(
+            Effect.provideContext(effectiveServices)
+          )
+          const hydratedLayer = globalKind.hydrate(decoded)
+          return yield* Layer.buildWithMemoMap(hydratedLayer, makeBuildMemoMap(store), fixtureScope).pipe(
+            Effect.provideContext(effectiveServices)
+          )
+        })
+      }
+      if (outcome._tag === "Rpc" && globalKind._tag === "Rpc") {
+        return Effect.gen(function*() {
+          const client = yield* remoteGlobal.makeRpcClient(
+            outcome.endpointKey,
+            globalKind.rpcs,
+            fixtureScope,
+            effectiveServices
+          )
+          const hydratedLayer = globalKind.hydrate(client)
+          return yield* Layer.buildWithMemoMap(hydratedLayer, makeBuildMemoMap(store), fixtureScope).pipe(
+            Effect.provideContext(effectiveServices)
+          )
+        })
+      }
+      return Effect.fail(
+        new Error(`Global fixture kind mismatch between coordinator (${outcome._tag}) and worker (${globalKind._tag})`)
+      )
+    })()
+
+    return work.pipe(
+      Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(fixtureScope, exit) : Effect.void)
+    )
+  })
+
+/** @internal */
+export const makeBuildMemoMapForStore = makeBuildMemoMap
+
 /**
  * Builds `rawFixture` at its declared lifecycle tier inside `stores`, keeping
  * ambient services partitioned by tier (so narrower-tier services never leak
@@ -570,7 +642,8 @@ export const buildFixtureInStores = (
         message: `Circular fixture dependency or override cycle detected involving "${fixture.id}"`
       }
       const branchMeta = effectiveMatrixKey.length > 0 ? { branch: effectiveMatrixKey } : {}
-      return env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta }).pipe(
+      const workerMeta = env.workerId !== undefined ? { workerId: env.workerId } : {}
+      return env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta, ...workerMeta }).pipe(
         Effect.as(
           {
             tierContexts: emptyTierContexts,
@@ -691,7 +764,36 @@ export const buildFixtureInStores = (
             ? Context.merge(env.platformContext, Context.merge(attemptHooksContext, ambientForTier))
             : Context.merge(env.platformContext, ambientForTier)
 
-          const buildEffect = fixture.globalKind !== undefined
+          const isRemoteGlobal = fixture.globalKind !== undefined && env.remoteGlobal !== undefined
+          let remoteAcquireOutcome: Protocol.GlobalAcquireOutcome | undefined = undefined
+          if (isRemoteGlobal) {
+            const ambientGlobalKeys: Array<string> = []
+            for (const entry of buildTierContexts) {
+              if (entry.tier === "global" && entry.globalKey !== undefined) {
+                ambientGlobalKeys.push(entry.globalKey)
+              }
+            }
+            remoteAcquireOutcome = yield* env.remoteGlobal!.acquire(cacheKey, ambientGlobalKeys)
+            if (remoteAcquireOutcome._tag === "Failed") {
+              // Coordinator already emitted FixtureFailed for this global build failure
+              return {
+                tierContexts: emptyTierContexts,
+                appServers: collectedServers,
+                failure: remoteAcquireOutcome.failure,
+                blocked: remoteAcquireOutcome.blocked
+              } satisfies FixtureContextResult
+            }
+          }
+
+          const buildEffect = isRemoteGlobal
+            ? hydrateRemoteGlobalFixtureEffect(
+              fixture.globalKind!,
+              remoteAcquireOutcome as Exclude<Protocol.GlobalAcquireOutcome, { readonly _tag: "Failed" }>,
+              env.remoteGlobal!,
+              store,
+              effectiveServices
+            )
+            : fixture.globalKind !== undefined
             ? buildGlobalFixtureEffect(fixture.globalKind, store, effectiveServices)
             : Layer.buildWithMemoMap(fixture.layer, makeBuildMemoMap(store), store.scope).pipe(
               Effect.provideContext(effectiveServices)
@@ -729,6 +831,7 @@ export const buildFixtureInStores = (
 
           const buildDurationMs = Math.max(0, env.liveClock.currentTimeMillisUnsafe() - buildStartMs)
           const branchMeta = effectiveMatrixKey.length > 0 ? { branch: effectiveMatrixKey } : {}
+          const workerMeta = env.workerId !== undefined ? { workerId: env.workerId } : {}
 
           if (timedOut) {
             const failure: Reporter.TestFailure = {
@@ -738,7 +841,7 @@ export const buildFixtureInStores = (
               tier: fixture.tier,
               message: `Fixture "${fixture.id}" build timed out after ${rawBuildTimeoutMs}ms`
             }
-            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta })
+            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta, ...workerMeta })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
@@ -758,7 +861,7 @@ export const buildFixtureInStores = (
               tier: fixture.tier,
               message: Cause.pretty(buildExit.cause)
             }
-            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta })
+            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta, ...workerMeta })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
@@ -776,16 +879,18 @@ export const buildFixtureInStores = (
           const resultTierContexts = addToTierContexts(
             mergedUpstreamTierContexts,
             fixture.tier,
-            buildExit.value
+            buildExit.value,
+            fixture.tier === "global" ? cacheKey : undefined
           )
 
-          if (isSharedTier) {
+          if (isSharedTier && !isRemoteGlobal) {
             yield* env.emit({
               _tag: "FixtureBuilt",
               fixtureId: fixture.id,
               tier: fixture.tier,
               durationMs: buildDurationMs,
-              ...branchMeta
+              ...branchMeta,
+              ...workerMeta
             })
           }
           return {

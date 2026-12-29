@@ -11,8 +11,11 @@ import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Schema from "effect/Schema"
+import * as Fixture from "../../testing/Fixture.ts"
 import * as Engine from "../../testing/internal/engine.ts"
 import * as Planner from "../../testing/internal/planner.ts"
+import * as Protocol from "../../testing/internal/protocol.ts"
+import * as WorkerRuntime from "../../testing/internal/worker.ts"
 import * as Reporter from "../../testing/Reporter.ts"
 import * as Runner from "../../testing/Runner.ts"
 import * as TernReporter from "../../testing/TernReporter.ts"
@@ -47,9 +50,16 @@ const tagFlag = Flag.String("tag").pipe(
   Flag.between(0, 64)
 )
 
+const workersFlag = Flag.Int("workers").pipe(
+  Flag.withAlias("w"),
+  Flag.withDescription("Number of worker processes (positive integer)"),
+  Flag.filter((n) => n > 0, () => "Expected a positive integer for --workers"),
+  Flag.optional
+)
+
 const concurrencyFlag = Flag.Int("concurrency").pipe(
   Flag.withAlias("c"),
-  Flag.withDescription("Maximum concurrent tests (positive integer)"),
+  Flag.withDescription("Maximum concurrent tests per worker (positive integer)"),
   Flag.filter((n) => n > 0, () => "Expected a positive integer for --concurrency"),
   Flag.optional
 )
@@ -339,6 +349,7 @@ const buildReexecArgs = (
     readonly files: ReadonlyArray<string>
     readonly filter: ReadonlyArray<string>
     readonly tag: ReadonlyArray<string>
+    readonly workers: Option.Option<number>
     readonly concurrency: Option.Option<number>
     readonly seed: Option.Option<number>
     readonly replay: Option.Option<string>
@@ -353,6 +364,7 @@ const buildReexecArgs = (
   const args: Array<string> = ["test", "--config", configPath, "--no-sync"]
   for (const f of flags.filter) args.push("--filter", f)
   for (const t of flags.tag) args.push("--tag", t)
+  if (Option.isSome(flags.workers)) args.push("--workers", String(flags.workers.value))
   if (Option.isSome(flags.concurrency)) args.push("--concurrency", String(flags.concurrency.value))
   if (Option.isSome(flags.seed)) args.push("--seed", String(flags.seed.value))
   if (Option.isSome(flags.replay)) args.push("--replay", flags.replay.value)
@@ -408,6 +420,7 @@ export const testCommand = Command.make("test", {
   config: configFlag,
   filter: filterFlag,
   tag: tagFlag,
+  workers: workersFlag,
   concurrency: concurrencyFlag,
   seed: seedFlag,
   replay: replayFlag,
@@ -424,9 +437,38 @@ export const testCommand = Command.make("test", {
   Command.withDescription("Sync or verify test manifests and execute your typed kurogo/testing plan."),
   Command.withHandler(Effect.fnUntraced(function*(flags) {
     const runtime = yield* CliRuntime.CliRuntimeRef
+    const configPath = yield* resolveConfigPath(flags.config, runtime.cwd)
+
+    // Worker process entrypoint: skip manifests, checkFiles, and reporter; inherit config.layer + WorkerInfo
+    const workerEnv = Protocol.readWorkerEnv(runtime.env)
+    if (workerEnv !== undefined) {
+      const workerLoaded = yield* loadConfig(configPath, false)
+      const workerPlanInternal = Planner.getPlanInternal(workerLoaded.config.plan)
+      const workerEffect = WorkerRuntime.runWorker<unknown>(workerPlanInternal, { env: workerEnv })
+      const providedWorker = (
+        workerLoaded.config.layer !== undefined
+          ? workerEffect.pipe(Effect.provide(workerLoaded.config.layer))
+          : workerEffect
+      ).pipe(
+        Effect.provideService(Fixture.WorkerInfo, {
+          index: workerEnv.workerIndex,
+          count: workerEnv.workerCount
+        })
+      )
+      yield* (providedWorker as Effect.Effect<void, unknown, Runner.DefaultCliPlatformServices>).pipe(
+        Effect.mapError((error) =>
+          new CliRuntime.KurogoCliError({
+            message: `Worker #${workerEnv.workerId} failed to build config layer: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          })
+        )
+      )
+      return
+    }
+
     const shouldSync = Option.getOrElse(flags.sync, () => !CliRuntime.isCiEnv(runtime.env))
     const allowRecovery = !flags.check && (flags.syncOnly || shouldSync)
-    const configPath = yield* resolveConfigPath(flags.config, runtime.cwd)
     const loaded = yield* loadConfig(configPath, allowRecovery)
     const { config, configDir, recoveredManifests } = loaded
     const manifests = config.manifests ?? []
@@ -556,6 +598,16 @@ export const testCommand = Command.make("test", {
     const tag = collapseList(flags.tag)
     const files = collapseList(flags.files)
 
+    const workerEntry: Runner.WorkerEntry | undefined = runtime.binPath !== undefined
+      ? {
+        _tag: "Config",
+        configPath,
+        binPath: runtime.binPath,
+        execPath: runtime.execPath,
+        execArgv: runtime.execArgv
+      }
+      : undefined
+
     const runOpts: Planner.RunOptionsInternal = {
       cwd: runtime.cwd,
       ...(filter !== undefined ? { filter } : {}),
@@ -566,7 +618,9 @@ export const testCommand = Command.make("test", {
       ...(flags.forbidOnly ? { forbidOnly: true } : {}),
       ...(flags.bail ? { bail: true } : {}),
       ...(Option.isSome(flags.artifactsDir) ? { artifactsDir: flags.artifactsDir.value } : {}),
+      ...(Option.isSome(flags.workers) ? { workers: flags.workers.value } : {}),
       ...(Option.isSome(flags.concurrency) ? { concurrency: flags.concurrency.value } : {}),
+      ...(workerEntry !== undefined ? { workerEntry } : {}),
       ...(preRunErrors.length > 0 ? { preRunErrors } : {})
     }
 

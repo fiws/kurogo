@@ -13,7 +13,9 @@ import type * as Reporter from "../Reporter.ts"
 import type * as Ast from "./ast.ts"
 import * as Attempt from "./attempt.ts"
 import * as Classify from "./classify.ts"
+import * as Coordinator from "./coordinator.ts"
 import * as Planner from "./planner.ts"
+import * as Scheduler from "./scheduler.ts"
 import * as Stores from "./stores.ts"
 
 const BAIL_SIGNAL = Symbol.for("kurogo/testing/BailSignal")
@@ -46,13 +48,20 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   const plannedRun = Planner.planTests(plan, options)
   const preRunFailures = [...plannedRun.preRunFailures]
   const teardownFailures: Array<Reporter.TestFailure> = []
-
-  yield* emit({
-    _tag: "RunStarted",
-    totalTests: plannedRun.totalTests
-  })
+  const effectiveWorkers = options.workers ?? plan.defaultWorkers
+  if (!Number.isInteger(effectiveWorkers) || effectiveWorkers < 1) {
+    preRunFailures.push({
+      _tag: "PreRunViolation",
+      phase: "pre-run",
+      message: `Invalid workers count: ${String(effectiveWorkers)} (expected positive integer)`
+    })
+  }
 
   if (preRunFailures.length > 0) {
+    yield* emit({
+      _tag: "RunStarted",
+      totalTests: plannedRun.totalTests
+    })
     const report: Reporter.RunReport = {
       passed: 0,
       flaky: 0,
@@ -70,6 +79,15 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     return report
   }
 
+  if (effectiveWorkers > 1) {
+    return yield* Coordinator.executePlanMultiWorker<RPlatform>(plan, options, plannedRun, emit)
+  }
+
+  yield* emit({
+    _tag: "RunStarted",
+    totalTests: plannedRun.totalTests
+  })
+
   const allResults: Array<Reporter.TestResult> = []
   const artifactsRoot = options.artifactsDir ?? plan.artifactsDir
   const defaultTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultTeardownTimeout))
@@ -78,10 +96,11 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   let bailed = false
 
   const tests = plannedRun.plannedTests
-  const inlineIds = new WeakMap<Ast.FixtureInternal, number>()
-  let inlineCounter = 0
-  const overrideIds = new WeakMap<Ast.FixtureInternal, number>()
-  let overrideCounter = 0
+  const indexed = Scheduler.indexPlanFixtures(tests)
+  const inlineIds = indexed.inlineIds
+  let inlineCounter = indexed.inlineCount
+  const overrideIds = indexed.overrideIds
+  let overrideCounter = indexed.overrideCount
 
   const getInlineSeq = (f: Ast.FixtureInternal): number => {
     let seq = inlineIds.get(f)
@@ -413,55 +432,67 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
 
       const attemptLoop: Effect.Effect<void, typeof BAIL_SIGNAL> = Effect.gen(function*() {
         while (true) {
-          if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
-          attemptNumber += 1
+          if (bailed) {
+            if (attemptNumber === 0) return yield* Effect.fail(BAIL_SIGNAL)
+            break
+          }
+          const nextAttempt = attemptNumber + 1
           const attemptStore = Stores.makeTierStore(attemptTeardownMs, false)
-          const { attemptDurationMs, outcome } = yield* withCapacityPermits(
-            globalConcurrencySemaphore.withPermits(1)(
-              Effect.gen(function*() {
-                if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
-                const attemptStartMs = liveClock.currentTimeMillisUnsafe()
-                if (testStartMs === undefined) {
-                  testStartMs = attemptStartMs
-                }
-                yield* emit({
-                  _tag: "TestStarted",
-                  id: planned.id,
-                  path: planned.path,
-                  attempt: attemptNumber
-                })
+          const permitResult = yield* Effect.result(
+            withCapacityPermits(
+              globalConcurrencySemaphore.withPermits(1)(
+                Effect.gen(function*() {
+                  if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
+                  attemptNumber = nextAttempt
+                  const attemptStartMs = liveClock.currentTimeMillisUnsafe()
+                  if (testStartMs === undefined) {
+                    testStartMs = attemptStartMs
+                  }
+                  yield* emit({
+                    _tag: "TestStarted",
+                    id: planned.id,
+                    path: planned.path,
+                    attempt: attemptNumber
+                  })
 
-                const attemptOutcome = yield* Attempt.executeAttempt({
-                  planned,
-                  attemptNumber,
-                  stores: {
-                    global: globalStore,
-                    matrixGlobalByKey,
-                    worker: workerStore,
-                    matrixWorkerByKey,
-                    suiteByKey,
-                    test: testStore,
-                    attempt: attemptStore
-                  },
-                  getOuterScopes: collectOuterScopes,
-                  buildEnv,
-                  fsOption,
-                  artifactsRoot,
-                  cliSeed: options.seed,
-                  cliReplay: options.replay,
-                  teardownMs: attemptTeardownMs,
-                  onSecondaryTeardownFailure: (td) => {
-                    teardownFailures.push(td)
+                  const attemptOutcome = yield* Attempt.executeAttempt({
+                    planned,
+                    attemptNumber,
+                    stores: {
+                      global: globalStore,
+                      matrixGlobalByKey,
+                      worker: workerStore,
+                      matrixWorkerByKey,
+                      suiteByKey,
+                      test: testStore,
+                      attempt: attemptStore
+                    },
+                    getOuterScopes: collectOuterScopes,
+                    buildEnv,
+                    fsOption,
+                    artifactsRoot,
+                    cliSeed: options.seed,
+                    cliReplay: options.replay,
+                    teardownMs: attemptTeardownMs,
+                    onSecondaryTeardownFailure: (td) => {
+                      teardownFailures.push(td)
+                    }
+                  })
+                  return {
+                    outcome: attemptOutcome,
+                    attemptDurationMs: Math.max(0, liveClock.currentTimeMillisUnsafe() - attemptStartMs)
                   }
                 })
-                return {
-                  outcome: attemptOutcome,
-                  attemptDurationMs: Math.max(0, liveClock.currentTimeMillisUnsafe() - attemptStartMs)
-                }
-              })
+              )
             )
           )
 
+          if (permitResult._tag === "Failure") {
+            if (attemptNumber === 0) return yield* Effect.fail(BAIL_SIGNAL)
+            break
+          }
+
+          const { attemptDurationMs, outcome } = permitResult.success
           finalStatus = outcome.status
           finalFailure = outcome.failure
           finalSteps = outcome.steps

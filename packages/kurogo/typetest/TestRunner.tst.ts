@@ -777,9 +777,24 @@ describe("kurogo/testing compile-time guarantees", () => {
 
   it("types multi-value RunOptions, Runner.parseArgs, Runner.list, and Runner.formatHelp", () => {
     const simpleSpec = Spec.test("ok", () => Effect.void)
-    const plan = Runner.plan({ specs: [simpleSpec] })
+    const plan = Runner.plan({ specs: [simpleSpec], workers: 2, concurrency: 4 })
 
-    // RunOptions accepts both single strings and readonly arrays for filter/tag, plus bail/replay
+    const scriptEntry: Runner.WorkerEntry = {
+      _tag: "Script",
+      scriptPath: "test/runner.ts",
+      execPath: "node",
+      execArgv: [],
+      args: ["--flag"]
+    }
+    const configEntry: Runner.WorkerEntry = {
+      _tag: "Config",
+      configPath: "kurogo.config.ts",
+      binPath: "bin.ts",
+      execPath: "node",
+      execArgv: []
+    }
+
+    // RunOptions accepts both single strings and readonly arrays for filter/tag, plus bail/replay/workers/workerEntry
     const singleOpts: Runner.RunOptions = {
       filter: "ok",
       tag: "unit",
@@ -788,14 +803,20 @@ describe("kurogo/testing compile-time guarantees", () => {
       forbidOnly: true,
       bail: true,
       artifactsDir: ".artifacts",
-      concurrency: 4
+      concurrency: 4,
+      workers: 2,
+      workerEntry: scriptEntry
     }
     const multiOpts: Runner.RunOptions = {
       filter: ["ok", "math"],
       tag: ["unit", "smoke"],
-      bail: false
+      bail: false,
+      workers: 4,
+      workerEntry: configEntry
     }
     expect(singleOpts.filter).type.toBe<string | ReadonlyArray<string> | undefined>()
+    expect(singleOpts.workers).type.toBe<number | undefined>()
+    expect(singleOpts.workerEntry).type.toBe<Runner.WorkerEntry | undefined>()
     expect(multiOpts.tag).type.toBe<string | ReadonlyArray<string> | undefined>()
 
     // Runner.list returns Runner.ListReport (even for RunPlan<RPlatform> with platform requirements)
@@ -824,6 +845,8 @@ describe("kurogo/testing compile-time guarantees", () => {
       "--help",
       "--list",
       "-x",
+      "-w",
+      "4",
       "--replay",
       "42:0",
       "-f",
@@ -837,6 +860,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(parsed.help).type.toBe<boolean | undefined>()
     expect(parsed.list).type.toBe<boolean | undefined>()
     expect(parsed.bail).type.toBe<boolean | undefined>()
+    expect(parsed.workers).type.toBe<number | undefined>()
     expect(parsed.replay).type.toBe<string | undefined>()
     expect(parsed.files).type.toBe<string | ReadonlyArray<string> | undefined>()
 

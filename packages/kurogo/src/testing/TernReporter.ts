@@ -1377,7 +1377,7 @@ export const layer = (
         yield* writeMessages(encodeFrame(surfaceId, seq, ops, { apcLimit, chunkId }))
       })
 
-      const ensureOpened = Effect.fnUntraced(function*(totalTests: number) {
+      const ensureOpened = Effect.fnUntraced(function*(totalTests: number, workers?: number | undefined) {
         const shouldOpen = yield* Ref.modify(stateRef, (s) =>
           s.opened
             ? [false, s] as const
@@ -1403,7 +1403,10 @@ export const layer = (
         )
 
         const initialCounts: Counts = { passed: 0, flaky: 0, failed: 0, blocked: 0, skipped: 0 }
-        const headerMeta = totalTests > 0 ? plural(totalTests, "test") : undefined
+        const headerMetaParts: Array<string> = []
+        if (totalTests > 0) headerMetaParts.push(plural(totalTests, "test"))
+        if (workers !== undefined && workers > 1) headerMetaParts.push(plural(workers, "worker"))
+        const headerMeta = headerMetaParts.length > 0 ? headerMetaParts.join(" · ") : undefined
 
         const root: TspNode = {
           id: "main",
@@ -1516,7 +1519,7 @@ export const layer = (
       const onEvent = Effect.fnUntraced(function*(event: Reporter.RunnerEvent) {
         switch (event._tag) {
           case "RunStarted": {
-            yield* ensureOpened(event.totalTests)
+            yield* ensureOpened(event.totalTests, event.workers)
             return
           }
           case "TestStarted": {

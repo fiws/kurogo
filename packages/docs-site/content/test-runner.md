@@ -413,7 +413,8 @@ Use the `kurogo` CLI (`kurogo init` and `kurogo test`) with `kurogo.config.ts`. 
 | `--config <path>`       |       | Path to `kurogo.config.ts` (auto-discovered when omitted)               |
 | `--filter <pattern>`    | `-f`  | Case-insensitive substring match on `"Suite > Test"`                    |
 | `--tag <tag>`           | `-t`  | Run only tests with `<tag>` (e.g. `-t browser:chromium`)                |
-| `--concurrency <n>`     | `-c`  | Override maximum concurrent tests                                       |
+| `--workers <n>`         | `-w`  | Number of worker processes (positive integer, default `1`)              |
+| `--concurrency <n>`     | `-c`  | Override maximum concurrent tests per worker                            |
 | `--bail`                | `-x`  | Stop after the first failing or blocked test                            |
 | `--forbid-only`         |       | Fail immediately if any `Spec.only` was left in the code (use in CI)    |
 | `--artifacts-dir <dir>` |       | Directory where screenshots, DOM snapshots, and server logs are written |
@@ -440,12 +441,23 @@ pnpm kurogo test test/checkout.spec.ts
 # Run checkout and cart tests on Chromium only, stopping at the first failure
 pnpm kurogo test -t browser:chromium -f "checkout" -f "cart" --bail
 
+# Run across 4 isolated worker processes with dynamic work stealing
+pnpm kurogo test --workers 4
+
 # Verify manifests (and checkFiles coverage) without launching browsers
 pnpm kurogo test --check --json
 
 # Typical CI command (fails fast if any manifest is stale or Spec.only is left behind)
 CI=true pnpm kurogo test --forbid-only --artifacts-dir .test-artifacts --json
 ```
+
+### Multi-worker execution (`--workers`)
+
+Pass `--workers <n>` (`-w <n>`) to `kurogo test` or a standalone `Runner.runCli(plan)` script (which requires `NodeServices.layer` for spawning workers)—or set `workers: 4` in `Runner.plan(...)`—to distribute tests across multiple OS worker processes using dynamic work stealing over loopback TCP:
+
+- **Five fixture tiers with strict LIFO teardown**: `Fixture.global`, `Fixture.globalSetup`, `Fixture.globalRpc`, `AppServer.command`, and `AppServer.external` run **once** in the coordinator process and tear down only after every worker exits. `Fixture.worker` (including `PlayFixture.chromium`/`firefox` pools and default `AppServer.inProcess`) runs once per worker process and can read `Fixture.WorkerInfo` (`{ index, count }`). `Spec.provideShared` / `Spec.beforeAll` (`suite` tier) stay atomic on one worker and close immediately when their suite finishes.
+- **Cross-worker limits & matrix barriers**: `Fixture` `capacity` limits on global fixtures, `Spec.concurrency(n)`, `Spec.sequential`, and sequential `Spec.matrix` barriers are all coordinated across workers.
+- **Crash isolation**: If a worker process crashes mid-test, the coordinator releases its held permits, fails only the active test with exit code and stderr tail, and completes remaining tests on healthy workers.
 
 ### Typed manifests and `checkFiles`
 
@@ -484,7 +496,7 @@ export const mathSpec = Spec.suite("math", [
 
 ```ts
 // test/unit-runner.ts
-import { NodeRuntime } from "@effect/platform-node"
+import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
 import { Runner } from "kurogo/testing"
 import { mathSpec } from "./math.spec.ts"
@@ -494,7 +506,10 @@ const plan = Runner.plan({
 })
 
 NodeRuntime.runMain(
-  Runner.runCli(plan).pipe(Effect.asVoid)
+  Runner.runCli(plan).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.asVoid
+  )
 )
 ```
 

@@ -911,8 +911,12 @@ const terminalConsole: Layer.Layer<TestReporter> = Layer.succeed(
   TestReporter.of({
     onEvent: (event) => {
       switch (event._tag) {
-        case "RunStarted":
-          return Console.log(`kurogo/testing: running ${event.totalTests} test(s)`)
+        case "RunStarted": {
+          const workerPart = event.workers !== undefined && event.workers > 1
+            ? ` across ${event.workers} workers`
+            : ""
+          return Console.log(`kurogo/testing: running ${event.totalTests} test(s)${workerPart}`)
+        }
         case "FixtureBuilt": {
           if (event.tier !== "global" && event.tier !== "worker" && event.tier !== "suite") {
             return Effect.void
