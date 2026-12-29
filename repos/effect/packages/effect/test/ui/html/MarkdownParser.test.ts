@@ -1,9 +1,21 @@
-import { describe, expect, it } from "@effect/vitest"
+import { assert, describe, expect, it } from "@effect/vitest"
 import { deepStrictEqual } from "@effect/vitest/utils"
-import { Option, Schema } from "effect"
+import { DateTime, Effect, Option, Result, Schema } from "effect"
+import { Yaml } from "effect/encoding"
 import { Markdown, MarkdownParser } from "effect/ui/html"
+import * as fc from "fast-check"
 
-const { parseMarkdown, parseMarkdownLenient, parseMarkdownWithFrontmatter } = MarkdownParser
+const { parseMarkdownLenient } = MarkdownParser
+
+const parseMarkdown = (source: string, options?: MarkdownParser.Options) =>
+  Result.getOrThrow(MarkdownParser.parseMarkdown(source, options))
+
+const parseMarkdownWithFrontmatter = <
+  F extends MarkdownParser.FrontmatterDefinition | undefined = undefined
+>(
+  source: string,
+  options?: MarkdownParser.Options<F>
+) => Result.getOrThrow(MarkdownParser.parseMarkdownWithFrontmatter(source, options))
 
 const lines = (...sourceLines: ReadonlyArray<string>): string => sourceLines.join("\n")
 
@@ -242,6 +254,20 @@ describe("parseMarkdown", { concurrent: false }, () => {
     }
   })
 
+  it("ignores a reference definition whose URL has unbalanced parentheses", () => {
+    const link = (value: string) => ({
+      _tag: "Link" as const,
+      url: "/right(1))",
+      title: Option.none(),
+      content: [{ _tag: "Text" as const, value }]
+    })
+
+    assert.deepStrictEqual(parseMarkdown(lines("[map][id]", "", "[id]: /wrong)", "", "[id]: /right(1)\\)")).blocks, [
+      { _tag: "Paragraph", content: [link("map")] },
+      { _tag: "Paragraph", content: [link("id"), { _tag: "Text", value: ": /wrong)" }] }
+    ])
+  })
+
   it("splits a table cell after an escaped backslash and ends the table at an indented line", () => {
     expect(
       parseMarkdown(lines("| a | b |", "| - | - |", "| x\\\\| y |", "    code"))
@@ -278,6 +304,66 @@ describe("parseMarkdown", { concurrent: false }, () => {
         value: "code"
       }
     ])
+  })
+
+  it("pads short table body rows with empty cells and drops excess cells", () => {
+    const source = lines(
+      "| a | b | c |",
+      "| :--- | :---: | ---: |",
+      "| 1 |",
+      "| 1 | 2 | 3 | 4 |"
+    )
+    const text = (value: string): ReadonlyArray<Markdown.Inline> => [{ _tag: "Text", value }]
+    const expected: ReadonlyArray<Markdown.Block> = [
+      {
+        _tag: "Table",
+        alignments: ["Left", "Center", "Right"],
+        headerRow: {
+          _tag: "TableRow",
+          cells: [
+            { _tag: "TableCell", content: text("a") },
+            { _tag: "TableCell", content: text("b") },
+            { _tag: "TableCell", content: text("c") }
+          ]
+        },
+        bodyRows: [
+          {
+            _tag: "TableRow",
+            cells: [
+              { _tag: "TableCell", content: text("1") },
+              { _tag: "TableCell", content: [] },
+              { _tag: "TableCell", content: [] }
+            ]
+          },
+          {
+            _tag: "TableRow",
+            cells: [
+              { _tag: "TableCell", content: text("1") },
+              { _tag: "TableCell", content: text("2") },
+              { _tag: "TableCell", content: text("3") }
+            ]
+          }
+        ]
+      }
+    ]
+
+    assert.deepStrictEqual(parseMarkdown(source).blocks, expected)
+    assert.deepStrictEqual(parseMarkdownLenient(source).document.blocks, expected)
+  })
+
+  it("ends a table at the row that exceeds the document's padding limit", () => {
+    // Each body row is missing 999 cells, so 65 rows fit in the limit of 65,536.
+    const table = lines("|a".repeat(1000), "|-".repeat(1000), ...Array<string>(40).fill("| x |"))
+    const { document, problems } = parseMarkdownLenient(lines(table, "", table))
+
+    assert.deepStrictEqual(
+      document.blocks.map((block) => block._tag === "Table" ? block.bodyRows.length : block),
+      [40, 25, {
+        _tag: "Paragraph",
+        content: [{ _tag: "Text", value: Array<string>(15).fill("| x |").join("\n") }]
+      }]
+    )
+    assert.deepStrictEqual(problems.map((problem) => problem.line), [71])
   })
 
   it("round-trips through the JSON wire form", () => {
@@ -671,6 +757,22 @@ describe("parseMarkdownWithFrontmatter", { concurrent: false }, () => {
       .toThrowError(
         /Unknown frontmatter field "author" \(line 3\)\. Allowed fields: title, date\./
       )
+
+    const NonEnumerable = Schema.Struct(
+      Object.defineProperty({ title: Schema.String }, "draft", {
+        value: Schema.NumberFromString.check(Schema.isFinite())
+      })
+    )
+    const source = lines("---", "title: A", "draft: bad", "---")
+    const results: ReadonlyArray<Result.Result<unknown, MarkdownParser.ParseError>> = [
+      MarkdownParser.parseMarkdown(source, { frontmatter: NonEnumerable }),
+      MarkdownParser.parseMarkdownWithFrontmatter(source, { frontmatter: NonEnumerable })
+    ]
+    for (const result of results) {
+      const error = Option.getOrThrow(Result.getFailure(result))
+      expect(error).toMatchObject({ _tag: "ParseError", line: 3 })
+      expect(error.message).toBe("Unknown frontmatter field \"draft\" (line 3). Allowed fields: title.")
+    }
   })
 
   it("rejects frontmatter values that fail the schema or miss required fields", () => {
@@ -696,6 +798,77 @@ describe("parseMarkdownWithFrontmatter", { concurrent: false }, () => {
     ).toThrowError(
       /Invalid frontmatter/
     )
+  })
+
+  it("decodes frontmatter transformations and defaults in strict and lenient parsing", () => {
+    const Post = Schema.Struct({
+      title: Schema.Trim.pipe(Schema.withDecodingDefaultKey(Effect.succeed("Untitled"))),
+      order: Schema.NumberFromString.check(Schema.isFinite()).pipe(
+        Schema.withDecodingDefault(Effect.succeed("0"))
+      ),
+      published: Schema.optionalKey(Schema.DateTimeUtcFromString)
+    })
+    const source = lines("---", "title: \"  Hello  \"", "order: 3", "published: 2026-08-01", "---", "", "Body.")
+    const expected = Option.some({
+      title: "Hello",
+      order: 3,
+      published: DateTime.makeUnsafe("2026-08-01")
+    })
+
+    expect(parseMarkdownWithFrontmatter(source, { frontmatter: Post }).frontmatter).toStrictEqual(expected)
+    expect(parseMarkdownLenient(source, { frontmatter: Post })).toMatchObject({
+      frontmatter: expected,
+      problems: []
+    })
+    expect(parseMarkdownWithFrontmatter(lines("---", "---"), { frontmatter: Post }).frontmatter)
+      .toStrictEqual(Option.some({ title: "Untitled", order: 0 }))
+
+    const invalid = parseMarkdownLenient(
+      lines("---", "title: Hello", "order: bad", "---", "", "# Heading"),
+      { frontmatter: Post }
+    )
+    expect(invalid.frontmatter).toStrictEqual(Option.none())
+    expect(invalid.document.blocks.map((block) => block._tag)).toStrictEqual(["Heading"])
+    expect(invalid.problems.map((problem) => problem.line)).toStrictEqual([3])
+  })
+
+  it("returns the parse as a success and the first problem as a ParseError failure", () => {
+    const Post = { frontmatter: Schema.Struct({ order: Schema.NumberFromString.check(Schema.isFinite()) }) }
+    const valid = lines("---", "order: 3", "---", "", "Body.")
+    const invalid = lines("---", "order: bad", "---", "", "<br>")
+    const document = { blocks: [{ _tag: "Paragraph", content: [{ _tag: "Text", value: "Body." }] }] }
+
+    expect(MarkdownParser.parseMarkdown(valid, Post)).toStrictEqual(Result.succeed(document))
+    expect(MarkdownParser.parseMarkdownWithFrontmatter(valid, Post)).toStrictEqual(
+      Result.succeed({ document, frontmatter: Option.some({ order: 3 }) })
+    )
+    const failures: ReadonlyArray<Result.Result<unknown, MarkdownParser.ParseError>> = [
+      MarkdownParser.parseMarkdown(invalid, Post),
+      MarkdownParser.parseMarkdownWithFrontmatter(invalid, Post)
+    ]
+    for (const result of failures) {
+      const error = Option.getOrThrow(Result.getFailure(result))
+      expect(error).toBeInstanceOf(MarkdownParser.ParseError)
+      expect(error).toMatchObject({ _tag: "ParseError", line: 2 })
+      expect(error.message).toMatch(/^Invalid frontmatter \(line 2\)/)
+    }
+  })
+
+  it("reads frontmatter with parseFrontmatter and reports its errors by source line", () => {
+    const options = {
+      frontmatter: Schema.Struct({ tags: Schema.Array(Schema.String), order: Schema.Number }),
+      parseFrontmatter: Yaml.parse
+    }
+    const parse = (...block: ReadonlyArray<string>) => parseMarkdownLenient(lines("---", ...block, "---"), options)
+
+    assert.deepStrictEqual(
+      parse("# Post", "tags:", "  - a", "  - b", "order: 3 # third").frontmatter,
+      Option.some({ tags: ["a", "b"], order: 3 })
+    )
+    assert.strictEqual(parse("tags: [a]", "order: x").problems[0].line, 3)
+    assert.match(parse("tags: [a]", "order").problems[0].message, /line 3/)
+    assert.match(parse("- a").problems[0].message, /Expected a mapping/)
+    assert.match(parse().problems[0].message, /Missing key/)
   })
 
   it("rejects a non-Struct frontmatter schema", () => {
@@ -768,10 +941,16 @@ describe("parseMarkdownLenient", { concurrent: false }, () => {
         headerRow: row("Step", "Note"),
         bodyRows: [row("7", "leak<br>drip")]
       },
-      paragraph(text("[^a]: first\n[guide]: /guide")),
+      paragraph(text("[^a]: first")),
       { _tag: "Heading", level: 1, content: [emphasis("Title")] },
-      paragraph(text("[^b]: second\n"), emphasis("See"), text(" [the guide][guide] and [^a].")),
-      paragraph(text("[click](javascript:alert(1)) <span title=\"a@example.com\">")),
+      paragraph(
+        text("[^b]: second\n"),
+        emphasis("See"),
+        text(" "),
+        { _tag: "Link", url: "/guide", title: Option.none(), content: [text("the guide")] },
+        text(" and [^a].")
+      ),
+      paragraph(text("click <span title=\"a@example.com\">")),
       paragraph(
         text(":a{title=\"} **in**\"} :b[x [y] **in**] "),
         emphasis("out"),
@@ -788,9 +967,65 @@ describe("parseMarkdownLenient", { concurrent: false }, () => {
       paragraph(text(":::"))
     ])
     expect(frontmatter).toStrictEqual(Option.none())
-    expect(problems.map((problem) => problem.line)).toStrictEqual([1, 7, 9, 10, 14, 15, 15, 17, 17, 19, 19, 21])
+    expect(problems.map((problem) => problem.line)).toStrictEqual([1, 7, 9, 14, 15, 17, 17, 19, 19, 21])
     expect(() => parseMarkdown(source, options)).toThrowError(problems[0].message)
     expect(() => Markdown.encodeDocument(document)).not.toThrow()
+  })
+
+  it("replaces disallowed URLs with their content without merging emails across edges", () => {
+    const text = (value: string) => ({ _tag: "Text" as const, value })
+
+    const { document, problems } = parseMarkdownLenient(
+      lines(
+        "Read [**the** guide](javascript:a), ![a *cat* a@b.com](data:b), <javascript:c>.",
+        "cc[sam@example.com](javascript:d).uk a![](data:e)@b.co a[](javascript:f)@b.co",
+        "[the *map*][bad]",
+        "",
+        "[bad]: javascript:g",
+        "[unused]: javascript:h"
+      )
+    )
+
+    assert.deepStrictEqual(document.blocks, [{
+      _tag: "Paragraph",
+      content: [
+        text("Read "),
+        { _tag: "Strong", content: [text("the")] },
+        text(" guide, a cat a@b.com, javascript:c.\ncc"),
+        {
+          _tag: "Link",
+          url: "mailto:sam@example.com",
+          title: Option.none(),
+          content: [text("sam@example.com")]
+        },
+        text(".uk a@b.co a@b.co\nthe "),
+        { _tag: "Emphasis", content: [text("map")] }
+      ]
+    }])
+    assert.deepStrictEqual(problems.map((problem) => problem.line), [1, 1, 1, 2, 2, 2, 3])
+  })
+
+  it("keeps references as text once their URLs exceed the document's limit", () => {
+    const url = "/".padEnd(40_000, "a")
+    const { document, problems } = parseMarkdownLenient(lines("[a]", "[*b*][a]", "", `[a]: ${url}`))
+
+    assert.deepStrictEqual(document.blocks, [{
+      _tag: "Paragraph",
+      content: [
+        { _tag: "Link", url, title: Option.none(), content: [{ _tag: "Text", value: "a" }] },
+        { _tag: "Text", value: "\n[" },
+        { _tag: "Emphasis", content: [{ _tag: "Text", value: "b" }] },
+        { _tag: "Text", value: "][a]" }
+      ]
+    }])
+    assert.deepStrictEqual(problems.map((problem) => problem.line), [2])
+    assert.deepStrictEqual(
+      parseMarkdownLenient(
+        lines("---", `title: ${"a".repeat(45_000)}`, "---", "[a] [a]", "", `[a]: ${url}`),
+        { frontmatter: Schema.Struct({ title: Schema.String }) }
+      ).problems,
+      []
+    )
   })
 
   // A quadratic regression exceeds the default timeout. Each family gets its own
@@ -892,5 +1127,140 @@ describe("parseMarkdownLenient", { concurrent: false }, () => {
     expect(Markdown.decodeDocument(JSON.parse(JSON.stringify(Markdown.encodeDocument(document))))).toStrictEqual(
       document
     )
+  })
+})
+
+describe("positions", () => {
+  const children = (node: Markdown.Block | Markdown.ListItem): ReadonlyArray<Markdown.Block | Markdown.ListItem> =>
+    node._tag === "List" ? node.items : "blocks" in node ? node.blocks : []
+
+  const located = (source: string, options?: MarkdownParser.Options) => {
+    const visit = (node: Markdown.Block | Markdown.ListItem): Array<readonly [string, string]> => {
+      assert.isDefined(node.position)
+      const { end, start } = node.position
+      return [[node._tag, source.slice(start.offset, end.offset)], ...children(node).flatMap(visit)]
+    }
+    return parseMarkdownLenient(source, { ...options, positions: true }).document.blocks.flatMap(visit)
+  }
+
+  it("locates blocks and list items at every level", () => {
+    assert.deepStrictEqual(located("  # A  \n\n```ts\na\n```\n\n    b\n\n***\n\n- [x] c\n  <!-- d\n  e -->"), [
+      ["Heading", "# A"],
+      ["CodeBlock", "```ts\na\n```"],
+      ["CodeBlock", "    b"],
+      ["ThematicBreak", "***"],
+      ["List", "- [x] c\n  <!-- d\n  e -->"],
+      ["ListItem", "- [x] c\n  <!-- d\n  e -->"],
+      ["Paragraph", "c"]
+    ])
+
+    const quoted = "> - a\n>\n> [u]: /u\n> | b |\n> | - |\n> | c |\n>\n> [^f]: n\n> d\n> ---\n> [v]: /v\n> e\nf"
+    assert.deepStrictEqual(located(quoted), [
+      ["Blockquote", quoted],
+      ["List", "- a"],
+      ["ListItem", "- a"],
+      ["Paragraph", "a"],
+      ["Table", "| b |\n> | - |\n> | c |"],
+      ["Paragraph", "[^f]: n"],
+      ["Heading", "d\n> ---"],
+      ["Paragraph", "e\nf"]
+    ])
+
+    const island = ":::A[b]\nc\n:::"
+    assert.deepStrictEqual(located(`[^g]: h\n[w]: /w\n\n${island}`), [
+      ["Paragraph", "[^g]: h"],
+      ["Island", island],
+      ["Paragraph", "b"],
+      ["Paragraph", "c"]
+    ])
+    assert.deepStrictEqual(located(island, { islands: {} }), [
+      ["Paragraph", ":::A[b]"],
+      ["Paragraph", "c"],
+      ["Paragraph", ":::"]
+    ])
+  })
+
+  it("counts from the start of the input, including a byte order mark and frontmatter", () => {
+    const source = "\uFEFF---\r\ntitle: Hi\r\n---\r\n\r\n# A\r\rb\r\nc\r\n"
+    const document = parseMarkdown(source, {
+      frontmatter: Schema.Struct({ title: Schema.String }),
+      positions: true
+    })
+
+    assert.deepStrictEqual(document.blocks.map((block) => block.position), [
+      { start: { line: 5, offset: 24 }, end: { line: 5, offset: 27 } },
+      { start: { line: 7, offset: 29 }, end: { line: 8, offset: 33 } }
+    ])
+  })
+
+  it("covers the text of each block, without changing the document", () => {
+    // Each `w` becomes a distinct word, so the words of a block show which source it came from.
+    const line = fc.tuple(
+      fc.array(fc.constantFrom("> ", ">", "- ", "1. ", "- [x] ", "  ", "    ", "\t"), { maxLength: 3 }),
+      fc.constantFrom(
+        "",
+        "w",
+        "w  ",
+        "# w",
+        "---",
+        "===",
+        "```w",
+        "```",
+        "<!-- w",
+        "w -->",
+        "<br>",
+        "[x] w",
+        "[u]: /u",
+        "[^f]: w",
+        "| w |",
+        "| - |",
+        "::A",
+        "::A[w]",
+        ":::A[w]",
+        ":::A[]",
+        ":::",
+        ":::A{w"
+      ),
+      fc.constantFrom("\n", "\r\n", "\r")
+    ).map(([prefixes, text, end]) => prefixes.join("") + text + end)
+    const words = (text: string) => text.match(/w\d+/g) ?? []
+
+    fc.assert(fc.property(fc.array(line, { maxLength: 12 }), fc.boolean(), (sourceLines, closed) => {
+      let word = 0
+      const source = sourceLines.join("").replaceAll("w", () => `w${word++}`)
+      const options = closed ? { islands: {} } : {}
+      const { document, problems } = parseMarkdownLenient(source, { ...options, positions: true })
+      const visible = new Set(words(JSON.stringify(document)))
+
+      const check = (nodes: ReadonlyArray<Markdown.Block | Markdown.ListItem>, from: number, to: number) => {
+        for (const node of nodes) {
+          assert.isDefined(node.position)
+          const { end, start } = node.position
+          assert.isTrue(from <= start.offset && start.offset <= end.offset && end.offset <= to)
+          // Only the paragraph of an empty island label, as in `:::A[]`, covers no text.
+          assert.isTrue(start.offset < end.offset || (node._tag === "Paragraph" && node.content.length === 0))
+          for (const { line, offset } of [start, end]) {
+            assert.strictEqual(line, source.slice(0, offset).split(/\r\n|\n|\r/).length)
+          }
+          assert.deepStrictEqual(
+            words(source.slice(start.offset, end.offset)).filter((word) => visible.has(word)),
+            words(JSON.stringify(node))
+          )
+          check(children(node), start.offset, end.offset)
+          from = end.offset
+        }
+      }
+      check(document.blocks, 0, source.length)
+
+      const encoded = Markdown.encodeDocument(document)
+      assert.deepStrictEqual(Markdown.decodeDocument(encoded), document)
+      const withoutPositions = JSON.parse(
+        JSON.stringify(encoded, (key, value) => key === "position" ? undefined : value)
+      )
+      assert.deepStrictEqual(
+        { document: Markdown.decodeDocument(withoutPositions), problems },
+        (({ document, problems }) => ({ document, problems }))(parseMarkdownLenient(source, options))
+      )
+    }))
   })
 })
