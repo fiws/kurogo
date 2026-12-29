@@ -26,7 +26,7 @@
   "devDependencies": {
     "@effect/docgen": "catalog:",
     "@effect/platform-node": "catalog:",
-    "@effect/tsgo": "^0.74.2",
+    "@effect/tsgo": "^0.80.0",
     "@effect/vitest": "catalog:",
     "@kurogo/bidi-generator": "workspace:^",
     "@kurogo/cdp-generator": "workspace:^",
