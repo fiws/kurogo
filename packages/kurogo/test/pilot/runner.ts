@@ -1,6 +1,6 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
-import { Runner } from "kurogo/testing"
+import { Runner, TernReporter } from "kurogo/testing"
 import { runnerSelfSpec } from "./runner-self.spec.ts"
 import { workbenchPilotSpec } from "./workbench-pilot.spec.ts"
 
@@ -13,8 +13,9 @@ export const pilotPlan = Runner.plan({
 const isDirectEntry = process.argv[1]?.endsWith("runner.ts") === true
 
 if (isDirectEntry) {
+  const cli = Runner.parseArgs(process.argv.slice(2))
   NodeRuntime.runMain(
-    Runner.runCli(pilotPlan).pipe(
+    Runner.runCli(pilotPlan, cli.json ? undefined : { reporter: TernReporter.auto() }).pipe(
       Effect.provide(NodeServices.layer),
       Effect.asVoid
     )

@@ -76,4 +76,10 @@ export * as Spec from "./Spec.ts"
  * @stability experimental
  * @since 0.1.0
  */
+export * as TernReporter from "./TernReporter.ts"
+
+/**
+ * @stability experimental
+ * @since 0.1.0
+ */
 export * as Workbench from "./Workbench.ts"
