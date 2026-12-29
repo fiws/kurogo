@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Result } from "effect"
+import * as Base64 from "effect/encoding/Base64"
 import { Assert, Reporter, Runner, Spec, TernReporter } from "kurogo/testing"
 
 const ESC = "\u001b"
@@ -41,10 +42,56 @@ const parseApc = (raw: string): ParsedApc => {
   return { verb, params, body: rest }
 }
 
+interface ParsedOsc7501 {
+  readonly params: Readonly<Record<string, string>>
+  readonly msg?: string | undefined
+  readonly title?: string | undefined
+}
+
+const parseOsc7501 = (raw: string): ParsedOsc7501 => {
+  assert.isTrue(raw.startsWith(`${ESC}]7501;`), `expected OSC 7501 prefix: ${JSON.stringify(raw)}`)
+  assert.isTrue(raw.endsWith(ST), `expected 7-bit ST terminator: ${JSON.stringify(raw)}`)
+  const inner = raw.slice(`${ESC}]7501;`.length, -ST.length)
+  const params: Record<string, string> = {}
+  for (const pair of inner.split(":")) {
+    const eq = pair.indexOf("=")
+    assert.isTrue(eq > 0, `expected key=value pair in OSC 7501: ${JSON.stringify(pair)}`)
+    params[pair.slice(0, eq)] = pair.slice(eq + 1)
+  }
+  const decodeOpt = (b64: string | undefined): string | undefined => {
+    if (b64 === undefined) return undefined
+    const decoded = Base64.decodeString(b64)
+    assert.isTrue(Result.isSuccess(decoded))
+    return Result.isSuccess(decoded) ? decoded.success : undefined
+  }
+  return {
+    params,
+    msg: decodeOpt(params.msg),
+    title: decodeOpt(params.title)
+  }
+}
+
+const partitionStream = (chunks: ReadonlyArray<string>): {
+  readonly tsp: ReadonlyArray<string>
+  readonly osc7501: ReadonlyArray<ParsedOsc7501>
+} => {
+  const tsp: Array<string> = []
+  const osc7501: Array<ParsedOsc7501> = []
+  for (const chunk of chunks) {
+    if (chunk.startsWith(`${ESC}]7501;`)) {
+      osc7501.push(parseOsc7501(chunk))
+    } else {
+      tsp.push(chunk)
+    }
+  }
+  return { tsp, osc7501 }
+}
+
 const reassemble = (frames: ReadonlyArray<string>): ReadonlyArray<{ verb: string; body: string }> => {
+  const { tsp } = partitionStream(frames)
   const out: Array<{ verb: string; body: string }> = []
   let active: { verb: string; chunkId: string; body: string } | undefined = undefined
-  for (const frame of frames) {
+  for (const frame of tsp) {
     const parsed = parseApc(frame)
     const c = parsed.params.c
     const m = parsed.params.m
@@ -287,6 +334,16 @@ describe("TernReporter", () => {
       const closeMsg = messages[messages.length - 1]!
       assert.strictEqual(closeMsg.verb, "x")
       assert.deepStrictEqual(JSON.parse(closeMsg.body), { id: "kurogo-test-unit", keep: true })
+
+      // OSC 7501 Program Status sequences are emitted alongside TSP frames by default.
+      const { osc7501 } = partitionStream(raw)
+      assert.isTrue(osc7501.length >= 2)
+      assert.strictEqual(osc7501[0]!.params.state, "working")
+      assert.strictEqual(osc7501[0]!.params.app, "kurogo/testing")
+      assert.strictEqual(osc7501[0]!.params.progress, "0")
+      const finalStatus = osc7501[osc7501.length - 1]!
+      assert.strictEqual(finalStatus.params.state, "error")
+      assert.isTrue((finalStatus.msg ?? "").includes("1 failed"))
     }))
 
   it.effect("renders stacktrace, attachment chips, Play diagnostics, empty state, and fixture events natively", () =>
@@ -455,5 +512,91 @@ describe("TernReporter", () => {
       assert.isTrue(seen.includes("RunStarted"))
       assert.isTrue(seen.includes("TestFinished"))
       assert.isTrue(seen.includes("RunFinished"))
+    }))
+
+  it("encodes OSC 7501 Program Status sequences with Base64 UTF-8 msg/title and clamped progress", () => {
+    const seq = Reporter.encodeProgramStatus({
+      state: "blocked",
+      kind: "permission",
+      app: "kurogo/testing",
+      id: "suite/a",
+      progress: 142,
+      title: "Approval",
+      msg: "Apply 3 changes? ✓"
+    })
+    const parsed = parseOsc7501(seq)
+    assert.strictEqual(parsed.params.state, "blocked")
+    assert.strictEqual(parsed.params.kind, "permission")
+    assert.strictEqual(parsed.params.app, "kurogo/testing")
+    assert.strictEqual(parsed.params.id, "suite/a")
+    assert.strictEqual(parsed.params.progress, "100")
+    assert.strictEqual(parsed.title, "Approval")
+    assert.strictEqual(parsed.msg, "Apply 3 changes? ✓")
+  })
+
+  it.effect("emits OSC 7501 working/done/error/idle lifecycle in Reporter.programStatus and allows opt-out in TernReporter", () =>
+    Effect.gen(function*() {
+      const passingRaw: Array<string> = []
+      const passingPlan = Runner.plan({
+        specs: [
+          Spec.test("one", () => Assert.isTrue(true)),
+          Spec.test("two", () => Assert.strictEqual(1 + 1, 2))
+        ]
+      })
+      yield* Runner.run(passingPlan).pipe(
+        Effect.provide(
+          Reporter.programStatus({
+            app: "my-suite",
+            write: (chunk) =>
+              Effect.sync(() => {
+                passingRaw.push(chunk)
+              })
+          })
+        )
+      )
+      const passingStatuses = passingRaw.map(parseOsc7501)
+      assert.strictEqual(passingStatuses[0]!.params.state, "working")
+      assert.strictEqual(passingStatuses[0]!.params.app, "my-suite")
+      assert.strictEqual(passingStatuses[0]!.params.progress, "0")
+      assert.isTrue(passingStatuses.some((s) => s.params.state === "working" && s.params.progress === "50"))
+      const lastPass = passingStatuses[passingStatuses.length - 1]!
+      assert.strictEqual(lastPass.params.state, "done")
+      assert.isTrue((lastPass.msg ?? "").includes("2 passed"))
+
+      // Interrupted / unfinished scope emits state=idle on finalization.
+      const abortedRaw: Array<string> = []
+      yield* Effect.gen(function*() {
+        const rep = yield* Reporter.TestReporter
+        yield* rep.onEvent({ _tag: "RunStarted", totalTests: 5 })
+      }).pipe(
+        Effect.provide(
+          Reporter.programStatus({
+            write: (chunk) =>
+              Effect.sync(() => {
+                abortedRaw.push(chunk)
+              })
+          })
+        )
+      )
+      const abortedStatuses = abortedRaw.map(parseOsc7501)
+      assert.strictEqual(abortedStatuses[0]!.params.state, "working")
+      assert.strictEqual(abortedStatuses[abortedStatuses.length - 1]!.params.state, "idle")
+
+      // TernReporter.layer({ programStatus: false }) emits pure TSP with no OSC 7501.
+      const pureTspRaw: Array<string> = []
+      yield* Runner.run(passingPlan).pipe(
+        Effect.provide(
+          TernReporter.layer({
+            surfaceId: "kurogo-pure-tsp",
+            programStatus: false,
+            write: (chunk) =>
+              Effect.sync(() => {
+                pureTspRaw.push(chunk)
+              })
+          })
+        )
+      )
+      assert.strictEqual(partitionStream(pureTspRaw).osc7501.length, 0)
+      assert.isTrue(partitionStream(pureTspRaw).tsp.length >= 4)
     }))
 })

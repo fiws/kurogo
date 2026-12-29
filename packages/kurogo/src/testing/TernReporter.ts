@@ -104,6 +104,12 @@ export interface TernReporterOptions {
    */
   readonly slowThresholdMs?: number | undefined
   /**
+   * Whether to emit OSC 7501 Program Status escape sequences alongside TSP
+   * frames (`working` with progress, `done`, `error`, `idle`).
+   * Defaults to `true`.
+   */
+  readonly programStatus?: boolean | undefined
+  /**
    * Fallback reporter used by {@link auto} when not running inside Tern.
    * Defaults to {@link Reporter.terminal}.
    */
@@ -1320,13 +1326,13 @@ const makeLiveBannerContent = (
  */
 export const layer = (
   options?: TernReporterOptions | undefined
-): Layer.Layer<Reporter.TestReporter> =>
-  Layer.effect(
+): Layer.Layer<Reporter.TestReporter> => {
+  const write = options?.write ?? defaultWrite
+  const title = options?.title ?? "kurogo/testing"
+  const tspLayer = Layer.effect(
     Reporter.TestReporter,
     Effect.gen(function*() {
-      const write = options?.write ?? defaultWrite
       const surfaceId = options?.surfaceId ?? `kurogo-test-${++nextRunCounter}`
-      const title = options?.title ?? "kurogo/testing"
       const font = options?.font ?? "sans"
       const apcLimit = options?.apcLimit ?? DEFAULT_APC_LIMIT
       const keep = options?.keep ?? true
@@ -2378,6 +2384,11 @@ export const layer = (
       return Reporter.TestReporter.of({ onEvent })
     })
   )
+
+  return options?.programStatus === false
+    ? tspLayer
+    : Reporter.composite(tspLayer, Reporter.programStatus({ app: title, write }))
+}
 
 /**
  * Uses {@link layer} when running inside a Tern pane (according to

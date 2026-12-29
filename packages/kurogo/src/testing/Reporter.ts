@@ -40,7 +40,9 @@
 import * as Console from "effect/Console"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
+import * as Base64 from "effect/encoding/Base64"
 import * as Layer from "effect/Layer"
+import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
 import type * as Fixture from "./Fixture.ts"
 import * as Play from "./Play.ts"
@@ -564,15 +566,300 @@ const formatFixtureFailureBlock = (
   return lines.join("\n")
 }
 
+const ESC = "\u001b"
+const ST = "\u001b\\"
+const OSC_7501_VALUE_RE = /[^A-Za-z0-9_.,+/-]+/g
+
 /**
- * Human-readable terminal reporter printing test progress, failure details,
- * captured artifacts, and a final summary via Effect `Console`.
+ * Execution state reported via the OSC 7501 Program Status Protocol.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error" | "clear"
+
+/**
+ * Payload fields encoded into an OSC 7501 Program Status escape sequence.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ProgramStatusPayload {
+  /** Current execution state of the program. */
+  readonly state: ProgramStatusState
+  /** Stable machine-readable application identifier (e.g. `"kurogo/testing"`). */
+  readonly app?: string | undefined
+  /** Completion percentage (`0`–`100`) while `working` or `blocked`. */
+  readonly progress?: number | undefined
+  /** Reason the program is waiting on user input when `state` is `"blocked"`. */
+  readonly kind?: "permission" | "question" | "auth" | undefined
+  /** Short human-readable status message (encoded as Base64 UTF-8 on the wire). */
+  readonly msg?: string | undefined
+  /** Short human-readable title (encoded as Base64 UTF-8 on the wire). */
+  readonly title?: string | undefined
+  /** Optional hierarchical record identifier (e.g. `"build/test"`). */
+  readonly id?: string | undefined
+}
+
+/**
+ * Configuration options for {@link programStatus}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ProgramStatusOptions {
+  /**
+   * Application identifier reported in `app=...`.
+   * Defaults to `"kurogo/testing"`.
+   */
+  readonly app?: string | undefined
+  /**
+   * Sink that receives raw OSC 7501 escape sequences.
+   * Defaults to writing to `process.stdout` only when attached to an
+   * interactive TTY (`isTTY === true`, `TERM !== "dumb"`, `NO_OSC_7501 !== "1"`).
+   */
+  readonly write?: ((chunk: string) => Effect.Effect<void>) | undefined
+}
+
+const sanitizeOscValue = (value: string): string => value.trim().replace(OSC_7501_VALUE_RE, "-").replace(/^-+|-+$/g, "")
+
+/**
+ * Encodes a {@link ProgramStatusPayload} into a 7-bit ST-terminated OSC 7501
+ * Program Status Protocol escape sequence.
+ *
+ * Human-readable `msg` and `title` fields are Base64-encoded UTF-8 per the
+ * protocol specification.
+ *
+ * @stability experimental
+ * @category encoding
+ * @since 0.1.0
+ */
+export const encodeProgramStatus = (payload: ProgramStatusPayload): string => {
+  const parts: Array<string> = [`state=${payload.state}`]
+  if (payload.kind !== undefined) {
+    parts.push(`kind=${payload.kind}`)
+  }
+  if (payload.app !== undefined) {
+    const app = sanitizeOscValue(payload.app)
+    if (app.length > 0) parts.push(`app=${app}`)
+  }
+  if (payload.id !== undefined) {
+    const id = sanitizeOscValue(payload.id)
+    if (id.length > 0) parts.push(`id=${id}`)
+  }
+  if (payload.progress !== undefined && Number.isFinite(payload.progress)) {
+    const clamped = Math.max(0, Math.min(100, Math.round(payload.progress)))
+    parts.push(`progress=${clamped}`)
+  }
+  if (payload.title !== undefined && payload.title.length > 0) {
+    parts.push(`title=${Base64.encode(payload.title)}`)
+  }
+  if (payload.msg !== undefined && payload.msg.length > 0) {
+    parts.push(`msg=${Base64.encode(payload.msg)}`)
+  }
+  return `${ESC}]7501;${parts.join(":")}${ST}`
+}
+
+interface RuntimeProcess {
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined
+  readonly stdout?: {
+    readonly isTTY?: boolean | undefined
+    readonly write?: ((chunk: string) => unknown) | undefined
+  } | undefined
+}
+
+const getRuntimeProcess = (): RuntimeProcess | undefined =>
+  (globalThis as { readonly process?: RuntimeProcess | undefined }).process
+
+const defaultTtyStatusWrite = (chunk: string): Effect.Effect<void> =>
+  Effect.sync(() => {
+    const proc = getRuntimeProcess()
+    const env = proc?.env
+    if (proc?.stdout?.isTTY !== true) return
+    if (env?.NO_OSC_7501 === "1" || env?.TERM === "dumb") return
+    proc.stdout.write?.(chunk)
+  })
+
+const formatOscDuration = (ms: number): string => {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms"
+  if (ms < 1_000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}s`
+  const secs = Math.floor(ms / 1_000)
+  return `${Math.floor(secs / 60)}m ${secs % 60}s`
+}
+
+interface ProgramStatusStateRef {
+  readonly started: boolean
+  readonly finished: boolean
+  readonly total: number
+  readonly passed: number
+  readonly failed: number
+  readonly blocked: number
+  readonly skipped: number
+  readonly lastPct: number
+  readonly lastFailed: number
+}
+
+/**
+ * Reporter layer emitting **OSC 7501 (Program Status Protocol)** escape
+ * sequences (`working` with progress, `done`, `error`, and `idle` on
+ * interruption) so compatible terminals such as Rex, Tern, and Ghostty can
+ * show live tab/pane status indicators without screen scraping.
+ *
+ * When `options.write` is omitted, sequences are only emitted when
+ * `process.stdout` is an interactive TTY (and neither `NO_OSC_7501=1` nor
+ * `TERM=dumb` is set).
  *
  * @stability experimental
  * @category reporters
  * @since 0.1.0
  */
-export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
+export const programStatus = (
+  options?: ProgramStatusOptions | undefined
+): Layer.Layer<TestReporter> =>
+  Layer.effect(
+    TestReporter,
+    Effect.gen(function*() {
+      const app = options?.app ?? "kurogo/testing"
+      const write = options?.write ?? defaultTtyStatusWrite
+
+      const stateRef = yield* Ref.make<ProgramStatusStateRef>({
+        started: false,
+        finished: false,
+        total: 0,
+        passed: 0,
+        failed: 0,
+        blocked: 0,
+        skipped: 0,
+        lastPct: -1,
+        lastFailed: -1
+      })
+
+      const emit = (payload: ProgramStatusPayload): Effect.Effect<void> => write(encodeProgramStatus(payload))
+
+      yield* Effect.addFinalizer(() =>
+        Effect.flatMap(Ref.get(stateRef), (s) =>
+          s.started && !s.finished
+            ? emit({ state: "idle", app })
+            : Effect.void)
+      )
+
+      const onEvent = Effect.fnUntraced(function*(event: RunnerEvent) {
+        switch (event._tag) {
+          case "RunStarted": {
+            yield* Ref.set(stateRef, {
+              started: true,
+              finished: false,
+              total: event.totalTests,
+              passed: 0,
+              failed: 0,
+              blocked: 0,
+              skipped: 0,
+              lastPct: 0,
+              lastFailed: 0
+            })
+            yield* emit({
+              state: "working",
+              app,
+              progress: 0,
+              msg: event.totalTests > 0
+                ? `Running ${event.totalTests} test${event.totalTests === 1 ? "" : "s"}`
+                : "Running tests"
+            })
+            return
+          }
+          case "TestStarted": {
+            const shouldStart = yield* Ref.modify(stateRef, (s) =>
+              s.started
+                ? [false, s] as const
+                : [true, { ...s, started: true, lastPct: 0, lastFailed: 0 }] as const)
+            if (shouldStart) {
+              yield* emit({
+                state: "working",
+                app,
+                progress: 0,
+                msg: "Running tests"
+              })
+            }
+            return
+          }
+          case "TestFinished": {
+            const r = event.result
+            const update = yield* Ref.modify(stateRef, (s) => {
+              const passed = s.passed + (r.status === "passed" ? 1 : 0)
+              const failed = s.failed + (r.status === "failed" ? 1 : 0)
+              const blocked = s.blocked + (r.status === "blocked" ? 1 : 0)
+              const skipped = s.skipped + (r.status === "skipped" ? 1 : 0)
+              const done = passed + failed + blocked + skipped
+              const denom = Math.max(s.total, done, 1)
+              const pct = Math.round((done / denom) * 100)
+              const changed = !s.started || pct !== s.lastPct || failed !== s.lastFailed
+              return [
+                changed ? { done, denom, pct, passed, failed, blocked } : undefined,
+                {
+                  ...s,
+                  started: true,
+                  passed,
+                  failed,
+                  blocked,
+                  skipped,
+                  lastPct: pct,
+                  lastFailed: failed
+                }
+              ] as const
+            })
+            if (update !== undefined) {
+              const failPart = update.failed > 0 ? `, ${update.failed} failed` : ""
+              const blockedPart = update.blocked > 0 ? `, ${update.blocked} blocked` : ""
+              yield* emit({
+                state: "working",
+                app,
+                progress: update.pct,
+                msg: `${update.done}/${update.denom} · ${update.passed} passed${failPart}${blockedPart}`
+              })
+            }
+            return
+          }
+          case "RunFinished": {
+            const rep = event.report
+            yield* Ref.update(stateRef, (s) => ({ ...s, started: true, finished: true }))
+            const runnerErrors = rep.preRunFailures.length + rep.teardownFailures.length
+            const hasErrors = rep.failed + rep.blocked + runnerErrors > 0
+            const dur = formatOscDuration(rep.durationMs)
+            let msg: string
+            if (rep.total === 0 && runnerErrors === 0) {
+              msg = "No tests matched"
+            } else if (hasErrors) {
+              const parts: Array<string> = []
+              if (rep.failed > 0) parts.push(`${rep.failed} failed`)
+              if (rep.blocked > 0) parts.push(`${rep.blocked} blocked`)
+              if (runnerErrors > 0) parts.push(`${runnerErrors} runner error${runnerErrors === 1 ? "" : "s"}`)
+              if (rep.passed > 0) parts.push(`${rep.passed} passed`)
+              msg = `${parts.join(", ")} (${dur})`
+            } else {
+              const flakyPart = rep.flaky > 0 ? ` (${rep.flaky} flaky)` : ""
+              msg = `${rep.passed} passed${flakyPart} (${dur})`
+            }
+            yield* emit({
+              state: hasErrors ? "error" : "done",
+              app,
+              msg
+            })
+            return
+          }
+          default:
+            return
+        }
+      })
+
+      return TestReporter.of({ onEvent })
+    })
+  )
+
+const terminalConsole: Layer.Layer<TestReporter> = Layer.succeed(
   TestReporter,
   TestReporter.of({
     onEvent: (event) => {
@@ -649,6 +936,29 @@ export const terminal: Layer.Layer<TestReporter> = Layer.succeed(
           return Effect.void
       }
     }
+  })
+)
+
+/**
+ * Human-readable terminal reporter printing test progress, failure details,
+ * captured artifacts, and a final summary via Effect `Console`, alongside
+ * TTY-gated OSC 7501 Program Status sequences for terminals such as Rex,
+ * Tern, and Ghostty.
+ *
+ * @stability experimental
+ * @category reporters
+ * @since 0.1.0
+ */
+export const terminal: Layer.Layer<TestReporter> = Layer.effect(
+  TestReporter,
+  Effect.gen(function*() {
+    const consoleCtx = yield* Layer.build(terminalConsole)
+    const statusCtx = yield* Layer.build(programStatus())
+    const consoleRep = Context.get(consoleCtx, TestReporter)
+    const statusRep = Context.get(statusCtx, TestReporter)
+    return TestReporter.of({
+      onEvent: (event) => Effect.andThen(consoleRep.onEvent(event), statusRep.onEvent(event))
+    })
   })
 )
 
