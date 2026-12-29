@@ -12,6 +12,7 @@ import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Scope from "effect/Scope"
 import type * as Supervisor from "effect/Supervisor"
+import * as EffectAssert from "effect/testing/Assert"
 import type * as TestClock from "effect/testing/TestClock"
 import * as Page from "../../Page.ts"
 import type * as AppServer from "../AppServer.ts"
@@ -223,7 +224,15 @@ const runPropertyBody = Effect.fnUntraced(function*(
 
   const result = yield* Arbitrary.checkEffect(
     combined,
-    (values) => Effect.scoped(planned.propRun!(values)).pipe(Effect.as(true)),
+    (values) =>
+      Effect.scoped(Effect.suspend(() => planned.propRun!(values))).pipe(
+        Effect.catchDefect((defect) =>
+          defect instanceof EffectAssert.AssertionError
+            ? Effect.fail(defect)
+            : Effect.die(defect)
+        ),
+        Effect.as(true)
+      ),
     checkOptions
   )
 

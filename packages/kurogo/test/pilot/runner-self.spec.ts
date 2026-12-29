@@ -2,9 +2,10 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { Cause, Console, Context, Deferred, Effect, Exit, Fiber, Layer, Ref, Schedule, Schema, Stream } from "effect"
 import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
+import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import * as TestConsole from "effect/testing/TestConsole"
-import { AppServer, Assert, Fixture, Reporter, Runner, Spec } from "kurogo/testing"
+import { AppServer, Fixture, Reporter, Runner, Spec } from "kurogo/testing"
 import * as NodeHttp from "node:http"
 
 class DomainFailure extends Schema.TaggedError<DomainFailure>()("DomainFailure", {
@@ -81,22 +82,22 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               const t = yield* TestToken
               const a = yield* AttemptToken
               flakyRuns += 1
-              yield* Assert.strictEqual(shared.buildId, 1)
-              yield* Assert.strictEqual(s, 1)
-              yield* Assert.strictEqual(t, 1)
+              Assert.strictEquals(shared.buildId, 1)
+              Assert.strictEquals(s, 1)
+              Assert.strictEquals(t, 1)
               if (flakyRuns === 1) {
-                yield* Assert.strictEqual(a, 1)
-                return yield* Assert.fail("transient failure on attempt 1")
+                Assert.strictEquals(a, 1)
+                return Assert.fail("transient failure on attempt 1")
               }
-              yield* Assert.strictEqual(a, 2)
+              Assert.strictEquals(a, 2)
             })).pipe(Spec.retry(Schedule.spaced("10 millis").pipe(Schedule.upTo({ times: 1 })))),
 
           Spec.test("shares run & suite fixtures with sibling test", () =>
             Effect.gen(function*() {
               const shared = yield* SharedTag
               const s = yield* SuiteToken
-              yield* Assert.strictEqual(shared.buildId, 1)
-              yield* Assert.strictEqual(s, 1)
+              Assert.strictEquals(shared.buildId, 1)
+              Assert.strictEquals(s, 1)
             }))
         ]).pipe(
           Spec.provideEach(
@@ -141,14 +142,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         )
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 2)
-        yield* Assert.strictEqual(report.failed, 0)
-        yield* Assert.strictEqual(report.results[0]?.attempts, 2)
-        yield* Assert.strictEqual(runBuilds, 1)
-        yield* Assert.strictEqual(suiteBuilds, 1)
-        yield* Assert.strictEqual(testBuilds, 2)
-        yield* Assert.strictEqual(attemptBuilds, 3)
-        yield* Assert.equal(closeOrder, [
+        Assert.strictEquals(report.passed, 2)
+        Assert.strictEquals(report.failed, 0)
+        Assert.strictEquals(report.results[0]?.attempts, 2)
+        Assert.strictEquals(runBuilds, 1)
+        Assert.strictEquals(suiteBuilds, 1)
+        Assert.strictEquals(testBuilds, 2)
+        Assert.strictEquals(attemptBuilds, 3)
+        Assert.equals(closeOrder, [
           "attempt:1",
           "attempt:2",
           "test:1",
@@ -177,15 +178,15 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             const s = yield* SharedTag
             const d = yield* DependentTag
-            yield* Assert.strictEqual(s.buildId, 77)
-            yield* Assert.strictEqual(d.fromShared, 154)
+            Assert.strictEquals(s.buildId, 77)
+            Assert.strictEquals(d.fromShared, 154)
           })).pipe(Spec.provide(merged))
 
         const nested = Spec.suite("outer-run", [
           Spec.suite("inner-suite", [
             Spec.test("dependent suite-tier fixture receives outer run service", () =>
               Effect.gen(function*() {
-                yield* Assert.strictEqual(yield* DerivedSuite, 78)
+                Assert.strictEquals(yield* DerivedSuite, 78)
               }))
           ]).pipe(
             Spec.provideShared(Layer.effect(DerivedSuite, Effect.map(SharedTag, (s) => s.buildId + 1)))
@@ -193,8 +194,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         ]).pipe(Spec.provide(runShared))
 
         const report = yield* runSubPlan([inner, nested])
-        yield* Assert.strictEqual(report.passed, 2)
-        yield* Assert.strictEqual(report.failed, 0)
+        Assert.strictEquals(report.passed, 2)
+        Assert.strictEquals(report.failed, 0)
       })),
 
     Spec.test("supports nested Spec.provideEach branching, side-effect setup, and stacked Spec.provide", () =>
@@ -210,23 +211,23 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.suite("doubled branch", [
             Spec.test("yields 20", () =>
               Effect.gen(function*() {
-                yield* Assert.strictEqual(yield* BaseValue, 10)
-                yield* Assert.strictEqual(yield* Doubled, 20)
+                Assert.strictEquals(yield* BaseValue, 10)
+                Assert.strictEquals(yield* Doubled, 20)
               }))
           ]).pipe(Spec.provideEach(Layer.effect(Doubled, Effect.map(BaseValue, (n) => n * 2)))),
           Spec.suite("tripled branch", [
             Spec.test("yields 30", () =>
               Effect.gen(function*() {
-                yield* Assert.strictEqual(yield* BaseValue, 10)
-                yield* Assert.strictEqual(yield* Tripled, 30)
+                Assert.strictEquals(yield* BaseValue, 10)
+                Assert.strictEquals(yield* Tripled, 30)
               }))
           ]).pipe(Spec.provideEach(Layer.effect(Tripled, Effect.map(BaseValue, (n) => n * 3))))
         ]).pipe(Spec.provideEach(Layer.succeed(BaseValue, 10)))
 
         const sideEffectTree = Spec.suite("suite side-effect", [
           Spec.suite("attempt side-effect", [
-            Spec.test("t1", () => Assert.strictEqual(suiteEffectRuns, 1)),
-            Spec.test("t2", () => Assert.strictEqual(suiteEffectRuns, 1))
+            Spec.test("t1", () => Effect.sync(() => Assert.strictEquals(suiteEffectRuns, 1))),
+            Spec.test("t2", () => Effect.sync(() => Assert.strictEquals(suiteEffectRuns, 1)))
           ]).pipe(
             Spec.beforeEach(
               Effect.sync(() => {
@@ -253,17 +254,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Effect.gen(function*() {
               const s = yield* SharedTag
               const d = yield* DependentTag
-              yield* Assert.strictEqual(s.buildId, 12)
-              yield* Assert.strictEqual(d.fromShared, 36)
+              Assert.strictEquals(s.buildId, 12)
+              Assert.strictEquals(d.fromShared, 36)
             }))
         ]).pipe(Spec.provide(suiteDep), Spec.provide(runShared))
 
         const report = yield* runSubPlan([tree, sideEffectTree, tupleTree])
-        yield* Assert.strictEqual(report.passed, 5)
-        yield* Assert.strictEqual(suiteEffectRuns, 1)
-        yield* Assert.strictEqual(attemptEffectRuns, 2)
+        Assert.strictEquals(report.passed, 5)
+        Assert.strictEquals(suiteEffectRuns, 1)
+        Assert.strictEquals(attemptEffectRuns, 2)
         const tupleResult = report.results.find((r) => r.name === "wires outer-to-inner under one suite path segment")
-        yield* Assert.equal(tupleResult?.path, ["combined", "wires outer-to-inner under one suite path segment"])
+        Assert.equals(tupleResult?.path, ["combined", "wires outer-to-inner under one suite path segment"])
       })),
 
     Spec.test("preserves typed FixtureBuildFailure, enforces buildTimeout, and marks dependents BlockedByFixture", () =>
@@ -290,20 +291,21 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         )
 
         const brokenSpec = Spec.suite("depends on broken run", [
-          Spec.test("t1", () => Effect.flatMap(SharedTag, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)),
-          Spec.test("t2", () => Effect.flatMap(SharedTag, (s) => Assert.isDefined(s)).pipe(Effect.asVoid))
+          Spec.test("t1", () => Effect.map(SharedTag, (s) => Assert.defined(s))),
+          Spec.test("t2", () => Effect.map(SharedTag, (s) => Assert.defined(s)))
         ]).pipe(Spec.provide(brokenRun), Spec.sequential)
 
-        const slowSpec = Spec.test("slow harness", () =>
-          Effect.flatMap(DependentTag, (d) => Assert.isDefined(d)).pipe(Effect.asVoid)).pipe(Spec.provide(slowBuild))
+        const slowSpec = Spec.test("slow harness", () => Effect.map(DependentTag, (d) => Assert.defined(d))).pipe(
+          Spec.provide(slowBuild)
+        )
 
         const report = yield* runSubPlan([brokenSpec, slowSpec])
-        yield* Assert.strictEqual(buildAttempts, 1)
-        yield* Assert.strictEqual(report.blocked, 3)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "FixtureBuildFailure")
-        yield* Assert.strictEqual(report.results[1]?.failure?._tag, "BlockedByFixture")
-        yield* Assert.strictEqual(report.results[2]?.failure?._tag, "FixtureBuildFailure")
-        yield* Assert.includes(report.results[2]?.failure?.message ?? "", "timed out")
+        Assert.strictEquals(buildAttempts, 1)
+        Assert.strictEquals(report.blocked, 3)
+        Assert.strictEquals(report.results[0]?.failure?._tag, "FixtureBuildFailure")
+        Assert.strictEquals(report.results[1]?.failure?._tag, "BlockedByFixture")
+        Assert.strictEquals(report.results[2]?.failure?._tag, "FixtureBuildFailure")
+        Assert.includes(report.results[2]?.failure?.message ?? "", "timed out")
       })),
 
     Spec.test("enforces ResourceCapacity permits and subtree Spec.concurrency without burning test body timeouts", () =>
@@ -329,7 +331,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
                 if (activePool > maxPool) maxPool = activePool
                 yield* Effect.sleep("60 millis")
                 activePool -= 1
-                yield* Assert.lte(maxPool, 1)
+                Assert.lessThanOrEqualTo(maxPool, 1)
               })).pipe(Spec.timeout("120 millis"))
           )
         ).pipe(Spec.provide(bounded))
@@ -345,15 +347,15 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
                 if (activeSubtree > maxSubtree) maxSubtree = activeSubtree
                 yield* Effect.sleep("40 millis")
                 activeSubtree -= 1
-                yield* Assert.lte(maxSubtree, 2)
+                Assert.lessThanOrEqualTo(maxSubtree, 2)
               }))
           )
         ).pipe(Spec.concurrency(2))
 
         const report = yield* runSubPlan([poolSpec, subtreeSpec], { concurrency: 8 })
-        yield* Assert.strictEqual(report.passed, 8)
-        yield* Assert.strictEqual(maxPool, 1)
-        yield* Assert.strictEqual(maxSubtree, 2)
+        Assert.strictEquals(report.passed, 8)
+        Assert.strictEquals(maxPool, 1)
+        Assert.strictEquals(maxSubtree, 2)
       })),
 
     Spec.test("closes run-tier scopes cleanly with interrupt Exit when Runner.stream is interrupted early", () =>
@@ -382,8 +384,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const plan = Runner.plan({
           specs: [
             Spec.suite("cancel", [
-              Spec.test("t1", () => Effect.flatMap(SharedTag, (s) => Assert.strictEqual(s.buildId, 1))),
-              Spec.test("t2", () => Effect.sleep("5 seconds").pipe(Effect.andThen(Assert.isTrue(true))))
+              Spec.test("t1", () => Effect.map(SharedTag, (s) => Assert.strictEquals(s.buildId, 1))),
+              Spec.test("t2", () => Effect.sleep("5 seconds"))
             ]).pipe(Spec.provide(runHarness), Spec.sequential)
           ]
         })
@@ -395,10 +397,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         )
         yield* Deferred.await(closedDeferred).pipe(Effect.timeoutOrElse({
           duration: "2 seconds",
-          orElse: () => Assert.fail("runHarness finalizer did not run on stream cancellation")
+          orElse: () => Effect.sync(() => Assert.fail("runHarness finalizer did not run on stream cancellation"))
         }))
-        yield* Assert.isTrue(runBuilt)
-        yield* Assert.isTrue(closeExitInterrupted)
+        Assert.isTrue(runBuilt)
+        Assert.isTrue(closeExitInterrupted)
       })),
 
     Spec.test("isolates distinct inline Spec.provideShared fixtures with identical tier, label, and value type", () =>
@@ -412,14 +414,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               Effect.gen(function*() {
                 const a = yield* First
                 const b = yield* Second
-                yield* Assert.strictEqual(a, "first")
-                yield* Assert.strictEqual(b, "second")
+                Assert.strictEquals(a, "first")
+                Assert.strictEquals(b, "second")
               }))
           ]).pipe(Spec.provideShared(Layer.succeed(Second, "second"), { label: "SameName" }))
         ]).pipe(Spec.provideShared(Layer.succeed(First, "first"), { label: "SameName" }))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 1)
+        Assert.strictEquals(report.passed, 1)
       })),
 
     Spec.test("downgrades upstream TestClock in Fixture.bridgeLiveClock and prevents narrower-tier leaks into wider upstreams", () =>
@@ -458,16 +460,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             const dep = yield* DependentTag
             const eng = yield* Engine
-            yield* Assert.strictEqual(dep.fromShared, 101)
-            yield* Assert.strictEqual(eng.name, "virtual-svc")
+            Assert.strictEquals(dep.fromShared, 101)
+            Assert.strictEquals(eng.name, "virtual-svc")
           })).pipe(
             Spec.provide(attemptConsumer),
             Spec.provide(bridgedComposite)
           )
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.isTrue(seenLiveClockInRunUpstream)
+        Assert.strictEquals(report.passed, 1)
+        Assert.isTrue(seenLiveClockInRunUpstream)
       })),
 
     Spec.test("isolates reused Layer objects across tiers and across outside/inside Spec.matrix", () =>
@@ -490,38 +492,41 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const engBeta = Fixture.run("test/reuse-layer/eng-beta", Layer.succeed(Engine, { name: "beta-two" }))
 
         const seenDerived: Array<number> = []
-        const t1 = Spec.test("run build", () => Effect.flatMap(SharedTag, (s) => Assert.strictEqual(s.buildId, 1)))
+        const t1 = Spec.test("run build", () => Effect.map(SharedTag, (s) => Assert.strictEquals(s.buildId, 1)))
           .pipe(Spec.provide(runH))
         const t2 = Spec.test("attempt rebuilds same Layer", () =>
-          Effect.flatMap(SharedTag, (s) => Assert.gt(s.buildId, 1))).pipe(Spec.provide(attemptH))
+          Effect.map(SharedTag, (s) => Assert.greaterThan(s.buildId, 1))).pipe(Spec.provide(attemptH))
         const t3 = Spec.test("outside matrix", () =>
-          Effect.flatMap(DependentTag, (d) =>
-            Effect.sync(() => {
-              seenDerived.push(d.fromShared)
-            }).pipe(Effect.andThen(Assert.strictEqual(d.fromShared, 1))))).pipe(
+          Effect.map(DependentTag, (d) => {
+            seenDerived.push(d.fromShared)
+            Assert.strictEquals(d.fromShared, 1)
+          })).pipe(
             Spec.provide(derivedH),
             Spec.provide(engDefault)
           )
         const t4 = Spec.test("inside matrix", () =>
-          Effect.flatMap(DependentTag, (d) =>
-            Effect.sync(() => {
-              seenDerived.push(d.fromShared)
-            }).pipe(Effect.andThen(Assert.gt(d.fromShared, 1))))).pipe(
+          Effect.map(DependentTag, (d) => {
+            seenDerived.push(d.fromShared)
+            Assert.greaterThan(d.fromShared, 1)
+          })).pipe(
             Spec.provide(derivedH),
             Spec.matrix({ a: engAlpha, b: engBeta })
           )
 
         const report = yield* runSubPlan([Spec.suite("layer-iso", [t1, t2, t3, t4]).pipe(Spec.sequential)])
-        yield* Assert.strictEqual(report.passed, 5)
-        yield* Assert.equal(seenDerived, [1, 5, 8])
+        Assert.strictEquals(report.passed, 5)
+        Assert.equals(seenDerived, [1, 5, 8])
       })),
 
-    Spec.test("preserves callSite in piped Assert duals and respects Fixture.override capacity", () =>
+    Spec.test("preserves callSite in AssertionFailure and respects Fixture.override capacity", () =>
       Effect.gen(function*() {
-        const failExit = yield* Effect.exit(Effect.succeed(1).pipe(Assert.effectFails()))
-        const failure = yield* Assert.failsWithTag(failExit, "AssertionFailure")
-        const site = yield* Assert.isDefined(failure.callSite)
-        yield* Assert.includes(site, "runner-self.spec.ts")
+        const failReport = yield* runSubPlan([
+          Spec.test("fails with call site", () => Effect.sync(() => Assert.strictEquals(1, 2)))
+        ])
+        const failure = failReport.results[0]?.failure
+        Assert.hasTag(failure, "AssertionFailure")
+        Assert.defined(failure.callSite)
+        Assert.includes(failure.callSite, "runner-self.spec.ts")
 
         // Verify Fixture.override capacity removes upstream Exclusive throttling
         const realDb = Fixture.run("test/cap-override/db", Layer.succeed(SharedTag, { buildId: 1 }), {
@@ -542,7 +547,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               if (active > maxActive) maxActive = active
               yield* Effect.sleep("40 millis")
               active -= 1
-              yield* Assert.isTrue(true)
+              Assert.isTrue(true)
             })).pipe(Spec.provide(repo))
 
         const plan = Runner.plan({
@@ -555,8 +560,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         })
         const report = yield* Runner.run(plan, { concurrency: 3 }).pipe(Effect.provide(Reporter.silent))
-        yield* Assert.strictEqual(report.passed, 3)
-        yield* Assert.gt(maxActive, 1)
+        Assert.strictEquals(report.passed, 3)
+        Assert.greaterThan(maxActive, 1)
       })),
 
     Spec.test("builds chained Fixture.provide outer-first, avoids leaking non-merged upstreams, and preserves cross-tier provideMerge buckets", () =>
@@ -581,9 +586,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const t1 = Spec.test("chained provide order without leaking non-merged upstreams", () =>
           Effect.gen(function*() {
             const eng = yield* Engine
-            yield* Assert.strictEqual(eng.name, "dep-33")
-            yield* Assert.isNone(yield* Effect.serviceOption(SharedTag))
-            yield* Assert.isNone(yield* Effect.serviceOption(DependentTag))
+            Assert.strictEquals(eng.name, "dep-33")
+            Assert.isNone(yield* Effect.serviceOption(SharedTag))
+            Assert.isNone(yield* Effect.serviceOption(DependentTag))
           })).pipe(Spec.provide(chained))
 
         const t2 = Spec.suite("merged-outer", [
@@ -592,14 +597,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               Effect.gen(function*() {
                 const dep = yield* DependentTag
                 const eng = yield* Engine
-                yield* Assert.strictEqual(dep.fromShared, 33)
-                yield* Assert.strictEqual(eng.name, "helper")
+                Assert.strictEquals(dep.fromShared, 33)
+                Assert.strictEquals(eng.name, "helper")
               }))
           ]).pipe(Spec.provide(cache))
         ]).pipe(Spec.provide(mergedOuter))
 
         const report = yield* runSubPlan([t1, t2])
-        yield* Assert.strictEqual(report.passed, 2)
+        Assert.strictEquals(report.passed, 2)
       })),
 
     Spec.test("separates provide vs provideMerge cache keys, distinct-upstream MemoMaps, and cross-tier lexical shadowing", () =>
@@ -618,20 +623,20 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const t1 = Spec.test("provide does not leak db1", () =>
           Effect.gen(function*() {
             const dep = yield* DependentTag
-            yield* Assert.strictEqual(dep.fromShared, 11)
-            yield* Assert.isNone(yield* Effect.serviceOption(SharedTag))
+            Assert.strictEquals(dep.fromShared, 11)
+            Assert.isNone(yield* Effect.serviceOption(SharedTag))
           })).pipe(Spec.provide(cacheOnly))
 
         const t2 = Spec.test("provideMerge receives both cache and db1 without colliding with provide cache key", () =>
           Effect.gen(function*() {
             const dep = yield* DependentTag
             const db = yield* SharedTag
-            yield* Assert.strictEqual(dep.fromShared, 11)
-            yield* Assert.strictEqual(db.buildId, 10)
+            Assert.strictEquals(dep.fromShared, 11)
+            Assert.strictEquals(db.buildId, 10)
           })).pipe(Spec.provide(cacheAndDb))
 
         const t3 = Spec.test("same Fixture wired to different upstream db2 does not return stale MemoMap entry", () =>
-          Effect.flatMap(DependentTag, (dep) => Assert.strictEqual(dep.fromShared, 21))).pipe(
+          Effect.map(DependentTag, (dep) => Assert.strictEquals(dep.fromShared, 21))).pipe(
             Spec.provide(cacheWithDb2)
           )
 
@@ -641,12 +646,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const t4 = Spec.suite("outer-test", [
           Spec.suite("inner-run", [
             Spec.test("inner run-tier fixture shadows outer test-tier fixture lexically", () =>
-              Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "inner-run")))
+              Effect.map(Engine, (e) => Assert.strictEquals(e.name, "inner-run")))
           ]).pipe(Spec.provide(innerRun))
         ]).pipe(Spec.provide(outerTest))
 
         const report = yield* runSubPlan([Spec.suite("cache-and-lexical", [t1, t2, t3, t4]).pipe(Spec.sequential)])
-        yield* Assert.strictEqual(report.passed, 4)
+        Assert.strictEquals(report.passed, 4)
       })),
 
     Spec.test("supports Spec.override, Spec.matrix overrides, sequential branch teardown, and mixed-clock plans", () =>
@@ -658,7 +663,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             const e = yield* Engine
             seenEngines.push(e.name)
-            yield* Assert.isTrue(e.name === "alpha" || e.name === "beta")
+            Assert.isTrue(e.name === "alpha" || e.name === "beta")
           })).pipe(
             Spec.provide(defaultEngine),
             Spec.matrix(
@@ -672,14 +677,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         const plan = Runner.plan({ specs: engineSpec })
         const fullReport = yield* Runner.run(plan).pipe(Effect.provide(Reporter.silent))
-        yield* Assert.strictEqual(fullReport.passed, 2)
-        yield* Assert.equal(seenEngines, ["alpha", "beta"])
+        Assert.strictEquals(fullReport.passed, 2)
+        Assert.equals(seenEngines, ["alpha", "beta"])
 
         seenEngines.length = 0
         const filtered = yield* Runner.run(plan, { tag: "engine:beta" }).pipe(Effect.provide(Reporter.silent))
-        yield* Assert.strictEqual(filtered.passed, 1)
-        yield* Assert.equal(filtered.results[0]?.path, ["[beta]", "checks engine"])
-        yield* Assert.equal(seenEngines, ["beta"])
+        Assert.strictEquals(filtered.passed, 1)
+        Assert.equals(filtered.results[0]?.path, ["[beta]", "checks engine"])
+        Assert.equals(seenEngines, ["beta"])
 
         // 2. Sibling Spec.override isolation (overridden subtree does not poison un-overridden sibling)
         const baseDb = Fixture.run("test/sibling-override/db", Layer.succeed(SharedTag, { buildId: 1 }))
@@ -689,7 +694,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         ).pipe(Fixture.provide(baseDb))
         const readRepo = (expected: number) =>
           Spec.test(`reads ${expected}`, () =>
-            Effect.flatMap(DependentTag, (d) => Assert.strictEqual(d.fromShared, expected))).pipe(Spec.provide(repo))
+            Effect.map(DependentTag, (d) => Assert.strictEquals(d.fromShared, expected))).pipe(Spec.provide(repo))
 
         const siblingPlan = Runner.plan({
           specs: [
@@ -700,7 +705,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ]
         })
         const siblingReport = yield* Runner.run(siblingPlan).pipe(Effect.provide(Reporter.silent))
-        yield* Assert.strictEqual(siblingReport.passed, 2)
+        Assert.strictEquals(siblingReport.passed, 2)
 
         // 3. Run-tier Spec.matrix runs sequentially by default, tearing down branch 1 before starting branch 2,
         //    while an outer run harness provided outside Spec.matrix stays open across both branches!
@@ -745,14 +750,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               yield* SharedTag
               const e = yield* Engine
               lifecycle.push(`${e.name}:t1`)
-              yield* Assert.isTrue(true)
+              Assert.isTrue(true)
             })),
           Spec.test("t2", () =>
             Effect.gen(function*() {
               yield* SharedTag
               const e = yield* Engine
               lifecycle.push(`${e.name}:t2`)
-              yield* Assert.isTrue(true)
+              Assert.isTrue(true)
             }))
         ]).pipe(
           Spec.matrix(
@@ -768,13 +773,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const lifecycleReport = yield* Runner.run(Runner.plan({ specs: browserMatrix })).pipe(
           Effect.provide(Reporter.silent)
         )
-        yield* Assert.strictEqual(lifecycleReport.passed, 4)
-        yield* Assert.strictEqual(lifecycle[0], "outer:start")
-        yield* Assert.strictEqual(lifecycle[lifecycle.length - 1], "outer:stop")
+        Assert.strictEquals(lifecycleReport.passed, 4)
+        Assert.strictEquals(lifecycle[0], "outer:start")
+        Assert.strictEquals(lifecycle[lifecycle.length - 1], "outer:stop")
         const chromeStopIdx = lifecycle.indexOf("chrome:stop")
         const firefoxStartIdx = lifecycle.indexOf("firefox:start")
-        yield* Assert.gt(chromeStopIdx, -1)
-        yield* Assert.gt(firefoxStartIdx, chromeStopIdx)
+        Assert.greaterThan(chromeStopIdx, -1)
+        Assert.greaterThan(firefoxStartIdx, chromeStopIdx)
 
         // 4. Attempt-tier Spec.matrix runs branches in parallel by default
         let attemptActive = 0
@@ -788,31 +793,31 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             if (attemptActive > attemptMaxActive) attemptMaxActive = attemptActive
             yield* Effect.sleep("40 millis")
             attemptActive -= 1
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(
             Spec.matrix({ desktop: makeViewport("desktop"), mobile: makeViewport("mobile") })
           )
         const vpReport = yield* Runner.run(Runner.plan({ specs: viewportSpec }), { concurrency: 4 }).pipe(
           Effect.provide(Reporter.silent)
         )
-        yield* Assert.strictEqual(vpReport.passed, 2)
-        yield* Assert.gt(attemptMaxActive, 1)
+        Assert.strictEquals(vpReport.passed, 2)
+        Assert.greaterThan(attemptMaxActive, 1)
 
         // 5. Mixed virtual TestClock spec + live spec in the same Runner.plan
         const virtualSpec = Spec.test("virtual timer", () =>
           Effect.gen(function*() {
             const waiter = yield* Effect.sleep("5 seconds").pipe(Effect.as("done"), Effect.forkChild)
             yield* TestClock.adjust("5 seconds")
-            yield* Assert.strictEqual(yield* Fiber.join(waiter), "done")
+            Assert.strictEquals(yield* Fiber.join(waiter), "done")
           })).pipe(Spec.provide(Fixture.testClock()))
-        const liveSpec = Spec.test("live check", () =>
-          Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "live"))).pipe(
+        const liveSpec = Spec.test("live check", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "live")))
+          .pipe(
             Spec.provide(Fixture.run("test/mixed/live", Layer.succeed(Engine, { name: "live" }), { clock: "live" }))
           )
         const mixedReport = yield* Runner.run(Runner.plan({ specs: [virtualSpec, liveSpec] })).pipe(
           Effect.provide(Reporter.silent)
         )
-        yield* Assert.strictEqual(mixedReport.passed, 2)
+        Assert.strictEquals(mixedReport.passed, 2)
       })),
 
     Spec.test("supports parallel run-tier Spec.matrix and isolates harness build failures per matrix branch", () =>
@@ -828,7 +833,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             if (active > maxActive) maxActive = active
             yield* Effect.sleep("40 millis")
             active -= 1
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(
             Spec.matrix(
               { a: makeRunBranch("a"), b: makeRunBranch("b") },
@@ -838,8 +843,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const parReport = yield* Runner.run(Runner.plan({ specs: parSpec }), { concurrency: 4 }).pipe(
           Effect.provide(Reporter.silent)
         )
-        yield* Assert.strictEqual(parReport.passed, 2)
-        yield* Assert.gt(maxActive, 1)
+        Assert.strictEquals(parReport.passed, 2)
+        Assert.greaterThan(maxActive, 1)
 
         // 2. A failing run-tier harness in branch 1 blocks branch 1 tests without blocking branch 2
         const brokenBranch = Fixture.run(
@@ -851,16 +856,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Layer.succeed(Engine, { name: "ok" })
         )
         const isoSpec = Spec.suite("iso", [
-          Spec.test("first", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "ok"))),
-          Spec.test("second", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "ok")))
+          Spec.test("first", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "ok"))),
+          Spec.test("second", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "ok")))
         ]).pipe(
           Spec.matrix({ broken: brokenBranch, healthy: healthyBranch }, { tagPrefix: "browser" })
         )
         const isoReport = yield* Runner.run(Runner.plan({ specs: isoSpec })).pipe(
           Effect.provide(Reporter.silent)
         )
-        yield* Assert.strictEqual(isoReport.blocked, 2)
-        yield* Assert.strictEqual(isoReport.passed, 2)
+        Assert.strictEquals(isoReport.blocked, 2)
+        Assert.strictEquals(isoReport.passed, 2)
       })),
 
     Spec.test("bounds uninterruptible test body and harness build hangs cleanly without deadlocking the runner", () =>
@@ -879,7 +884,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Layer.effectDiscard(Effect.uninterruptible(Deferred.await(buildGate))),
           { buildTimeout: "40 millis", teardownTimeout: "40 millis" }
         )
-        const uninterruptibleBuild = Spec.test("uninterruptible build hang", () => Assert.isTrue(true)).pipe(
+        const uninterruptibleBuild = Spec.test("uninterruptible build hang", () => Effect.void).pipe(
           Spec.provide(hangingHarness),
           Spec.teardownTimeout("40 millis")
         )
@@ -891,10 +896,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         yield* Deferred.succeed(buildGate, undefined)
         yield* Effect.sleep("20 millis")
 
-        yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(report.blocked, 1)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "TimeoutFailure")
-        yield* Assert.strictEqual(report.results[1]?.failure?._tag, "FixtureBuildFailure")
+        Assert.strictEquals(report.failed, 1)
+        Assert.strictEquals(report.blocked, 1)
+        Assert.strictEquals(report.results[0]?.failure?._tag, "TimeoutFailure")
+        Assert.strictEquals(report.results[1]?.failure?._tag, "FixtureBuildFailure")
       })),
 
     Spec.test("inner numeric Spec.retry(0) overrides an inherited suite retrySchedule", () =>
@@ -904,14 +909,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.test("no retry", () =>
             Effect.gen(function*() {
               attempts += 1
-              return yield* Assert.fail("fail once")
+              return Assert.fail("fail once")
             })).pipe(Spec.retry(0))
         ]).pipe(Spec.retry(Schedule.recurs(3)))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(attempts, 1)
-        yield* Assert.strictEqual(report.results[0]?.attempts, 1)
+        Assert.strictEquals(report.failed, 1)
+        Assert.strictEquals(attempts, 1)
+        Assert.strictEquals(report.results[0]?.attempts, 1)
       })),
 
     Spec.test("allows live I/O waits alongside sleeping TestClock fibers in Fixture.bridgeLiveClock tests", () =>
@@ -929,11 +934,11 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 110)))
             yield* TestClock.adjust("1 minute")
             yield* Fiber.join(f)
-            yield* Assert.isTrue(ticked)
+            Assert.isTrue(ticked)
           })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock())))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 1)
+        Assert.strictEquals(report.passed, 1)
       })),
 
     Spec.test("marks test-tier build failures as failed (not blocked) and formats concise single-line BlockedByFixture for run/suite tiers", () =>
@@ -968,55 +973,54 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
 
-        const testTierSpec = Spec.test("test-tier failure", () =>
-          Effect.flatMap(SharedTag, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
-            Spec.provide(brokenTestHarness)
-          )
+        const testTierSpec = Spec.test("test-tier failure", () => Effect.map(SharedTag, (s) => Assert.defined(s))).pipe(
+          Spec.provide(brokenTestHarness)
+        )
 
         const suiteTierSpec = Spec.suite("suite-tier failure", [
-          Spec.test("s1", () => Effect.flatMap(DependentTag, (d) => Assert.isDefined(d)).pipe(Effect.asVoid)),
-          Spec.test("s2", () => Effect.flatMap(DependentTag, (d) => Assert.isDefined(d)).pipe(Effect.asVoid))
+          Spec.test("s1", () => Effect.map(DependentTag, (d) => Assert.defined(d))),
+          Spec.test("s2", () => Effect.map(DependentTag, (d) => Assert.defined(d)))
         ]).pipe(Spec.provide(brokenSuiteHarness), Spec.sequential)
 
         const runTierSpec = Spec.suite("run-tier failure", [
-          Spec.test("r1", () => Effect.flatMap(Engine, (e) => Assert.isDefined(e)).pipe(Effect.asVoid)),
-          Spec.test("r2", () => Effect.flatMap(Engine, (e) => Assert.isDefined(e)).pipe(Effect.asVoid))
+          Spec.test("r1", () => Effect.map(Engine, (e) => Assert.defined(e))),
+          Spec.test("r2", () => Effect.map(Engine, (e) => Assert.defined(e)))
         ]).pipe(Spec.provide(brokenRunHarness), Spec.sequential)
 
         const report = yield* runSubPlan([testTierSpec, suiteTierSpec, runTierSpec])
-        yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(report.blocked, 4)
-        yield* Assert.strictEqual(suiteBuilds, 1)
-        yield* Assert.strictEqual(runBuilds, 1)
+        Assert.strictEquals(report.failed, 1)
+        Assert.strictEquals(report.blocked, 4)
+        Assert.strictEquals(suiteBuilds, 1)
+        Assert.strictEquals(runBuilds, 1)
 
         const testRes = report.results.find((r) => r.name === "test-tier failure")
-        yield* Assert.strictEqual(testRes?.status, "failed")
-        yield* Assert.strictEqual(testRes?.failure?._tag, "FixtureBuildFailure")
+        Assert.strictEquals(testRes?.status, "failed")
+        Assert.strictEquals(testRes?.failure?._tag, "FixtureBuildFailure")
         if (testRes?.failure?._tag === "FixtureBuildFailure") {
-          yield* Assert.strictEqual(testRes.failure.tier, "test")
+          Assert.strictEquals(testRes.failure.tier, "test")
         }
 
         const suiteFirst = report.results.find((r) => r.name === "s1")
         const suiteSecond = report.results.find((r) => r.name === "s2")
-        yield* Assert.strictEqual(suiteFirst?.status, "blocked")
-        yield* Assert.strictEqual(suiteFirst?.failure?._tag, "FixtureBuildFailure")
-        yield* Assert.strictEqual(suiteSecond?.status, "blocked")
-        yield* Assert.strictEqual(suiteSecond?.failure?._tag, "BlockedByFixture")
+        Assert.strictEquals(suiteFirst?.status, "blocked")
+        Assert.strictEquals(suiteFirst?.failure?._tag, "FixtureBuildFailure")
+        Assert.strictEquals(suiteSecond?.status, "blocked")
+        Assert.strictEquals(suiteSecond?.failure?._tag, "BlockedByFixture")
         const suiteBlockedMsg = suiteSecond?.failure?.message ?? ""
-        yield* Assert.isFalse(suiteBlockedMsg.includes("\n"))
-        yield* Assert.includes(suiteBlockedMsg, "suite init failed")
-        yield* Assert.isFalse(suiteBlockedMsg.includes("second detail line"))
+        Assert.isFalse(suiteBlockedMsg.includes("\n"))
+        Assert.includes(suiteBlockedMsg, "suite init failed")
+        Assert.isFalse(suiteBlockedMsg.includes("second detail line"))
 
         const runFirst = report.results.find((r) => r.name === "r1")
         const runSecond = report.results.find((r) => r.name === "r2")
-        yield* Assert.strictEqual(runFirst?.status, "blocked")
-        yield* Assert.strictEqual(runFirst?.failure?._tag, "FixtureBuildFailure")
-        yield* Assert.strictEqual(runSecond?.status, "blocked")
-        yield* Assert.strictEqual(runSecond?.failure?._tag, "BlockedByFixture")
+        Assert.strictEquals(runFirst?.status, "blocked")
+        Assert.strictEquals(runFirst?.failure?._tag, "FixtureBuildFailure")
+        Assert.strictEquals(runSecond?.status, "blocked")
+        Assert.strictEquals(runSecond?.failure?._tag, "BlockedByFixture")
         const runBlockedMsg = runSecond?.failure?.message ?? ""
-        yield* Assert.isFalse(runBlockedMsg.includes("\n"))
-        yield* Assert.includes(runBlockedMsg, "run init failed")
-        yield* Assert.isFalse(runBlockedMsg.includes("extra diagnostic line"))
+        Assert.isFalse(runBlockedMsg.includes("\n"))
+        Assert.includes(runBlockedMsg, "run init failed")
+        Assert.isFalse(runBlockedMsg.includes("extra diagnostic line"))
       })),
 
     Spec.test("deduplicates explicit-id non-PlayPreset attempt-tier diamond harnesses once per attempt", () =>
@@ -1052,9 +1056,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             const right = yield* Engine
             seenPairs.push([left.fromShared, right.name])
             attemptCount += 1
-            yield* Assert.strictEqual(right.name, `build-${left.fromShared}`)
+            Assert.strictEquals(right.name, `build-${left.fromShared}`)
             if (attemptCount === 1) {
-              return yield* Assert.fail("force attempt 2")
+              return Assert.fail("force attempt 2")
             }
           })).pipe(
             Spec.provide(leftBranch),
@@ -1063,10 +1067,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
 
         const report = yield* runSubPlan([diamondSpec])
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.strictEqual(report.results[0]?.attempts, 2)
-        yield* Assert.strictEqual(baseBuilds, 2)
-        yield* Assert.equal(seenPairs, [
+        Assert.strictEquals(report.passed, 1)
+        Assert.strictEquals(report.results[0]?.attempts, 2)
+        Assert.strictEquals(baseBuilds, 2)
+        Assert.equals(seenPairs, [
           [1, "build-1"],
           [2, "build-2"]
         ])
@@ -1094,12 +1098,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               yield* Deferred.await(b1Started).pipe(
                 Effect.timeoutOrElse({
                   duration: "2 seconds",
-                  orElse: () => Assert.fail("independent sequential suites did not overlap")
+                  orElse: () => Effect.sync(() => Assert.fail("independent sequential suites did not overlap"))
                 })
               )
               orderA.push("a1:end")
               activeA -= 1
-              yield* Assert.strictEqual(maxActiveA, 1)
+              Assert.strictEquals(maxActiveA, 1)
             })),
           Spec.suite("seq-a-nested", [
             Spec.test("a2", () =>
@@ -1110,7 +1114,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
                 yield* Effect.sleep("15 millis")
                 orderA.push("a2:end")
                 activeA -= 1
-                yield* Assert.strictEqual(maxActiveA, 1)
+                Assert.strictEquals(maxActiveA, 1)
               }))
           ], { concurrency: "inherit" })
         ]).pipe(Spec.sequential)
@@ -1125,12 +1129,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               yield* Deferred.await(a1Started).pipe(
                 Effect.timeoutOrElse({
                   duration: "2 seconds",
-                  orElse: () => Assert.fail("independent sequential suites did not overlap")
+                  orElse: () => Effect.sync(() => Assert.fail("independent sequential suites did not overlap"))
                 })
               )
               orderB.push("b1:end")
               activeB -= 1
-              yield* Assert.strictEqual(maxActiveB, 1)
+              Assert.strictEquals(maxActiveB, 1)
             })),
           Spec.test("b2", () =>
             Effect.gen(function*() {
@@ -1140,16 +1144,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               yield* Effect.sleep("15 millis")
               orderB.push("b2:end")
               activeB -= 1
-              yield* Assert.strictEqual(maxActiveB, 1)
+              Assert.strictEquals(maxActiveB, 1)
             }))
         ], { concurrency: "sequential" })
 
         const report = yield* runSubPlan([suiteA, suiteB], { concurrency: 4 })
-        yield* Assert.strictEqual(report.passed, 4)
-        yield* Assert.strictEqual(maxActiveA, 1)
-        yield* Assert.strictEqual(maxActiveB, 1)
-        yield* Assert.equal(orderA, ["a1:start", "a1:end", "a2:start", "a2:end"])
-        yield* Assert.equal(orderB, ["b1:start", "b1:end", "b2:start", "b2:end"])
+        Assert.strictEquals(report.passed, 4)
+        Assert.strictEquals(maxActiveA, 1)
+        Assert.strictEquals(maxActiveB, 1)
+        Assert.equals(orderA, ["a1:start", "a1:end", "a2:start", "a2:end"])
+        Assert.equals(orderB, ["b1:start", "b1:end", "b2:start", "b2:end"])
       })),
 
     Spec.test("isolates nested same-id suite harnesses without overwriting outer suite instances", () =>
@@ -1179,51 +1183,51 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         )
 
         const nested = Spec.suite("outer-shadow", [
-          Spec.test("outer-before", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "outer-1"))),
+          Spec.test("outer-before", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "outer-1"))),
           Spec.suite("inner-shadow", [
-            Spec.test("inner-1", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "inner-1"))),
-            Spec.test("inner-2", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "inner-1")))
+            Spec.test("inner-1", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "inner-1"))),
+            Spec.test("inner-2", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "inner-1")))
           ]).pipe(Spec.provide(innerSuiteHarness)),
-          Spec.test("outer-after", () => Effect.flatMap(Engine, (e) => Assert.strictEqual(e.name, "outer-1")))
+          Spec.test("outer-after", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "outer-1")))
         ]).pipe(Spec.provide(outerSuiteHarness), Spec.sequential)
 
         const report = yield* runSubPlan([nested])
-        yield* Assert.strictEqual(report.passed, 4)
-        yield* Assert.strictEqual(outerBuilds, 1)
-        yield* Assert.strictEqual(innerBuilds, 1)
+        Assert.strictEquals(report.passed, 4)
+        Assert.strictEquals(outerBuilds, 1)
+        Assert.strictEquals(innerBuilds, 1)
       })),
 
     Spec.test("falls back to test timeout for hung Spec.beforeEach and test-tier fixtures without explicit buildTimeout", () =>
       Effect.gen(function*() {
         const hungBeforeEach = Spec.suite("hung-attempt-beforeEach", [
-          Spec.test("never reaches body", () => Assert.isTrue(true))
+          Spec.test("never reaches body", () => Effect.void)
         ]).pipe(Spec.beforeEach(Effect.never), Spec.timeout("60 millis"))
 
         const hungTestFixture = Fixture.test(
           "test/hung-default-timeout",
           Layer.effectDiscard(Effect.never)
         )
-        const hungTestSpec = Spec.test("hung test fixture", () => Assert.isTrue(true)).pipe(
+        const hungTestSpec = Spec.test("hung test fixture", () => Effect.void).pipe(
           Spec.provide(hungTestFixture),
           Spec.timeout("60 millis")
         )
 
         const report = yield* runSubPlan([hungBeforeEach, hungTestSpec])
-        yield* Assert.strictEqual(report.failed, 2)
-        yield* Assert.strictEqual(report.blocked, 0)
+        Assert.strictEquals(report.failed, 2)
+        Assert.strictEquals(report.blocked, 0)
 
         const beforeEachFail = report.results[0]?.failure
-        yield* Assert.strictEqual(beforeEachFail?._tag, "FixtureBuildFailure")
+        Assert.strictEquals(beforeEachFail?._tag, "FixtureBuildFailure")
         if (beforeEachFail?._tag === "FixtureBuildFailure") {
-          yield* Assert.strictEqual(beforeEachFail.tier, "attempt")
-          yield* Assert.includes(beforeEachFail.message, "timed out after 60ms")
+          Assert.strictEquals(beforeEachFail.tier, "attempt")
+          Assert.includes(beforeEachFail.message, "timed out after 60ms")
         }
 
         const testFail = report.results[1]?.failure
-        yield* Assert.strictEqual(testFail?._tag, "FixtureBuildFailure")
+        Assert.strictEquals(testFail?._tag, "FixtureBuildFailure")
         if (testFail?._tag === "FixtureBuildFailure") {
-          yield* Assert.strictEqual(testFail.tier, "test")
-          yield* Assert.includes(testFail.message, "timed out after 60ms")
+          Assert.strictEquals(testFail.tier, "test")
+          Assert.includes(testFail.message, "timed out after 60ms")
         }
       })),
 
@@ -1240,22 +1244,22 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Effect.gen(function*() {
               yield* SharedTag
               yield* Effect.sleep("120 millis")
-              yield* Assert.isTrue(true)
+              Assert.isTrue(true)
             })).pipe(Spec.provide(exclusive))
         )
 
         const report = yield* runSubPlan(specs, { concurrency: 3 })
-        yield* Assert.strictEqual(report.passed, 3)
+        Assert.strictEquals(report.passed, 3)
         // 3 tests x 120ms under Exclusive = >= 300ms wall time.
         // If queue wait were billed, the 3rd test would report ~100% of report.durationMs
         // and the sum of test durations would be ~2x report.durationMs.
-        yield* Assert.gte(report.durationMs, 300)
+        Assert.greaterThanOrEqualTo(report.durationMs, 300)
         let totalTestDurations = 0
         for (const res of report.results) {
           totalTestDurations += res.durationMs
-          yield* Assert.lt(res.durationMs, report.durationMs * 0.75)
+          Assert.lessThan(res.durationMs, report.durationMs * 0.75)
         }
-        yield* Assert.lte(totalTestDurations, report.durationMs + 100)
+        Assert.lessThanOrEqualTo(totalTestDurations, report.durationMs + 100)
       })),
 
     Spec.test("records secondary teardown failures in report.teardownFailures even when the test already failed", () =>
@@ -1275,17 +1279,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             yield* SharedTag
             yield* Effect.addFinalizer(() => Effect.die(new Error("body teardown secondary boom")))
-            return yield* Assert.fail("primary assertion failure")
+            return Assert.fail("primary assertion failure")
           })).pipe(Spec.provide(failingAttemptHarness))
 
         const report = yield* runSubPlan([failingTest])
-        yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "AssertionFailure")
-        yield* Assert.includes(report.results[0]?.failure?.message ?? "", "primary assertion failure")
-        yield* Assert.gte(report.teardownFailures.length, 2)
+        Assert.strictEquals(report.failed, 1)
+        Assert.strictEquals(report.results[0]?.failure?._tag, "AssertionFailure")
+        Assert.includes(report.results[0]?.failure?.message ?? "", "primary assertion failure")
+        Assert.greaterThanOrEqualTo(report.teardownFailures.length, 2)
         const tdMessages = report.teardownFailures.map((f) => f.message).join("\n")
-        yield* Assert.includes(tdMessages, "body teardown secondary boom")
-        yield* Assert.includes(tdMessages, "attempt teardown secondary boom")
+        Assert.includes(tdMessages, "body teardown secondary boom")
+        Assert.includes(tdMessages, "attempt teardown secondary boom")
       }))
   ]),
 
@@ -1303,20 +1307,20 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
             // Wait > 70ms on live clock while fiber sleeps on TestClock — MUST NOT trigger false ClockDeadlock!
             yield* TestClock.withLive(Effect.sleep("90 millis"))
-            yield* Assert.isFalse(done)
+            Assert.isFalse(done)
 
             yield* TestClock.adjust("10 seconds")
             yield* Fiber.join(fiber)
-            yield* Assert.isTrue(done)
+            Assert.isTrue(done)
             const lines = yield* TestConsole.logLines
-            yield* Assert.equal(lines, ["woke-up"])
+            Assert.equals(lines, ["woke-up"])
           })).pipe(
             Spec.provide(Fixture.testClock()),
             Spec.provide(Fixture.testConsole())
           )
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 1)
+        Assert.strictEquals(report.passed, 1)
       })),
 
     Spec.test("detects TestClock deadlocks immediately and LiveWaitInVirtualClock unless bridged", () =>
@@ -1324,54 +1328,52 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const deadlocked = Spec.test("deadlocked sleep", () =>
           Effect.gen(function*() {
             yield* Effect.sleep("5 minutes")
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(Spec.provide(Fixture.testClock()), Spec.timeout("5 seconds"))
 
         const strayPromise = Spec.test("stray promise wait", () =>
           Effect.gen(function*() {
             yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 15)))
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(Spec.provide(Fixture.testClock()))
 
         const bridgedPromise = Spec.test("bridged promise wait", () =>
           Effect.gen(function*() {
             yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 15)))
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock())))
 
         const report = yield* runSubPlan([deadlocked, strayPromise, bridgedPromise])
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.strictEqual(report.failed, 2)
+        Assert.strictEquals(report.passed, 1)
+        Assert.strictEquals(report.failed, 2)
         const f0 = report.results[0]?.failure
         const f1 = report.results[1]?.failure
-        yield* Assert.strictEqual(f0?._tag, "InvariantViolation")
+        Assert.strictEquals(f0?._tag, "InvariantViolation")
         if (f0?._tag === "InvariantViolation") {
-          yield* Assert.strictEqual(f0.reasons[0]?._tag, "ClockDeadlock")
+          Assert.strictEquals(f0.reasons[0]?._tag, "ClockDeadlock")
         }
-        yield* Assert.lt(report.results[0]?.durationMs ?? 9999, 2000)
-        yield* Assert.strictEqual(f1?._tag, "InvariantViolation")
+        Assert.lessThan(report.results[0]?.durationMs ?? 9999, 2000)
+        Assert.strictEquals(f1?._tag, "InvariantViolation")
         if (f1?._tag === "InvariantViolation") {
-          yield* Assert.strictEqual(f1.reasons[0]?._tag, "LiveWaitInVirtualClock")
+          Assert.strictEquals(f1.reasons[0]?._tag, "LiveWaitInVirtualClock")
         }
       })),
 
-    Spec.test("detects VacuousTest and records allowZeroAssertionsReason on TestResult", () =>
+    Spec.test("detects opt-in VacuousTest and records allowZeroAssertionsReason on TestResult", () =>
       Effect.gen(function*() {
-        const vacuous = Spec.test("does nothing", () => Effect.void)
-        const witnessed = Spec.test("witnessed", () => Assert.witnessed("verified side-effect"))
-        const allowed = Spec.test("allowed", () => Effect.void).pipe(
-          Spec.allowZeroAssertions("smoke check")
-        )
+        const defaultEmpty = Spec.test("default allows sync assertions", () => Effect.void)
+        const vacuous = Spec.test("does nothing", () => Effect.void, { allowZeroAssertions: false })
+        const allowed = Spec.suite("strict suite", [
+          Spec.test("allowed", () => Effect.void).pipe(Spec.allowZeroAssertions("smoke check"))
+        ], { allowZeroAssertions: false })
 
-        const report = yield* runSubPlan([vacuous, witnessed, allowed])
-        yield* Assert.strictEqual(report.passed, 2)
-        yield* Assert.strictEqual(report.failed, 1)
-        const failure = report.results[0]?.failure
-        yield* Assert.strictEqual(failure?._tag, "InvariantViolation")
-        if (failure?._tag === "InvariantViolation") {
-          yield* Assert.strictEqual(failure.reasons[0]?._tag, "VacuousTest")
-        }
-        yield* Assert.strictEqual(report.results[2]?.zeroAssertionsReason, "smoke check")
+        const report = yield* runSubPlan([defaultEmpty, vacuous, allowed])
+        Assert.strictEquals(report.passed, 2)
+        Assert.strictEquals(report.failed, 1)
+        const failure = report.results[1]?.failure
+        Assert.hasTag(failure, "InvariantViolation")
+        Assert.strictEquals(failure.reasons[0]?._tag, "VacuousTest")
+        Assert.strictEquals(report.results[2]?.zeroAssertionsReason, "smoke check")
       })),
 
     Spec.test("detects leaked detached fibers while ignoring forkScoped and outer-tier forkIn fibers", () =>
@@ -1405,35 +1407,35 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const leaked = Spec.test("leaks detached fiber", () =>
           Effect.gen(function*() {
             yield* Effect.forkDetach(Effect.never)
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           }))
 
         const scoped = Spec.test("closes scoped fiber cleanly", () =>
           Effect.gen(function*() {
             yield* Effect.forkScoped(Effect.never)
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           }))
 
         const outerFork = Spec.suite("outer forkIn", [
           Spec.test("first spawns run-scoped background fiber", () =>
             Effect.gen(function*() {
               const c = yield* Counter
-              yield* Assert.strictEqual(yield* c.inc, 1)
+              Assert.strictEquals(yield* c.inc, 1)
             })),
           Spec.test("second observes run-scoped fiber stayed alive until run end", () =>
-            Assert.isFalse(outerFiberInterrupted))
+            Effect.sync(() => Assert.isFalse(outerFiberInterrupted)))
         ]).pipe(Spec.provide(outerService), Spec.sequential)
 
         const report = yield* runSubPlan([leaked, scoped, outerFork])
-        yield* Assert.strictEqual(report.passed, 3)
-        yield* Assert.strictEqual(report.failed, 1)
+        Assert.strictEquals(report.passed, 3)
+        Assert.strictEquals(report.failed, 1)
         const failure = report.results[0]?.failure
-        yield* Assert.strictEqual(failure?._tag, "InvariantViolation")
+        Assert.strictEquals(failure?._tag, "InvariantViolation")
         if (failure?._tag === "InvariantViolation") {
-          yield* Assert.strictEqual(failure.reasons[0]?._tag, "LeakedFiber")
+          Assert.strictEquals(failure.reasons[0]?._tag, "LeakedFiber")
         }
         // After run completes, runStore.scope closed and interrupted the run-scoped fiber!
-        yield* Assert.isTrue(outerFiberInterrupted)
+        Assert.isTrue(outerFiberInterrupted)
       })),
 
     Spec.test("runs Scope finalizers uninterruptibly after body timeout and reports TeardownFailure on teardownTimeout expiry", () =>
@@ -1456,53 +1458,52 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const hungTeardown = Spec.test("hanging finalizer", () =>
           Effect.gen(function*() {
             yield* Effect.addFinalizer(() => Effect.sleep("180 millis"))
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(Spec.teardownTimeout("50 millis"))
 
         const report = yield* runSubPlan([timedOutClean, hungTeardown])
         // Wait for background uninterruptible 180ms finalizer from inner runner to settle cleanly
         yield* Effect.sleep("200 millis")
-        yield* Assert.strictEqual(report.failed, 2)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "TimeoutFailure")
-        yield* Assert.isTrue(finalized)
+        Assert.strictEquals(report.failed, 2)
+        Assert.strictEquals(report.results[0]?.failure?._tag, "TimeoutFailure")
+        Assert.isTrue(finalized)
         const tdFail = report.results[1]?.failure
-        yield* Assert.strictEqual(tdFail?._tag, "TeardownFailure")
+        Assert.strictEquals(tdFail?._tag, "TeardownFailure")
         if (tdFail?._tag === "TeardownFailure") {
-          yield* Assert.isTrue(tdFail.timedOut)
+          Assert.isTrue(tdFail.timedOut)
         }
       }))
   ]),
 
   Spec.suite("Assert, Spec.prop, Spec.matrix, Spec.each, concurrent Spec.step & CLI", [
-    Spec.test("covers Assert.all, Assert.decodes, duals, and interruption preservation in Assert.effectFails", () =>
+    Spec.test("integrates effect/testing/Assert with Schema decoding, Exit/Cause checks, and AssertionFailure classification", () =>
       Effect.gen(function*() {
         const User = Schema.Struct({ name: Schema.String, age: Schema.Int })
-        const decoded = yield* Assert.decodes(User, { name: "Ada", age: 36 })
-        yield* Assert.schemaEqual(User, decoded, { name: "Ada", age: 36 })
+        const decoded = yield* Schema.decodeUnknownEffect(User)({ name: "Ada", age: 36 })
+        Assert.equals(decoded, { name: "Ada", age: 36 }, { equivalence: Schema.toEquivalence(User) })
 
-        const failErr = yield* Effect.fail(new DomainFailure({ code: 404 })).pipe(
-          Assert.effectFailsWithTag("DomainFailure")
-        )
-        yield* Assert.strictEqual(failErr.code, 404)
+        const failErr = yield* Effect.flip(Effect.fail(new DomainFailure({ code: 404 })))
+        Assert.hasTag(failErr, "DomainFailure")
+        Assert.strictEquals(failErr.code, 404)
 
-        // Assert.effectFails must NOT swallow fiber interruption into AssertionFailure
-        const interruptedFiber = yield* Assert.effectFails(Effect.never).pipe(Effect.forkChild)
+        const interruptedFiber = yield* Effect.never.pipe(Effect.forkChild)
         yield* Effect.yieldNow
         const interruptExit = yield* Fiber.interrupt(interruptedFiber).pipe(
           Effect.andThen(Fiber.await(interruptedFiber))
         )
-        yield* Assert.isTrue(Exit.isFailure(interruptExit) && Cause.hasInterruptsOnly(interruptExit.cause))
+        Assert.hasInterruptsOnly(interruptExit)
 
-        const exit = yield* Effect.exit(
-          Assert.all(
-            Assert.strictEqual(1, 2, "first"),
-            Assert.strictEqual("a", "b", "second")
-          )
-        )
-        const combined = yield* exit.pipe(Assert.failsWithTag("AssertionFailure"))
-        yield* Assert.includes(combined.actual, "2 of 2 failed")
-        yield* Assert.includes(combined.actual, "first")
-        yield* Assert.includes(combined.actual, "second")
+        const failReport = yield* runSubPlan([
+          Spec.test("throws effect/testing AssertionError", () =>
+            Effect.sync(() => Assert.strictEquals(1, 2, "mismatch")))
+        ])
+        Assert.strictEquals(failReport.failed, 1)
+        const classified = failReport.results[0]?.failure
+        Assert.hasTag(classified, "AssertionFailure")
+        Assert.strictEquals(classified.operator, "Assert.strictEquals")
+        Assert.strictEquals(classified.label, "mismatch")
+        Assert.strictEquals(classified.expected, "2")
+        Assert.strictEquals(classified.actual, "1")
       })),
 
     Spec.test("runs Schema-driven Spec.prop verifying shrinking, replay token, and DefectFailure propagation", () =>
@@ -1515,14 +1516,19 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const passing = Spec.prop(
           "addition commutes",
           [Pair],
-          (pair) => Assert.strictEqual(pair.a + pair.b, pair.b + pair.a),
+          (pair) => Effect.sync(() => Assert.strictEquals(pair.a + pair.b, pair.b + pair.a)),
           { runs: 40, seed: 123 }
         )
 
-        const failing = Spec.prop("falsifies broken bound", [Pair], (pair) => Assert.lte(pair.a + pair.b, 20), {
-          runs: 80,
-          seed: 123
-        })
+        const failing = Spec.prop(
+          "falsifies broken bound",
+          [Pair],
+          (pair) => Effect.sync(() => Assert.lessThanOrEqualTo(pair.a + pair.b, 20)),
+          {
+            runs: 80,
+            seed: 123
+          }
+        )
 
         const crashing = Spec.prop(
           "propagates defects cleanly",
@@ -1532,15 +1538,15 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         )
 
         const report = yield* runSubPlan([passing, failing, crashing])
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.strictEqual(report.failed, 2)
+        Assert.strictEquals(report.passed, 1)
+        Assert.strictEquals(report.failed, 2)
         const propFail = report.results[1]?.failure
-        yield* Assert.strictEqual(propFail?._tag, "PropertyFalsified")
+        Assert.strictEquals(propFail?._tag, "PropertyFalsified")
         if (propFail?._tag === "PropertyFalsified") {
-          yield* Assert.gt(propFail.shrinks, 0)
-          yield* Assert.isDefined(propFail.replay)
+          Assert.greaterThan(propFail.shrinks, 0)
+          Assert.defined(propFail.replay)
         }
-        yield* Assert.strictEqual(report.results[2]?.failure?._tag, "DefectFailure")
+        Assert.strictEquals(report.results[2]?.failure?._tag, "DefectFailure")
       })),
 
     Spec.test("expands Spec.matrix, Spec.each, Spec.skip/skipIf/skipForTag, and validates CLI flags", () =>
@@ -1549,12 +1555,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.test("runs everywhere", () =>
             Effect.gen(function*() {
               const e = yield* Engine
-              yield* Assert.isTrue(e.name.length > 0)
+              Assert.isTrue(e.name.length > 0)
             })),
           Spec.test("alpha only", () =>
             Effect.gen(function*() {
               const e = yield* Engine
-              yield* Assert.strictEqual(e.name, "alpha")
+              Assert.strictEquals(e.name, "alpha")
             })).pipe(Spec.skipForTag("engine:beta", "alpha-only"))
         ]).pipe(
           Spec.matrix(
@@ -1569,24 +1575,24 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const tableSpec = Spec.each(
           "math",
           { one: 1, two: 2 },
-          (n, key) => Spec.test(`doubles ${key}`, () => Assert.strictEqual(n * 2, n + n))
+          (n, key) => Spec.test(`doubles ${key}`, () => Effect.sync(() => Assert.strictEquals(n * 2, n + n)))
         )
 
         const skippedSpec = Spec.suite("skips", [
-          Spec.test("always skipped", () => Assert.fail("must not run")).pipe(Spec.skip("wip")),
-          Spec.test("conditionally skipped", () => Assert.fail("must not run")).pipe(
+          Spec.test("always skipped", () => Effect.sync(() => Assert.fail("must not run"))).pipe(Spec.skip("wip")),
+          Spec.test("conditionally skipped", () => Effect.sync(() => Assert.fail("must not run"))).pipe(
             Spec.skipIf(() => true, "cond")
           )
         ])
 
         const report = yield* runSubPlan([matrixSpec, tableSpec, skippedSpec])
-        yield* Assert.strictEqual(report.passed, 5)
-        yield* Assert.strictEqual(report.skipped, 3)
+        Assert.strictEquals(report.passed, 5)
+        Assert.strictEquals(report.skipped, 3)
 
-        const onlySpec = Spec.test("focused", () => Assert.isTrue(true)).pipe(Spec.only)
+        const onlySpec = Spec.test("focused", () => Effect.void).pipe(Spec.only)
         const forbidReport = yield* runSubPlan([onlySpec], { forbidOnly: true })
-        yield* Assert.strictEqual(forbidReport.preRunFailures.length, 1)
-        yield* Assert.strictEqual(forbidReport.preRunFailures[0]?._tag, "PreRunViolation")
+        Assert.strictEquals(forbidReport.preRunFailures.length, 1)
+        Assert.strictEquals(forbidReport.preRunFailures[0]?._tag, "PreRunViolation")
 
         const parsed = Runner.parseArgs([
           "--filter",
@@ -1599,7 +1605,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "--concurrency",
           "4"
         ])
-        yield* Assert.equal(parsed, {
+        Assert.equals(parsed, {
           json: true,
           errors: [],
           filter: "checkout",
@@ -1615,46 +1621,46 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           reporter: Reporter.silent,
           setExitCode: false
         })
-        yield* Assert.strictEqual(cliBadReport.preRunFailures.length, 2)
+        Assert.strictEquals(cliBadReport.preRunFailures.length, 2)
       })),
 
     Spec.test("scopes .only after --filter/--tag and skips", () =>
       Effect.gen(function*() {
-        const alpha = Spec.test("alpha focused", () => Assert.isTrue(true)).pipe(Spec.only, Spec.tag("unit"))
-        const beta = Spec.test("beta normal", () => Assert.isTrue(true)).pipe(Spec.tag("e2e"))
+        const alpha = Spec.test("alpha focused", () => Effect.void).pipe(Spec.only, Spec.tag("unit"))
+        const beta = Spec.test("beta normal", () => Effect.void).pipe(Spec.tag("e2e"))
 
         // Without filters, active .only focuses exclusively on alpha
         const onlyReport = yield* runSubPlan([alpha, beta])
-        yield* Assert.strictEqual(onlyReport.total, 1)
-        yield* Assert.strictEqual(onlyReport.passed, 1)
-        yield* Assert.strictEqual(onlyReport.results[0]?.name, "alpha focused")
+        Assert.strictEquals(onlyReport.total, 1)
+        Assert.strictEquals(onlyReport.passed, 1)
+        Assert.strictEquals(onlyReport.results[0]?.name, "alpha focused")
 
         // Explicit --filter or --tag excluding alpha still runs matching beta
         const filteredReport = yield* runSubPlan([alpha, beta], { filter: "beta" })
-        yield* Assert.strictEqual(filteredReport.total, 1)
-        yield* Assert.strictEqual(filteredReport.passed, 1)
-        yield* Assert.strictEqual(filteredReport.results[0]?.name, "beta normal")
+        Assert.strictEquals(filteredReport.total, 1)
+        Assert.strictEquals(filteredReport.passed, 1)
+        Assert.strictEquals(filteredReport.results[0]?.name, "beta normal")
 
         const taggedReport = yield* runSubPlan([alpha, beta], { tag: "e2e" })
-        yield* Assert.strictEqual(taggedReport.total, 1)
-        yield* Assert.strictEqual(taggedReport.passed, 1)
-        yield* Assert.strictEqual(taggedReport.results[0]?.name, "beta normal")
+        Assert.strictEquals(taggedReport.total, 1)
+        Assert.strictEquals(taggedReport.passed, 1)
+        Assert.strictEquals(taggedReport.results[0]?.name, "beta normal")
 
         // A skipped suite with leftover .only or an empty .only suite does not drop sibling tests,
         // while --forbid-only still rejects skipped .only markers in CI
         const skippedOnlySuite = Spec.suite("wip", [
-          Spec.test("leftover focused", () => Assert.fail("must not run")).pipe(Spec.only)
+          Spec.test("leftover focused", () => Effect.sync(() => Assert.fail("must not run"))).pipe(Spec.only)
         ]).pipe(Spec.skip("wip"))
         const emptyOnlySuite = Spec.suite("empty", []).pipe(Spec.only)
 
         const skippedOnlyReport = yield* runSubPlan([skippedOnlySuite, emptyOnlySuite, beta])
-        yield* Assert.strictEqual(skippedOnlyReport.passed, 1)
-        yield* Assert.strictEqual(skippedOnlyReport.skipped, 1)
-        yield* Assert.strictEqual(skippedOnlyReport.total, 2)
+        Assert.strictEquals(skippedOnlyReport.passed, 1)
+        Assert.strictEquals(skippedOnlyReport.skipped, 1)
+        Assert.strictEquals(skippedOnlyReport.total, 2)
 
         const forbidSkippedOnly = yield* runSubPlan([skippedOnlySuite, beta], { forbidOnly: true })
-        yield* Assert.strictEqual(forbidSkippedOnly.preRunFailures.length, 1)
-        yield* Assert.strictEqual(forbidSkippedOnly.preRunFailures[0]?._tag, "PreRunViolation")
+        Assert.strictEquals(forbidSkippedOnly.preRunFailures.length, 1)
+        Assert.strictEquals(forbidSkippedOnly.preRunFailures[0]?._tag, "PreRunViolation")
       })),
 
     Spec.test("isolates concurrent Spec.step trees without corruption and streams Runner.stream events", () =>
@@ -1666,13 +1672,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
                 Spec.step(
                   "branch-A",
                   Effect.sleep("15 millis").pipe(
-                    Effect.andThen(Spec.step("child-A", Assert.strictEqual(1, 1)))
+                    Effect.andThen(Spec.step("child-A", Effect.sync(() => Assert.strictEquals(1, 1))))
                   )
                 ),
                 Spec.step(
                   "branch-B",
                   Effect.sleep("5 millis").pipe(
-                    Effect.andThen(Spec.step("child-B", Assert.strictEqual(2, 2)))
+                    Effect.andThen(Spec.step("child-B", Effect.sync(() => Assert.strictEquals(2, 2))))
                   )
                 )
               ],
@@ -1683,19 +1689,19 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const plan = Runner.plan({ specs: [inner] })
         const streamed = yield* Stream.runCollect(Runner.stream(plan))
         const events = streamed.map((ev) => ev._tag)
-        yield* Assert.includes(events, "RunStarted")
-        yield* Assert.includes(events, "TestStarted")
-        yield* Assert.includes(events, "TestFinished")
-        yield* Assert.includes(events, "RunFinished")
+        Assert.contains(events, "RunStarted")
+        Assert.contains(events, "TestStarted")
+        Assert.contains(events, "TestFinished")
+        Assert.contains(events, "RunFinished")
         const finished = streamed.find((e) => e._tag === "TestFinished")
-        yield* Assert.isDefined(finished)
+        Assert.defined(finished)
         if (finished?._tag === "TestFinished") {
           const stepA = finished.result.steps.find((s) => s.label === "branch-A")
           const stepB = finished.result.steps.find((s) => s.label === "branch-B")
-          yield* Assert.isDefined(stepA)
-          yield* Assert.isDefined(stepB)
-          yield* Assert.equal(stepA?.children.map((c) => c.label), ["child-A"])
-          yield* Assert.equal(stepB?.children.map((c) => c.label), ["child-B"])
+          Assert.defined(stepA)
+          Assert.defined(stepB)
+          Assert.equals(stepA?.children.map((c) => c.label), ["child-A"])
+          Assert.equals(stepB?.children.map((c) => c.label), ["child-B"])
         }
       })),
 
@@ -1704,14 +1710,14 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         // 1. Spec.provideEach rebuilds fresh on every test & retry by default, and stays alive with freshOnRetry: false
         let freshAttemptRetries = 0
         const eachFreshSpec = Spec.suite("each-fresh", [
-          Spec.test("a1", () => Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 1)))),
+          Spec.test("a1", () => Effect.flatMap(Counter, (c) => Effect.map(c.inc, (n) => Assert.strictEquals(n, 1)))),
           Spec.test("a2", () =>
             Effect.gen(function*() {
               const c = yield* Counter
               const n = yield* c.inc
               freshAttemptRetries += 1
-              if (freshAttemptRetries === 1) return yield* Assert.fail("retry fresh")
-              yield* Assert.strictEqual(n, 1)
+              if (freshAttemptRetries === 1) Assert.fail("retry fresh")
+              Assert.strictEquals(n, 1)
             })).pipe(Spec.retry(1))
         ]).pipe(Spec.provideEach(makeCounterLayer()))
 
@@ -1721,19 +1727,19 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             const c = yield* Counter
             const n = yield* c.inc
             preservedRetries += 1
-            if (preservedRetries === 1) return yield* Assert.fail("retry preserved")
-            yield* Assert.strictEqual(n, 2)
+            if (preservedRetries === 1) Assert.fail("retry preserved")
+            Assert.strictEquals(n, 2)
           })).pipe(Spec.retry(1), Spec.provideEach(makeCounterLayer(), { freshOnRetry: false }))
 
         // 2. Spec.provideShared shares one layer across multiple specs under Spec.merge
         const sharedMergeSpec = Spec.merge([
           Spec.suite("s1", [
             Spec.test("first", () =>
-              Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 1))))
+              Effect.flatMap(Counter, (c) => Effect.map(c.inc, (n) => Assert.strictEquals(n, 1))))
           ]),
           Spec.suite("s2", [
             Spec.test("second", () =>
-              Effect.flatMap(Counter, (c) => Effect.flatMap(c.inc, (n) => Assert.strictEqual(n, 2))))
+              Effect.flatMap(Counter, (c) => Effect.map(c.inc, (n) => Assert.strictEquals(n, 2))))
           ])
         ]).pipe(Spec.provideShared(makeCounterLayer()), Spec.sequential)
 
@@ -1774,7 +1780,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             const shared = yield* SharedTag
             const eng = yield* Engine
             lifecycleLog.push(`run:${eng.name}:${shared.buildId}`)
-            yield* Assert.strictEqual(shared.buildId, 42)
+            Assert.strictEquals(shared.buildId, 42)
           })).pipe(
             Spec.matrix({ first: makeBranch("first"), second: makeBranch("second") }),
             Spec.provideShared(outerSharedLayer, { label: "outer-shared" })
@@ -1793,7 +1799,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               yield* Effect.sleep("40 millis")
               if (side === "a") activeA -= 1
               else activeB -= 1
-              yield* Assert.isTrue(true)
+              Assert.isTrue(true)
             })).pipe(Spec.provideShared(Layer.empty, { capacity: { _tag: "Exclusive" } }))
 
         const report = yield* runSubPlan([
@@ -1804,10 +1810,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           makeExclusiveSpec("iso-a", "a"),
           makeExclusiveSpec("iso-b", "b")
         ])
-        yield* Assert.strictEqual(report.passed, 9)
-        yield* Assert.strictEqual(report.failed, 0)
-        yield* Assert.isTrue(sawOverlapAcrossDistinctSpecs)
-        yield* Assert.equal(lifecycleLog, [
+        Assert.strictEquals(report.passed, 9)
+        Assert.strictEquals(report.failed, 0)
+        Assert.isTrue(sawOverlapAcrossDistinctSpecs)
+        Assert.equals(lifecycleLog, [
           "start:outer-shared",
           "start:first",
           "run:first:42",
@@ -1832,16 +1838,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               const c = yield* Counter
               flakyRuns += 1
               events.push(`t1:${flakyRuns}:${yield* c.get}`)
-              if (flakyRuns === 1) return yield* Assert.fail("transient")
-              yield* Assert.strictEqual(eachAttemptCount, 2)
-              yield* Assert.strictEqual(preservedEachCount, 1)
+              if (flakyRuns === 1) Assert.fail("transient")
+              Assert.strictEquals(eachAttemptCount, 2)
+              Assert.strictEquals(preservedEachCount, 1)
             })).pipe(Spec.retry(1)),
           Spec.test("t2 runs after t1 cleanup", () =>
             Effect.gen(function*() {
               const c = yield* Counter
               events.push(`t2:${yield* c.get}`)
-              yield* Assert.strictEqual(eachAttemptCount, 3)
-              yield* Assert.strictEqual(preservedEachCount, 2)
+              Assert.strictEquals(eachAttemptCount, 3)
+              Assert.strictEquals(preservedEachCount, 2)
             }))
         ]).pipe(
           Spec.beforeEach(
@@ -1890,17 +1896,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         // Failing beforeAll blocks remaining tests in that subtree
         const failingBeforeAll = Spec.suite("broken-beforeAll", [
-          Spec.test("b1", () => Assert.isTrue(true)),
-          Spec.test("b2", () => Assert.isTrue(true))
+          Spec.test("b1", () => Effect.void),
+          Spec.test("b2", () => Effect.void)
         ]).pipe(
           Spec.beforeAll(Effect.fail(new DomainFailure({ code: 503 })), { label: "seed-db" }),
           Spec.sequential
         )
 
         const report = yield* runSubPlan([hookSpec, failingBeforeAll])
-        yield* Assert.strictEqual(report.passed, 2)
-        yield* Assert.strictEqual(report.blocked, 2)
-        yield* Assert.equal(events, [
+        Assert.strictEquals(report.passed, 2)
+        Assert.strictEquals(report.blocked, 2)
+        Assert.equals(events, [
           "beforeAll:1",
           "beforeTest:1",
           "beforeEach:1",
@@ -1927,19 +1933,19 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Effect.gen(function*() {
               const c = yield* Counter
               order.push("body:t1")
-              yield* Assert.strictEqual(yield* c.inc, 1)
+              Assert.strictEquals(yield* c.inc, 1)
             })),
           Spec.test("second test gets a fresh Layer.fresh instance too", () =>
             Effect.gen(function*() {
               const c = yield* Counter
               order.push("body:t2")
-              yield* Assert.strictEqual(yield* c.inc, 1)
+              Assert.strictEquals(yield* c.inc, 1)
             })),
           Spec.prop("property test also receives Spec.forEach wrapper", [Schema.Int], (n) =>
             Effect.gen(function*() {
               const c = yield* Counter
-              yield* Assert.isTrue(Number.isInteger(n))
-              yield* Assert.gte(yield* c.inc, 1)
+              Assert.isTrue(Number.isInteger(n))
+              Assert.greaterThanOrEqualTo(yield* c.inc, 1)
             }), { runs: 5 })
         ]).pipe(
           Spec.forEach((test) =>
@@ -1967,10 +1973,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         )
 
         const report = yield* runSubPlan([wrappedSpec])
-        yield* Assert.strictEqual(report.passed, 3)
-        yield* Assert.strictEqual(report.failed, 0)
+        Assert.strictEquals(report.passed, 3)
+        Assert.strictEquals(report.failed, 0)
         // Verify outer wraps inner around first test body, and Scope finalizer runs after body
-        yield* Assert.equal(order.slice(0, 6), [
+        Assert.equals(order.slice(0, 6), [
           "outer:before",
           "inner:before",
           "body:t1",
@@ -2003,10 +2009,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           })
         )
 
-        const plan = Runner.plan({ specs: [Spec.test("ok", () => Assert.isTrue(true))] })
+        const plan = Runner.plan({ specs: [Spec.test("ok", () => Effect.void)] })
         yield* Runner.run(plan).pipe(Effect.provide(Reporter.composite(repA, repB)))
-        yield* Assert.gt(countA, 0)
-        yield* Assert.strictEqual(countA, countB)
+        Assert.greaterThan(countA, 0)
+        Assert.strictEquals(countA, countB)
 
         const { jsonReport, lines } = yield* Effect.gen(function*() {
           const r = yield* Runner.run(plan).pipe(Effect.provide(Reporter.json))
@@ -2014,11 +2020,11 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           return { jsonReport: r, lines: l }
         }).pipe(Effect.provide(TestConsole.layer))
 
-        yield* Assert.strictEqual(jsonReport.passed, 1)
-        yield* Assert.strictEqual(lines.length, 1)
-        const decoded = yield* Assert.decodes(Schema.fromJsonString(Reporter.RunReport), String(lines[0]))
-        yield* Assert.strictEqual(decoded.passed, 1)
-        yield* Assert.strictEqual(decoded.total, 1)
+        Assert.strictEquals(jsonReport.passed, 1)
+        Assert.strictEquals(lines.length, 1)
+        const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Reporter.RunReport))(String(lines[0]))
+        Assert.strictEquals(decoded.passed, 1)
+        Assert.strictEquals(decoded.total, 1)
       })),
 
     Spec.test("supports both data-first Spec.step(label, eff) and piped eff.pipe(Spec.step(label))", () =>
@@ -2027,53 +2033,68 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             const direct = yield* Spec.step("direct-step", Effect.succeed(10))
             const piped = yield* Effect.succeed(20).pipe(Spec.step("piped-step"))
-            yield* Assert.strictEqual(direct + piped, 30)
+            Assert.strictEquals(direct + piped, 30)
           }))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 1)
+        Assert.strictEquals(report.passed, 1)
         const stepLabels = report.results[0]?.steps.map((s) => s.label) ?? []
-        yield* Assert.equal(stepLabels, ["direct-step", "piped-step"])
+        Assert.equals(stepLabels, ["direct-step", "piped-step"])
       })),
 
     Spec.test("populates structural and reference-identity diffs on Assert equality failures", () =>
       Effect.gen(function*() {
-        const objErr = yield* Assert.equal(
-          { user: { name: "Bob", role: "viewer" }, count: 2 },
-          { user: { name: "Alice", role: "viewer" }, count: 2 }
-        ).pipe(Assert.effectFailsWithTag("AssertionFailure"))
-        yield* Assert.isDefined(objErr.diff)
-        yield* Assert.includes(objErr.diff!, "--- expected")
-        yield* Assert.includes(objErr.diff!, "+++ actual")
-        yield* Assert.includes(objErr.diff!, "-     \"name\": \"Alice\"")
-        yield* Assert.includes(objErr.diff!, "+     \"name\": \"Bob\"")
-        yield* Assert.includes(objErr.message, "  Diff:\n    --- expected")
-
-        const multilineErr = yield* Assert.equal("line-1\nactual-2\nline-3", "line-1\nexpected-2\nline-3").pipe(
-          Assert.effectFailsWithTag("AssertionFailure")
-        )
-        yield* Assert.isDefined(multilineErr.diff)
-        yield* Assert.includes(multilineErr.diff!, "- expected-2")
-        yield* Assert.includes(multilineErr.diff!, "+ actual-2")
-
-        const refErr = yield* Assert.strictEqual({ id: 1 }, { id: 1 }).pipe(
-          Assert.effectFailsWithTag("AssertionFailure")
-        )
-        yield* Assert.isDefined(refErr.diff)
-        yield* Assert.includes(refErr.diff!, "Assert.equal")
-
         const User = Schema.Struct({ id: Schema.Int, active: Schema.Boolean })
-        const schemaErr = yield* Assert.schemaEqual(User, { id: 1, active: false }, { id: 1, active: true }).pipe(
-          Assert.effectFailsWithTag("AssertionFailure")
-        )
-        yield* Assert.isDefined(schemaErr.diff)
-        yield* Assert.includes(schemaErr.diff!, "-   \"active\": true")
-        yield* Assert.includes(schemaErr.diff!, "+   \"active\": false")
+        const report = yield* runSubPlan([
+          Spec.test("object diff", () =>
+            Effect.sync(() =>
+              Assert.equals(
+                { user: { name: "Bob", role: "viewer" }, count: 2 },
+                { user: { name: "Alice", role: "viewer" }, count: 2 }
+              )
+            )),
+          Spec.test("multiline string diff", () =>
+            Effect.sync(() => Assert.equals("line-1\nactual-2\nline-3", "line-1\nexpected-2\nline-3"))),
+          Spec.test("reference identity diff", () => Effect.sync(() => Assert.strictEquals({ id: 1 }, { id: 1 }))),
+          Spec.test("schema equivalence diff", () =>
+            Effect.sync(() =>
+              Assert.equals(
+                { id: 1, active: false },
+                { id: 1, active: true },
+                { equivalence: Schema.toEquivalence(User) }
+              )
+            )),
+          Spec.test("primitive diff", () => Effect.sync(() => Assert.strictEquals(1, 2)))
+        ])
 
-        const primitiveErr = yield* Assert.strictEqual(1, 2).pipe(
-          Assert.effectFailsWithTag("AssertionFailure")
-        )
-        yield* Assert.isUndefined(primitiveErr.diff)
+        const objErr = report.results[0]?.failure
+        Assert.hasTag(objErr, "AssertionFailure")
+        Assert.defined(objErr.diff)
+        Assert.includes(objErr.diff, "--- expected")
+        Assert.includes(objErr.diff, "+++ actual")
+        Assert.includes(objErr.diff, "-     \"name\": \"Alice\"")
+        Assert.includes(objErr.diff, "+     \"name\": \"Bob\"")
+
+        const multilineErr = report.results[1]?.failure
+        Assert.hasTag(multilineErr, "AssertionFailure")
+        Assert.defined(multilineErr.diff)
+        Assert.includes(multilineErr.diff, "- expected-2")
+        Assert.includes(multilineErr.diff, "+ actual-2")
+
+        const refErr = report.results[2]?.failure
+        Assert.hasTag(refErr, "AssertionFailure")
+        Assert.defined(refErr.diff)
+        Assert.includes(refErr.diff, "Assert.equals")
+
+        const schemaErr = report.results[3]?.failure
+        Assert.hasTag(schemaErr, "AssertionFailure")
+        Assert.defined(schemaErr.diff)
+        Assert.includes(schemaErr.diff, "-   \"active\": true")
+        Assert.includes(schemaErr.diff, "+   \"active\": false")
+
+        const primitiveErr = report.results[4]?.failure
+        Assert.hasTag(primitiveErr, "AssertionFailure")
+        Assert.isUndefined(primitiveErr.diff)
       })),
 
     Spec.test("preserves priorFailures and flaky status across retries and JSON round-trips", () =>
@@ -2086,9 +2107,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               `attempt-${flakyCount}`,
               Effect.gen(function*() {
                 if (flakyCount === 1) {
-                  return yield* Assert.strictEqual(flakyCount, 2, "first try fails")
+                  return Assert.strictEquals(flakyCount, 2, "first try fails")
                 }
-                yield* Assert.strictEqual(flakyCount, 2)
+                Assert.strictEquals(flakyCount, 2)
               })
             )
           })).pipe(Spec.retry(2))
@@ -2097,7 +2118,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const permFailSpec = Spec.test("exhausts all retries", () =>
           Effect.gen(function*() {
             permCount += 1
-            return yield* Assert.fail(`boom #${permCount}`)
+            return Assert.fail(`boom #${permCount}`)
           })).pipe(Spec.retry(2))
 
         const plan = Runner.plan({ specs: [flakySpec, permFailSpec] })
@@ -2107,33 +2128,33 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           return { report: r, lines: l }
         }).pipe(Effect.provide(TestConsole.layer))
 
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.strictEqual(report.flaky, 1)
-        yield* Assert.strictEqual(report.failed, 1)
+        Assert.strictEquals(report.passed, 1)
+        Assert.strictEquals(report.flaky, 1)
+        Assert.strictEquals(report.failed, 1)
 
         const flakyResult = report.results[0]
-        yield* Assert.strictEqual(flakyResult?.flaky, true)
-        yield* Assert.strictEqual(flakyResult?.attempts, 2)
-        yield* Assert.strictEqual(flakyResult?.priorFailures?.length, 1)
-        yield* Assert.strictEqual(flakyResult?.priorFailures?.[0]?.attempt, 1)
-        yield* Assert.strictEqual(flakyResult?.priorFailures?.[0]?.failure._tag, "AssertionFailure")
-        yield* Assert.equal(
+        Assert.strictEquals(flakyResult?.flaky, true)
+        Assert.strictEquals(flakyResult?.attempts, 2)
+        Assert.strictEquals(flakyResult?.priorFailures?.length, 1)
+        Assert.strictEquals(flakyResult?.priorFailures?.[0]?.attempt, 1)
+        Assert.strictEquals(flakyResult?.priorFailures?.[0]?.failure._tag, "AssertionFailure")
+        Assert.equals(
           flakyResult?.priorFailures?.[0]?.steps.map((s) => s.label),
           ["attempt-1"]
         )
 
         const permResult = report.results[1]
-        yield* Assert.isUndefined(permResult?.flaky)
-        yield* Assert.strictEqual(permResult?.attempts, 3)
-        yield* Assert.strictEqual(permResult?.priorFailures?.length, 2)
-        yield* Assert.strictEqual(permResult?.priorFailures?.[0]?.attempt, 1)
-        yield* Assert.strictEqual(permResult?.priorFailures?.[1]?.attempt, 2)
-        yield* Assert.includes(permResult?.failure?.message ?? "", "boom #3")
+        Assert.isUndefined(permResult?.flaky)
+        Assert.strictEquals(permResult?.attempts, 3)
+        Assert.strictEquals(permResult?.priorFailures?.length, 2)
+        Assert.strictEquals(permResult?.priorFailures?.[0]?.attempt, 1)
+        Assert.strictEquals(permResult?.priorFailures?.[1]?.attempt, 2)
+        Assert.includes(permResult?.failure?.message ?? "", "boom #3")
 
-        const decoded = yield* Assert.decodes(Schema.fromJsonString(Reporter.RunReport), String(lines[0]))
-        yield* Assert.strictEqual(decoded.flaky, 1)
-        yield* Assert.strictEqual(decoded.results[0]?.flaky, true)
-        yield* Assert.strictEqual(decoded.results[0]?.priorFailures?.length, 1)
+        const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Reporter.RunReport))(String(lines[0]))
+        Assert.strictEquals(decoded.flaky, 1)
+        Assert.strictEquals(decoded.results[0]?.flaky, true)
+        Assert.strictEquals(decoded.results[0]?.priorFailures?.length, 1)
       })),
 
     Spec.test("renders diffs, step trees, live fibers, property info, and flaky history in Reporter.terminal", () =>
@@ -2142,26 +2163,26 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const flakySpec = Spec.test("flaky pass", () =>
           Effect.gen(function*() {
             flakyTry += 1
-            if (flakyTry === 1) return yield* Assert.fail("transient glitch")
-            yield* Assert.isTrue(true)
+            if (flakyTry === 1) Assert.fail("transient glitch")
+            Assert.isTrue(true)
           })).pipe(Spec.retry(1))
 
         const diffSpec = Spec.test("nested step diff failure", () =>
           Spec.step(
             "compare payload",
-            Assert.equal({ status: "error", code: 500 }, { status: "ok", code: 200 })
+            Effect.sync(() => Assert.equals({ status: "error", code: 500 }, { status: "ok", code: 200 }))
           ))
 
         const timeoutSpec = Spec.test("timed out with step", () =>
           Spec.step(
             "await backend",
-            Effect.sleep("5 seconds").pipe(Effect.andThen(Assert.isTrue(true)))
+            Effect.sleep("5 seconds")
           )).pipe(Spec.timeout("40 millis"))
 
         const propSpec = Spec.prop(
           "always positive",
           [Schema.Int],
-          (n) => Assert.gt(n, 0),
+          (n) => Effect.sync(() => Assert.greaterThan(n, 0)),
           { runs: 25, seed: 42 }
         )
 
@@ -2169,7 +2190,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const retriedFailSpec = Spec.test("retried permanent failure", () =>
           Effect.gen(function*() {
             retriedTry += 1
-            return yield* Assert.fail(`failed attempt ${retriedTry}`)
+            return Assert.fail(`failed attempt ${retriedTry}`)
           })).pipe(Spec.retry(1))
 
         const plan = Runner.plan({
@@ -2187,43 +2208,43 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         }).pipe(Effect.provide(TestConsole.layer))
 
         // Flaky pass + prior failure summary in logs; summary includes flaky count in error stream
-        yield* Assert.includes(logText, "[flaky: passed on attempt 2]")
-        yield* Assert.includes(logText, "Prior failure (attempt 1")
-        yield* Assert.includes(logText, "transient glitch")
-        yield* Assert.includes(errText, "1 passed (1 flaky)")
+        Assert.includes(logText, "[flaky: passed on attempt 2]")
+        Assert.includes(logText, "Prior failure (attempt 1")
+        Assert.includes(logText, "transient glitch")
+        Assert.includes(errText, "1 passed (1 flaky)")
 
         // Diff + step tree
-        yield* Assert.includes(errText, "--- expected")
-        yield* Assert.includes(errText, "+++ actual")
-        yield* Assert.includes(errText, "Steps:")
-        yield* Assert.includes(errText, "compare payload")
+        Assert.includes(errText, "--- expected")
+        Assert.includes(errText, "+++ actual")
+        Assert.includes(errText, "Steps:")
+        Assert.includes(errText, "compare payload")
 
         // Timeout live fibers + active step
-        yield* Assert.includes(errText, "Live fibers (")
-        yield* Assert.includes(errText, "await backend")
+        Assert.includes(errText, "Live fibers (")
+        Assert.includes(errText, "await backend")
 
         // Property runs/shrinks
-        yield* Assert.includes(errText, "Property:")
+        Assert.includes(errText, "Property:")
 
         // Prior attempts on permanently failing retried test
-        yield* Assert.includes(errText, "Prior attempts:")
-        yield* Assert.includes(errText, "failed attempt 1")
+        Assert.includes(errText, "Prior attempts:")
+        Assert.includes(errText, "failed attempt 1")
       })),
 
     Spec.test("supports --help/-h, --list, --bail/-x, --replay, multi-value flags, and strict CLI value parsing", () =>
       Effect.gen(function*() {
         // 1. parseArgs: --help / -h, --list, --bail / -x, --replay
-        yield* Assert.equal(Runner.parseArgs(["--help"]), { json: false, errors: [], help: true })
-        yield* Assert.equal(Runner.parseArgs(["-h"]), { json: false, errors: [], help: true })
-        yield* Assert.equal(Runner.parseArgs(["--list"]), { json: false, errors: [], list: true })
-        yield* Assert.equal(Runner.parseArgs(["--bail"]), { json: false, errors: [], bail: true })
-        yield* Assert.equal(Runner.parseArgs(["-x"]), { json: false, errors: [], bail: true })
-        yield* Assert.equal(Runner.parseArgs(["--replay", "tok-1"]), {
+        Assert.equals(Runner.parseArgs(["--help"]), { json: false, errors: [], help: true })
+        Assert.equals(Runner.parseArgs(["-h"]), { json: false, errors: [], help: true })
+        Assert.equals(Runner.parseArgs(["--list"]), { json: false, errors: [], list: true })
+        Assert.equals(Runner.parseArgs(["--bail"]), { json: false, errors: [], bail: true })
+        Assert.equals(Runner.parseArgs(["-x"]), { json: false, errors: [], bail: true })
+        Assert.equals(Runner.parseArgs(["--replay", "tok-1"]), {
           json: false,
           errors: [],
           replay: "tok-1"
         })
-        yield* Assert.equal(Runner.parseArgs(["--replay=tok-2"]), {
+        Assert.equals(Runner.parseArgs(["--replay=tok-2"]), {
           json: false,
           errors: [],
           replay: "tok-2"
@@ -2231,9 +2252,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         // 2. Single occurrence stays string; 2+ occurrences become ReadonlyArray<string>
         const singleMulti = Runner.parseArgs(["-f", "alpha", "-t", "unit"])
-        yield* Assert.strictEqual(singleMulti.filter, "alpha")
-        yield* Assert.strictEqual(singleMulti.tag, "unit")
-        yield* Assert.equal(singleMulti.errors, [])
+        Assert.strictEquals(singleMulti.filter, "alpha")
+        Assert.strictEquals(singleMulti.tag, "unit")
+        Assert.equals(singleMulti.errors, [])
 
         const repeated = Runner.parseArgs([
           "-f",
@@ -2243,17 +2264,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "unit",
           "--tag=smoke"
         ])
-        yield* Assert.equal(repeated.filter, ["alpha", "beta"])
-        yield* Assert.equal(repeated.tag, ["unit", "smoke"])
-        yield* Assert.equal(repeated.errors, [])
+        Assert.equals(repeated.filter, ["alpha", "beta"])
+        Assert.equals(repeated.tag, ["unit", "smoke"])
+        Assert.equals(repeated.errors, [])
 
         // 3. Short flags are NOT swallowed as values; negative numeric --seed still parses
         const shortFlagNotSwallowed = Runner.parseArgs(["--filter", "-t", "smoke", "-f", "-x", "--seed", "-42"])
-        yield* Assert.strictEqual(shortFlagNotSwallowed.errors.length, 2)
-        yield* Assert.strictEqual(shortFlagNotSwallowed.tag, "smoke")
-        yield* Assert.strictEqual(shortFlagNotSwallowed.bail, true)
-        yield* Assert.strictEqual(shortFlagNotSwallowed.seed, -42)
-        yield* Assert.isUndefined(shortFlagNotSwallowed.filter)
+        Assert.strictEquals(shortFlagNotSwallowed.errors.length, 2)
+        Assert.strictEquals(shortFlagNotSwallowed.tag, "smoke")
+        Assert.strictEquals(shortFlagNotSwallowed.bail, true)
+        Assert.strictEquals(shortFlagNotSwallowed.seed, -42)
+        Assert.isUndefined(shortFlagNotSwallowed.filter)
 
         // 4. Empty inline values fail validation cleanly
         const emptyInline = Runner.parseArgs([
@@ -2262,11 +2283,11 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           "--tag=",
           "--replay="
         ])
-        yield* Assert.strictEqual(emptyInline.errors.length, 4)
-        yield* Assert.isUndefined(emptyInline.artifactsDir)
-        yield* Assert.isUndefined(emptyInline.filter)
-        yield* Assert.isUndefined(emptyInline.tag)
-        yield* Assert.isUndefined(emptyInline.replay)
+        Assert.strictEquals(emptyInline.errors.length, 4)
+        Assert.isUndefined(emptyInline.artifactsDir)
+        Assert.isUndefined(emptyInline.filter)
+        Assert.isUndefined(emptyInline.tag)
+        Assert.isUndefined(emptyInline.replay)
 
         // 5. Runner.list and runCli (--help, --list, --list --json) never build harnesses or run tests
         let listHarnessBuilds = 0
@@ -2281,13 +2302,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
         const listSpec = Spec.merge([
-          Spec.test("alpha unit", () => Effect.flatMap(SharedTag, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
+          Spec.test("alpha unit", () => Effect.map(SharedTag, (s) => Assert.defined(s))).pipe(
             Spec.tag("unit")
           ),
-          Spec.test("beta smoke", () => Effect.flatMap(SharedTag, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
+          Spec.test("beta smoke", () => Effect.map(SharedTag, (s) => Assert.defined(s))).pipe(
             Spec.tag("smoke")
           ),
-          Spec.test("gamma slow", () => Effect.flatMap(SharedTag, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
+          Spec.test("gamma slow", () => Effect.map(SharedTag, (s) => Assert.defined(s))).pipe(
             Spec.tag("slow"),
             Spec.skip("deferred")
           )
@@ -2310,10 +2331,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           filter: ["[p1] > alpha", "[p3] > gamma"],
           tag: ["unit", "slow"]
         })
-        yield* Assert.strictEqual(listHarnessBuilds, 0)
-        yield* Assert.strictEqual(listedOr.preRunFailures.length, 0)
-        yield* Assert.strictEqual(listedOr.total, 2)
-        yield* Assert.strictEqual(listedOr.skipped, 1)
+        Assert.strictEquals(listHarnessBuilds, 0)
+        Assert.strictEquals(listedOr.preRunFailures.length, 0)
+        Assert.strictEquals(listedOr.total, 2)
+        Assert.strictEquals(listedOr.skipped, 1)
 
         const runCliCaptured = Effect.fnUntraced(
           function*(argv: ReadonlyArray<string>) {
@@ -2329,24 +2350,24 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const listJsonLogs = yield* runCliCaptured(["--list", "--json", "-f", "[p1]", "-t", "unit", "-t", "smoke"])
         const listNoMatchLogs = yield* runCliCaptured(["--list", "-f", "does-not-match"])
 
-        yield* Assert.strictEqual(listHarnessBuilds, 0)
-        yield* Assert.strictEqual(helpLogs, Runner.formatHelp())
-        yield* Assert.includes(listLogs, "alpha unit")
-        yield* Assert.includes(listLogs, "gamma slow")
-        yield* Assert.includes(listLogs, "Listed 2 test(s) (1 skipped)")
-        yield* Assert.strictEqual(listNoMatchLogs, "No tests matched.")
+        Assert.strictEquals(listHarnessBuilds, 0)
+        Assert.strictEquals(helpLogs, Runner.formatHelp())
+        Assert.includes(listLogs, "alpha unit")
+        Assert.includes(listLogs, "gamma slow")
+        Assert.includes(listLogs, "Listed 2 test(s) (1 skipped)")
+        Assert.strictEquals(listNoMatchLogs, "No tests matched.")
 
-        const decodedList = yield* Assert.decodes(Schema.fromJsonString(Runner.ListReport), listJsonLogs)
-        yield* Assert.strictEqual(decodedList.total, 2)
-        yield* Assert.strictEqual(decodedList.skipped, 0)
+        const decodedList = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Runner.ListReport))(listJsonLogs)
+        Assert.strictEquals(decodedList.total, 2)
+        Assert.strictEquals(decodedList.skipped, 0)
 
         // 6. Runtime multi-value OR semantics on Runner.run
         const multiRunReport = yield* Runner.run(listPlan, {
           filter: ["alpha", "beta"],
           tag: ["env:p1", "env:p3"]
         }).pipe(Effect.provide(Reporter.silent))
-        yield* Assert.strictEqual(multiRunReport.passed, 4)
-        yield* Assert.equal(
+        Assert.strictEquals(multiRunReport.passed, 4)
+        Assert.equals(
           multiRunReport.results.map((r) => r.path.join(" > ")),
           ["[p1] > alpha unit", "[p1] > beta smoke", "[p3] > alpha unit", "[p3] > beta smoke"]
         )
@@ -2359,15 +2380,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Spec.test("first fails", () =>
               Effect.sync(() => {
                 bailExecuted.push("first")
-              }).pipe(Effect.andThen(Assert.fail("stop now")))),
+                Assert.fail("stop now")
+              })),
             Spec.test("second skipped by bail", () =>
               Effect.sync(() => {
                 bailExecuted.push("second")
-              }).pipe(Effect.andThen(Assert.isTrue(true)))),
+              })),
             Spec.test("third skipped by bail", () =>
               Effect.sync(() => {
                 bailExecuted.push("third")
-              }).pipe(Effect.andThen(Assert.isTrue(true))))
+              }))
           ]).pipe(
             Spec.sequential,
             Spec.matrix({
@@ -2388,10 +2410,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           reporter: Reporter.silent,
           setExitCode: false
         })
-        yield* Assert.strictEqual(bailReport.failed, 1)
-        yield* Assert.strictEqual(bailReport.passed, 0)
-        yield* Assert.equal(bailExecuted, ["first"])
-        yield* Assert.isFalse(branch2Built)
+        Assert.strictEquals(bailReport.failed, 1)
+        Assert.strictEquals(bailReport.passed, 0)
+        Assert.equals(bailExecuted, ["first"])
+        Assert.isFalse(branch2Built)
 
         // 8. --replay <token> reproduces a PropertyFalsified failure directly
         const BoundPair = Schema.Struct({
@@ -2408,7 +2430,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
                 (pair) =>
                   Effect.sync(() => {
                     replayedInputs.push([pair.a, pair.b])
-                  }).pipe(Effect.andThen(Assert.lte(pair.a + pair.b, 20))),
+                    Assert.lessThanOrEqualTo(pair.a + pair.b, 20)
+                  }),
                 { runs: 80, seed: 123 }
               )
             ]
@@ -2416,9 +2439,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         const initialProp = yield* Runner.run(makePropPlan()).pipe(Effect.provide(Reporter.silent))
         const initFail = initialProp.results[0]?.failure
-        yield* Assert.strictEqual(initFail?._tag, "PropertyFalsified")
-        const replayToken = initFail?._tag === "PropertyFalsified" ? initFail.replay : undefined
-        const token = yield* Assert.isDefined(replayToken)
+        Assert.hasTag(initFail, "PropertyFalsified")
+        const token = initFail.replay
+        Assert.defined(token)
 
         replayedInputs.length = 0
         const replayReport = yield* Runner.runCli(makePropPlan(), {
@@ -2426,46 +2449,35 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           reporter: Reporter.silent,
           setExitCode: false
         })
-        yield* Assert.strictEqual(replayReport.failed, 1)
+        Assert.strictEquals(replayReport.failed, 1)
         const replayFail = replayReport.results[0]?.failure
-        yield* Assert.strictEqual(replayFail?._tag, "PropertyFalsified")
+        Assert.strictEquals(replayFail?._tag, "PropertyFalsified")
         if (replayFail?._tag === "PropertyFalsified") {
-          yield* Assert.strictEqual(replayFail.replay, token)
-          yield* Assert.strictEqual(replayFail.runs, 1)
+          Assert.strictEquals(replayFail.replay, token)
+          Assert.strictEquals(replayFail.runs, 1)
         }
-        yield* Assert.gt(replayedInputs.length, 0)
-        yield* Assert.gt(replayedInputs[0][0] + replayedInputs[0][1], 20)
+        Assert.greaterThan(replayedInputs.length, 0)
+        Assert.greaterThan(replayedInputs[0][0] + replayedInputs[0][1], 20)
       })),
 
-    Spec.test("formats -0 vs 0 in Assert.strictEqual and records Assert.all checks and [defect] tags", () =>
+    Spec.test("formats -0 vs 0 in Assert.strictEquals and keeps non-assertion defects as DefectFailure", () =>
       Effect.gen(function*() {
-        const negZeroErr = yield* Assert.strictEqual(-0, 0).pipe(
-          Assert.effectFailsWithTag("AssertionFailure")
-        )
-        yield* Assert.strictEqual(negZeroErr.actual, "-0")
-        yield* Assert.strictEqual(negZeroErr.expected, "0")
-        yield* Assert.includes(negZeroErr.message, "Expected: 0")
-        yield* Assert.includes(negZeroErr.message, "Actual:   -0")
+        const negZeroSpec = Spec.test("neg zero", () => Effect.sync(() => Assert.strictEquals(-0, 0)))
+        const defectSpec = Spec.test("real defect", () => Effect.die(new Error("all-defect-boom")))
 
-        // Assert.all records a check even when child effects do not call Assert.* directly
-        const nonVacuousAll = Spec.test("Assert.all satisfies anti-vacuity", () => Assert.all(Effect.void))
-        const defectAll = Spec.test("Assert.all prefixes defects with [defect]", () =>
-          Assert.all(
-            Assert.isTrue(true),
-            Effect.die(new Error("all-defect-boom"))
-          ))
+        const report = yield* runSubPlan([negZeroSpec, defectSpec])
+        Assert.strictEquals(report.failed, 2)
 
-        const report = yield* runSubPlan([nonVacuousAll, defectAll])
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.gte(report.results[0]?.assertionCount ?? 0, 1)
+        const negZeroErr = report.results[0]?.failure
+        Assert.hasTag(negZeroErr, "AssertionFailure")
+        Assert.strictEquals(negZeroErr.actual, "-0")
+        Assert.strictEquals(negZeroErr.expected, "0")
+        Assert.defined(negZeroErr.diff)
+        Assert.includes(negZeroErr.diff, "-0 and 0")
 
         const defectFail = report.results[1]?.failure
-        yield* Assert.strictEqual(defectFail?._tag, "AssertionFailure")
-        if (defectFail?._tag === "AssertionFailure") {
-          yield* Assert.includes(defectFail.actual, "[defect]")
-          yield* Assert.includes(defectFail.actual, "all-defect-boom")
-        }
+        Assert.hasTag(defectFail, "DefectFailure")
+        Assert.includes(defectFail.message, "all-defect-boom")
       })),
 
     Spec.test("applies SuiteOptions retrySchedule, allowZeroAssertionsReason, detectLeakedFibers, and dual Spec.tag", () =>
@@ -2477,8 +2489,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Spec.test("recovers on second try", () =>
               Effect.gen(function*() {
                 retryCount += 1
-                if (retryCount === 1) return yield* Assert.fail("transient suite retry")
-                yield* Assert.isTrue(true)
+                if (retryCount === 1) Assert.fail("transient suite retry")
+                Assert.isTrue(true)
               }))
           ],
           { retrySchedule: Schedule.recurs(1) }
@@ -2500,24 +2512,24 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Spec.test("allows detached fiber when disabled", () =>
               Effect.gen(function*() {
                 yield* Effect.forkDetach(Deferred.await(leakGate))
-                yield* Assert.isTrue(true)
+                Assert.isTrue(true)
               }))
           ],
           { detectLeakedFibers: false }
         )
 
-        const taggedFirst = Spec.tag(Spec.test("data-first tag", () => Assert.isTrue(true)), "dual-first")
-        const taggedLast = Spec.test("data-last tag", () => Assert.isTrue(true)).pipe(Spec.tag("dual-last"))
+        const taggedFirst = Spec.tag(Spec.test("data-first tag", () => Effect.void), "dual-first")
+        const taggedLast = Spec.test("data-last tag", () => Effect.void).pipe(Spec.tag("dual-last"))
 
         const report = yield* runSubPlan([retrySuite, zeroAssertSuite, noLeakSuite, taggedFirst, taggedLast])
         yield* Deferred.succeed(leakGate, undefined)
 
-        yield* Assert.strictEqual(report.passed, 5)
-        yield* Assert.strictEqual(report.failed, 0)
-        yield* Assert.strictEqual(report.results[0]?.attempts, 2)
-        yield* Assert.strictEqual(report.results[1]?.zeroAssertionsReason, "suite-level smoke")
-        yield* Assert.includes(report.results[3]?.tags ?? [], "dual-first")
-        yield* Assert.includes(report.results[4]?.tags ?? [], "dual-last")
+        Assert.strictEquals(report.passed, 5)
+        Assert.strictEquals(report.failed, 0)
+        Assert.strictEquals(report.results[0]?.attempts, 2)
+        Assert.strictEquals(report.results[1]?.zeroAssertionsReason, "suite-level smoke")
+        Assert.contains(report.results[3]?.tags ?? [], "dual-first")
+        Assert.contains(report.results[4]?.tags ?? [], "dual-last")
       })),
 
     Spec.test("renders FixtureBuilt, FixtureFailed, single-line BLCK, seed, and No tests matched in Reporter.terminal", () =>
@@ -2528,14 +2540,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Layer.effect(DependentTag, Effect.fail(new Error("first boom line\nsecond detail line")))
         )
 
-        const okSpec = Spec.test("uses ok run", () =>
-          Effect.flatMap(SharedTag, (s) => Assert.strictEqual(s.buildId, 1))).pipe(Spec.provide(okRun))
+        const okSpec = Spec.test("uses ok run", () => Effect.map(SharedTag, (s) => Assert.strictEquals(s.buildId, 1)))
+          .pipe(Spec.provide(okRun))
 
         const badSpec = Spec.suite("uses bad run", [
-          Spec.test("first blocked", () =>
-            Effect.flatMap(DependentTag, (d) => Assert.isDefined(d)).pipe(Effect.asVoid)),
-          Spec.test("second blocked", () =>
-            Effect.flatMap(DependentTag, (d) => Assert.isDefined(d)).pipe(Effect.asVoid))
+          Spec.test("first blocked", () => Effect.map(DependentTag, (d) => Assert.defined(d))),
+          Spec.test("second blocked", () => Effect.map(DependentTag, (d) => Assert.defined(d)))
         ]).pipe(Spec.provide(badRun), Spec.sequential)
 
         const plan = Runner.plan({ specs: [okSpec, badSpec] })
@@ -2556,15 +2566,15 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           return emptyLogs.map(String).join("\n")
         }).pipe(Effect.provide(TestConsole.layer))
 
-        yield* Assert.includes(logText, "READY rep/ok-run [run]")
-        yield* Assert.includes(errText, "FIXTURE FAIL rep/bad-run [run]")
+        Assert.includes(logText, "READY rep/ok-run [run]")
+        Assert.includes(errText, "FIXTURE FAIL rep/bad-run [run]")
         const blckLines = logText.split("\n").filter((line) => line.includes("BLCK "))
-        yield* Assert.strictEqual(blckLines.length, 2)
+        Assert.strictEquals(blckLines.length, 2)
         for (const line of blckLines) {
-          yield* Assert.isFalse(line.includes("second detail line"))
+          Assert.isFalse(line.includes("second detail line"))
         }
-        yield* Assert.includes(errText, ", seed=777")
-        yield* Assert.includes(emptyLogText, "No tests matched.")
+        Assert.includes(errText, ", seed=777")
+        Assert.includes(emptyLogText, "No tests matched.")
       }))
   ]),
 
@@ -2581,7 +2591,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             const app = yield* AppServer.AppServer
             const text = yield* Effect.tryPromise(() => fetch(`${app.url}/ping`).then((r) => r.text()))
-            yield* Assert.strictEqual(text, "pong")
+            Assert.strictEquals(text, "pong")
 
             // Verify AppServer.external succeeds against healthy endpoint and fails fast on unreachable endpoint
             const healthyExt = AppServer.external("test/ext-ok", app.url, {
@@ -2589,30 +2599,29 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               buildTimeout: "2 seconds"
             })
             const extOk = yield* runSubPlan([
-              Spec.test("ext", () => Effect.flatMap(AppServer.AppServer, (s) => Assert.strictEqual(s.url, app.url)))
+              Spec.test("ext", () => Effect.map(AppServer.AppServer, (s) => Assert.strictEquals(s.url, app.url)))
                 .pipe(
                   Spec.provide(healthyExt)
                 )
             ])
-            yield* Assert.strictEqual(extOk.passed, 1)
+            Assert.strictEquals(extOk.passed, 1)
 
             const downExt = AppServer.external("test/ext-down", "http://127.0.0.1:1", {
               healthPath: "/health",
               buildTimeout: "150 millis"
             })
             const extDown = yield* runSubPlan([
-              Spec.test("down", () =>
-                Effect.flatMap(AppServer.AppServer, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
-                  Spec.provide(downExt)
-                )
+              Spec.test("down", () => Effect.map(AppServer.AppServer, (s) => Assert.defined(s))).pipe(
+                Spec.provide(downExt)
+              )
             ])
-            yield* Assert.strictEqual(extDown.blocked, 1)
-            yield* Assert.strictEqual(extDown.results[0]?.failure?._tag, "FixtureBuildFailure")
-            yield* Assert.includes(extDown.results[0]?.failure?.message ?? "", "Health check failed")
+            Assert.strictEquals(extDown.blocked, 1)
+            Assert.strictEquals(extDown.results[0]?.failure?._tag, "FixtureBuildFailure")
+            Assert.includes(extDown.results[0]?.failure?.message ?? "", "Health check failed")
           })).pipe(Spec.provide(appHarness))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 1)
+        Assert.strictEquals(report.passed, 1)
       })),
 
     Spec.test("spawns external CLI server with LogUrl port 0 extraction and preserves logs on startup timeout", () =>
@@ -2644,20 +2653,20 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             const app = yield* AppServer.AppServer
             const body = yield* Effect.tryPromise(() => fetch(`${app.url}/ok`).then((r) => r.text()))
-            yield* Assert.strictEqual(body, "hello-from-cmd:/ok")
+            Assert.strictEquals(body, "hello-from-cmd:/ok")
             const logs = yield* app.recentLogs
-            yield* Assert.isTrue(logs.some((line) => line.includes("READY http://127.0.0.1:")))
+            Assert.isTrue(logs.some((line) => line.includes("READY http://127.0.0.1:")))
           })).pipe(Spec.provide(cmdServer))
 
         const timeoutInner = Spec.test("times out with captured stderr logs", () =>
-          Effect.flatMap(AppServer.AppServer, (s) => Assert.isDefined(s)).pipe(Effect.asVoid)).pipe(
+          Effect.map(AppServer.AppServer, (s) => Assert.defined(s))).pipe(
             Spec.provide(timeoutServer)
           )
 
         const report = yield* runSubPlan([okInner, timeoutInner])
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.strictEqual(report.blocked, 1)
-        yield* Assert.includes(report.results[1]?.failure?.message ?? "", "booting-slowly")
+        Assert.strictEquals(report.passed, 1)
+        Assert.strictEquals(report.blocked, 1)
+        Assert.includes(report.results[1]?.failure?.message ?? "", "booting-slowly")
       })),
 
     Spec.test("fails fast with FixtureCrashed if a spawned command server crashes mid-test", () =>
@@ -2682,13 +2691,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             yield* AppServer.AppServer
             yield* Effect.sleep("5 seconds")
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(Spec.provide(crashServer), Spec.timeout("5 seconds"))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "FixtureCrashed")
-        yield* Assert.includes(report.results[0]?.failure?.message ?? "", "fatal boom")
+        Assert.strictEquals(report.failed, 1)
+        Assert.strictEquals(report.results[0]?.failure?._tag, "FixtureCrashed")
+        Assert.includes(report.results[0]?.failure?.message ?? "", "fatal boom")
       })),
 
     Spec.test("detects FixtureCrashed even when AppServer is wired as a non-merged upstream", () =>
@@ -2721,13 +2730,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             yield* DependentTag
             yield* Effect.sleep("5 seconds")
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           })).pipe(Spec.provide(downstream), Spec.timeout("5 seconds"))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.failed, 1)
-        yield* Assert.strictEqual(report.results[0]?.failure?._tag, "FixtureCrashed")
-        yield* Assert.includes(report.results[0]?.failure?.message ?? "", "upstream fatal")
+        Assert.strictEquals(report.failed, 1)
+        Assert.strictEquals(report.results[0]?.failure?._tag, "FixtureCrashed")
+        Assert.includes(report.results[0]?.failure?.message ?? "", "upstream fatal")
       })),
 
     Spec.test("escalates to SIGKILL for SIGTERM-ignoring command servers and cleans up grandchild processes", () =>
@@ -2759,13 +2768,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             const logs = yield* app.recentLogs
             const match = logs.map((l) => /GRANDCHILD\s+(\d+)/.exec(l)).find((m) => m !== null)
             grandchildPid = match !== undefined && match !== null ? Number(match[1]) : undefined
-            yield* Assert.isDefined(grandchildPid)
+            Assert.defined(grandchildPid)
           })).pipe(Spec.provide(stubbornServer))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.passed, 1)
-        yield* Assert.strictEqual(report.failed, 0)
-        yield* Assert.strictEqual(report.teardownFailures.length, 0)
+        Assert.strictEquals(report.passed, 1)
+        Assert.strictEquals(report.failed, 0)
+        Assert.strictEquals(report.teardownFailures.length, 0)
 
         if (process.platform !== "win32" && grandchildPid !== undefined) {
           let alive = true
@@ -2774,7 +2783,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           } catch {
             alive = false
           }
-          yield* Assert.isFalse(alive)
+          Assert.isFalse(alive)
         }
       })),
 
@@ -2799,13 +2808,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Effect.gen(function*() {
             const app = yield* AppServer.AppServer
             yield* Effect.tryPromise(() => fetch(`${app.url}/boom`).then((r) => r.text()))
-            return yield* Assert.fail("expected failure")
+            return Assert.fail("expected failure")
           })).pipe(Spec.provide(appServer), Spec.artifacts("on-failure"))
 
         const report = yield* runSubPlan([inner])
-        yield* Assert.strictEqual(report.failed, 1)
+        Assert.strictEquals(report.failed, 1)
         const artNames = (report.results[0]?.artifacts ?? []).map((a) => a.name)
-        yield* Assert.includes(artNames, "failure-server-logs.txt")
+        Assert.contains(artNames, "failure-server-logs.txt")
       })),
 
     Spec.test("short-circuits downstream harness build on AppServer crash with FixtureCrashed and captures failure-server-logs.txt on downstream failures", () =>
@@ -2837,7 +2846,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const crashDuringBuildSpec = Spec.suite("server", [
           Spec.suite("slow downstream", [
             Spec.test("aborts downstream build immediately on crash", () =>
-              Effect.flatMap(DependentTag, (d) => Assert.strictEqual(d.fromShared, 1)))
+              Effect.map(DependentTag, (d) => Assert.strictEquals(d.fromShared, 1)))
           ]).pipe(Spec.provide(slowDownstream))
         ]).pipe(Spec.provide(crashServer), Spec.timeout("5 seconds"), Spec.artifacts("on-failure"))
 
@@ -2867,23 +2876,23 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const downstreamFailSpec = Spec.suite("healthy server", [
           Spec.suite("failing downstream", [
             Spec.test("captures server logs on downstream build failure", () =>
-              Effect.flatMap(Engine, (e) => Assert.isDefined(e)).pipe(Effect.asVoid))
+              Effect.map(Engine, (e) => Assert.defined(e)))
           ]).pipe(Spec.provide(failingDownstream))
         ]).pipe(Spec.provide(healthyServer), Spec.artifacts("on-failure"))
 
         const report = yield* runSubPlan([crashDuringBuildSpec, downstreamFailSpec])
-        yield* Assert.strictEqual(report.failed, 2)
-        yield* Assert.strictEqual(report.blocked, 0)
+        Assert.strictEquals(report.failed, 2)
+        Assert.strictEquals(report.blocked, 0)
 
         const crashRes = report.results[0]
-        yield* Assert.strictEqual(crashRes?.failure?._tag, "FixtureCrashed")
-        yield* Assert.includes(crashRes?.failure?.message ?? "", "crash-during-downstream")
-        yield* Assert.lt(crashRes?.durationMs ?? 9999, 2500)
-        yield* Assert.includes((crashRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
+        Assert.strictEquals(crashRes?.failure?._tag, "FixtureCrashed")
+        Assert.includes(crashRes?.failure?.message ?? "", "crash-during-downstream")
+        Assert.lessThan(crashRes?.durationMs ?? 9999, 2500)
+        Assert.contains((crashRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
 
         const failRes = report.results[1]
-        yield* Assert.strictEqual(failRes?.failure?._tag, "FixtureBuildFailure")
-        yield* Assert.includes((failRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
+        Assert.strictEquals(failRes?.failure?._tag, "FixtureBuildFailure")
+        Assert.contains((failRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
       }))
   ])
 ])

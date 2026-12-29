@@ -10,7 +10,8 @@
  *
  * ```ts
  * import { Effect } from "effect"
- * import { AppServer, Assert, Spec } from "kurogo/testing"
+ * import * as Assert from "effect/testing/Assert"
+ * import { AppServer, Spec } from "kurogo/testing"
  *
  * const ViteServer = AppServer.command("app/Vite", {
  *   command: "pnpm",
@@ -26,7 +27,7 @@
  * export const serverSpec = Spec.test("reads dynamic server URL", () =>
  *   Effect.gen(function*() {
  *     const server = yield* AppServer.AppServer
- *     yield* Assert.matches(server.url, /^https?:\/\//)
+ *     Assert.match(server.url, /^https?:\/\//)
  *   })).pipe(Spec.provide(ViteServer))
  *
  * void StagingServer

@@ -13,7 +13,8 @@
  *
  * ```ts
  * import { Context, Effect, Layer, Schema } from "effect"
- * import { Assert, Spec } from "kurogo/testing"
+ * import * as Assert from "effect/testing/Assert"
+ * import { Spec } from "kurogo/testing"
  *
  * class Config extends Context.Service<Config, { readonly base: number }>()("example/Config") {}
  *
@@ -22,15 +23,15 @@
  *     Effect.gen(function*() {
  *       const { base } = yield* Config
  *       const sum = yield* Spec.step("add", Effect.succeed(base + 2))
- *       yield* Assert.strictEqual(sum, 4)
+ *       Assert.strictEquals(sum, 4)
  *     })),
  *
  *   Spec.each("rounding", { floor: 3.9, ceil: 3.1 }, (input, label) =>
  *     Spec.test(label, () =>
- *       Assert.strictEqual(Math.round(input), label === "floor" ? 4 : 3))),
+ *       Effect.sync(() => Assert.strictEquals(Math.round(input), label === "floor" ? 4 : 3)))),
  *
  *   Spec.prop("addition commutes", [Schema.Int, Schema.Int], (a, b) =>
- *     Assert.strictEqual(a + b, b + a))
+ *     Effect.sync(() => Assert.strictEquals(a + b, b + a)))
  * ]).pipe(
  *   Spec.provideShared(Layer.succeed(Config, { base: 2 })),
  *   Spec.timeout("5 seconds"),
@@ -1166,8 +1167,9 @@ export const artifacts: {
 )
 
 /**
- * Explicitly opts tests in this `Spec` out of the non-vacuity check with an
- * auditable `reason` recorded on `TestResult.zeroAssertionsReason`.
+ * Explicitly opts tests in this `Spec` out of an enclosing
+ * `{ allowZeroAssertions: false }` check with an auditable `reason` recorded
+ * on `TestResult.zeroAssertionsReason`.
  *
  * @stability experimental
  * @category aspects

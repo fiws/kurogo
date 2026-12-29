@@ -409,7 +409,6 @@ const setTokyoTimezone = (page: Page.Page) =>
 | `Workbench`   | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                                                                       |
 | `Spec`        | Tests, suites, plain `Layer`/Effect lifecycles (`provideShared`, `provideEach`, `beforeAll`, `beforeEach`, `forEach`), `matrix`, and options |
 | `Fixture`     | Runner-aware fixtures with explicit lifetimes, slot limits, `override`, and `TestClock`/`TestConsole`                                        |
-| `Assert`      | Typed Effect assertions, `Schema` decoding, error checks, and `Assert.all`                                                                   |
 | `AppServer`   | Managed app servers (`command`, `inProcess`, `external`) with readiness checks and log capture                                               |
 | `PlayFixture` | Reusable `Play` presets, `Workbench` fixtures, and Chromium/Firefox/TinyBrowser pools                                                        |
 | `Reporter`    | Terminal, JSON, silent, and custom test reporters                                                                                            |

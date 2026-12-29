@@ -722,7 +722,7 @@ export const planTests = (
     only: false,
     skipForTags: [],
     artifacts: plan.defaultArtifactPolicy,
-    allowZeroAssertions: false,
+    allowZeroAssertions: true,
     detectLeakedFibers: true
   }
 

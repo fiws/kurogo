@@ -16,12 +16,6 @@ export * as AppServer from "./AppServer.ts"
  * @stability experimental
  * @since 0.1.0
  */
-export * as Assert from "./Assert.ts"
-
-/**
- * @stability experimental
- * @since 0.1.0
- */
 export * as Dialogs from "./Dialogs.ts"
 
 /**

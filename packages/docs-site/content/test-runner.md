@@ -92,7 +92,8 @@ For your own test setup and cleanup, you don't need any custom wrapper type—pa
 
 ```ts
 import { Context, Effect, Layer } from "effect"
-import { AppServer, Assert, Play, PlayFixture, Spec } from "kurogo/testing"
+import * as Assert from "effect/testing/Assert"
+import { AppServer, Play, PlayFixture, Spec } from "kurogo/testing"
 
 export class TestUser extends Context.Service<TestUser, {
   readonly id: string
@@ -146,7 +147,7 @@ export const cartSpec = Spec.suite("cart", [
     Effect.gen(function*() {
       const cart = yield* TestCart
       const play = yield* Play.Play
-      yield* Assert.isDefined(cart.id)
+      Assert.defined(cart.id)
       yield* play.expect.url("/cart")
     }))
 ]).pipe(
@@ -297,14 +298,15 @@ Use `Spec.suite` to group tests under a name and `Spec.merge` to combine specs w
 
 ```ts
 import { Effect } from "effect"
-import { Assert, Spec } from "kurogo/testing"
+import * as Assert from "effect/testing/Assert"
+import { Spec } from "kurogo/testing"
 
 const loginTests = Spec.suite("login", [
-  Spec.test("accepts valid credentials", () => Assert.isTrue(true))
+  Spec.test("accepts valid credentials", () => Effect.sync(() => Assert.isTrue(true)))
 ])
 
 const logoutTests = Spec.suite("logout", [
-  Spec.test("clears session cookie", () => Assert.isTrue(true))
+  Spec.test("clears session cookie", () => Effect.sync(() => Assert.isTrue(true)))
 ])
 
 export const authSpec = Spec.merge([loginTests, logoutTests]).pipe(
@@ -388,7 +390,7 @@ Set `artifactsDir` and `defaultArtifactPolicy` (`"on-failure"`, `"on-retry"`, `"
 
 Beyond regular assertion failures and timeouts, the runner checks for several easy-to-miss mistakes:
 
-- **Tests with zero assertions fail** so an empty test never passes silently. If a test intentionally verifies only that an action completes without error, opt out with `Spec.allowZeroAssertions("reason")` or `Assert.witnessed("reason")`.
+- **Opt-in zero-assertion enforcement** — pass `{ allowZeroAssertions: false }` on a browser suite or test to fail any test that executes zero tracked `Play`/`Expect`/`Network`/`Dialogs` assertions, and opt specific smoke tests out with `Spec.allowZeroAssertions("reason")`.
 - **Forgotten `yield*` is caught** at compile time (returning a `Promise` or a nested `Effect` won't typecheck) and at runtime (building a `play.click(...)` or `play.expect(...)` step without `yield*`ing it fails the test).
 - **Leaked background fibers** still running after a test finishes are flagged. Turn this off per suite/test with `Spec.detectLeakedFibers(false)` if needed.
 - **No cascading timeouts on startup failures** — if your app server, browser, or `Spec.beforeAll` / `Spec.provideShared` setup fails to start, every test that depends on it is immediately marked **blocked** with the underlying startup error instead of timing out one by one.
@@ -433,16 +435,21 @@ You don't need a browser or server to use `kurogo/testing`. You can use it as a 
 ```ts
 // test/math.spec.ts
 import { Effect, Schema } from "effect"
-import { Assert, Spec } from "kurogo/testing"
+import * as Assert from "effect/testing/Assert"
+import { Spec } from "kurogo/testing"
 
 export const mathSpec = Spec.suite("math", [
   Spec.test("adds numbers", () =>
     Effect.gen(function*() {
       const sum = yield* Spec.step("compute sum", Effect.succeed(2 + 2))
-      yield* Assert.strictEqual(sum, 4)
+      Assert.strictEquals(sum, 4)
     })),
 
-  Spec.prop("addition commutes", [Schema.Int, Schema.Int], (a, b) => Assert.strictEqual(a + b, b + a))
+  Spec.prop(
+    "addition commutes",
+    [Schema.Int, Schema.Int],
+    (a, b) => Effect.sync(() => Assert.strictEquals(a + b, b + a))
+  )
 ])
 ```
 
@@ -462,21 +469,11 @@ NodeRuntime.runMain(
 )
 ```
 
-`Spec.prop` generates inputs from any Effect `Schema` or `Arbitrary`, shrinks failing cases automatically, and prints a `--replay` token so you can reproduce the exact same failure.
+`Spec.prop` generates inputs from any Effect `Schema` or `Arbitrary`, shrinks failing cases automatically (including failures thrown by `effect/testing/Assert`), and prints a `--replay` token so you can reproduce the exact same failure.
 
-### Assertions (`Assert`)
+### Assertions (`effect/testing/Assert`)
 
-Every helper in `Assert` returns an `Effect` that you `yield*` inside your test, with full type checking and readable diffs on failure:
-
-| Category    | Functions                                                                           |
-| ----------- | ----------------------------------------------------------------------------------- |
-| Equality    | `strictEqual`, `equal`, `notEqual`                                                  |
-| Schema      | `schemaEqual`, `decodes`                                                            |
-| Guards      | `isTrue`, `isFalse`, `isDefined`, `isUndefined`, `isNull`, `isNotNull`, `satisfies` |
-| Option      | `isSome`, `isNone`                                                                  |
-| Comparisons | `gt`, `gte`, `lt`, `lte`, `includes`, `matches`                                     |
-| Effect/Exit | `succeeds`, `fails`, `failsWithTag`, `effectFails`, `effectFailsWithTag`, `dies`    |
-| Combinators | `all` (collects every failure), `witnessed` (marks non-empty check), `fail`         |
+Use Effect's built-in `Assert` module (`import { Assert } from "effect/testing"` or `import * as Assert from "effect/testing/Assert"`) for value, `Option`, `Result`, `Cause`, `Exit`, collection, ordering, and error assertions. `kurogo/testing` automatically classifies `Assert.AssertionError` as a structured `AssertionFailure` with call-site metadata and unified diffs in terminal and Tern reporters, and shrinks them inside `Spec.prop`.
 
 ### Testing timers with `TestClock`
 
@@ -484,8 +481,9 @@ Provide `Fixture.testClock()` to test `Effect.sleep`, retries, and timeouts inst
 
 ```ts
 import { Clock, Duration, Effect, Fiber } from "effect"
+import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
-import { Assert, Fixture, Spec } from "kurogo/testing"
+import { Fixture, Spec } from "kurogo/testing"
 
 export const timerSpec = Spec.test("advances virtual time without waiting", () =>
   Effect.gen(function*() {
@@ -496,7 +494,7 @@ export const timerSpec = Spec.test("advances virtual time without waiting", () =
     )
     yield* TestClock.adjust("5 seconds")
     const end = yield* Fiber.join(waiter)
-    yield* Assert.strictEqual(end - start, Duration.toMillis("5 seconds"))
+    Assert.strictEquals(end - start, Duration.toMillis("5 seconds"))
   })).pipe(Spec.provide(Fixture.testClock()))
 ```
 

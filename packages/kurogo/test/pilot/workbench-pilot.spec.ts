@@ -1,10 +1,11 @@
 import { NodeServices } from "@effect/platform-node"
 import { Context, Effect, FileSystem, Layer, Logger, Schema } from "effect"
+import * as Assert from "effect/testing/Assert"
 import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
 import { BrowserPool, Locator, Page } from "kurogo"
-import { AppServer, Assert, Dialogs, Fixture, Play, PlayFixture, Reporter, Runner, Spec } from "kurogo/testing"
+import { AppServer, Dialogs, Fixture, Play, PlayFixture, Reporter, Runner, Spec } from "kurogo/testing"
 import {
   makeCdpDialogMock,
   makeCdpFrameInfo,
@@ -130,8 +131,8 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       // Provide BrowserPool outside Workbench (proves run-tier Workbench receives outer BrowserPool!)
       const report = yield* Runner.run(Runner.plan({ specs: inner })).pipe(Effect.provide(Reporter.silent))
 
-      yield* Assert.strictEqual(report.passed, 1)
-      yield* Assert.isTrue(seenUrls.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
+      Assert.strictEquals(report.passed, 1)
+      Assert.isTrue(seenUrls.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
     })),
 
   Spec.test("resolves relative URLs via PlayFixture.withAppServer", () =>
@@ -148,8 +149,8 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       ]).pipe(Spec.provide(PlayFixture.open({ url: "/dashboard" })), Spec.provide(pool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
-      yield* Assert.strictEqual(report.passed, 1)
-      yield* Assert.isTrue(seenUrls.some((u) => u === "http://127.0.0.1:4567/dashboard"))
+      Assert.strictEquals(report.passed, 1)
+      Assert.isTrue(seenUrls.some((u) => u === "http://127.0.0.1:4567/dashboard"))
     })),
 
   Spec.suite("Deep-merged PlayPreset + nested Spec.provideEach branching", [
@@ -175,11 +176,11 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool))
 
           const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
-          yield* Assert.strictEqual(report.passed, 1)
+          Assert.strictEquals(report.passed, 1)
           const stepNode = report.results[0]?.steps.find((s) => s.kind === "step" && s.label === "check status banner")
-          yield* Assert.isDefined(stepNode)
-          yield* Assert.isTrue(
-            (stepNode?.children ?? []).some((c) => c.kind === "play" && c.status === "passed")
+          Assert.defined(stepNode)
+          Assert.isTrue(
+            stepNode.children.some((c) => c.kind === "play" && c.status === "passed")
           )
         }))
     ]).pipe(Spec.provideEach(Layer.effect(LoadedLabel, loadStatusLabel)))
@@ -204,9 +205,9 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       )
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
-      yield* Assert.strictEqual(report.passed, 2)
-      yield* Assert.isTrue(poolAVisits.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
-      yield* Assert.isTrue(poolBVisits.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
+      Assert.strictEquals(report.passed, 2)
+      Assert.isTrue(poolAVisits.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
+      Assert.isTrue(poolBVisits.some((u) => u.includes("/__workbench/TodoItem/saved?bare")))
     })),
 
   Spec.test("catches forgotten `yield*` on tabs.inTab(...) with UnawaitedOperation", () =>
@@ -221,14 +222,14 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
                 void tabs.inTab("main", (tab) => tab.expect(Locator.css(".status")).toBeVisible())
               })
             )
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           }))
       ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
-      yield* Assert.strictEqual(report.failed, 1)
-      yield* Assert.strictEqual(report.results[0]?.failure?._tag, "InvariantViolation")
-      yield* Assert.includes(report.results[0]?.failure?.message ?? "", "inTab")
+      Assert.strictEquals(report.failed, 1)
+      Assert.strictEquals(report.results[0]?.failure?._tag, "InvariantViolation")
+      Assert.includes(report.results[0]?.failure?.message ?? "", "inTab")
     })),
 
   Spec.test("preserves both outer and inner onFailure hooks when coalescing adjacent PlayPresets", () =>
@@ -260,8 +261,8 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       ]).pipe(Spec.provide(outer), Spec.provide(SharedMockPool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [spec] })).pipe(Effect.provide(Reporter.silent))
-      yield* Assert.strictEqual(report.failed, 1)
-      yield* Assert.equal(firedHooks, ["outer", "inner"])
+      Assert.strictEquals(report.failed, 1)
+      Assert.equals(firedHooks, ["outer", "inner"])
     })),
 
   Spec.test("catches forgotten `yield*` on play.expect(...) and play.given(...) with UnawaitedOperation", () =>
@@ -272,20 +273,16 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             const play = yield* Play.Play
             void play.expect(Locator.css(".status")).toBeVisible()
             void play.given({ timeout: "1 second" })
-            yield* Assert.isTrue(true)
+            Assert.isTrue(true)
           }))
       ]).pipe(Spec.provide(StatusPagePlay), Spec.provide(SharedMockPool))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
-      yield* Assert.strictEqual(report.failed, 1)
+      Assert.strictEquals(report.failed, 1)
       const failure = report.results[0]?.failure
-      yield* Assert.strictEqual(failure?._tag, "InvariantViolation")
-      if (failure?._tag === "InvariantViolation") {
-        yield* Assert.strictEqual(failure.reasons[0]?._tag, "UnawaitedOperation")
-        if (failure.reasons[0]?._tag === "UnawaitedOperation") {
-          yield* Assert.strictEqual(failure.reasons[0].operations.length, 2)
-        }
-      }
+      Assert.hasTag(failure, "InvariantViolation")
+      Assert.hasTag(failure.reasons[0], "UnawaitedOperation")
+      Assert.strictEquals(failure.reasons[0].operations.length, 2)
     })),
 
   Spec.test("captures artifacts on failure AND on passing tests when ArtifactPolicy is 'always'", () =>
@@ -306,17 +303,17 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       const report = yield* Runner.run(Runner.plan({ specs: [failingSpec, passingAlwaysSpec] })).pipe(
         Effect.provide(Reporter.silent)
       )
-      yield* Assert.strictEqual(report.failed, 1)
-      yield* Assert.strictEqual(report.passed, 1)
+      Assert.strictEquals(report.failed, 1)
+      Assert.strictEquals(report.passed, 1)
       const failNames = (report.results[0]?.artifacts ?? []).map((a) => a.name)
-      yield* Assert.includes(failNames, "failure-screenshot.png")
-      yield* Assert.includes(failNames, "failure-dom.html")
-      yield* Assert.includes(failNames, "failure-diagnostics.json")
+      Assert.contains(failNames, "failure-screenshot.png")
+      Assert.contains(failNames, "failure-dom.html")
+      Assert.contains(failNames, "failure-diagnostics.json")
 
       const passNames = (report.results[1]?.artifacts ?? []).map((a) => a.name)
-      yield* Assert.includes(passNames, "pass-screenshot.png")
-      yield* Assert.includes(passNames, "pass-dom.html")
-      yield* Assert.includes(passNames, "pass-diagnostics.json")
+      Assert.contains(passNames, "pass-screenshot.png")
+      Assert.contains(passNames, "pass-dom.html")
+      Assert.contains(passNames, "pass-diagnostics.json")
     })),
 
   Spec.test("flags unconsumed side-effecting Spec.beforeEach Dialogs.expect at Play scope end", () =>
@@ -334,7 +331,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
       const inner = Spec.suite("dialog page", [
         Spec.suite("with confirm handler", [
-          Spec.test("exits without triggering expected dialog", () => Assert.isTrue(true))
+          Spec.test("exits without triggering expected dialog", () => Effect.void)
         ]).pipe(
           Spec.beforeEach(
             Effect.flatMap(
@@ -347,9 +344,9 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       ]).pipe(Spec.provide(PlayFixture.open()), Spec.provide(dialogMockFixture))
 
       const report = yield* Runner.run(Runner.plan({ specs: [inner] })).pipe(Effect.provide(Reporter.silent))
-      yield* Assert.strictEqual(report.failed, 1)
-      yield* Assert.strictEqual(report.results[0]?.failure?._tag, "PlayStepFailure")
-      yield* Assert.includes(report.results[0]?.failure?.message ?? "", "unconsumed")
+      Assert.strictEquals(report.failed, 1)
+      Assert.strictEquals(report.results[0]?.failure?._tag, "PlayStepFailure")
+      Assert.includes(report.results[0]?.failure?.message ?? "", "unconsumed")
     })),
 
   Spec.test("bounds hung diagnostic probes on timeout and still records activeSteps and DOM without TeardownFailure", () =>
@@ -394,7 +391,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         Spec.test("hangs inside a named step", () =>
           Spec.step(
             "waiting on stuck UI",
-            Effect.sleep("5 seconds").pipe(Effect.andThen(Assert.isTrue(true)))
+            Effect.sleep("5 seconds")
           ))
       ]).pipe(
         Spec.provide(PlayFixture.open({ url: "http://127.0.0.1:3000/slow" })),
@@ -411,24 +408,24 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           const report = yield* Runner.run(Runner.plan({ specs: [inner], artifactsDir: tmpDir })).pipe(
             Effect.provide(Reporter.silent)
           )
-          yield* Assert.strictEqual(report.failed, 1)
-          yield* Assert.strictEqual(report.teardownFailures.length, 0)
-          yield* Assert.strictEqual(report.results[0]?.failure?._tag, "TimeoutFailure")
+          Assert.strictEquals(report.failed, 1)
+          Assert.strictEquals(report.teardownFailures.length, 0)
+          Assert.strictEquals(report.results[0]?.failure?._tag, "TimeoutFailure")
 
           const arts = report.results[0]?.artifacts ?? []
           const names = arts.map((a) => a.name)
-          yield* Assert.includes(names, "failure-dom.html")
-          yield* Assert.includes(names, "failure-diagnostics.json")
+          Assert.contains(names, "failure-dom.html")
+          Assert.contains(names, "failure-diagnostics.json")
 
           const diagArt = arts.find((a) => a.name === "failure-diagnostics.json")
-          yield* Assert.isDefined(diagArt?.path)
-          const raw = yield* fs.readFileString(diagArt!.path!)
+          Assert.defined(diagArt?.path)
+          const raw = yield* fs.readFileString(diagArt.path)
           const parsed = JSON.parse(raw) as {
             readonly screenshotTimedOut?: boolean
             readonly activeSteps?: ReadonlyArray<string>
           }
-          yield* Assert.strictEqual(parsed.screenshotTimedOut, true)
-          yield* Assert.equal(parsed.activeSteps, ["waiting on stuck UI"])
+          Assert.strictEquals(parsed.screenshotTimedOut, true)
+          Assert.equals(parsed.activeSteps, ["waiting on stuck UI"])
         })
       ).pipe(Effect.provide(NodeServices.layer))
     })),
@@ -440,7 +437,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           Effect.gen(function*() {
             const page = yield* Page.Page
             yield* page.goto("http://127.0.0.1:3000/status")
-            return yield* Assert.fail("raw page assertion failure")
+            Assert.fail("raw page assertion failure")
           }))
       ]).pipe(Spec.provide(PlayFixture.page()), Spec.provide(SharedMockPool), Spec.artifacts("on-failure"))
 
@@ -450,7 +447,6 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             const page = yield* Page.Page
             yield* page.goto("http://127.0.0.1:3000/status")
             yield* Effect.sleep("5 seconds")
-            yield* Assert.isTrue(true)
           }))
       ]).pipe(
         Spec.provide(PlayFixture.page()),
@@ -464,27 +460,26 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           Effect.gen(function*() {
             const page = yield* Page.Page
             yield* page.goto("http://127.0.0.1:3000/status")
-            yield* Assert.isTrue(true)
           }))
       ]).pipe(Spec.provide(PlayFixture.page()), Spec.provide(SharedMockPool), Spec.artifacts("always"))
 
       const report = yield* Runner.run(Runner.plan({ specs: [failingPageSpec, timeoutPageSpec, alwaysPageSpec] })).pipe(
         Effect.provide(Reporter.silent)
       )
-      yield* Assert.strictEqual(report.failed, 2)
-      yield* Assert.strictEqual(report.passed, 1)
+      Assert.strictEquals(report.failed, 2)
+      Assert.strictEquals(report.passed, 1)
 
       for (const idx of [0, 1]) {
         const names = (report.results[idx]?.artifacts ?? []).map((a) => a.name)
-        yield* Assert.includes(names, "failure-screenshot.png")
-        yield* Assert.includes(names, "failure-dom.html")
-        yield* Assert.includes(names, "failure-diagnostics.json")
+        Assert.contains(names, "failure-screenshot.png")
+        Assert.contains(names, "failure-dom.html")
+        Assert.contains(names, "failure-diagnostics.json")
       }
 
       const passNames = (report.results[2]?.artifacts ?? []).map((a) => a.name)
-      yield* Assert.includes(passNames, "pass-screenshot.png")
-      yield* Assert.includes(passNames, "pass-dom.html")
-      yield* Assert.includes(passNames, "pass-diagnostics.json")
+      Assert.contains(passNames, "pass-screenshot.png")
+      Assert.contains(passNames, "pass-dom.html")
+      Assert.contains(passNames, "pass-diagnostics.json")
     })),
 
   Spec.test("deep-merges extraHeaders, accumulates initScripts in order before navigation, and preserves base waitUntil in PlayPreset.extend", () =>
@@ -570,41 +565,40 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
       const urlSpec = Spec.suite("extended url", [
         Spec.test("applies merged headers, ordered initScripts, and preserved waitUntil for url", () =>
-          Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
+          Effect.map(Play.Play, (play) => Assert.defined(play)))
       ]).pipe(Spec.provide(urlPreset), Spec.provide(dclOnlyPool))
 
       const htmlSpec = Spec.suite("extended html", [
-        Spec.test("preserves base waitUntil for html", () =>
-          Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
+        Spec.test("preserves base waitUntil for html", () => Effect.map(Play.Play, (play) => Assert.defined(play)))
       ]).pipe(Spec.provide(htmlPreset), Spec.provide(dclOnlyPool))
 
       const loadSpec = Spec.suite("override waitUntil load", [
         Spec.test("times out when waitUntil is overridden to load on DCL-only mock", () =>
-          Effect.flatMap(Play.Play, (play) => Assert.isDefined(play)).pipe(Effect.asVoid))
+          Effect.map(Play.Play, (play) => Assert.defined(play)))
       ]).pipe(Spec.provide(loadOverridePreset), Spec.provide(dclOnlyPool))
 
       const report = yield* Runner.run(
         Runner.plan({ specs: [Spec.suite("extend-suite", [urlSpec, htmlSpec, loadSpec]).pipe(Spec.sequential)] })
       ).pipe(Effect.provide(Reporter.silent))
 
-      yield* Assert.strictEqual(report.passed, 2)
-      yield* Assert.strictEqual(report.failed, 1)
+      Assert.strictEquals(report.passed, 2)
+      Assert.strictEquals(report.failed, 1)
 
       // Verify deep-merged extraHeaders on Network.setExtraHTTPHeaders
       const headerCmds = commands.filter((c) => c.method === "Network.setExtraHTTPHeaders")
       const mergedHeaders = headerCmds
         .map((c) => c.params?.headers as Record<string, string> | undefined)
         .find((h) => h !== undefined && "x-extra" in h)
-      const resolvedHeaders = yield* Assert.isDefined(mergedHeaders)
-      yield* Assert.strictEqual(resolvedHeaders["x-base"], "keep-base")
-      yield* Assert.strictEqual(resolvedHeaders["x-shared"], "override-value")
-      yield* Assert.strictEqual(resolvedHeaders["x-extra"], "added-extra")
+      Assert.defined(mergedHeaders)
+      Assert.strictEquals(mergedHeaders["x-base"], "keep-base")
+      Assert.strictEquals(mergedHeaders["x-shared"], "override-value")
+      Assert.strictEquals(mergedHeaders["x-extra"], "added-extra")
 
       // Verify all 3 initScripts were registered in exact order BEFORE initial Page.navigate
       const navIdx = commands.findIndex(
         (c) => c.method === "Page.navigate" && c.params?.url === "http://127.0.0.1:3000/extended-url"
       )
-      yield* Assert.gt(navIdx, -1)
+      Assert.greaterThan(navIdx, -1)
       const scriptIdxBase = commands.findIndex(
         (c) =>
           c.method === "Page.addScriptToEvaluateOnNewDocument" &&
@@ -620,10 +614,10 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           c.method === "Page.addScriptToEvaluateOnNewDocument" &&
           String(c.params?.source ?? "").includes("init-leaf")
       )
-      yield* Assert.gt(scriptIdxBase, -1)
-      yield* Assert.lt(scriptIdxBase, scriptIdxMid)
-      yield* Assert.lt(scriptIdxMid, scriptIdxLeaf)
-      yield* Assert.lt(scriptIdxLeaf, navIdx)
+      Assert.greaterThan(scriptIdxBase, -1)
+      Assert.lessThan(scriptIdxBase, scriptIdxMid)
+      Assert.lessThan(scriptIdxMid, scriptIdxLeaf)
+      Assert.lessThan(scriptIdxLeaf, navIdx)
     })),
 
   Spec.test("logs a warning when a non-adjacent PlayPreset specifies context options on an already-open Play", () =>
@@ -652,11 +646,11 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         Effect.provide(Logger.layer([captureLogger]))
       )
 
-      yield* Assert.strictEqual(report.passed, 1)
+      Assert.strictEquals(report.passed, 1)
       const matchingWarn = warnings.find((w) => w.includes("PlayPreset context options"))
-      const warnText = yield* Assert.isDefined(matchingWarn)
-      yield* Assert.includes(warnText, "locale")
-      yield* Assert.includes(warnText, "colorScheme")
-      yield* Assert.includes(warnText, "already open")
+      Assert.defined(matchingWarn)
+      Assert.includes(matchingWarn, "locale")
+      Assert.includes(matchingWarn, "colorScheme")
+      Assert.includes(matchingWarn, "already open")
     }))
 ])

@@ -1,30 +1,19 @@
-import { Context, Effect, Exit, Layer, pipe, Schedule, Schema } from "effect"
+import { Context, Effect, Layer, pipe, Schedule, Schema } from "effect"
 import type * as HttpServer from "effect/http/HttpServer"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Stream from "effect/Stream"
+import * as Assert from "effect/testing/Assert"
 import type * as TestClock from "effect/testing/TestClock"
 import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
 import { BrowserPool } from "kurogo"
-import {
-  AppServer,
-  Assert,
-  Fixture,
-  Play,
-  PlayFixture,
-  type Reporter,
-  Runner,
-  Spec,
-  type Workbench
-} from "kurogo/testing"
+import { AppServer, Fixture, Play, PlayFixture, type Reporter, Runner, Spec, type Workbench } from "kurogo/testing"
 import { describe, expect, it } from "tstyche"
 
 class Db extends Context.Service<Db, { readonly query: () => Effect.Effect<string> }>()("typetest/Db") {}
 class Cache extends Context.Service<Cache, { readonly get: () => Effect.Effect<string> }>()("typetest/Cache") {}
 class FsDep extends Context.Service<FsDep, { readonly read: () => string }>()("typetest/FsDep") {}
 class ForeignHost extends Context.Service<ForeignHost, { readonly kind: "foreign" }>()("typetest/ForeignHost") {}
-class DomainErr extends Schema.TaggedError<DomainErr>()("DomainErr", { code: Schema.Int }) {}
-class OtherErr extends Schema.TaggedError<OtherErr>()("OtherErr", { reason: Schema.String }) {}
 
 interface ForeignElements extends View.Elements {
   readonly Host: ForeignHost
@@ -52,7 +41,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
-        yield* Assert.strictEqual(yield* db.query(), "ok")
+        Assert.strictEquals(yield* db.query(), "ok")
       }))
 
     expect(needsDb).type.toBe<Spec.Spec<Db, "any">>()
@@ -64,17 +53,17 @@ describe("kurogo/testing compile-time guarantees", () => {
   })
 
   it("rejects async/Promise, nested Effect, non-void, partial unions, and any in Spec.test and Spec.prop", () => {
-    Spec.test("ok", () => Assert.isTrue(true))
-    Spec.prop("ok prop", [Schema.Int], (n) => Assert.strictEqual(n, n))
+    Spec.test("ok", () => Effect.sync(() => Assert.isTrue(true)))
+    Spec.prop("ok prop", [Schema.Int], (n) => Effect.sync(() => Assert.strictEquals(n, n)))
 
     // Spec.test rejections
     expect(Spec.test).type.not.toBeCallableWith("async", async () => {})
     expect(Spec.test).type.not.toBeCallableWith("plain", () => undefined)
     expect(Spec.test).type.not.toBeCallableWith("number", () => Effect.succeed(42))
-    expect(Spec.test).type.not.toBeCallableWith("nested", () => Effect.succeed(Assert.isTrue(true)))
+    expect(Spec.test).type.not.toBeCallableWith("nested", () => Effect.succeed(Effect.void))
     expect(Spec.test).type.not.toBeCallableWith("any", () => (undefined as any))
     expect(Spec.test).type.not.toBeCallableWith("partial undefined", () => {
-      if (cond) return Assert.isTrue(true)
+      if (cond) return Effect.void
     })
     const unionEff = (cond ? Effect.fail("e1" as const) : Effect.succeed(42)) as
       | Effect.Effect<void, "e1">
@@ -87,7 +76,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.prop).type.not.toBeCallableWith(
       "union prop",
       [Schema.Int],
-      (n: number) => n > 0 ? Assert.isTrue(true) : undefined
+      (n: number) => n > 0 ? Effect.void : undefined
     )
     expect(Spec.prop).type.not.toBeCallableWith("promise prop", [Schema.Int], async () => {})
   })
@@ -120,7 +109,7 @@ describe("kurogo/testing compile-time guarantees", () => {
   })
 
   it("forbids mixing virtual TestClock with live browser fixtures across provide, provideEach, provideShared, beforeAll, beforeEach, and matrix", () => {
-    const virtualTest = Spec.test("virtual", () => Assert.isTrue(true)).pipe(
+    const virtualTest = Spec.test("virtual", () => Effect.void).pipe(
       Spec.provide(Fixture.testClock())
     )
     expect(virtualTest).type.toBe<Spec.Spec<never, "virtual">>()
@@ -129,7 +118,7 @@ describe("kurogo/testing compile-time guarantees", () => {
       Spec.test("sees play", () =>
         Effect.gen(function*() {
           const play = yield* Play.Play
-          yield* Assert.isDefined(play)
+          Assert.defined(play)
         }))
     ]).pipe(Spec.provide(PlayFixture.open({ html: "<p>hi</p>" })))
     expect(livePlaySpec).type.toBe<Spec.Spec<BrowserPool.BrowserPool, "live">>()
@@ -147,7 +136,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.beforeAll(Effect.void, { clock: "live" })).type.not.toBeCallableWith(virtualTest)
     expect(Spec.beforeEach(Effect.void, { clock: "live" })).type.not.toBeCallableWith(virtualTest)
 
-    const liveViaProvideEach = Spec.test("x", () => Assert.isTrue(true)).pipe(
+    const liveViaProvideEach = Spec.test("x", () => Effect.void).pipe(
       Spec.provideEach(Layer.empty, { clock: "live" })
     )
     expect(liveViaProvideEach).type.toBe<Spec.Spec<never, "live">>()
@@ -159,8 +148,8 @@ describe("kurogo/testing compile-time guarantees", () => {
       Effect.gen(function*() {
         const p = yield* BrowserPool.BrowserPool
         const s = yield* AppServer.AppServer
-        yield* Assert.isDefined(p)
-        yield* Assert.isDefined(s)
+        Assert.defined(p)
+        Assert.defined(s)
       }))
     expect(needsBoth).type.toBe<Spec.Spec<BrowserPool.BrowserPool | AppServer.AppServer, "any">>()
     const matrixSatisfied = needsBoth.pipe(Spec.matrix({ a: multiEntry }))
@@ -178,27 +167,6 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(hybrid).type.toBe<Spec.Spec<never, "live">>()
   })
 
-  it("checks Assert NoInfer, mixed tagged unions, isDefined/isNotNull narrowing, and satisfies refinement", () => {
-    expect(Assert.strictEqual).type.not.toBeCallableWith(42, "42")
-    expect(Assert.equal).type.not.toBeCallableWith({ a: 1 }, { a: "1" })
-
-    const mixedExit = Exit.fail(new DomainErr({ code: 400 })) as Exit.Exit<string, DomainErr | OtherErr | Error>
-    expect(Assert.failsWithTag(mixedExit, "DomainErr")).type.toBe<Effect.Effect<DomainErr, Assert.AssertionFailure>>()
-    expect(Assert.failsWithTag).type.not.toBeCallableWith(mixedExit, "NonExistentTag")
-
-    const maybeStr: string | undefined = "hi"
-    expect(Assert.isDefined(maybeStr)).type.toBe<Effect.Effect<string, Assert.AssertionFailure>>()
-    expect(Assert.isDefined(undefined)).type.toBe<Effect.Effect<never, Assert.AssertionFailure>>()
-
-    const nullableNum: number | null = 1
-    expect(Assert.isNotNull(nullableNum)).type.toBe<Effect.Effect<number, Assert.AssertionFailure>>()
-    expect(Assert.isNotNull(null)).type.toBe<Effect.Effect<never, Assert.AssertionFailure>>()
-
-    const unknownVal: unknown = "abc"
-    const isStr = (u: unknown): u is string => typeof u === "string"
-    expect(Assert.satisfies(unknownVal, isStr, "string")).type.toBe<Effect.Effect<string, Assert.AssertionFailure>>()
-  })
-
   it("checks PlayFixture workbench HTML guard, withAppServer clock widening, Spec.override, Spec.matrix overrides, and Runner.plan RPlatform propagation", () => {
     // Non-HTML case rejected by PlayFixture.workbench
     expect(PlayFixture.workbench).type.not.toBeCallableWith(foreignCase)
@@ -210,16 +178,16 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(wbAny).type.toBe<Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live">>()
 
     const needsPool = Spec.suite("browser", [
-      Spec.test("ok", () => Assert.isTrue(true))
+      Spec.test("ok", () => Effect.void)
     ]).pipe(Spec.provide(PlayFixture.open({ html: "<div/>" })))
 
     // Nested inline PlayFixture.open / extend / workbench preserve exact R (never widening to unknown)
     const nestedInlinePlay = Spec.suite("outer", [
       Spec.suite("inner-context", [
-        Spec.test("ok", () => Effect.flatMap(Play.Play, (p) => Assert.isDefined(p)).pipe(Effect.asVoid))
+        Spec.test("ok", () => Effect.map(Play.Play, (p) => Assert.defined(p)))
       ]).pipe(Spec.provide(PlayFixture.open({ context: { locale: "de-DE" } }))),
       Spec.suite("inner-onFailure", [
-        Spec.test("ok", () => Effect.flatMap(Play.Play, (p) => Assert.isDefined(p)).pipe(Effect.asVoid))
+        Spec.test("ok", () => Effect.map(Play.Play, (p) => Assert.defined(p)))
       ]).pipe(
         Spec.provide(
           PlayFixture.open({ url: "/a" }).extend({
@@ -228,7 +196,7 @@ describe("kurogo/testing compile-time guarantees", () => {
         )
       ),
       Spec.suite("inner-wb", [
-        Spec.test("ok", () => Effect.flatMap(Play.Play, (p) => Assert.isDefined(p)).pipe(Effect.asVoid))
+        Spec.test("ok", () => Effect.map(Play.Play, (p) => Assert.defined(p)))
       ]).pipe(Spec.provide(PlayFixture.workbench("Todo/saved", { failOnPageError: true })))
     ])
     expect(nestedInlinePlay).type.toBe<Spec.Spec<BrowserPool.BrowserPool | Db | Workbench.Workbench, "live">>()
@@ -266,7 +234,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
-        yield* Assert.strictEqual(yield* db.query(), "ok")
+        Assert.strictEquals(yield* db.query(), "ok")
       }))
     const mixedMatrix = needsDb.pipe(
       Spec.matrix({
@@ -277,7 +245,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.runnable).type.not.toBeCallableWith(mixedMatrix)
 
     // Mixed-clock top-level siblings (unit TestClock spec + live browser spec) are allowed in Runner.plan
-    const virtualOnly = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
+    const virtualOnly = Spec.test("v", () => Effect.void).pipe(Spec.provide(Fixture.testClock()))
     const mixedPlan = Runner.plan({
       specs: [virtualOnly, needsPool.pipe(Spec.provide(poolFixture))]
     })
@@ -293,29 +261,29 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.matrix({ live: livePoolOverride })).type.not.toBeCallableWith(virtualOnly)
   })
 
-  it("checks Spec.step duals, Spec.matrix union/clock guards, Spec.each clocks, Spec.prop never, Assert data-last tags, and FixtureOptions<C>", () => {
+  it("checks Spec.step duals, Spec.matrix union/clock guards, Spec.each clocks, Spec.prop never, and FixtureOptions<C>", () => {
     // Spec.step preserves Effect type in both data-first and data-last forms
-    const directStep = Spec.step("a", Assert.isTrue(true))
-    const pipedStep = Assert.isTrue(true).pipe(Spec.step("b"))
-    expect(directStep).type.toBe<Effect.Effect<void, Assert.AssertionFailure>>()
-    expect(pipedStep).type.toBe<Effect.Effect<void, Assert.AssertionFailure>>()
+    const directStep = Spec.step("a", Effect.succeed(1))
+    const pipedStep = Effect.succeed(1).pipe(Spec.step("b"))
+    expect(directStep).type.toBe<Effect.Effect<number>>()
+    expect(pipedStep).type.toBe<Effect.Effect<number>>()
 
     // Spec.matrix union fixture entry does not falsely eliminate services
     const eitherFixture = cond ? dbRunFixture : cacheRunFixture
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
-        yield* Assert.strictEqual(yield* db.query(), "ok")
+        Assert.strictEquals(yield* db.query(), "ok")
       }))
     const matrixWithUnion = needsDb.pipe(Spec.matrix({ branch: eitherFixture }))
     expect(Spec.runnable).type.not.toBeCallableWith(matrixWithUnion)
 
     // Data-first Spec.matrix rejects mixed clocks at the call site
-    const virtualTest = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
+    const virtualTest = Spec.test("v", () => Effect.void).pipe(Spec.provide(Fixture.testClock()))
     expect(Spec.matrix).type.not.toBeCallableWith(virtualTest, { chrome: poolFixture })
 
     // Spec.each rejects mixed live/virtual clocks at the call site
-    const closedLive = Spec.test("l", () => Assert.isTrue(true)).pipe(Spec.provide(poolFixture))
+    const closedLive = Spec.test("l", () => Effect.void).pipe(Spec.provide(poolFixture))
     expect(Spec.each).type.not.toBeCallableWith(
       "mixed",
       { a: 1, b: 2 },
@@ -326,19 +294,6 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.prop).type.not.toBeCallableWith("sync throw", [Schema.Int], (_n: number): never => {
       throw new Error("boom")
     })
-
-    // Assert.failsWithTag / effectFailsWithTag data-last validate against mixed error unions
-    const mixedExit = Exit.fail(new DomainErr({ code: 400 })) as Exit.Exit<string, DomainErr | OtherErr | Error>
-    const mixedEffect = Effect.fail(new DomainErr({ code: 400 })) as Effect.Effect<string, DomainErr | OtherErr | Error>
-    expect(mixedExit.pipe(Assert.failsWithTag("DomainErr"))).type.toBe<
-      Effect.Effect<DomainErr, Assert.AssertionFailure>
-    >()
-    expect(mixedEffect.pipe(Assert.effectFailsWithTag("DomainErr"))).type.toBe<
-      Effect.Effect<DomainErr, Assert.AssertionFailure>
-    >()
-    expect(Assert.failsWithTag("NonExistentTag")).type.not.toBeCallableWith(mixedExit)
-    expect(Assert.effectFailsWithTag("NonExistentTag")).type.not.toBeCallableWith(mixedEffect)
-    expect(Assert.effectFailsWithTag("NonExistentTag")).type.not.toBeCallableWith(Effect.succeed(42))
 
     // Fixture.run accepts exported FixtureOptions<C> values
     const opts: Fixture.FixtureOptions<"live"> = { clock: "live" }
@@ -355,7 +310,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     // Fixture.override preserves replacement In2 even when target is widened in covariant In
     const widenedTarget: Fixture.Fixture<Db, unknown, unknown, "run", "any"> = dbRunFixture
     const ov = Fixture.override(widenedTarget, dbLayerNeedingFs)
-    const closedSpec = Spec.test("uses db", () => Effect.flatMap(Db, (db) => Assert.isDefined(db)).pipe(Effect.asVoid))
+    const closedSpec = Spec.test("uses db", () => Effect.map(Db, (db) => Assert.defined(db)))
       .pipe(Spec.provide(dbRunFixture))
     const planWithWidenedOverride = Runner.plan({
       specs: closedSpec.pipe(Spec.override(ov))
@@ -419,14 +374,14 @@ describe("kurogo/testing compile-time guarantees", () => {
       Effect.gen(function*() {
         const db = yield* Db
         const cache = yield* Cache
-        yield* Assert.strictEqual(yield* db.query(), yield* cache.get())
+        Assert.strictEquals(yield* db.query(), yield* cache.get())
       }))
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
-        yield* Assert.strictEqual(yield* db.query(), "ok")
+        Assert.strictEquals(yield* db.query(), "ok")
       }))
-    const liveSpec = Spec.test("live", () => Assert.isTrue(true)).pipe(Spec.provide(poolFixture))
+    const liveSpec = Spec.test("live", () => Effect.void).pipe(Spec.provide(poolFixture))
 
     // Dual Spec.tag: data-first and data-last (both .pipe and pipe())
     const taggedDataFirst = Spec.tag(needsDb, "unit", "fast")
@@ -525,7 +480,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(nestedLifecycles).type.toBe<Spec.Spec<Db, "live">>()
 
     // Conditional clock option produces "live" | "any" and still rejects virtual TestClock
-    const virtualOnly = Spec.test("v", () => Assert.isTrue(true)).pipe(Spec.provide(Fixture.testClock()))
+    const virtualOnly = Spec.test("v", () => Effect.void).pipe(Spec.provide(Fixture.testClock()))
     const maybeLiveShared = needsDb.pipe(Spec.provideShared(dbLayer, { clock: cond ? "live" : undefined }))
     expect(maybeLiveShared).type.toBe<Spec.Spec<never, "live" | "any">>()
     expect(Spec.provideShared(dbLayer, { clock: cond ? "live" : undefined })).type.not.toBeCallableWith(virtualOnly)
@@ -563,7 +518,7 @@ describe("kurogo/testing compile-time guarantees", () => {
   })
 
   it("types multi-value RunOptions, Runner.parseArgs, Runner.list, and Runner.formatHelp", () => {
-    const simpleSpec = Spec.test("ok", () => Assert.isTrue(true))
+    const simpleSpec = Spec.test("ok", () => Effect.void)
     const plan = Runner.plan({ specs: [simpleSpec] })
 
     // RunOptions accepts both single strings and readonly arrays for filter/tag, plus bail/replay

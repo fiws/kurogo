@@ -11,7 +11,8 @@
  *
  * ```ts
  * import { Effect, Layer } from "effect"
- * import { Assert, Reporter, Runner, Spec } from "kurogo/testing"
+ * import * as Assert from "effect/testing/Assert"
+ * import { Reporter, Runner, Spec } from "kurogo/testing"
  *
  * const auditReporter = Layer.succeed(
  *   Reporter.TestReporter,
@@ -24,7 +25,7 @@
  * )
  *
  * const plan = Runner.plan({
- *   specs: [Spec.test("passes", () => Assert.strictEqual(1 + 1, 2))]
+ *   specs: [Spec.test("passes", () => Effect.sync(() => Assert.strictEquals(1 + 1, 2)))]
  * })
  *
  * const program = Runner.run(plan).pipe(

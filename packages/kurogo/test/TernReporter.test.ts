@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Result } from "effect"
 import * as Base64 from "effect/encoding/Base64"
-import { Assert, Reporter, Runner, Spec, TernReporter } from "kurogo/testing"
+import * as Assert from "effect/testing/Assert"
+import { Reporter, Runner, Spec, TernReporter } from "kurogo/testing"
 
 const ESC = "\u001b"
 const ST = "\u001b\\"
@@ -198,18 +199,21 @@ describe("TernReporter", () => {
       const plan = Runner.plan({
         specs: [
           Spec.suite("green suite", [
-            Spec.test("passes cleanly", () => Assert.strictEqual(2 + 2, 4)),
-            Spec.test("skipped case", () => Assert.isTrue(true)).pipe(Spec.skip("not ready"))
+            Spec.test("passes cleanly", () => Effect.sync(() => Assert.strictEquals(2 + 2, 4))),
+            Spec.test("skipped case", () => Effect.sync(() => Assert.isTrue(true))).pipe(Spec.skip("not ready"))
           ]),
           Spec.suite("outer", [
             Spec.suite("mixed suite", [
               Spec.test("flaky pass", () =>
                 Effect.gen(function*() {
                   flakyAttempt += 1
-                  if (flakyAttempt === 1) return yield* Assert.fail("transient")
-                  yield* Assert.isTrue(true)
+                  if (flakyAttempt === 1) Assert.fail("transient")
+                  Assert.isTrue(true)
                 })).pipe(Spec.retry(1)),
-              Spec.test("diff failure", () => Spec.step("compare", Assert.equal({ ok: false }, { ok: true })))
+              Spec.test(
+                "diff failure",
+                () => Spec.step("compare", Effect.sync(() => Assert.equals({ ok: false }, { ok: true })))
+              )
             ])
           ])
         ]
@@ -500,7 +504,7 @@ describe("TernReporter", () => {
       const prev = process.env.TERM_PROGRAM
       try {
         process.env.TERM_PROGRAM = "xterm-256color"
-        const plan = Runner.plan({ specs: [Spec.test("ok", () => Assert.isTrue(true))] })
+        const plan = Runner.plan({ specs: [Spec.test("ok", () => Effect.sync(() => Assert.isTrue(true)))] })
         yield* Runner.run(plan).pipe(Effect.provide(TernReporter.auto({ fallback })))
       } finally {
         if (prev === undefined) {
@@ -539,8 +543,8 @@ describe("TernReporter", () => {
       const passingRaw: Array<string> = []
       const passingPlan = Runner.plan({
         specs: [
-          Spec.test("one", () => Assert.isTrue(true)),
-          Spec.test("two", () => Assert.strictEqual(1 + 1, 2))
+          Spec.test("one", () => Effect.sync(() => Assert.isTrue(true))),
+          Spec.test("two", () => Effect.sync(() => Assert.strictEquals(1 + 1, 2)))
         ]
       })
       yield* Runner.run(passingPlan).pipe(
