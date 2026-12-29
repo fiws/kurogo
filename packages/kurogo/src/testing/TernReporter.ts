@@ -1626,7 +1626,7 @@ export const layer = (
             return
           }
           case "FixtureBuilt": {
-            if (event.tier !== "run" && event.tier !== "suite") return
+            if (event.tier !== "global" && event.tier !== "worker" && event.tier !== "suite") return
             yield* ensureOpened(0)
             const info = yield* Ref.modify(stateRef, (s) => {
               const nextItem = s.itemSeq + 1
@@ -1673,7 +1673,14 @@ export const layer = (
                   k: "row",
                   p: { gap: "sm", align: "center", shrink: 0 },
                   c: [
-                    { id: `${info.id}.t`, k: "badge", p: { text: event.tier, tone: "neutral" } },
+                    {
+                      id: `${info.id}.t`,
+                      k: "badge",
+                      p: {
+                        text: event.workerId !== undefined ? `${event.tier} · w${event.workerId}` : event.tier,
+                        tone: "neutral"
+                      }
+                    },
                     {
                       id: `${info.id}.d`,
                       k: "text",
@@ -1776,7 +1783,13 @@ export const layer = (
               ] as const
             })
             const prefix = event.branch !== undefined ? `${event.branch} › ` : ""
-            const card = buildFailureCard(info.id, `Fixture failed: ${prefix}${event.fixtureId}`, event.failure, cwd)
+            const workerSuffix = event.workerId !== undefined ? ` [w${event.workerId}]` : ""
+            const card = buildFailureCard(
+              info.id,
+              `Fixture failed: ${prefix}${event.fixtureId}${workerSuffix}`,
+              event.failure,
+              cwd
+            )
             const ops: Array<TspOp> = []
             if (info.createSection) {
               ops.push([

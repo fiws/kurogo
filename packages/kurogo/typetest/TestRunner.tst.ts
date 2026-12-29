@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, pipe, Schedule, Schema } from "effect"
 import type * as HttpServer from "effect/http/HttpServer"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
+import { Rpc, type RpcClient, type RpcClientError, RpcGroup, RpcMiddleware } from "effect/rpc"
 import type * as Stream from "effect/Stream"
 import * as Assert from "effect/testing/Assert"
 import type * as TestClock from "effect/testing/TestClock"
@@ -24,14 +25,18 @@ declare const foreignCase: Case.Case<
   never
 >
 
-declare const dbRunFixture: Fixture.Fixture<Db, never, never, "run", "any">
-declare const cacheRunFixture: Fixture.Fixture<Cache, never, never, "run", "any">
+declare const dbGlobalFixture: Fixture.Fixture<Db, never, never, "global", "any">
+declare const dbGlobalNeedsFs: Fixture.Fixture<Db, never, FsDep, "global", "live">
+declare const cacheGlobalNeedsDb: Fixture.Fixture<Cache, never, Db, "global", "any">
+declare const dbWorkerFixture: Fixture.Fixture<Db, never, never, "worker", "any">
+declare const cacheWorkerFixture: Fixture.Fixture<Cache, never, never, "worker", "any">
 declare const dbAttemptFixture: Fixture.Fixture<Db, never, never, "attempt", "any">
 declare const cacheSuiteNeedsDb: Fixture.Fixture<Cache, never, Db, "suite", "any">
-declare const cacheRunNeedsDb: Fixture.Fixture<Cache, never, Db, "run", "any">
-declare const poolFixture: Fixture.Fixture<BrowserPool.BrowserPool, never, never, "run", "live">
-declare const appServerFixture: Fixture.Fixture<AppServer.AppServer, never, never, "run", "live">
-declare const anyAppServerFixture: Fixture.Fixture<AppServer.AppServer, never, never, "run", "any">
+declare const cacheWorkerNeedsDb: Fixture.Fixture<Cache, never, Db, "worker", "any">
+declare const poolFixture: Fixture.Fixture<BrowserPool.BrowserPool, never, never, "worker", "live">
+declare const appServerGlobalFixture: Fixture.Fixture<AppServer.AppServer, never, never, "global", "live">
+declare const appServerWorkerFixture: Fixture.Fixture<AppServer.AppServer, never, never, "worker", "live">
+declare const anyAppServerFixture: Fixture.Fixture<AppServer.AppServer, never, never, "global", "any">
 declare const dbLayerNeedingFs: Layer.Layer<Db, never, FsDep>
 declare const cacheOnlyLayer: Layer.Layer<Cache>
 declare const cond: boolean
@@ -47,7 +52,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(needsDb).type.toBe<Spec.Spec<Db, "any">>()
     expect(Spec.runnable).type.not.toBeCallableWith(needsDb)
 
-    const closed = needsDb.pipe(Spec.provide(dbRunFixture))
+    const closed = needsDb.pipe(Spec.provide(dbWorkerFixture))
     expect(closed).type.toBe<Spec.Spec<never, "any">>()
     expect(Spec.runnable(closed)).type.toBe<Spec.Spec<never, "any">>()
   })
@@ -119,31 +124,205 @@ describe("kurogo/testing compile-time guarantees", () => {
     Spec.propSync("unannotated bool prop", [Schema.Int], (n) => n === n)
   })
 
-  it("enforces four-tier ordering on Fixture.provide, provideMerge, and union tiers", () => {
-    const valid = cacheSuiteNeedsDb.pipe(Fixture.provide(dbRunFixture))
+  it("enforces five-tier ordering on Fixture.provide, provideMerge, and union tiers", () => {
+    const globalFromGlobal = cacheGlobalNeedsDb.pipe(Fixture.provide(dbGlobalFixture))
+    expect(globalFromGlobal).type.toBe<Fixture.Fixture<Cache, never, never, "global", "any">>()
+
+    const workerFromGlobal = cacheWorkerNeedsDb.pipe(Fixture.provide(dbGlobalFixture))
+    expect(workerFromGlobal).type.toBe<Fixture.Fixture<Cache, never, never, "worker", "any">>()
+
+    const valid = cacheSuiteNeedsDb.pipe(Fixture.provide(dbWorkerFixture))
     expect(valid).type.toBe<Fixture.Fixture<Cache, never, never, "suite", "any">>()
 
-    const merged = cacheSuiteNeedsDb.pipe(Fixture.provideMerge(dbRunFixture))
+    const merged = cacheSuiteNeedsDb.pipe(Fixture.provideMerge(dbWorkerFixture))
     expect(merged).type.toBe<Fixture.Fixture<Db | Cache, never, never, "suite", "any">>()
 
-    expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(cacheRunNeedsDb)
+    const mergedGlobalWorker = cacheWorkerNeedsDb.pipe(Fixture.provideMerge(dbGlobalFixture))
+    expect(mergedGlobalWorker).type.toBe<Fixture.Fixture<Db | Cache, never, never, "worker", "any">>()
+
+    // Global fixtures cannot depend on worker, suite, test, or attempt fixtures
+    expect(Fixture.provide(dbWorkerFixture)).type.not.toBeCallableWith(cacheGlobalNeedsDb)
+    expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(cacheGlobalNeedsDb)
+    expect(Fixture.provideMerge(dbWorkerFixture)).type.not.toBeCallableWith(cacheGlobalNeedsDb)
+
+    expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(cacheWorkerNeedsDb)
     expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(cacheSuiteNeedsDb)
-    expect(Fixture.provideMerge(dbAttemptFixture)).type.not.toBeCallableWith(cacheRunNeedsDb)
+    expect(Fixture.provideMerge(dbAttemptFixture)).type.not.toBeCallableWith(cacheWorkerNeedsDb)
 
     // Union tiers must remain sound
-    expect<Fixture.TierOrder<"run" | "attempt", "suite">>().type.not.toBeAssignableFrom<unknown>()
+    expect<Fixture.TierOrder<"global" | "worker", "global">>().type.not.toBeAssignableFrom<unknown>()
+    expect<Fixture.TierOrder<"worker" | "attempt", "suite">>().type.not.toBeAssignableFrom<unknown>()
     expect<Fixture.MergeClock<"any" | "live", "virtual">>().type.toBe<never>()
     expect<Fixture.Fixture.Out<never>>().type.toBe<never>()
     expect<Fixture.Fixture.In<never>>().type.toBe<never>()
   })
 
-  it("anchors Fixture.override Out from target and propagates replacement In requirements", () => {
-    const validOverride = Fixture.override(dbRunFixture, dbLayerNeedingFs)
-    expect(validOverride).type.toBe<Fixture.FixtureOverride<Db, never, FsDep, "run", "any">>()
+  it("types Fixture.global, Fixture.globalSetup, Fixture.globalRpc, and Fixture.WorkerInfo", () => {
+    // WorkerInfo is an ambient Context.Reference and adds zero service requirements
+    const readsWorkerInfo = Spec.test("reads worker info", () =>
+      Effect.gen(function*() {
+        const info = yield* Fixture.WorkerInfo
+        Assert.strictEquals(typeof info.index, "number")
+        Assert.strictEquals(typeof info.count, "number")
+      }))
+    expect(readsWorkerInfo).type.toBe<Spec.Spec<never, "any">>()
+
+    // Fixture.global infers data from schema, strips Scope, and propagates RSetup | RLayer | ESetup | ELayer
+    const globalDb = Fixture.global("typetest/global-db", {
+      schema: Schema.Struct({ url: Schema.String }),
+      setup: Effect.acquireRelease(
+        Effect.map(FsDep, (fs) => ({ url: fs.read() })),
+        () => Effect.void
+      ),
+      layer: (data) => Layer.succeed(Db, { query: () => Effect.succeed(data.url) })
+    })
+    expect(globalDb).type.toBe<Fixture.Fixture<Db, Schema.SchemaError, FsDep, "global", "any">>()
+
+    const globalWithLayerDep = Fixture.global("typetest/global-layer-dep", {
+      schema: Schema.Struct({ url: Schema.String }),
+      setup: Effect.succeed({ url: "http://127.0.0.1:5432" }).pipe(
+        Effect.flatMap((v) => (cond ? Effect.succeed(v) : Effect.fail("setup-err" as const)))
+      ),
+      layer: (data) =>
+        Layer.effect(
+          Db,
+          Effect.gen(function*() {
+            const fs = yield* FsDep
+            if (cond) return yield* Effect.fail("layer-err" as const)
+            return { query: () => Effect.succeed(`${data.url}:${fs.read()}`) }
+          })
+        )
+    })
+    expect(globalWithLayerDep).type.toBe<
+      Fixture.Fixture<Db, "setup-err" | "layer-err" | Schema.SchemaError, FsDep, "global", "any">
+    >()
+
+    const globalDbLive = Fixture.global(
+      "typetest/global-db-live",
+      {
+        schema: Schema.Struct({ url: Schema.String }),
+        setup: Effect.succeed({ url: "http://127.0.0.1:5432" }),
+        layer: (data) => Layer.succeed(Db, { query: () => Effect.succeed(data.url) })
+      },
+      { clock: "live" }
+    )
+    expect(globalDbLive).type.toBe<Fixture.Fixture<Db, Schema.SchemaError, never, "global", "live">>()
+
+    // Mismatched setup return type against schema is rejected
+    expect(Fixture.global).type.not.toBeCallableWith("typetest/bad-schema", {
+      schema: Schema.Struct({ url: Schema.String }),
+      setup: Effect.succeed({ url: 123 }),
+      layer: () => Layer.empty
+    })
+
+    // Fixture.globalSetup returns Out = never, strips Scope, preserves R, rejects capacity & worker upstreams
+    const setupEffect = Effect.acquireRelease(
+      Effect.map(FsDep, (fs) => fs.read()),
+      () => Effect.void
+    )
+    const migrate = Fixture.globalSetup("typetest/migrate", setupEffect)
+    expect(migrate).type.toBe<Fixture.Fixture<never, never, FsDep, "global", "any">>()
+    expect(Fixture.provide(dbWorkerFixture)).type.not.toBeCallableWith(migrate)
+    expect(Fixture.globalSetup).type.not.toBeCallableWith("typetest/migrate-cap", Effect.void, {
+      capacity: { _tag: "Exclusive" }
+    })
+
+    const migrateLive = Fixture.globalSetup("typetest/migrate-live", Effect.void, { clock: "live" })
+    expect(migrateLive).type.toBe<Fixture.Fixture<never, never, never, "global", "live">>()
+
+    // Fixture.globalRpc is always "live", supports both `layer` and `service` shorthand,
+    // and subtracts handlers-provided RpcMiddleware from In
+    const PoolRpcs = RpcGroup.make(
+      Rpc.make("checkout", { success: Schema.String })
+    )
+    class PoolClientService extends Context.Service<
+      PoolClientService,
+      RpcClient.FromGroup<typeof PoolRpcs, RpcClientError.RpcClientError>
+    >()("typetest/PoolClientService") {}
+
+    class BadPoolClientNoRpcError extends Context.Service<
+      BadPoolClientNoRpcError,
+      RpcClient.FromGroup<typeof PoolRpcs>
+    >()("typetest/BadPoolClientNoRpcError") {}
+
+    const poolHandlers = PoolRpcs.toLayer({
+      checkout: () => Effect.map(FsDep, (fs) => fs.read())
+    })
+
+    const rpcViaLayer = Fixture.globalRpc("typetest/rpc-layer", {
+      rpcs: PoolRpcs,
+      handlers: poolHandlers,
+      layer: (client) => Layer.succeed(Db, { query: () => client.checkout().pipe(Effect.orDie) })
+    })
+    expect(rpcViaLayer).type.toBe<Fixture.Fixture<Db, never, FsDep, "global", "live">>()
+
+    // globalRpc is always "live" so combining directly with virtual TestClock fails at compile time
+    const virtualTest = Spec.test("v", () => Effect.void).pipe(Spec.provide(Fixture.testClock()))
+    expect(Spec.provide(rpcViaLayer)).type.not.toBeCallableWith(virtualTest)
+
+    const rpcViaService = Fixture.globalRpc("typetest/rpc-service", {
+      rpcs: PoolRpcs,
+      handlers: poolHandlers,
+      service: PoolClientService
+    })
+    expect(rpcViaService).type.toBe<Fixture.Fixture<PoolClientService, never, FsDep, "global", "live">>()
+
+    // Bundling server RpcMiddleware inside handlers eliminates it from Fixture.In
+    class AuditMiddleware extends RpcMiddleware.Service<AuditMiddleware>()("typetest/AuditMiddleware") {}
+    const AuditedRpcs = PoolRpcs.middleware(AuditMiddleware)
+    const auditLayer = Layer.succeed(
+      AuditMiddleware,
+      AuditMiddleware.of((effect) => effect)
+    )
+    const rpcWithBundledMiddleware = Fixture.globalRpc("typetest/rpc-mw", {
+      rpcs: AuditedRpcs,
+      handlers: Layer.merge(
+        AuditedRpcs.toLayer({ checkout: () => Effect.succeed("ok") }),
+        auditLayer
+      ),
+      layer: (client) => Layer.succeed(Db, { query: () => client.checkout().pipe(Effect.orDie) })
+    })
+    expect(rpcWithBundledMiddleware).type.toBe<Fixture.Fixture<Db, never, never, "global", "live">>()
+
+    // Missing handlers, wrong service shape, or service omitting RpcClientError MUST be rejected
+    expect(Fixture.globalRpc).type.not.toBeCallableWith("typetest/rpc-empty-handlers", {
+      rpcs: PoolRpcs,
+      handlers: Layer.empty,
+      service: PoolClientService
+    })
+    expect(Fixture.globalRpc).type.not.toBeCallableWith("typetest/rpc-bad-service", {
+      rpcs: PoolRpcs,
+      handlers: poolHandlers,
+      service: BadPoolClientNoRpcError
+    })
+    expect(Fixture.globalRpc).type.not.toBeCallableWith("typetest/rpc-wrong-service", {
+      rpcs: PoolRpcs,
+      handlers: poolHandlers,
+      service: Cache
+    })
+  })
+
+  it("anchors Fixture.override Out from target, supports Fixture replacements, and rejects raw Layers on global targets", () => {
+    const validOverride = Fixture.override(dbWorkerFixture, dbLayerNeedingFs)
+    expect(validOverride).type.toBe<Fixture.FixtureOverride<Db, never, FsDep, "worker", "any">>()
+
+    // Overriding a global fixture requires a global Fixture (raw Layers, wrong Out, and narrower Fixtures are rejected)
+    const validGlobalOverride = Fixture.override(dbGlobalFixture, dbGlobalNeedsFs)
+    expect(validGlobalOverride).type.toBe<Fixture.FixtureOverride<Db, never, FsDep, "global", "live">>()
+
+    expect(Fixture.override).type.not.toBeCallableWith(dbGlobalFixture, dbLayerNeedingFs)
+    expect(Fixture.override).type.not.toBeCallableWith(dbGlobalFixture, cacheGlobalNeedsDb)
+    expect(Fixture.override).type.not.toBeCallableWith(dbGlobalFixture, dbWorkerFixture)
+    expect(Fixture.override).type.not.toBeCallableWith(dbGlobalFixture, dbAttemptFixture)
+
+    // Overriding a worker fixture accepts a global or worker Fixture, rejecting narrower Fixtures
+    const workerWithGlobal = Fixture.override(dbWorkerFixture, dbGlobalNeedsFs)
+    expect(workerWithGlobal).type.toBe<Fixture.FixtureOverride<Db, never, FsDep, "global", "live">>()
+    expect(Fixture.override).type.not.toBeCallableWith(dbWorkerFixture, dbAttemptFixture)
 
     // Empty or wrong-service layers MUST be rejected at compile time
-    expect(Fixture.override).type.not.toBeCallableWith(dbRunFixture, Layer.empty)
-    expect(Fixture.override).type.not.toBeCallableWith(dbRunFixture, cacheOnlyLayer)
+    expect(Fixture.override).type.not.toBeCallableWith(dbWorkerFixture, Layer.empty)
+    expect(Fixture.override).type.not.toBeCallableWith(dbWorkerFixture, cacheOnlyLayer)
   })
 
   it("forbids mixing virtual TestClock with live browser fixtures across provide, provideEach, provideShared, beforeAll, beforeEach, and matrix", () => {
@@ -181,7 +360,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.provide(Fixture.testClock())).type.not.toBeCallableWith(liveViaProvideEach)
 
     // Spec.matrix supports multi-service provideMerge entries AND enforces ClockMode
-    const multiEntry = Fixture.provideMerge(poolFixture, appServerFixture)
+    const multiEntry = Fixture.provideMerge(poolFixture, appServerGlobalFixture)
     const needsBoth = Spec.test("needs both", () =>
       Effect.gen(function*() {
         const p = yield* BrowserPool.BrowserPool
@@ -209,11 +388,16 @@ describe("kurogo/testing compile-time guarantees", () => {
     // Non-HTML case rejected by PlayFixture.workbench
     expect(PlayFixture.workbench).type.not.toBeCallableWith(foreignCase)
 
-    // Both "live" and "any" AppServer fixtures work with withAppServer & workbenchFromServer
+    // Both "live" and "any" global/worker AppServer fixtures work with withAppServer & workbenchFromServer
     const withAny = poolFixture.pipe(PlayFixture.withAppServer(anyAppServerFixture))
-    expect(withAny).type.toBe<Fixture.Fixture<BrowserPool.BrowserPool, never, never, "run", "live">>()
+    expect(withAny).type.toBe<Fixture.Fixture<BrowserPool.BrowserPool, never, never, "worker", "live">>()
+    // Global AppServer narrows to "worker" tier in workbenchFromServer (avoiding tier inversion against BrowserPool)
     const wbAny = PlayFixture.workbenchFromServer(anyAppServerFixture)
-    expect(wbAny).type.toBe<Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live">>()
+    expect(wbAny).type.toBe<Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "worker", "live">>()
+    const wbGlobal = PlayFixture.workbenchFromServer(appServerGlobalFixture)
+    expect(wbGlobal).type.toBe<Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "worker", "live">>()
+    const wbWorker = PlayFixture.workbenchFromServer(appServerWorkerFixture)
+    expect(wbWorker).type.toBe<Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "worker", "live">>()
 
     const needsPool = Spec.suite("browser", [
       Spec.test("ok", () => Effect.void)
@@ -247,7 +431,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(unprovidedPlan).type.toBe<Runner.RunPlan<BrowserPool.BrowserPool>>()
 
     // Spec.override introducing FsDep propagates into Spec and RunPlan<FsDep>
-    const fsOverride = Fixture.override(dbRunFixture, dbLayerNeedingFs)
+    const fsOverride = Fixture.override(dbWorkerFixture, dbLayerNeedingFs)
     const overriddenSpec = needsPool.pipe(Spec.provide(poolFixture), Spec.override(fsOverride))
     expect(overriddenSpec).type.toBe<Spec.Spec<FsDep, "live">>()
     const overriddenDirect = Spec.override(needsPool.pipe(Spec.provide(poolFixture)), fsOverride)
@@ -260,7 +444,7 @@ describe("kurogo/testing compile-time guarantees", () => {
       Spec.provide(poolFixture),
       Spec.matrix(
         {
-          real: Fixture.override(dbRunFixture, Layer.empty as unknown as Layer.Layer<Db>),
+          real: Fixture.override(dbWorkerFixture, Layer.empty as unknown as Layer.Layer<Db>),
           fs: fsOverride
         },
         { tagPrefix: "mode", concurrency: "sequential" }
@@ -276,7 +460,7 @@ describe("kurogo/testing compile-time guarantees", () => {
       }))
     const mixedMatrix = needsDb.pipe(
       Spec.matrix({
-        provided: dbRunFixture,
+        provided: dbWorkerFixture,
         overridden: fsOverride
       })
     )
@@ -307,7 +491,7 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(pipedStep).type.toBe<Effect.Effect<number>>()
 
     // Spec.matrix union fixture entry does not falsely eliminate services
-    const eitherFixture = cond ? dbRunFixture : cacheRunFixture
+    const eitherFixture = cond ? dbWorkerFixture : cacheWorkerFixture
     const needsDb = Spec.test("uses db", () =>
       Effect.gen(function*() {
         const db = yield* Db
@@ -333,37 +517,65 @@ describe("kurogo/testing compile-time guarantees", () => {
       throw new Error("boom")
     })
 
-    // Fixture.run accepts exported FixtureOptions<C> values
+    // Fixture.worker accepts exported FixtureOptions<C> values
     const opts: Fixture.FixtureOptions<"live"> = { clock: "live" }
-    const fromOpts = Fixture.run("db-opts", Layer.empty, opts)
-    expect(fromOpts).type.toBe<Fixture.Fixture<never, never, never, "run", "live" | "any">>()
+    const fromOpts = Fixture.worker("db-opts", Layer.empty, opts)
+    expect(fromOpts).type.toBe<Fixture.Fixture<never, never, never, "worker", "live" | "any">>()
   })
 
   it("checks Fixture.override unions & In, AppServer tier overloads, MergeClock unions, and PlayFixture.withAppServer any-clock pools", () => {
     // Fixture.override rejects Layer.empty and partial layers on union target
-    const unionTarget = cond ? dbRunFixture : cacheRunFixture
+    const unionTarget = cond ? dbWorkerFixture : cacheWorkerFixture
     expect(Fixture.override).type.not.toBeCallableWith(unionTarget, Layer.empty)
     expect(Fixture.override).type.not.toBeCallableWith(unionTarget, cacheOnlyLayer)
 
+    // Fixture.override rejects plain Layer AND narrower Fixture on union target that may be "global"
+    const maybeGlobalTarget = cond ? dbGlobalFixture : dbWorkerFixture
+    expect(Fixture.override).type.not.toBeCallableWith(maybeGlobalTarget, dbLayerNeedingFs)
+    expect(Fixture.override).type.not.toBeCallableWith(maybeGlobalTarget, dbWorkerFixture)
+    expect(Fixture.override).type.toBeCallableWith(maybeGlobalTarget, dbGlobalNeedsFs)
+
     // Fixture.override preserves replacement In2 even when target is widened in covariant In
-    const widenedTarget: Fixture.Fixture<Db, unknown, unknown, "run", "any"> = dbRunFixture
+    const widenedTarget: Fixture.Fixture<Db, unknown, unknown, "worker", "any"> = dbWorkerFixture
     const ov = Fixture.override(widenedTarget, dbLayerNeedingFs)
     const closedSpec = Spec.test("uses db", () => Effect.map(Db, (db) => Assert.defined(db)))
-      .pipe(Spec.provide(dbRunFixture))
+      .pipe(Spec.provide(dbWorkerFixture))
     const planWithWidenedOverride = Runner.plan({
       specs: closedSpec.pipe(Spec.override(ov))
     })
     expect(planWithWidenedOverride).type.toBe<Runner.RunPlan<FsDep>>()
 
-    // AppServer.inProcess & command optional/conditional tier produces T | "run" and rejects attempt upstreams
+    // AppServer.inProcess defaults to "worker" (opt-in "global") and command defaults to "global"
     const httpServerLayer = Layer.empty as unknown as Layer.Layer<HttpServer.HttpServer>
+    const defaultInProcess = AppServer.inProcess("api-default", httpServerLayer)
+    expect(defaultInProcess).type.toBe<
+      Fixture.Fixture<AppServer.AppServer, AppServer.ServerStartupError, never, "worker", "live">
+    >()
+    const globalInProcess = AppServer.inProcess("api-global", httpServerLayer, { tier: "global" })
+    expect(globalInProcess).type.toBe<
+      Fixture.Fixture<AppServer.AppServer, AppServer.ServerStartupError, never, "global", "live">
+    >()
     const maybeInProcess = AppServer.inProcess("api", httpServerLayer, {
       tier: cond ? "attempt" : undefined
     })
     expect(maybeInProcess).type.toBe<
-      Fixture.Fixture<AppServer.AppServer, AppServer.ServerStartupError, never, "attempt" | "run", "live">
+      Fixture.Fixture<AppServer.AppServer, AppServer.ServerStartupError, never, "attempt" | "worker", "live">
     >()
     expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(maybeInProcess)
+
+    const defaultCmd = AppServer.command("cmd-default", {
+      command: "node",
+      ready: { _tag: "Http", url: "http://127.0.0.1:3000" }
+    })
+    expect(defaultCmd).type.toBe<
+      Fixture.Fixture<
+        AppServer.AppServer,
+        AppServer.ServerStartupError,
+        ChildProcessSpawner.ChildProcessSpawner,
+        "global",
+        "live"
+      >
+    >()
 
     const cmdOpts: AppServer.CommandServerOptions<never, "attempt"> = {
       command: "node",
@@ -375,35 +587,43 @@ describe("kurogo/testing compile-time guarantees", () => {
         AppServer.AppServer,
         AppServer.ServerStartupError,
         ChildProcessSpawner.ChildProcessSpawner,
-        "attempt" | "run",
+        "attempt" | "global",
         "live"
       >
     >()
     expect(Fixture.provide(dbAttemptFixture)).type.not.toBeCallableWith(maybeCmd)
+
+    const extServer = AppServer.external("ext-api", "http://127.0.0.1:3000")
+    expect(extServer).type.toBe<
+      Fixture.Fixture<AppServer.AppServer, AppServer.ServerStartupError, never, "global", "live">
+    >()
 
     // MergeClock preserves "any" on union pairs
     expect<Fixture.MergeClock<"any" | "virtual", "any" | "virtual">>().type.toBe<"any" | "virtual">()
     expect<Fixture.MergeClock<"any" | "live", "any" | "live">>().type.toBe<"any" | "live">()
 
     // PlayFixture.withAppServer accepts "any"-clock BrowserPool while still rejecting "virtual"
-    const anyClockPool = Fixture.run("any-pool", Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>)
-    const virtualClockPool = Fixture.run(
+    const anyClockPool = Fixture.worker("any-pool", Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>)
+    const virtualClockPool = Fixture.worker(
       "virt-pool",
       Layer.empty as unknown as Layer.Layer<BrowserPool.BrowserPool>,
       { clock: "virtual" }
     )
-    const wiredAny = anyClockPool.pipe(PlayFixture.withAppServer(appServerFixture))
-    expect(wiredAny).type.toBe<Fixture.Fixture<BrowserPool.BrowserPool, never, never, "run", "live">>()
-    expect(PlayFixture.withAppServer(appServerFixture)).type.not.toBeCallableWith(virtualClockPool)
+    const wiredAny = anyClockPool.pipe(PlayFixture.withAppServer(appServerGlobalFixture))
+    expect(wiredAny).type.toBe<Fixture.Fixture<BrowserPool.BrowserPool, never, never, "worker", "live">>()
+    expect(PlayFixture.withAppServer(appServerGlobalFixture)).type.not.toBeCallableWith(virtualClockPool)
+    // Suite-tier AppServer cannot feed a worker-tier BrowserPool
+    const suiteServer = AppServer.inProcess("suite-api", httpServerLayer, { tier: "suite" })
+    expect(PlayFixture.withAppServer(suiteServer)).type.not.toBeCallableWith(anyClockPool)
 
     // Unbranded raw object literals cannot bypass Spec.override or Spec.matrix
-    expect(Spec.override).type.not.toBeCallableWith({ targetId: dbRunFixture.id, replacement: cacheRunFixture })
+    expect(Spec.override).type.not.toBeCallableWith({ targetId: dbWorkerFixture.id, replacement: cacheWorkerFixture })
     expect(Spec.override).type.not.toBeCallableWith(closedSpec, {
-      targetId: dbRunFixture.id,
-      replacement: cacheRunFixture
+      targetId: dbWorkerFixture.id,
+      replacement: cacheWorkerFixture
     })
     expect(Spec.matrix).type.not.toBeCallableWith({
-      bad: { targetId: dbRunFixture.id, replacement: cacheRunFixture }
+      bad: { targetId: dbWorkerFixture.id, replacement: cacheWorkerFixture }
     })
   })
 
@@ -580,7 +800,7 @@ describe("kurogo/testing compile-time guarantees", () => {
 
     // Runner.list returns Runner.ListReport (even for RunPlan<RPlatform> with platform requirements)
     const platformPlan = Runner.plan({
-      specs: simpleSpec.pipe(Spec.override(Fixture.override(dbRunFixture, dbLayerNeedingFs)))
+      specs: simpleSpec.pipe(Spec.override(Fixture.override(dbWorkerFixture, dbLayerNeedingFs)))
     })
     const listedDefault = Runner.list(plan)
     const listedFiltered = Runner.list(plan, multiOpts)

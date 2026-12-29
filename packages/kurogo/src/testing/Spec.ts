@@ -324,9 +324,9 @@ export interface MatrixOptions {
   readonly tagPrefix?: string | undefined
   /**
    * Whether matrix branches run one after another (`"sequential"`, tearing down
-   * each branch's run-level resources before starting the next) or concurrently
-   * (`"parallel"`). Defaults to `"sequential"` when any entry targets `"run"`
-   * tier, and `"parallel"` otherwise.
+   * each branch's global/worker-level resources before starting the next) or
+   * concurrently (`"parallel"`). Defaults to `"sequential"` when any entry
+   * targets `"global"` or `"worker"` tier, and `"parallel"` otherwise.
    */
   readonly concurrency?: "sequential" | "parallel" | undefined
 }
@@ -962,10 +962,10 @@ export const override: {
  * eliminating services provided by every entry, and enforcing
  * {@link Fixture.ClockMode} compatibility statically.
  *
- * Branches with `"run"`-tier entries execute sequentially by default, closing
- * each branch's run-level resources before starting the next. Branches with
- * only `"suite"`, `"test"`, or `"attempt"` entries run in parallel by default.
- * Override via `{ concurrency: "sequential" | "parallel" }`.
+ * Branches with `"global"` or `"worker"`-tier entries execute sequentially by
+ * default, closing each branch's global/worker resources before starting the
+ * next. Branches with only `"suite"`, `"test"`, or `"attempt"` entries run in
+ * parallel by default. Override via `{ concurrency: "sequential" | "parallel" }`.
  *
  * **Example** (Running a suite across Chromium and Firefox pools)
  *

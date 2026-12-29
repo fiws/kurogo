@@ -24,14 +24,14 @@
  *   readonly db: Database["Service"]
  * }>()("app/RequestTx") {}
  *
- * // Shared across the entire run with an explicit concurrency cap
- * const DbFixture = Fixture.run(
+ * // Shared once per worker with an explicit concurrency cap
+ * const DbFixture = Fixture.worker(
  *   "app/Database",
  *   Layer.succeed(Database, { query: () => Effect.succeed(["row-1"]) }),
  *   { capacity: { _tag: "Slots", permits: 4 } }
  * )
  *
- * // Built fresh on every test attempt, wired to the run-level database
+ * // Built fresh on every test attempt, wired to the worker-level database
  * const TxFixture = Fixture.attempt(
  *   "app/RequestTx",
  *   Layer.effect(RequestTx, Effect.map(Database, (db) => ({ db })))
@@ -50,12 +50,20 @@
  * @stability experimental
  * @since 0.1.0
  */
+import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
+import type * as Effect from "effect/Effect"
 import * as Function from "effect/Function"
 import type * as Inspectable from "effect/Inspectable"
-import type * as Layer from "effect/Layer"
+import * as Layer from "effect/Layer"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
+import type * as Rpc from "effect/rpc/Rpc"
+import type * as RpcClient from "effect/rpc/RpcClient"
+import type * as RpcClientError from "effect/rpc/RpcClientError"
+import type * as RpcGroup from "effect/rpc/RpcGroup"
+import type * as Schema from "effect/Schema"
+import type * as Scope from "effect/Scope"
 import * as TestClock from "effect/testing/TestClock"
 import * as TestConsole from "effect/testing/TestConsole"
 import type * as Types from "effect/Types"
@@ -72,13 +80,19 @@ export const FixtureTypeId = Ast.FixtureTypeId
 
 /**
  * Explicit lifecycle tier for a {@link Fixture}, ordered from longest-lived
- * (`"run"`) to shortest-lived (`"attempt"`).
+ * (`"global"`) to shortest-lived (`"attempt"`).
+ *
+ * - `"global"`: runs once across all worker processes (in the coordinator).
+ * - `"worker"`: runs once per worker process.
+ * - `"suite"`: runs once per enclosing suite.
+ * - `"test"`: runs once per logical test (preserved across retries).
+ * - `"attempt"`: rebuilt cleanly on every test execution and retry.
  *
  * @stability experimental
  * @category models
  * @since 0.1.0
  */
-export type Tier = "run" | "suite" | "test" | "attempt"
+export type Tier = "global" | "worker" | "suite" | "test" | "attempt"
 
 /**
  * Upstream lifecycle tiers allowed to feed a downstream `T`-tier fixture.
@@ -87,10 +101,44 @@ export type Tier = "run" | "suite" | "test" | "attempt"
  * @category utility types
  * @since 0.1.0
  */
-export type AllowedUpstream<T extends Tier> = T extends "run" ? "run"
-  : T extends "suite" ? "run" | "suite"
-  : T extends "test" ? "run" | "suite" | "test"
+export type AllowedUpstream<T extends Tier> = T extends "global" ? "global"
+  : T extends "worker" ? "global" | "worker"
+  : T extends "suite" ? "global" | "worker" | "suite"
+  : T extends "test" ? "global" | "worker" | "suite" | "test"
   : Tier
+
+/**
+ * Metadata describing the active worker process (`index` in `0..count-1`).
+ *
+ * Defaults to `{ index: 0, count: 1 }` in single-process runs without adding
+ * any service requirement to `Spec` or `Fixture` `R` channels.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface WorkerInfo {
+  readonly index: number
+  readonly count: number
+}
+
+/**
+ * Ambient `Context.Reference` exposing the current worker's 0-based `index`
+ * and total worker `count` (defaults to `{ index: 0, count: 1 }`).
+ *
+ * Ideal for per-worker isolation (such as Postgres schema `test_db_${index}`,
+ * temp directories, or pre-partitioned test accounts) without needing RPC.
+ *
+ * @stability experimental
+ * @category services
+ * @since 0.1.0
+ */
+export const WorkerInfo: Context.Reference<WorkerInfo> = Context.Reference<WorkerInfo>(
+  "kurogo/testing/WorkerInfo",
+  {
+    defaultValue: (): WorkerInfo => ({ index: 0, count: 1 })
+  }
+)
 
 /**
  * Shorter-lived of two lifecycle tiers.
@@ -381,34 +429,321 @@ export const isFixtureOverride = (u: unknown): u is FixtureOverride.Any =>
   Predicate.hasProperty(u, FixtureOverrideTypeId)
 
 /**
- * Declares a `"run"`-tier fixture built once across the entire test run (or
- * once per `Spec.matrix` branch) and torn down when it completes.
+ * Declares a `"global"`-tier fixture whose scoped `setup` runs **once across
+ * all worker processes** (in the coordinator), serializes its handle/config
+ * through `schema`, and hydrates `layer(data)` once per worker.
+ *
+ * **Example** (Starting a shared container once and hydrating a per-worker client)
+ *
+ * ```ts
+ * import { Context, Effect, Layer, Schema } from "effect"
+ * import { Fixture } from "kurogo/testing"
+ *
+ * class DbConfig extends Context.Service<DbConfig, { readonly url: string }>()("app/DbConfig") {}
+ *
+ * const GlobalDb = Fixture.global("app/Db", {
+ *   schema: Schema.Struct({ url: Schema.String }),
+ *   setup: Effect.acquireRelease(
+ *     Effect.succeed({ url: "postgres://127.0.0.1:5432/test" }),
+ *     () => Effect.void
+ *   ),
+ *   layer: (data) => Layer.succeed(DbConfig, data)
+ * })
+ *
+ * void GlobalDb
+ * ```
  *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const run: {
+export const global: {
+  <
+    S extends Schema.Constraint,
+    ESetup,
+    RSetup,
+    Out,
+    ELayer = never,
+    RLayer = never
+  >(
+    id: string,
+    config: {
+      readonly schema: S
+      readonly setup: Effect.Effect<Types.NoInfer<S["Type"]>, ESetup, RSetup>
+      readonly layer: (data: Types.NoInfer<S["Type"]>) => Layer.Layer<Out, ELayer, RLayer>
+    },
+    options?: FixtureOptions<never> | undefined
+  ): Fixture<
+    Out,
+    ESetup | ELayer | Schema.SchemaError,
+    Exclude<RSetup, Scope.Scope> | RLayer | S["EncodingServices"] | S["DecodingServices"],
+    "global",
+    "any"
+  >
+  <
+    S extends Schema.Constraint,
+    ESetup,
+    RSetup,
+    Out,
+    ELayer = never,
+    RLayer = never,
+    C extends ClockMode = "any"
+  >(
+    id: string,
+    config: {
+      readonly schema: S
+      readonly setup: Effect.Effect<Types.NoInfer<S["Type"]>, ESetup, RSetup>
+      readonly layer: (data: Types.NoInfer<S["Type"]>) => Layer.Layer<Out, ELayer, RLayer>
+    },
+    options: FixtureOptions<C> & { readonly clock: C }
+  ): Fixture<
+    Out,
+    ESetup | ELayer | Schema.SchemaError,
+    Exclude<RSetup, Scope.Scope> | RLayer | S["EncodingServices"] | S["DecodingServices"],
+    "global",
+    C
+  >
+  <
+    S extends Schema.Constraint,
+    ESetup,
+    RSetup,
+    Out,
+    ELayer = never,
+    RLayer = never,
+    C extends ClockMode = "any"
+  >(
+    id: string,
+    config: {
+      readonly schema: S
+      readonly setup: Effect.Effect<Types.NoInfer<S["Type"]>, ESetup, RSetup>
+      readonly layer: (data: Types.NoInfer<S["Type"]>) => Layer.Layer<Out, ELayer, RLayer>
+    },
+    options?: FixtureOptions<C> | undefined
+  ): Fixture<
+    Out,
+    ESetup | ELayer | Schema.SchemaError,
+    Exclude<RSetup, Scope.Scope> | RLayer | S["EncodingServices"] | S["DecodingServices"],
+    "global",
+    C | "any"
+  >
+} = (<
+  S extends Schema.Constraint,
+  ESetup,
+  RSetup,
+  Out,
+  ELayer = never,
+  RLayer = never,
+  C extends ClockMode = "any"
+>(
+  id: string,
+  config: {
+    readonly schema: S
+    readonly setup: Effect.Effect<Types.NoInfer<S["Type"]>, ESetup, RSetup>
+    readonly layer: (data: Types.NoInfer<S["Type"]>) => Layer.Layer<Out, ELayer, RLayer>
+  },
+  options?: FixtureOptions<C> | undefined
+): Fixture<
+  Out,
+  ESetup | ELayer | Schema.SchemaError,
+  Exclude<RSetup, Scope.Scope> | RLayer | S["EncodingServices"] | S["DecodingServices"],
+  "global",
+  C
+> =>
+  Ast.makeGlobalFixture(
+    id,
+    {
+      _tag: "Value",
+      schema: config.schema,
+      setup: config.setup as Effect.Effect<unknown, unknown, unknown>,
+      hydrate: config.layer as (data: unknown) => Layer.Layer<never, unknown, unknown>
+    },
+    options
+  )) as typeof global
+
+/**
+ * Declares a side-effect-only `"global"`-tier setup & teardown fixture running
+ * **once across all worker processes** (in the coordinator) without needing a
+ * service tag or schema (ideal for DB migrations, asset builds, or global
+ * seed/cleanup).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const globalSetup: {
+  <A, E = never, R = never>(
+    id: string,
+    effect: Effect.Effect<A, E, R>,
+    options?: Omit<FixtureOptions<never>, "capacity"> | undefined
+  ): Fixture<never, E, Exclude<R, Scope.Scope>, "global", "any">
+  <A, E = never, R = never, C extends ClockMode = "any">(
+    id: string,
+    effect: Effect.Effect<A, E, R>,
+    options: Omit<FixtureOptions<C>, "capacity"> & { readonly clock: C }
+  ): Fixture<never, E, Exclude<R, Scope.Scope>, "global", C>
+  <A, E = never, R = never, C extends ClockMode = "any">(
+    id: string,
+    effect: Effect.Effect<A, E, R>,
+    options?: Omit<FixtureOptions<C>, "capacity"> | undefined
+  ): Fixture<never, E, Exclude<R, Scope.Scope>, "global", C | "any">
+} = (<A, E = never, R = never, C extends ClockMode = "any">(
+  id: string,
+  effect: Effect.Effect<A, E, R>,
+  options?: Omit<FixtureOptions<C>, "capacity"> | undefined
+): Fixture<never, E, Exclude<R, Scope.Scope>, "global", C> =>
+  Ast.makeGlobalFixture(
+    id,
+    {
+      _tag: "Setup",
+      effect: effect as Effect.Effect<unknown, unknown, unknown>
+    },
+    options
+  )) as typeof globalSetup
+
+/**
+ * Declares a stateful `"global"`-tier Effect RPC service whose `handlers` run
+ * **once in the coordinator** while each worker receives a typed `RpcClient`
+ * hydrated via `layer(client)` (or bound directly to `service`).
+ *
+ * Always uses the `"live"` clock domain because RPC calls execute across a
+ * live coordinator boundary (in single-process runs, calls serialize in-memory
+ * over NDJSON without opening a socket).
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const globalRpc: {
+  <
+    Rpcs extends Rpc.Any,
+    Out,
+    MProvided = never,
+    EHandlers = never,
+    RHandlers = never,
+    ELayer = never,
+    RLayer = never
+  >(
+    id: string,
+    config: {
+      readonly rpcs: RpcGroup.RpcGroup<Rpcs>
+      readonly handlers: Layer.Layer<Rpc.ToHandler<Types.NoInfer<Rpcs>> | MProvided, EHandlers, RHandlers>
+      readonly layer: (
+        client: RpcClient.RpcClient<Types.NoInfer<Rpcs>, RpcClientError.RpcClientError>
+      ) => Layer.Layer<Out, ELayer, RLayer>
+    },
+    options?: Omit<FixtureOptions<"live">, "clock"> | undefined
+  ): Fixture<
+    Out,
+    EHandlers | ELayer,
+    | RHandlers
+    | RLayer
+    | Exclude<Rpc.Middleware<Rpcs>, MProvided>
+    | Rpc.MiddlewareClient<Rpcs>
+    | Rpc.ServicesServer<Rpcs>
+    | Rpc.ServicesClient<Rpcs>,
+    "global",
+    "live"
+  >
+  <
+    Rpcs extends Rpc.Any,
+    I,
+    S,
+    MProvided = never,
+    EHandlers = never,
+    RHandlers = never
+  >(
+    id: string,
+    config: {
+      readonly rpcs: RpcGroup.RpcGroup<Rpcs>
+      readonly handlers: Layer.Layer<Rpc.ToHandler<Types.NoInfer<Rpcs>> | MProvided, EHandlers, RHandlers>
+      readonly service:
+        & Context.Key<I, S>
+        & (RpcClient.RpcClient<Types.NoInfer<Rpcs>, RpcClientError.RpcClientError> extends S ? unknown : {
+          readonly __rpcServiceError: "Service shape must accept RpcClient<Rpcs, RpcClientError>"
+        })
+    },
+    options?: Omit<FixtureOptions<"live">, "clock"> | undefined
+  ): Fixture<
+    I,
+    EHandlers,
+    | RHandlers
+    | Exclude<Rpc.Middleware<Rpcs>, MProvided>
+    | Rpc.MiddlewareClient<Rpcs>
+    | Rpc.ServicesServer<Rpcs>
+    | Rpc.ServicesClient<Rpcs>,
+    "global",
+    "live"
+  >
+} = (<
+  Rpcs extends Rpc.Any,
+  Out,
+  MProvided = never,
+  EHandlers = never,
+  RHandlers = never,
+  ELayer = never,
+  RLayer = never
+>(
+  id: string,
+  config:
+    | {
+      readonly rpcs: RpcGroup.RpcGroup<Rpcs>
+      readonly handlers: Layer.Layer<Rpc.ToHandler<Rpcs> | MProvided, EHandlers, RHandlers>
+      readonly layer: (
+        client: RpcClient.RpcClient<Rpcs, RpcClientError.RpcClientError>
+      ) => Layer.Layer<Out, ELayer, RLayer>
+    }
+    | {
+      readonly rpcs: RpcGroup.RpcGroup<Rpcs>
+      readonly handlers: Layer.Layer<Rpc.ToHandler<Rpcs> | MProvided, EHandlers, RHandlers>
+      readonly service: Context.Key<Out, unknown>
+    },
+  options?: Omit<FixtureOptions<"live">, "clock"> | undefined
+): Fixture<Out, EHandlers | ELayer, RHandlers | RLayer, "global", "live"> => {
+  const hydrate: (client: unknown) => Layer.Layer<never, unknown, unknown> = "layer" in config
+    ? (config.layer as (client: unknown) => Layer.Layer<never, unknown, unknown>)
+    : (client: unknown) => Layer.succeed(config.service, client) as unknown as Layer.Layer<never, unknown, unknown>
+
+  return Ast.makeGlobalFixture(
+    id,
+    {
+      _tag: "Rpc",
+      rpcs: config.rpcs,
+      handlers: config.handlers as unknown as Layer.Layer<never, unknown, unknown>,
+      hydrate
+    },
+    { ...options, clock: "live" }
+  )
+}) as typeof globalRpc
+
+/**
+ * Declares a `"worker"`-tier fixture built once per worker process (or once
+ * per `Spec.matrix` branch) and torn down when the worker completes.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const worker: {
   <Out, E = never, In = never>(
     id: string,
     layer: Layer.Layer<Out, E, In>,
     options?: FixtureOptions<never> | undefined
-  ): Fixture<Out, E, In, "run", "any">
+  ): Fixture<Out, E, In, "worker", "any">
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
     options: FixtureOptions<C> & { readonly clock: C }
-  ): Fixture<Out, E, In, "run", C>
+  ): Fixture<Out, E, In, "worker", C>
   <Out, E = never, In = never, C extends ClockMode = "any">(
     id: string,
     layer: Layer.Layer<Out, E, In>,
     options?: FixtureOptions<C> | undefined
-  ): Fixture<Out, E, In, "run", C | "any">
+  ): Fixture<Out, E, In, "worker", C | "any">
 } = <Out, E = never, In = never, C extends ClockMode = "any">(
   id: string,
   layer: Layer.Layer<Out, E, In>,
   options?: FixtureOptions<C> | undefined
-): Fixture<Out, E, In, "run", C> => Ast.makeTierFixture("run", id, layer, options)
+): Fixture<Out, E, In, "worker", C> => Ast.makeTierFixture("worker", id, layer, options)
 
 /**
  * Declares a `"suite"`-tier fixture built once per enclosing spec subtree.
@@ -616,16 +951,77 @@ export const provideMerge: {
  * `Out` is anchored strictly from `target` via `Types.NoInfer<Out>`, rejecting
  * `Layer.empty` or mismatched service replacements at compile time.
  *
+ * For `"global"` targets, `replacement` must be a `"global"` {@link Fixture}
+ * (plain `Layer`s cannot serialize across worker processes). For narrower
+ * tiers, `replacement` may be either a plain `Layer` or a {@link Fixture} of
+ * the same or wider tier.
+ *
  * @stability experimental
  * @category combinators
  * @since 0.1.0
  */
-export const override = <F extends Fixture.Any, E2, In2>(
+export const override: {
+  <
+    F extends Fixture.Any,
+    E2,
+    In2,
+    T2 extends Tier,
+    C2 extends ClockMode
+  >(
+    target: F,
+    replacement:
+      & Fixture<Fixture.Out<Types.NoInfer<F>>, E2, In2, T2, C2>
+      & TierOrder<T2, Fixture.TierOf<Types.NoInfer<F>>>,
+    options?: Pick<FixtureOptions<C2>, "capacity" | "buildTimeout" | "teardownTimeout"> | undefined
+  ): FixtureOverride<Fixture.Out<F>, E2, In2, T2, C2>
+  <
+    F extends Fixture<never, unknown, unknown, Exclude<Tier, "global">, ClockMode>,
+    E2,
+    In2
+  >(
+    target: F,
+    replacement: Layer.Layer<Fixture.Out<Types.NoInfer<F>>, E2, In2>,
+    options?: Pick<FixtureOptions<Fixture.ClockOf<F>>, "capacity" | "buildTimeout" | "teardownTimeout"> | undefined
+  ): FixtureOverride<Fixture.Out<F>, E2, In2, Fixture.TierOf<F>, Fixture.ClockOf<F>>
+} = (<F extends Fixture.Any, E2, In2>(
   target: F,
-  replacement: Layer.Layer<Fixture.Out<Types.NoInfer<F>>, E2, In2>,
-  options?: Pick<FixtureOptions<Fixture.ClockOf<F>>, "capacity" | "buildTimeout" | "teardownTimeout"> | undefined
-): FixtureOverride<Fixture.Out<F>, E2, In2, Fixture.TierOf<F>, Fixture.ClockOf<F>> => {
+  replacement: Fixture.Any | Layer.Layer<Fixture.Out<Types.NoInfer<F>>, E2, In2>,
+  options?: Pick<FixtureOptions<ClockMode>, "capacity" | "buildTimeout" | "teardownTimeout"> | undefined
+): FixtureOverride.Any => {
   const targetInternal = Ast.getFixtureInternal(target)
+  if (isFixture(replacement)) {
+    const replacementInternal = Ast.getFixtureInternal(replacement)
+    if (Ast.TierRank[replacementInternal.tier] > Ast.TierRank[targetInternal.tier]) {
+      throw new TypeError(
+        `Fixture.override: cannot replace "${targetInternal.tier}" fixture "${targetInternal.id}" with narrower "${replacementInternal.tier}" fixture "${replacementInternal.id}"`
+      )
+    }
+    const cloned: Ast.FixtureInternal = {
+      ...replacementInternal,
+      id: target.id,
+      capacity: options?.capacity ?? replacementInternal.capacity,
+      ...(options?.buildTimeout !== undefined
+        ? { buildTimeout: options.buildTimeout }
+        : replacementInternal.buildTimeout !== undefined
+        ? { buildTimeout: replacementInternal.buildTimeout }
+        : {}),
+      ...(options?.teardownTimeout !== undefined
+        ? { teardownTimeout: options.teardownTimeout }
+        : replacementInternal.teardownTimeout !== undefined
+        ? { teardownTimeout: replacementInternal.teardownTimeout }
+        : {})
+    }
+    return {
+      [FixtureOverrideTypeId]: FixtureOverrideTypeId,
+      targetId: target.id,
+      replacement: Ast.makeFixtureObject(cloned)
+    }
+  }
+  if (targetInternal.tier === "global") {
+    throw new TypeError(
+      `Fixture.override: cannot replace "global" fixture "${targetInternal.id}" with a plain Layer; pass a "global" Fixture instead`
+    )
+  }
   const replacementFixture = Ast.makeTierFixture<
     Fixture.Out<F>,
     E2,
@@ -656,7 +1052,7 @@ export const override = <F extends Fixture.Any, E2, In2>(
     targetId: target.id,
     replacement: replacementFixture
   }
-}
+}) as typeof override
 
 /**
  * Attempt-scoped deterministic `TestClock` fixture (`ClockMode = "virtual"`).

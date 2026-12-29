@@ -52,7 +52,7 @@ const TodoCases = Case.make(TodoItem, {
 })
 
 const makeMockPoolFixture = (id: string, onNavigate?: (url: string) => void) =>
-  Fixture.run(
+  Fixture.worker(
     id,
     Layer.unwrap(
       Effect.map(
@@ -128,7 +128,9 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         Spec.provide(pool)
       )
 
-      // Provide BrowserPool outside Workbench (proves run-tier Workbench receives outer BrowserPool!)
+      // Provide BrowserPool outside Workbench (proves worker-tier Workbench receives outer BrowserPool while clamping global AppServer!)
+      Assert.strictEquals(fakeServer.tier, "global")
+      Assert.strictEquals(wb.tier, "worker")
       const report = yield* Runner.run(Runner.plan({ specs: inner })).pipe(Effect.provide(Reporter.silent))
 
       Assert.strictEquals(report.passed, 1)
@@ -318,7 +320,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
   Spec.test("flags unconsumed side-effecting Spec.beforeEach Dialogs.expect at Play scope end", () =>
     Effect.gen(function*() {
-      const dialogMockFixture = Fixture.run(
+      const dialogMockFixture = Fixture.worker(
         "pilot/DialogMockPool",
         Layer.unwrap(
           Effect.map(
@@ -363,7 +365,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         }
       })
 
-      const hungScreenshotPool = Fixture.run(
+      const hungScreenshotPool = Fixture.worker(
         "pilot/HungScreenshotPool",
         Layer.unwrap(
           Effect.map(
@@ -485,7 +487,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
   Spec.test("deep-merges extraHeaders, accumulates initScripts in order before navigation, and preserves base waitUntil in PlayPreset.extend", () =>
     Effect.gen(function*() {
       const commands: Array<SentCommand> = []
-      const dclOnlyPool = Fixture.run(
+      const dclOnlyPool = Fixture.worker(
         "pilot/PlayPresetExtendPool",
         Layer.unwrap(
           Effect.map(

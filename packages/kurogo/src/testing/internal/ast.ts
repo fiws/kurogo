@@ -1,10 +1,12 @@
 import type * as Duration from "effect/Duration"
 import type * as Effect from "effect/Effect"
 import * as Inspectable from "effect/Inspectable"
-import type * as Layer from "effect/Layer"
+import * as Layer from "effect/Layer"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
+import type * as RpcGroup from "effect/rpc/RpcGroup"
 import type * as Schedule from "effect/Schedule"
+import type * as Schema from "effect/Schema"
 import type * as BrowserContext from "../../BrowserContext.ts"
 import * as Intercept from "../../Intercept.ts"
 import * as InternalEncoding from "../../internal/encoding.ts"
@@ -32,11 +34,31 @@ const SpecNodeSymbol = Symbol.for("kurogo/testing/SpecNode")
 
 /** @internal */
 export const TierRank: Readonly<Record<Fixture.Tier, number>> = {
-  run: 0,
-  suite: 1,
-  test: 2,
-  attempt: 3
+  global: 0,
+  worker: 1,
+  suite: 2,
+  test: 3,
+  attempt: 4
 }
+
+/** @internal */
+export type GlobalFixtureKind =
+  | {
+    readonly _tag: "Value"
+    readonly schema: Schema.Constraint
+    readonly setup: Effect.Effect<unknown, unknown, unknown>
+    readonly hydrate: (data: unknown) => Layer.Layer<never, unknown, unknown>
+  }
+  | {
+    readonly _tag: "Setup"
+    readonly effect: Effect.Effect<unknown, unknown, unknown>
+  }
+  | {
+    readonly _tag: "Rpc"
+    readonly rpcs: RpcGroup.RpcGroup<any>
+    readonly handlers: Layer.Layer<never, unknown, unknown>
+    readonly hydrate: (client: unknown) => Layer.Layer<never, unknown, unknown>
+  }
 
 /** @internal */
 export type PlayFailureHook = (context: Play.FailureContext) => Effect.Effect<void, unknown, unknown>
@@ -69,6 +91,7 @@ export interface FixtureInternal {
   readonly buildTimeoutGraceMs?: number | undefined
   readonly teardownTimeout?: Duration.Input | undefined
   readonly layer: Layer.Layer<never, unknown, unknown>
+  readonly globalKind?: GlobalFixtureKind | undefined
   readonly upstreams: ReadonlyArray<FixtureUpstreamEdge>
   readonly playPreset?: PlayPresetConfig | undefined
   readonly isTestClock?: boolean | undefined
@@ -381,6 +404,7 @@ export const makeTierFixtureInternal = <
     readonly buildTimeoutGraceMs?: number | undefined
     readonly upstreams?: ReadonlyArray<FixtureUpstreamEdge> | undefined
     readonly playPreset?: PlayPresetConfig | undefined
+    readonly globalKind?: GlobalFixtureKind | undefined
   } | undefined
 ): FixtureInternal => ({
   id,
@@ -392,10 +416,34 @@ export const makeTierFixtureInternal = <
   ...(extra?.buildTimeoutGraceMs !== undefined ? { buildTimeoutGraceMs: extra.buildTimeoutGraceMs } : {}),
   ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {}),
   layer,
+  ...(extra?.globalKind !== undefined ? { globalKind: extra.globalKind } : {}),
   upstreams: extra?.upstreams ?? [],
   ...(extra?.playPreset !== undefined ? { playPreset: extra.playPreset } : {}),
   ...(extra?.isTestClock !== undefined ? { isTestClock: extra.isTestClock } : {})
 })
+
+/** @internal */
+export const makeGlobalFixture = <
+  Out,
+  E,
+  In,
+  C extends Fixture.ClockMode
+>(
+  id: string,
+  globalKind: GlobalFixtureKind,
+  options?: Fixture.FixtureOptions<C> | undefined,
+  extra?: {
+    readonly explicitId?: boolean | undefined
+    readonly buildTimeoutGraceMs?: number | undefined
+    readonly upstreams?: ReadonlyArray<FixtureUpstreamEdge> | undefined
+  } | undefined
+): Fixture.Fixture<Out, E, In, "global", C> =>
+  makeFixtureObject<Fixture.Fixture<Out, E, In, "global", C>>(
+    makeTierFixtureInternal("global", id, Layer.empty, options, {
+      ...extra,
+      globalKind
+    })
+  )
 
 /** @internal */
 export const makeTierFixture = <

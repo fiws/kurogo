@@ -89,7 +89,7 @@ export interface SuiteBinding {
 /** @internal */
 export type SharedBinding =
   | { readonly _tag: "Suite"; readonly key: string; readonly fixtureId: string }
-  | { readonly _tag: "MatrixRun"; readonly key: string }
+  | { readonly _tag: "MatrixBranch"; readonly key: string }
 
 /** @internal */
 export interface ConcurrencyBinding {
@@ -334,6 +334,58 @@ export const flattenSpecs = (
     }
   }
 
+  const bindOverrideSuiteFixtures = (
+    existingFixtures: ReadonlyArray<ScopedFixture>,
+    existingSuiteBindings: ReadonlyArray<SuiteBinding>,
+    existingSharedOrder: ReadonlyArray<SharedBinding>,
+    newOverrides: ReadonlyArray<Ast.FixtureOverrideInternal>,
+    nextOverrides: ReadonlyMap<string, ScopedOverride>
+  ): {
+    readonly fixtures: ReadonlyArray<ScopedFixture>
+    readonly suiteBindings: ReadonlyArray<SuiteBinding>
+    readonly sharedOrder: ReadonlyArray<SharedBinding>
+  } => {
+    let nextSuiteBindings = existingSuiteBindings
+    let nextSharedOrder = existingSharedOrder
+    const addedKeys = new Map<Ast.FixtureInternal, string>()
+
+    for (const ov of newOverrides) {
+      const bound = appendSuiteBindings(nextSuiteBindings, nextSharedOrder, ov.replacement, nextOverrides)
+      nextSuiteBindings = bound.suiteBindings
+      nextSharedOrder = bound.sharedOrder
+      if (bound.suiteBindingKeys !== undefined) {
+        for (const [f, key] of bound.suiteBindingKeys) {
+          addedKeys.set(f, key)
+        }
+      }
+    }
+
+    if (addedKeys.size === 0) {
+      return {
+        fixtures: existingFixtures,
+        suiteBindings: nextSuiteBindings,
+        sharedOrder: nextSharedOrder
+      }
+    }
+
+    const updatedFixtures = existingFixtures.map((sf) => {
+      const merged = new Map(sf.suiteBindingKeys ?? [])
+      for (const [f, key] of addedKeys) {
+        merged.set(f, key)
+      }
+      return {
+        ...sf,
+        suiteBindingKeys: merged
+      }
+    })
+
+    return {
+      fixtures: updatedFixtures,
+      suiteBindings: nextSuiteBindings,
+      sharedOrder: nextSharedOrder
+    }
+  }
+
   const visit = (
     node: Ast.SpecNode,
     path: ReadonlyArray<string>,
@@ -446,16 +498,17 @@ export const flattenSpecs = (
         for (const ov of node.overrides) {
           nextOverrides.set(ov.targetId, { fixture: ov.replacement, matrixScopeKey: matrixKey })
         }
+        const rebound = bindOverrideSuiteFixtures(fixtures, suiteBindings, sharedOrder, node.overrides, nextOverrides)
         return visit(
           node.child,
           path,
           enclosingFiles,
           matrixKey,
           matrixBindings,
-          fixtures,
+          rebound.fixtures,
           wrappers,
-          suiteBindings,
-          sharedOrder,
+          rebound.suiteBindings,
+          rebound.sharedOrder,
           concurrencyBindings,
           nextOverrides,
           cfg
@@ -478,14 +531,19 @@ export const flattenSpecs = (
         )
       }
       case "Matrix": {
-        const hasRunEntry = node.entries.some(([, entry]) => {
+        const hasSharedRunEntry = node.entries.some(([, entry]) => {
           if (entry._tag === "Fixture") {
-            return collectAllFixtures([entry.fixture], overridesById).some((f) => f.tier === "run")
+            return collectAllFixtures([entry.fixture], overridesById).some(
+              (f) => f.tier === "global" || f.tier === "worker"
+            )
           }
-          return entry.override.replacement.tier === "run" ||
-            collectAllFixtures([entry.override.replacement], overridesById).some((f) => f.tier === "run")
+          return entry.override.replacement.tier === "global" ||
+            entry.override.replacement.tier === "worker" ||
+            collectAllFixtures([entry.override.replacement], overridesById).some(
+              (f) => f.tier === "global" || f.tier === "worker"
+            )
         })
-        const mode = node.concurrency ?? (hasRunEntry ? "sequential" : "parallel")
+        const mode = node.concurrency ?? (hasSharedRunEntry ? "sequential" : "parallel")
 
         const branchUnits: Array<ExecutionUnit> = []
         for (const [entryName, entry] of node.entries) {
@@ -495,7 +553,7 @@ export const flattenSpecs = (
           const nextMatrixBindings = [...matrixBindings, nextMatrixKey]
           const branchOrderWithMatrix: ReadonlyArray<SharedBinding> = [
             ...sharedOrder,
-            { _tag: "MatrixRun", key: nextMatrixKey }
+            { _tag: "MatrixBranch", key: nextMatrixKey }
           ]
           const branchCfg: EffectiveConfig = { ...cfg, tags: [...cfg.tags, branchTag] }
 
@@ -532,6 +590,13 @@ export const flattenSpecs = (
               fixture: entry.override.replacement,
               matrixScopeKey: nextMatrixKey
             })
+            const rebound = bindOverrideSuiteFixtures(
+              fixtures,
+              suiteBindings,
+              branchOrderWithMatrix,
+              [entry.override],
+              nextOverrides
+            )
             branchUnits.push(
               visit(
                 node.child,
@@ -539,10 +604,10 @@ export const flattenSpecs = (
                 enclosingFiles,
                 nextMatrixKey,
                 nextMatrixBindings,
-                fixtures,
+                rebound.fixtures,
                 wrappers,
-                suiteBindings,
-                branchOrderWithMatrix,
+                rebound.suiteBindings,
+                rebound.sharedOrder,
                 concurrencyBindings,
                 nextOverrides,
                 branchCfg

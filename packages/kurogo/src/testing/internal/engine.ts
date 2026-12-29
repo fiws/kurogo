@@ -115,8 +115,10 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     return `cap:${f.id}`
   }
 
-  const globalRunFixtures: Array<Ast.FixtureInternal> = []
-  const matrixTeardownByKey = new Map<string, number>()
+  const globalFixtures: Array<Ast.FixtureInternal> = []
+  const workerFixtures: Array<Ast.FixtureInternal> = []
+  const matrixGlobalTeardownByKey = new Map<string, number>()
+  const matrixWorkerTeardownByKey = new Map<string, number>()
   const matrixCounts = new Map<string, number>()
   const suiteStores = new Map<string, {
     readonly store: Stores.TierStore
@@ -125,7 +127,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   }>()
   const sharedRegistryOrder: Array<
     | { readonly _tag: "Suite"; readonly key: string }
-    | { readonly _tag: "MatrixRun"; readonly key: string }
+    | { readonly _tag: "MatrixBranch"; readonly key: string }
   > = []
   const registeredSharedKeys = new Set<string>()
   const semaphores = new Map<string, Semaphore.Semaphore>()
@@ -141,7 +143,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         sharedRegistryOrder.push(
           entry._tag === "Suite"
             ? { _tag: "Suite", key: entry.key }
-            : { _tag: "MatrixRun", key: entry.key }
+            : { _tag: "MatrixBranch", key: entry.key }
         )
       }
     }
@@ -150,29 +152,51 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       matrixCounts.set(mk, (matrixCounts.get(mk) ?? 0) + 1)
     }
 
-    for (const sf of test.fixtures) {
-      const resolved = Planner.collectAllFixtures([sf.fixture], test.overridesById)
-      for (const f of resolved) {
-        if (f.tier === "run") {
-          const ov = test.overridesById.get(f.id)
-          const mk = ov !== undefined && ov.fixture === f && ov.matrixScopeKey.length > 0
-            ? ov.matrixScopeKey
-            : sf.matrixScopeKey
-          if (mk.length > 0) {
-            const prev = matrixTeardownByKey.get(mk) ?? defaultTeardownMs
-            matrixTeardownByKey.set(mk, maxTeardownMs(prev, [f]))
+    const walkFixtureForBudgets = (
+      raw: Ast.FixtureInternal,
+      matrixScopeKey: string,
+      seen: Set<Ast.FixtureInternal>
+    ): void => {
+      const ov = test.overridesById.get(raw.id)
+      const f = ov !== undefined ? ov.fixture : raw
+      if (seen.has(f)) return
+      seen.add(f)
+      const effectiveMk = ov !== undefined && ov.matrixScopeKey.length > 0
+        ? ov.matrixScopeKey
+        : matrixScopeKey
+
+      for (const up of f.upstreams) {
+        const upResolved = test.overridesById.get(up.fixture.id)?.fixture ?? up.fixture
+        const upMk = upResolved.tier === "global" && f.tier !== "global" ? "" : effectiveMk
+        walkFixtureForBudgets(up.fixture, upMk, seen)
+      }
+
+      if (f.tier === "global" || f.tier === "worker") {
+        if (effectiveMk.length > 0) {
+          if (f.tier === "global") {
+            const prev = matrixGlobalTeardownByKey.get(effectiveMk) ?? defaultTeardownMs
+            matrixGlobalTeardownByKey.set(effectiveMk, maxTeardownMs(prev, [f]))
           } else {
-            globalRunFixtures.push(f)
+            const prev = matrixWorkerTeardownByKey.get(effectiveMk) ?? defaultTeardownMs
+            matrixWorkerTeardownByKey.set(effectiveMk, maxTeardownMs(prev, [f]))
           }
-        }
-        if (f.capacity._tag !== "Unbounded") {
-          const semKey = getCapacityKey(f, test.overridesById)
-          if (!semaphores.has(semKey)) {
-            const permits = f.capacity._tag === "Exclusive" ? 1 : Math.max(1, f.capacity.permits)
-            semaphores.set(semKey, Semaphore.makeUnsafe(permits))
-          }
+        } else if (f.tier === "global") {
+          globalFixtures.push(f)
+        } else {
+          workerFixtures.push(f)
         }
       }
+      if (f.capacity._tag !== "Unbounded") {
+        const semKey = getCapacityKey(f, test.overridesById)
+        if (!semaphores.has(semKey)) {
+          const permits = f.capacity._tag === "Exclusive" ? 1 : Math.max(1, f.capacity.permits)
+          semaphores.set(semKey, Semaphore.makeUnsafe(permits))
+        }
+      }
+    }
+
+    for (const sf of test.fixtures) {
+      walkFixtureForBudgets(sf.fixture, sf.matrixScopeKey, new Set())
     }
 
     for (const sb of test.suiteBindings) {
@@ -196,14 +220,17 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
   }
 
-  const runStore = Stores.makeTierStore(maxTeardownMs(defaultTeardownMs, globalRunFixtures), true)
-  const matrixRunStores = new Map<string, {
-    readonly store: Stores.TierStore
+  const globalStore = Stores.makeTierStore(maxTeardownMs(defaultTeardownMs, globalFixtures), true)
+  const workerStore = Stores.makeTierStore(maxTeardownMs(defaultTeardownMs, workerFixtures), true)
+  const matrixStores = new Map<string, {
+    readonly globalStore: Stores.TierStore
+    readonly workerStore: Stores.TierStore
     remaining: number
   }>()
   for (const [mk, count] of matrixCounts) {
-    matrixRunStores.set(mk, {
-      store: Stores.makeTierStore(matrixTeardownByKey.get(mk) ?? defaultTeardownMs, true),
+    matrixStores.set(mk, {
+      globalStore: Stores.makeTierStore(matrixGlobalTeardownByKey.get(mk) ?? defaultTeardownMs, true),
+      workerStore: Stores.makeTierStore(matrixWorkerTeardownByKey.get(mk) ?? defaultTeardownMs, true),
       remaining: count
     })
   }
@@ -284,11 +311,13 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         }
       }
 
-      const matrixRunByKey = new Map<string, Stores.TierStore>()
+      const matrixGlobalByKey = new Map<string, Stores.TierStore>()
+      const matrixWorkerByKey = new Map<string, Stores.TierStore>()
       for (const mk of planned.matrixBindings) {
-        const entry = matrixRunStores.get(mk)
+        const entry = matrixStores.get(mk)
         if (entry !== undefined) {
-          matrixRunByKey.set(mk, entry.store)
+          matrixGlobalByKey.set(mk, entry.globalStore)
+          matrixWorkerByKey.set(mk, entry.workerStore)
         }
       }
 
@@ -343,11 +372,16 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       }
 
       const collectOuterScopes = (): ReadonlyArray<Scope.Scope> => {
-        const scopes: Array<Scope.Scope> = [...runStore.trackedScopes, ...testStore.trackedScopes]
+        const scopes: Array<Scope.Scope> = [
+          ...globalStore.trackedScopes,
+          ...workerStore.trackedScopes,
+          ...testStore.trackedScopes
+        ]
         for (const mk of planned.matrixBindings) {
-          const entry = matrixRunStores.get(mk)
+          const entry = matrixStores.get(mk)
           if (entry !== undefined) {
-            for (const s of entry.store.trackedScopes) scopes.push(s)
+            for (const s of entry.globalStore.trackedScopes) scopes.push(s)
+            for (const s of entry.workerStore.trackedScopes) scopes.push(s)
           }
         }
         for (const sb of planned.suiteBindings) {
@@ -401,8 +435,10 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                   planned,
                   attemptNumber,
                   stores: {
-                    run: runStore,
-                    matrixRunByKey,
+                    global: globalStore,
+                    matrixGlobalByKey,
+                    worker: workerStore,
+                    matrixWorkerByKey,
                     suiteByKey,
                     test: testStore,
                     attempt: attemptStore
@@ -499,20 +535,31 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               }
             }
           } else {
-            const entry = matrixRunStores.get(item.key)
+            const entry = matrixStores.get(item.key)
             if (entry !== undefined) {
               entry.remaining -= 1
               if (entry.remaining === 0) {
-                matrixRunStores.delete(item.key)
-                const matrixTd = yield* Stores.closeScopeWithLiveTimeout(
-                  entry.store.scope,
+                matrixStores.delete(item.key)
+                // Close worker-tier matrix resources before global-tier matrix resources (strict LIFO)
+                const matrixWorkerTd = yield* Stores.closeScopeWithLiveTimeout(
+                  entry.workerStore.scope,
                   sharedScopeExit,
                   liveClock,
-                  entry.store.teardownBudgetMs,
-                  `${item.key}:run`
+                  entry.workerStore.teardownBudgetMs,
+                  `${item.key}:worker`
                 )
-                if (matrixTd !== undefined) {
-                  teardownFailures.push(matrixTd)
+                if (matrixWorkerTd !== undefined) {
+                  teardownFailures.push(matrixWorkerTd)
+                }
+                const matrixGlobalTd = yield* Stores.closeScopeWithLiveTimeout(
+                  entry.globalStore.scope,
+                  sharedScopeExit,
+                  liveClock,
+                  entry.globalStore.teardownBudgetMs,
+                  `${item.key}:global`
+                )
+                if (matrixGlobalTd !== undefined) {
+                  teardownFailures.push(matrixGlobalTd)
                 }
               }
             }
@@ -632,29 +679,46 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               if (td !== undefined) teardownFailures.push(td)
             }
           } else {
-            const entry = matrixRunStores.get(item.key)
+            const entry = matrixStores.get(item.key)
             if (entry !== undefined) {
-              matrixRunStores.delete(item.key)
-              const td = yield* Stores.closeScopeWithLiveTimeout(
-                entry.store.scope,
+              matrixStores.delete(item.key)
+              const workerTd = yield* Stores.closeScopeWithLiveTimeout(
+                entry.workerStore.scope,
                 scopeExit,
                 liveClock,
-                entry.store.teardownBudgetMs,
-                `${item.key}:run`
+                entry.workerStore.teardownBudgetMs,
+                `${item.key}:worker`
               )
-              if (td !== undefined) teardownFailures.push(td)
+              if (workerTd !== undefined) teardownFailures.push(workerTd)
+              const globalTd = yield* Stores.closeScopeWithLiveTimeout(
+                entry.globalStore.scope,
+                scopeExit,
+                liveClock,
+                entry.globalStore.teardownBudgetMs,
+                `${item.key}:global`
+              )
+              if (globalTd !== undefined) teardownFailures.push(globalTd)
             }
           }
         }
 
-        const runTd = yield* Stores.closeScopeWithLiveTimeout(
-          runStore.scope,
+        const workerTd = yield* Stores.closeScopeWithLiveTimeout(
+          workerStore.scope,
           scopeExit,
           liveClock,
-          runStore.teardownBudgetMs,
-          "run"
+          workerStore.teardownBudgetMs,
+          "worker"
         )
-        if (runTd !== undefined) teardownFailures.push(runTd)
+        if (workerTd !== undefined) teardownFailures.push(workerTd)
+
+        const globalTd = yield* Stores.closeScopeWithLiveTimeout(
+          globalStore.scope,
+          scopeExit,
+          liveClock,
+          globalStore.teardownBudgetMs,
+          "global"
+        )
+        if (globalTd !== undefined) teardownFailures.push(globalTd)
       })
     )
   )

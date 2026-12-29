@@ -2,6 +2,7 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { Cause, Console, Context, Deferred, Effect, Exit, Fiber, Layer, Ref, Schedule, Schema, Stream } from "effect"
 import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
+import { Rpc, type RpcClient, type RpcClientError, RpcGroup } from "effect/rpc"
 import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import * as TestConsole from "effect/testing/TestConsole"
@@ -45,8 +46,17 @@ const runSubPlan = (
     Effect.provide(Reporter.silent)
   )
 
+const runNodeSubPlan = (
+  specs: ReadonlyArray<Spec.Spec<NodeServices.NodeServices, Fixture.ClockMode>>,
+  options?: Runner.RunOptions
+): Effect.Effect<Reporter.RunReport> =>
+  Runner.run(Runner.plan({ specs }), options).pipe(
+    Effect.provide(Reporter.silent),
+    Effect.provide(NodeServices.layer)
+  )
+
 export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
-  Spec.suite("four-tier Fixture lifecycles, MemoMap sharing & retry isolation", [
+  Spec.suite("five-tier Fixture lifecycles, MemoMap sharing & retry isolation", [
     Spec.test("shares run/suite fixtures, preserves test across retries, rebuilds attempt on retry, and tears down LIFO", () =>
       Effect.gen(function*() {
         let runBuilds = 0
@@ -59,7 +69,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         class TestToken extends Context.Service<TestToken, number>()("pilot/lifecycle/TestToken") {}
         class AttemptToken extends Context.Service<AttemptToken, number>()("pilot/lifecycle/AttemptToken") {}
 
-        const runHarness = Fixture.run(
+        const runHarness = Fixture.worker(
           "test/lifecycle/run",
           Layer.effect(
             SharedTag,
@@ -164,7 +174,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
       Effect.gen(function*() {
         class DerivedSuite extends Context.Service<DerivedSuite, number>()("pilot/merge/DerivedSuite") {}
 
-        const runShared = Fixture.run("test/merge/run", Layer.succeed(SharedTag, { buildId: 77 }))
+        const runShared = Fixture.worker("test/merge/run", Layer.succeed(SharedTag, { buildId: 77 }))
         const suiteDependent = Fixture.suite(
           "test/merge/suite",
           Layer.effect(
@@ -244,7 +254,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.sequential
         )
 
-        const runShared = Fixture.run("test/tuple/run", Layer.succeed(SharedTag, { buildId: 12 }))
+        const runShared = Fixture.worker("test/tuple/run", Layer.succeed(SharedTag, { buildId: 12 }))
         const suiteDep = Fixture.suite(
           "test/tuple/suite",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => ({ fromShared: s.buildId * 3 })))
@@ -270,7 +280,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
     Spec.test("preserves typed FixtureBuildFailure, enforces buildTimeout, and marks dependents BlockedByFixture", () =>
       Effect.gen(function*() {
         let buildAttempts = 0
-        const brokenRun = Fixture.run(
+        const brokenRun = Fixture.worker(
           "test/broken-run",
           Layer.effect(
             SharedTag,
@@ -281,7 +291,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
 
-        const slowBuild = Fixture.run(
+        const slowBuild = Fixture.worker(
           "test/slow-build",
           Layer.effect(
             DependentTag,
@@ -315,7 +325,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         // 4 tests x 60ms with 1 permit = 240ms total wall time > 120ms body timeout!
         // Only passes if timeout starts AFTER permit acquisition.
-        const bounded = Fixture.run(
+        const bounded = Fixture.worker(
           "test/bounded-pool",
           Layer.succeed(SharedTag, { buildId: 1 }),
           { capacity: { _tag: "Slots", permits: 1 } }
@@ -364,7 +374,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         let closeExitInterrupted = false
         const closedDeferred = yield* Deferred.make<void>()
 
-        const runHarness = Fixture.run(
+        const runHarness = Fixture.worker(
           "test/stream-cancel-run",
           Layer.effect(
             SharedTag,
@@ -427,7 +437,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
     Spec.test("downgrades upstream TestClock in Fixture.bridgeLiveClock and prevents narrower-tier leaks into wider upstreams", () =>
       Effect.gen(function*() {
         let seenLiveClockInRunUpstream = false
-        const runUpstream = Fixture.run(
+        const runUpstream = Fixture.worker(
           "test/wider-upstream-clock",
           Layer.effect(
             SharedTag,
@@ -479,17 +489,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           SharedTag,
           Effect.sync(() => ({ buildId: ++builds }))
         )
-        const runH = Fixture.run("test/reuse-layer/run", sharedLayer)
+        const runH = Fixture.worker("test/reuse-layer/run", sharedLayer)
         const attemptH = Fixture.attempt("test/reuse-layer/attempt", sharedLayer)
 
         const derivedLayer = Layer.effect(
           DependentTag,
           Effect.map(Engine, (e) => DependentTag.of({ fromShared: e.name.length }))
         )
-        const derivedH = Fixture.run("test/reuse-layer/derived", derivedLayer)
-        const engDefault = Fixture.run("test/reuse-layer/eng-default", Layer.succeed(Engine, { name: "x" }))
-        const engAlpha = Fixture.run("test/reuse-layer/eng-alpha", Layer.succeed(Engine, { name: "alpha" }))
-        const engBeta = Fixture.run("test/reuse-layer/eng-beta", Layer.succeed(Engine, { name: "beta-two" }))
+        const derivedH = Fixture.worker("test/reuse-layer/derived", derivedLayer)
+        const engDefault = Fixture.worker("test/reuse-layer/eng-default", Layer.succeed(Engine, { name: "x" }))
+        const engAlpha = Fixture.worker("test/reuse-layer/eng-alpha", Layer.succeed(Engine, { name: "alpha" }))
+        const engBeta = Fixture.worker("test/reuse-layer/eng-beta", Layer.succeed(Engine, { name: "beta-two" }))
 
         const seenDerived: Array<number> = []
         const t1 = Spec.test("run build", () => Effect.map(SharedTag, (s) => Assert.strictEquals(s.buildId, 1)))
@@ -529,7 +539,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.includes(failure.callSite, "runner-self.spec.ts")
 
         // Verify Fixture.override capacity removes upstream Exclusive throttling
-        const realDb = Fixture.run("test/cap-override/db", Layer.succeed(SharedTag, { buildId: 1 }), {
+        const realDb = Fixture.worker("test/cap-override/db", Layer.succeed(SharedTag, { buildId: 1 }), {
           capacity: { _tag: "Exclusive" }
         })
         const repo = Fixture.attempt(
@@ -566,7 +576,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("builds chained Fixture.provide outer-first, avoids leaking non-merged upstreams, and preserves cross-tier provideMerge buckets", () =>
       Effect.gen(function*() {
-        const db = Fixture.run("test/chain/db", Layer.succeed(SharedTag, { buildId: 11 }))
+        const db = Fixture.worker("test/chain/db", Layer.succeed(SharedTag, { buildId: 11 }))
         const cache = Fixture.suite(
           "test/chain/cache",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId * 3 })))
@@ -609,9 +619,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("separates provide vs provideMerge cache keys, distinct-upstream MemoMaps, and cross-tier lexical shadowing", () =>
       Effect.gen(function*() {
-        const db1 = Fixture.run("test/iso/db1", Layer.succeed(SharedTag, { buildId: 10 }))
-        const db2 = Fixture.run("test/iso/db2", Layer.succeed(SharedTag, { buildId: 20 }))
-        const cache = Fixture.run(
+        const db1 = Fixture.worker("test/iso/db1", Layer.succeed(SharedTag, { buildId: 10 }))
+        const db2 = Fixture.worker("test/iso/db2", Layer.succeed(SharedTag, { buildId: 20 }))
+        const cache = Fixture.worker(
           "test/iso/cache",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId + 1 })))
         )
@@ -642,7 +652,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         // Outer test-tier fixture shadowed lexically by inner run-tier fixture providing same service
         const outerTest = Fixture.test("test/iso/outer-test", Layer.succeed(Engine, { name: "outer-test" }))
-        const innerRun = Fixture.run("test/iso/inner-run", Layer.succeed(Engine, { name: "inner-run" }))
+        const innerRun = Fixture.worker("test/iso/inner-run", Layer.succeed(Engine, { name: "inner-run" }))
         const t4 = Spec.suite("outer-test", [
           Spec.suite("inner-run", [
             Spec.test("inner run-tier fixture shadows outer test-tier fixture lexically", () =>
@@ -658,7 +668,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
       Effect.gen(function*() {
         // 1. Spec.matrix with HarnessOverride entries + tag filtering
         const seenEngines: Array<string> = []
-        const defaultEngine = Fixture.run("test/matrix-override/engine", Layer.succeed(Engine, { name: "default" }))
+        const defaultEngine = Fixture.worker("test/matrix-override/engine", Layer.succeed(Engine, { name: "default" }))
         const engineSpec = Spec.test("checks engine", () =>
           Effect.gen(function*() {
             const e = yield* Engine
@@ -687,8 +697,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.equals(seenEngines, ["beta"])
 
         // 2. Sibling Spec.override isolation (overridden subtree does not poison un-overridden sibling)
-        const baseDb = Fixture.run("test/sibling-override/db", Layer.succeed(SharedTag, { buildId: 1 }))
-        const repo = Fixture.run(
+        const baseDb = Fixture.worker("test/sibling-override/db", Layer.succeed(SharedTag, { buildId: 1 }))
+        const repo = Fixture.worker(
           "test/sibling-override/repo",
           Layer.effect(DependentTag, Effect.map(SharedTag, (s) => DependentTag.of({ fromShared: s.buildId * 10 })))
         ).pipe(Fixture.provide(baseDb))
@@ -710,7 +720,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         // 3. Run-tier Spec.matrix runs sequentially by default, tearing down branch 1 before starting branch 2,
         //    while an outer run harness provided outside Spec.matrix stays open across both branches!
         const lifecycle: Array<string> = []
-        const outerServer = Fixture.run(
+        const outerServer = Fixture.worker(
           "test/matrix-lifecycle/outer-server",
           Layer.effect(
             SharedTag,
@@ -727,7 +737,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
         const makeBranchBrowser = (name: string) =>
-          Fixture.run(
+          Fixture.worker(
             `test/matrix-lifecycle/${name}`,
             Layer.effect(
               Engine,
@@ -812,7 +822,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           })).pipe(Spec.provide(Fixture.testClock()))
         const liveSpec = Spec.test("live check", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "live")))
           .pipe(
-            Spec.provide(Fixture.run("test/mixed/live", Layer.succeed(Engine, { name: "live" }), { clock: "live" }))
+            Spec.provide(Fixture.worker("test/mixed/live", Layer.succeed(Engine, { name: "live" }), { clock: "live" }))
           )
         const mixedReport = yield* Runner.run(Runner.plan({ specs: [virtualSpec, liveSpec] })).pipe(
           Effect.provide(Reporter.silent)
@@ -825,7 +835,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         // 1. Explicit { concurrency: "parallel" } lets run-tier matrix branches overlap
         let active = 0
         let maxActive = 0
-        const makeRunBranch = (name: string) => Fixture.run(`test/matrix-par/${name}`, Layer.succeed(Engine, { name }))
+        const makeRunBranch = (name: string) =>
+          Fixture.worker(`test/matrix-par/${name}`, Layer.succeed(Engine, { name }))
         const parSpec = Spec.test("parallel branch", () =>
           Effect.gen(function*() {
             yield* Engine
@@ -847,11 +858,11 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.greaterThan(maxActive, 1)
 
         // 2. A failing run-tier harness in branch 1 blocks branch 1 tests without blocking branch 2
-        const brokenBranch = Fixture.run(
+        const brokenBranch = Fixture.worker(
           "test/matrix-iso/broken",
           Layer.effect(Engine, Effect.fail(new Error("browser launch crashed")))
         )
-        const healthyBranch = Fixture.run(
+        const healthyBranch = Fixture.worker(
           "test/matrix-iso/healthy",
           Layer.succeed(Engine, { name: "ok" })
         )
@@ -879,7 +890,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           { timeout: "40 millis", teardownTimeout: "40 millis" }
         )
 
-        const hangingHarness = Fixture.run(
+        const hangingHarness = Fixture.worker(
           "test/uninterruptible-build",
           Layer.effectDiscard(Effect.uninterruptible(Deferred.await(buildGate))),
           { buildTimeout: "40 millis", teardownTimeout: "40 millis" }
@@ -962,7 +973,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
 
-        const brokenRunHarness = Fixture.run(
+        const brokenRunHarness = Fixture.worker(
           "test/broken-run-tier",
           Layer.effect(
             Engine,
@@ -1233,7 +1244,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("excludes concurrency queue wait from test durationMs", () =>
       Effect.gen(function*() {
-        const exclusive = Fixture.run(
+        const exclusive = Fixture.worker(
           "test/duration-queue/exclusive",
           Layer.succeed(SharedTag, { buildId: 1 }),
           { capacity: { _tag: "Exclusive" } }
@@ -1379,7 +1390,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
     Spec.test("detects leaked detached fibers while ignoring forkScoped and outer-tier forkIn fibers", () =>
       Effect.gen(function*() {
         let outerFiberInterrupted = false
-        const outerService = Fixture.run(
+        const outerService = Fixture.worker(
           "test/outer-fork-in",
           Layer.effect(
             Counter,
@@ -1566,8 +1577,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         ]).pipe(
           Spec.matrix(
             {
-              alpha: Fixture.run("engine/alpha", Layer.succeed(Engine, { name: "alpha" })),
-              beta: Fixture.run("engine/beta", Layer.succeed(Engine, { name: "beta" }))
+              alpha: Fixture.worker("engine/alpha", Layer.succeed(Engine, { name: "alpha" })),
+              beta: Fixture.worker("engine/beta", Layer.succeed(Engine, { name: "beta" }))
             },
             { tagPrefix: "engine" }
           )
@@ -1760,7 +1771,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           )
         )
         const makeBranch = (name: string) =>
-          Fixture.run(
+          Fixture.worker(
             `pilot/lifo-branch/${name}`,
             Layer.effect(
               Engine,
@@ -2290,7 +2301,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         // 5. Runner.list and runCli (--help, --list, --list --json) never build harnesses or run tests
         let listHarnessBuilds = 0
-        const guardedHarness = Fixture.run(
+        const guardedHarness = Fixture.worker(
           "test/cli/never-build-on-list",
           Layer.effect(
             SharedTag,
@@ -2315,9 +2326,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.provide(guardedHarness),
           Spec.matrix(
             {
-              p1: Fixture.run("test/cli/p1", Layer.empty),
-              p2: Fixture.run("test/cli/p2", Layer.empty),
-              p3: Fixture.run("test/cli/p3", Layer.empty)
+              p1: Fixture.worker("test/cli/p1", Layer.empty),
+              p2: Fixture.worker("test/cli/p2", Layer.empty),
+              p3: Fixture.worker("test/cli/p3", Layer.empty)
             },
             { tagPrefix: "env" }
           )
@@ -2389,8 +2400,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ]).pipe(
             Spec.sequential,
             Spec.matrix({
-              b1: Fixture.run("test/bail/b1", Layer.empty),
-              b2: Fixture.run(
+              b1: Fixture.worker("test/bail/b1", Layer.empty),
+              b2: Fixture.worker(
                 "test/bail/b2",
                 Layer.effectDiscard(
                   Effect.sync(() => {
@@ -2529,8 +2540,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("renders FixtureBuilt, FixtureFailed, single-line BLCK, seed, and No tests matched in Reporter.terminal", () =>
       Effect.gen(function*() {
-        const okRun = Fixture.run("rep/ok-run", Layer.succeed(SharedTag, { buildId: 1 }))
-        const badRun = Fixture.run(
+        const okRun = Fixture.worker("rep/ok-run", Layer.succeed(SharedTag, { buildId: 1 }))
+        const badRun = Fixture.worker(
           "rep/bad-run",
           Layer.effect(DependentTag, Effect.fail(new Error("first boom line\nsecond detail line")))
         )
@@ -2561,8 +2572,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           return emptyLogs.map(String).join("\n")
         }).pipe(Effect.provide(TestConsole.layer))
 
-        Assert.includes(logText, "READY rep/ok-run [run]")
-        Assert.includes(errText, "FIXTURE FAIL rep/bad-run [run]")
+        Assert.includes(logText, "READY rep/ok-run [worker]")
+        Assert.includes(errText, "FIXTURE FAIL rep/bad-run [worker]")
         const blckLines = logText.split("\n").filter((line) => line.includes("BLCK "))
         Assert.strictEquals(blckLines.length, 2)
         for (const line of blckLines) {
@@ -2580,7 +2591,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const httpLayer = HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
           Layer.provideMerge(NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }))
         )
-        const appHarness = AppServer.inProcess("test/in-process-api", httpLayer, { tier: "run" })
+        const appHarness = AppServer.inProcess("test/in-process-api", httpLayer, { tier: "worker" })
 
         const inner = Spec.test("fetches live response and exercises external health check", () =>
           Effect.gen(function*() {
@@ -2634,7 +2645,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "5 seconds"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
         const timeoutServer = AppServer.command("test/timeout-server", {
           command: process.execPath,
@@ -2642,7 +2653,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ready: { _tag: "LogUrl", pattern: /NEVER_MATCHES\s+(\S+)/ },
           buildTimeout: "600 millis",
           teardownTimeout: "2 seconds"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
         const okInner = Spec.test("reaches spawned command server and reads logs", () =>
           Effect.gen(function*() {
@@ -2658,7 +2669,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Spec.provide(timeoutServer)
           )
 
-        const report = yield* runSubPlan([okInner, timeoutInner])
+        const report = yield* runNodeSubPlan([okInner, timeoutInner])
         Assert.strictEquals(report.passed, 1)
         Assert.strictEquals(report.blocked, 1)
         Assert.includes(report.results[1]?.failure?.message ?? "", "booting-slowly")
@@ -2680,7 +2691,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           args: ["-e", script],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
         const inner = Spec.test("aborts immediately when server crashes", () =>
           Effect.gen(function*() {
@@ -2689,7 +2700,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Assert.isTrue(true)
           })).pipe(Spec.provide(crashServer), Spec.timeout("5 seconds"))
 
-        const report = yield* runSubPlan([inner])
+        const report = yield* runNodeSubPlan([inner])
         Assert.strictEquals(report.failed, 1)
         Assert.strictEquals(report.results[0]?.failure?._tag, "FixtureCrashed")
         Assert.includes(report.results[0]?.failure?.message ?? "", "fatal boom")
@@ -2711,9 +2722,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           args: ["-e", script],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
-        const downstream = Fixture.run(
+        const downstream = Fixture.worker(
           "test/upstream-consumer",
           Layer.effect(
             DependentTag,
@@ -2728,7 +2739,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Assert.isTrue(true)
           })).pipe(Spec.provide(downstream), Spec.timeout("5 seconds"))
 
-        const report = yield* runSubPlan([inner])
+        const report = yield* runNodeSubPlan([inner])
         Assert.strictEquals(report.failed, 1)
         Assert.strictEquals(report.results[0]?.failure?._tag, "FixtureCrashed")
         Assert.includes(report.results[0]?.failure?.message ?? "", "upstream fatal")
@@ -2755,7 +2766,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "900 millis"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
         const inner = Spec.test("records grandchild pid before teardown", () =>
           Effect.gen(function*() {
@@ -2766,7 +2777,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Assert.defined(grandchildPid)
           })).pipe(Spec.provide(stubbornServer))
 
-        const report = yield* runSubPlan([inner])
+        const report = yield* runNodeSubPlan([inner])
         Assert.strictEquals(report.passed, 1)
         Assert.strictEquals(report.failed, 0)
         Assert.strictEquals(report.teardownFailures.length, 0)
@@ -2797,7 +2808,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "5 seconds"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
         const inner = Spec.test("fails after hitting server", () =>
           Effect.gen(function*() {
@@ -2806,7 +2817,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             return Assert.fail("expected failure")
           })).pipe(Spec.provide(appServer), Spec.artifacts("on-failure"))
 
-        const report = yield* runSubPlan([inner])
+        const report = yield* runNodeSubPlan([inner])
         Assert.strictEquals(report.failed, 1)
         const artNames = (report.results[0]?.artifacts ?? []).map((a) => a.name)
         Assert.contains(artNames, "failure-server-logs.txt")
@@ -2828,7 +2839,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           args: ["-e", crashingScript],
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
         const slowDownstream = Fixture.attempt(
           "test/slow-downstream",
@@ -2858,7 +2869,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ready: { _tag: "LogUrl", pattern: /READY\s+(http:\/\/127\.0\.0\.1:\d+)/ },
           buildTimeout: "10 seconds",
           teardownTimeout: "5 seconds"
-        }).pipe(Fixture.provide(Fixture.run("NodeServices", NodeServices.layer)))
+        })
 
         const failingDownstream = Fixture.attempt(
           "test/failing-downstream",
@@ -2875,7 +2886,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           ]).pipe(Spec.provide(failingDownstream))
         ]).pipe(Spec.provide(healthyServer), Spec.artifacts("on-failure"))
 
-        const report = yield* runSubPlan([crashDuringBuildSpec, downstreamFailSpec])
+        const report = yield* runNodeSubPlan([crashDuringBuildSpec, downstreamFailSpec])
         Assert.strictEquals(report.failed, 2)
         Assert.strictEquals(report.blocked, 0)
 
@@ -2888,6 +2899,804 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const failRes = report.results[1]
         Assert.strictEquals(failRes?.failure?._tag, "FixtureBuildFailure")
         Assert.contains((failRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
+      }))
+  ]),
+
+  Spec.suite("global fixtures (Fixture.global, globalSetup, globalRpc, WorkerInfo & overrides)", [
+    Spec.test("validates five-tier LIFO teardown, Schema JSON round-trip in Fixture.global, and Fixture.WorkerInfo", () =>
+      Effect.gen(function*() {
+        let setupCount = 0
+        let hydrateCount = 0
+        const events: Array<string> = []
+
+        class GlobalHandle extends Context.Service<GlobalHandle, {
+          readonly url: string
+          readonly startedAt: Date
+        }>()("pilot/global/Handle") {}
+
+        const globalDb = Fixture.global("test/global/db", {
+          schema: Schema.Struct({
+            url: Schema.String,
+            startedAt: Schema.Date
+          }),
+          setup: Effect.acquireRelease(
+            Effect.sync(() => {
+              setupCount += 1
+              events.push("global:setup")
+              return { url: "postgres://127.0.0.1:5432/app", startedAt: new Date("2026-01-01T00:00:00.000Z") }
+            }),
+            () =>
+              Effect.sync(() => {
+                events.push("global:setup:release")
+              })
+          ),
+          layer: (data) =>
+            Layer.effect(
+              GlobalHandle,
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  hydrateCount += 1
+                  events.push("global:hydrate")
+                  return GlobalHandle.of(data)
+                }),
+                () =>
+                  Effect.sync(() => {
+                    events.push("global:hydrate:release")
+                  })
+              )
+            )
+        })
+
+        const workerFixture = Fixture.worker(
+          "test/global/worker",
+          Layer.effect(
+            DependentTag,
+            Effect.gen(function*() {
+              const handle = yield* GlobalHandle
+              const workerInfo = yield* Fixture.WorkerInfo
+              return yield* Effect.acquireRelease(
+                Effect.sync(() => {
+                  events.push(`worker:acquire:${workerInfo.index}/${workerInfo.count}`)
+                  return DependentTag.of({ fromShared: handle.url.length })
+                }),
+                () =>
+                  Effect.sync(() => {
+                    events.push("worker:release")
+                  })
+              )
+            })
+          )
+        ).pipe(Fixture.provide(globalDb))
+
+        const suiteFixture = Fixture.suite(
+          "test/global/suite",
+          Layer.effect(
+            Engine,
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                events.push("suite:acquire")
+                return Engine.of({ name: "suite" })
+              }),
+              () =>
+                Effect.sync(() => {
+                  events.push("suite:release")
+                })
+            )
+          )
+        )
+
+        const inner = Spec.suite("five-tier", [
+          Spec.test("t1 reads round-tripped Date and default WorkerInfo", () =>
+            Effect.gen(function*() {
+              const handle = yield* GlobalHandle
+              const dep = yield* DependentTag
+              const eng = yield* Engine
+              const info = yield* Fixture.WorkerInfo
+              Assert.isTrue(handle.startedAt instanceof Date)
+              Assert.strictEquals(handle.startedAt.toISOString(), "2026-01-01T00:00:00.000Z")
+              Assert.strictEquals(dep.fromShared, handle.url.length)
+              Assert.strictEquals(eng.name, "suite")
+              Assert.strictEquals(info.index, 0)
+              Assert.strictEquals(info.count, 1)
+            })),
+          Spec.test("t2 shares the same global and worker fixture builds", () =>
+            Effect.gen(function*() {
+              const handle = yield* GlobalHandle
+              Assert.strictEquals(handle.url, "postgres://127.0.0.1:5432/app")
+            }))
+        ]).pipe(
+          Spec.provide(suiteFixture),
+          Spec.provide(workerFixture),
+          Spec.provide(globalDb),
+          Spec.sequential
+        )
+
+        const report = yield* runSubPlan([inner])
+        Assert.strictEquals(report.passed, 2)
+        Assert.strictEquals(setupCount, 1)
+        Assert.strictEquals(hydrateCount, 1)
+        Assert.equals(events, [
+          "global:setup",
+          "global:hydrate",
+          "worker:acquire:0/1",
+          "suite:acquire",
+          "suite:release",
+          "worker:release",
+          "global:hydrate:release",
+          "global:setup:release"
+        ])
+
+        // Verify Schema decode/encode failure surfaces as FixtureBuildFailure with tier "global"
+        const badSchemaGlobal = Fixture.global("test/global/bad-schema", {
+          schema: Schema.Struct({ count: Schema.Int }),
+          setup: Effect.succeed({ count: 3.14 }),
+          layer: () => Layer.succeed(SharedTag, { buildId: 0 })
+        })
+        const badReport = yield* runSubPlan([
+          Spec.test("bad schema", () => Effect.map(SharedTag, (s) => Assert.defined(s))).pipe(
+            Spec.provide(badSchemaGlobal)
+          )
+        ])
+        Assert.strictEquals(badReport.blocked, 1)
+        Assert.strictEquals(badReport.results[0]?.failure?._tag, "FixtureBuildFailure")
+        if (badReport.results[0]?.failure?._tag === "FixtureBuildFailure") {
+          Assert.strictEquals(badReport.results[0].failure.tier, "global")
+        }
+
+        // Verify custom Fixture.WorkerInfo: coordinator setup sees default (0/1),
+        // while worker hydration, worker fixtures, and test bodies see the worker's WorkerInfo (2/4)
+        let setupWorkerSeen = ""
+        let hydratedWorker = ""
+        let workerFixtureSeen = ""
+        let testSeen = ""
+        const workerAwareGlobal = Fixture.global("test/global/worker-info", {
+          schema: Schema.Struct({ prefix: Schema.String }),
+          setup: Effect.map(Fixture.WorkerInfo, (info) => {
+            setupWorkerSeen = `${info.index}/${info.count}`
+            return { prefix: "db" }
+          }),
+          layer: ({ prefix }) =>
+            Layer.effect(
+              Engine,
+              Effect.map(Fixture.WorkerInfo, (info) => {
+                hydratedWorker = `${prefix}_${info.index}/${info.count}`
+                return Engine.of({ name: hydratedWorker })
+              })
+            )
+        })
+        const workerAwareLocal = Fixture.worker(
+          "test/worker/worker-info",
+          Layer.effect(
+            SharedTag,
+            Effect.map(Fixture.WorkerInfo, (info) => {
+              workerFixtureSeen = `${info.index}/${info.count}`
+              return SharedTag.of({ buildId: info.index })
+            })
+          )
+        )
+        const customWorkerReport = yield* Runner.run(
+          Runner.plan({
+            specs: Spec.test("sees custom worker info", () =>
+              Effect.gen(function*() {
+                const eng = yield* Engine
+                const shared = yield* SharedTag
+                const info = yield* Fixture.WorkerInfo
+                testSeen = `${eng.name}:${shared.buildId}:${info.index}/${info.count}`
+                Assert.strictEquals(info.index, 2)
+                Assert.strictEquals(info.count, 4)
+              })).pipe(Spec.provide(workerAwareLocal), Spec.provide(workerAwareGlobal))
+          })
+        ).pipe(
+          Effect.provide(Reporter.silent),
+          Effect.provideService(Fixture.WorkerInfo, { index: 2, count: 4 })
+        )
+        Assert.strictEquals(customWorkerReport.passed, 1)
+        Assert.strictEquals(setupWorkerSeen, "0/1")
+        Assert.strictEquals(hydratedWorker, "db_2/4")
+        Assert.strictEquals(workerFixtureSeen, "2/4")
+        Assert.strictEquals(testSeen, "db_2/4:2:2/4")
+      })),
+
+    Spec.test("runs Fixture.globalSetup once with global-to-global dependencies and blocks dependents on failure", () =>
+      Effect.gen(function*() {
+        let migrateRuns = 0
+        const lifecycle: Array<string> = []
+
+        const globalDb = Fixture.global("test/gsetup/db", {
+          schema: Schema.Struct({ dsn: Schema.String }),
+          setup: Effect.acquireRelease(
+            Effect.sync(() => {
+              lifecycle.push("db:setup")
+              return { dsn: "sqlite://mem" }
+            }),
+            () => Effect.sync(() => void lifecycle.push("db:setup:close"))
+          ),
+          layer: ({ dsn }) =>
+            Layer.effect(
+              Engine,
+              Effect.acquireRelease(
+                Effect.sync(() => {
+                  lifecycle.push(`db:hydrate:${dsn}`)
+                  return Engine.of({ name: dsn })
+                }),
+                () => Effect.sync(() => void lifecycle.push("db:hydrate:close"))
+              )
+            )
+        })
+
+        const migrate = Fixture.globalSetup(
+          "test/gsetup/migrate",
+          Effect.gen(function*() {
+            const db = yield* Engine
+            migrateRuns += 1
+            yield* Effect.acquireRelease(
+              Effect.sync(() => void lifecycle.push(`migrate:up:${db.name}`)),
+              () => Effect.sync(() => void lifecycle.push("migrate:down"))
+            )
+          })
+        ).pipe(Fixture.provide(globalDb))
+
+        const okSpec = Spec.suite("migrated", [
+          Spec.test("a", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "sqlite://mem"))),
+          Spec.test("b", () => Effect.map(Engine, (e) => Assert.strictEquals(e.name, "sqlite://mem")))
+        ]).pipe(Spec.provide(migrate), Spec.provide(globalDb))
+
+        const okReport = yield* runSubPlan([okSpec])
+        Assert.strictEquals(okReport.passed, 2)
+        Assert.strictEquals(migrateRuns, 1)
+        Assert.equals(lifecycle, [
+          "db:setup",
+          "db:hydrate:sqlite://mem",
+          "migrate:up:sqlite://mem",
+          "migrate:down",
+          "db:hydrate:close",
+          "db:setup:close"
+        ])
+
+        // Failing globalSetup marks first test FixtureBuildFailure (tier "global") and second BlockedByFixture
+        let failCount = 0
+        const failingSetup = Fixture.globalSetup(
+          "test/gsetup/broken",
+          Effect.suspend(() => {
+            failCount += 1
+            return Effect.fail(new Error("migration failed\ndetail line"))
+          })
+        )
+        const failReport = yield* runSubPlan([
+          Spec.suite("broken-migrate", [
+            Spec.test("m1", () => Effect.sync(() => Assert.isTrue(true))),
+            Spec.test("m2", () => Effect.sync(() => Assert.isTrue(true)))
+          ]).pipe(Spec.provide(failingSetup), Spec.sequential)
+        ])
+        Assert.strictEquals(failCount, 1)
+        Assert.strictEquals(failReport.blocked, 2)
+        Assert.strictEquals(failReport.results[0]?.failure?._tag, "FixtureBuildFailure")
+        if (failReport.results[0]?.failure?._tag === "FixtureBuildFailure") {
+          Assert.strictEquals(failReport.results[0].failure.tier, "global")
+        }
+        Assert.strictEquals(failReport.results[1]?.failure?._tag, "BlockedByFixture")
+      })),
+
+    Spec.test("executes Fixture.globalRpc (layer and service shorthand) with shared state, typed errors, defect isolation, streams, and clean teardown", () =>
+      Effect.gen(function*() {
+        let handlerClosed = false
+        let layerClosed = false
+
+        class PoolExhausted extends Schema.TaggedError<PoolExhausted>()("PoolExhausted", {
+          reason: Schema.String
+        }) {}
+
+        const AccountRpcs = RpcGroup.make(
+          Rpc.make("checkout", { success: Schema.String, error: PoolExhausted }),
+          Rpc.make("explode", { success: Schema.String }),
+          Rpc.make("echoDate", {
+            payload: { at: Schema.Date },
+            success: Schema.Date
+          }),
+          Rpc.make("numbers", {
+            payload: { count: Schema.Int },
+            success: Schema.Int,
+            stream: true
+          })
+        )
+
+        class AccountRpcService extends Context.Service<
+          AccountRpcService,
+          RpcClient.FromGroup<typeof AccountRpcs, RpcClientError.RpcClientError>
+        >()("pilot/rpc/AccountRpcService") {}
+
+        class AccountDomain extends Context.Service<AccountDomain, {
+          readonly checkout: Effect.Effect<string, PoolExhausted>
+          readonly explode: Effect.Effect<string>
+          readonly echoDate: (at: Date) => Effect.Effect<Date>
+          readonly numbers: (count: number) => Effect.Effect<ReadonlyArray<number>>
+        }>()("pilot/rpc/AccountDomain") {}
+
+        const makeHandlersLayer = () =>
+          AccountRpcs.toLayer(
+            Effect.gen(function*() {
+              const items = yield* Effect.acquireRelease(
+                Ref.make(["acct-1", "acct-2"]),
+                () =>
+                  Effect.sync(() => {
+                    handlerClosed = true
+                  })
+              )
+              return {
+                checkout: () =>
+                  Ref.modify(items, (list) =>
+                    list.length > 0
+                      ? [list[0]!, list.slice(1)] as const
+                      : [undefined, list] as const).pipe(
+                      Effect.flatMap((next) =>
+                        next !== undefined
+                          ? Effect.succeed(next)
+                          : Effect.fail(new PoolExhausted({ reason: "empty" }))
+                      )
+                    ),
+                explode: () => Effect.die(new Error("handler defect")),
+                echoDate: ({ at }) => Effect.succeed(new Date(at.getTime() + 1000)),
+                numbers: ({ count }) => Stream.range(1, count)
+              }
+            })
+          )
+
+        // 1. `layer` form wrapping client into a domain service
+        const domainRpcFixture = Fixture.globalRpc("test/rpc/domain", {
+          rpcs: AccountRpcs,
+          handlers: makeHandlersLayer(),
+          layer: (client) =>
+            Layer.effect(
+              AccountDomain,
+              Effect.acquireRelease(
+                Effect.succeed(
+                  AccountDomain.of({
+                    checkout: client.checkout().pipe(Effect.catchTag("RpcClientError", (e) => Effect.die(e))),
+                    explode: client.explode().pipe(Effect.orDie),
+                    echoDate: (at) => client.echoDate({ at }).pipe(Effect.orDie),
+                    numbers: (count) =>
+                      client.numbers({ count }).pipe(
+                        Stream.runCollect,
+                        Effect.orDie
+                      )
+                  })
+                ),
+                () =>
+                  Effect.sync(() => {
+                    layerClosed = true
+                  })
+              )
+            )
+        })
+
+        // 2. `service` shorthand binding client directly to Context.Service
+        const directRpcFixture = Fixture.globalRpc("test/rpc/direct", {
+          rpcs: AccountRpcs,
+          handlers: AccountRpcs.toLayer({
+            checkout: () => Effect.succeed("direct-1"),
+            explode: () => Effect.succeed("ok"),
+            echoDate: ({ at }) => Effect.succeed(at),
+            numbers: ({ count }) => Stream.range(1, count)
+          }),
+          service: AccountRpcService
+        })
+
+        const checkedOut: Array<string> = []
+        const spec = Spec.suite("rpc", [
+          Spec.test("checks out first account, round-trips Schema.Date over NDJSON, and reads stream", () =>
+            Effect.gen(function*() {
+              const svc = yield* AccountDomain
+              checkedOut.push(yield* svc.checkout)
+              const echoed = yield* svc.echoDate(new Date("2026-01-01T00:00:00.000Z"))
+              Assert.isTrue(echoed instanceof Date)
+              Assert.strictEquals(echoed.toISOString(), "2026-01-01T00:00:01.000Z")
+              const nums = yield* svc.numbers(3)
+              Assert.equals(nums, [1, 2, 3])
+            })),
+          Spec.test("isolates handler defects without killing sibling RPC calls", () =>
+            Effect.gen(function*() {
+              const svc = yield* AccountDomain
+              const defectExit = yield* Effect.exit(svc.explode)
+              Assert.isTrue(Exit.isFailure(defectExit))
+              // Subsequent call on the same client still succeeds!
+              checkedOut.push(yield* svc.checkout)
+            })),
+          Spec.test("propagates typed RPC domain errors", () =>
+            Effect.gen(function*() {
+              const svc = yield* AccountDomain
+              const err = yield* Effect.flip(svc.checkout)
+              Assert.strictEquals(err._tag, "PoolExhausted")
+              Assert.strictEquals(err.reason, "empty")
+            })),
+          Spec.test("supports service shorthand", () =>
+            Effect.gen(function*() {
+              const client = yield* AccountRpcService
+              const id = yield* client.checkout()
+              Assert.strictEquals(id, "direct-1")
+            }))
+        ]).pipe(
+          Spec.provide(domainRpcFixture),
+          Spec.provide(directRpcFixture),
+          Spec.sequential
+        )
+
+        const report = yield* runSubPlan([spec])
+        Assert.strictEquals(report.passed, 4)
+        Assert.strictEquals(report.failed, 0)
+        Assert.strictEquals(report.teardownFailures.length, 0)
+        Assert.equals(checkedOut, ["acct-1", "acct-2"])
+        Assert.isTrue(layerClosed)
+        Assert.isTrue(handlerClosed)
+      })),
+
+    Spec.test("supports Fixture.override with Fixture replacements for global/worker targets and sequential Spec.matrix global isolation", () =>
+      Effect.gen(function*() {
+        const trace: Array<string> = []
+
+        const makeGlobalEngine = (id: string, label: string) =>
+          Fixture.global(id, {
+            schema: Schema.Struct({ label: Schema.String }),
+            setup: Effect.acquireRelease(
+              Effect.sync(() => {
+                trace.push(`open:${label}`)
+                return { label }
+              }),
+              () => Effect.sync(() => void trace.push(`close:${label}`))
+            ),
+            layer: ({ label: l }) => Layer.succeed(Engine, { name: l })
+          })
+
+        const outerGlobal = Fixture.global("test/matrix-global/outer", {
+          schema: Schema.Struct({ id: Schema.Int }),
+          setup: Effect.acquireRelease(
+            Effect.sync(() => {
+              trace.push("open:outer")
+              return { id: 42 }
+            }),
+            () => Effect.sync(() => void trace.push("close:outer"))
+          ),
+          layer: ({ id }) => Layer.succeed(SharedTag, { buildId: id })
+        })
+
+        const defaultGlobal = makeGlobalEngine("test/matrix-global/engine", "default")
+        const branchA = makeGlobalEngine("test/matrix-global/a", "alpha")
+        const branchB = makeGlobalEngine("test/matrix-global/b", "beta")
+
+        const seen: Array<string> = []
+        const spec = Spec.test("reads global engine and outer global", () =>
+          Effect.gen(function*() {
+            const eng = yield* Engine
+            const shared = yield* SharedTag
+            seen.push(`${eng.name}:${shared.buildId}`)
+            Assert.strictEquals(shared.buildId, 42)
+          })).pipe(
+            Spec.provide(defaultGlobal),
+            Spec.matrix(
+              {
+                a: Fixture.override(defaultGlobal, branchA),
+                b: Fixture.override(defaultGlobal, branchB)
+              },
+              { tagPrefix: "env" }
+            ),
+            Spec.provide(outerGlobal)
+          )
+
+        const report = yield* runSubPlan([spec])
+        Assert.strictEquals(report.passed, 2)
+        Assert.equals(seen, ["alpha:42", "beta:42"])
+        // Sequential matrix closes branch A's global BEFORE opening branch B's global,
+        // while outerGlobal stays alive across both and closes LAST.
+        Assert.equals(trace, [
+          "open:outer",
+          "open:alpha",
+          "close:alpha",
+          "open:beta",
+          "close:beta",
+          "close:outer"
+        ])
+
+        // Also verify overriding a worker-tier fixture with a global-tier Fixture
+        const workerEngine = Fixture.worker("test/override/worker-eng", Layer.succeed(Engine, { name: "local" }))
+        const globalReplacement = makeGlobalEngine("test/override/global-eng", "promoted-global")
+        let promotedName = ""
+        const promotedReport = yield* runSubPlan([
+          Spec.test("reads promoted global override", () =>
+            Effect.map(Engine, (e) => {
+              promotedName = e.name
+              Assert.strictEquals(e.name, "promoted-global")
+            })).pipe(
+              Spec.provide(workerEngine),
+              Spec.override(Fixture.override(workerEngine, globalReplacement))
+            )
+        ])
+        Assert.strictEquals(promotedReport.passed, 1)
+        Assert.strictEquals(promotedName, "promoted-global")
+      })),
+
+    Spec.test("supports AppServer.inProcess at default worker tier and opt-in global tier, and round-trips Reporter.RunnerEvent Schema", () =>
+      Effect.gen(function*() {
+        const routes = HttpRouter.add("GET", "/tier", HttpServerResponse.text("ok"))
+        const httpLayer = HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
+          Layer.provideMerge(NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }))
+        )
+
+        const globalServer = AppServer.inProcess("test/in-process-global", httpLayer, { tier: "global" })
+        Assert.strictEquals(globalServer.tier, "global")
+
+        const defaultWorkerServer = AppServer.inProcess("test/in-process-worker", httpLayer)
+        Assert.strictEquals(defaultWorkerServer.tier, "worker")
+
+        const report = yield* runSubPlan([
+          Spec.test("hits global inProcess server", () =>
+            Effect.gen(function*() {
+              const app = yield* AppServer.AppServer
+              const text = yield* Effect.tryPromise(() => fetch(`${app.url}/tier`).then((r) => r.text()))
+              Assert.strictEquals(text, "ok")
+            })).pipe(Spec.provide(globalServer))
+        ])
+        Assert.strictEquals(report.passed, 1)
+
+        // Verify Reporter.RunnerEvent Schema round-trip including global/worker tiers, workers & workerId
+        const codec = Schema.fromJsonString(Reporter.RunnerEvent)
+        const encode = Schema.encodeSync(codec)
+        const decode = Schema.decodeUnknownSync(codec)
+        const sampleResult: Reporter.TestResult = {
+          id: "t#1",
+          path: ["suite", "t1"],
+          name: "t1",
+          tags: ["unit"],
+          site: "test.spec.ts:1:1",
+          status: "passed",
+          attempts: 1,
+          durationMs: 5,
+          assertionCount: 1,
+          steps: [],
+          artifacts: [],
+          workerId: 2
+        }
+        const sampleEvents: ReadonlyArray<Reporter.RunnerEvent> = [
+          { _tag: "RunStarted", totalTests: 1, workers: 4 },
+          { _tag: "FixtureBuilt", fixtureId: "app/db", tier: "global", durationMs: 12 },
+          { _tag: "FixtureBuilt", fixtureId: "app/browser", tier: "worker", durationMs: 45, workerId: 2 },
+          { _tag: "TestStarted", id: "t#1", path: ["suite", "t1"], attempt: 1, workerId: 2 },
+          {
+            _tag: "FixtureFailed",
+            fixtureId: "app/db",
+            failure: {
+              _tag: "FixtureBuildFailure",
+              phase: "fixture-build",
+              fixtureId: "app/db",
+              tier: "global",
+              message: "boom"
+            },
+            workerId: 2
+          },
+          { _tag: "TestFinished", result: sampleResult, workerId: 2 },
+          {
+            _tag: "RunFinished",
+            report: {
+              passed: 1,
+              flaky: 0,
+              failed: 0,
+              skipped: 0,
+              blocked: 0,
+              total: 1,
+              durationMs: 10,
+              preRunFailures: [],
+              teardownFailures: [],
+              results: [sampleResult]
+            }
+          }
+        ]
+        for (const ev of sampleEvents) {
+          const decoded = decode(encode(ev))
+          Assert.equals(decoded, ev)
+        }
+      })),
+
+    Spec.test("isolates Fixture.globalRpc handler Context from test services/TestClock and cleans up partial global build failures immediately", () =>
+      Effect.gen(function*() {
+        // 1. Context isolation: test's Spec.provideEach service & bridged TestClock must NOT leak into globalRpc handlers
+        const IsoRpcs = RpcGroup.make(
+          Rpc.make("readEngineAfterSleep", { success: Schema.String })
+        )
+        class IsoClient extends Context.Service<
+          IsoClient,
+          RpcClient.FromGroup<typeof IsoRpcs, RpcClientError.RpcClientError>
+        >()("pilot/rpc/IsoClient") {}
+
+        const globalEngine = Fixture.global("test/rpc-iso/engine", {
+          schema: Schema.Struct({ name: Schema.String }),
+          setup: Effect.succeed({ name: "coordinator-engine" }),
+          layer: ({ name }) => Layer.succeed(Engine, { name })
+        })
+
+        const isoRpc = Fixture.globalRpc("test/rpc-iso/rpc", {
+          rpcs: IsoRpcs,
+          handlers: IsoRpcs.toLayer({
+            readEngineAfterSleep: Effect.fnUntraced(function*() {
+              // Uses live Clock — must NOT freeze even when calling test uses bridged TestClock!
+              yield* Effect.sleep("10 millis")
+              const eng = yield* Engine
+              return eng.name
+            })
+          }),
+          service: IsoClient
+        }).pipe(Fixture.provide(globalEngine))
+
+        const isoSpec = Spec.test("caller services and bridged TestClock do not leak into globalRpc handler", () =>
+          Effect.gen(function*() {
+            const localEng = yield* Engine
+            Assert.strictEquals(localEng.name, "test-local-engine")
+            const client = yield* IsoClient
+            const handlerEng = yield* client.readEngineAfterSleep()
+            Assert.strictEquals(handlerEng, "coordinator-engine")
+          })).pipe(
+            Spec.provideEach(Layer.succeed(Engine, { name: "test-local-engine" })),
+            Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock())),
+            Spec.provide(isoRpc),
+            Spec.timeout("2 seconds")
+          )
+
+        const isoReport = yield* runSubPlan([isoSpec])
+        Assert.strictEquals(isoReport.passed, 1)
+        Assert.strictEquals(isoReport.failed, 0)
+
+        // 2. Partial build failures release already-acquired global resources IMMEDIATELY (not deferred until run end)
+        const releases: Array<string> = []
+        let globalReleasedBeforeTestB = false
+
+        const failingHydrateGlobal = Fixture.global("test/partial/global-value", {
+          schema: Schema.Struct({ ok: Schema.Boolean }),
+          setup: Effect.acquireRelease(
+            Effect.succeed({ ok: true }),
+            () => Effect.sync(() => void releases.push("value:setup"))
+          ),
+          layer: () => Layer.effect(Engine, Effect.fail(new Error("hydrate failed")))
+        })
+
+        const failingPartialSetup = Fixture.globalSetup(
+          "test/partial/global-setup",
+          Effect.gen(function*() {
+            yield* Effect.acquireRelease(
+              Effect.void,
+              () => Effect.sync(() => void releases.push("setup:step1"))
+            )
+            return yield* Effect.fail(new Error("step2 failed"))
+          })
+        )
+
+        const PartialRpcs = RpcGroup.make(Rpc.make("ping", { success: Schema.String }))
+        const failingRpcHydrate = Fixture.globalRpc("test/partial/global-rpc", {
+          rpcs: PartialRpcs,
+          handlers: PartialRpcs.toLayer(
+            Effect.acquireRelease(
+              Effect.succeed({ ping: () => Effect.succeed("pong") }),
+              () => Effect.sync(() => void releases.push("rpc:handlers"))
+            )
+          ),
+          layer: () => Layer.effect(SharedTag, Effect.fail(new Error("rpc hydrate failed")))
+        })
+
+        const partialSpec = Spec.suite("partial-cleanup", [
+          Spec.test("fails value hydrate", () => Effect.map(Engine, (e) => Assert.defined(e))).pipe(
+            Spec.provide(failingHydrateGlobal)
+          ),
+          Spec.test("fails globalSetup step2", () => Effect.sync(() => Assert.isTrue(true))).pipe(
+            Spec.provide(failingPartialSetup)
+          ),
+          Spec.test("fails rpc hydrate", () => Effect.map(SharedTag, (s) => Assert.defined(s))).pipe(
+            Spec.provide(failingRpcHydrate)
+          ),
+          Spec.test("observes immediate release before run end", () =>
+            Effect.sync(() => {
+              globalReleasedBeforeTestB = releases.includes("value:setup") &&
+                releases.includes("setup:step1") &&
+                releases.includes("rpc:handlers")
+              Assert.isTrue(globalReleasedBeforeTestB)
+            }))
+        ]).pipe(Spec.sequential)
+
+        const partialReport = yield* runSubPlan([partialSpec])
+        Assert.strictEquals(partialReport.blocked, 3)
+        Assert.strictEquals(partialReport.passed, 1)
+        Assert.isTrue(globalReleasedBeforeTestB)
+      })),
+
+    Spec.test("detects circular Fixture.override cycles, promotes attempt->suite overrides, shares global upstreams across worker matrix branches, and guards untyped overrides", () =>
+      Effect.gen(function*() {
+        // 1. Self-referencing override cycle fails fast with FixtureBuildFailure instead of deadlocking
+        const baseDb = Fixture.worker("test/cycle/base", Layer.succeed(SharedTag, { buildId: 1 }))
+        const wrappingDb = Fixture.worker(
+          "test/cycle/wrap",
+          Layer.effect(SharedTag, Effect.map(SharedTag, (s) => ({ buildId: s.buildId + 1 })))
+        ).pipe(Fixture.provide(baseDb))
+
+        const cycleReport = yield* runSubPlan([
+          Spec.test("fails on cycle", () => Effect.map(SharedTag, (s) => Assert.defined(s))).pipe(
+            Spec.provide(baseDb),
+            Spec.override(Fixture.override(baseDb, wrappingDb))
+          )
+        ])
+        Assert.strictEquals(cycleReport.blocked, 1)
+        Assert.strictEquals(cycleReport.results[0]?.failure?._tag, "FixtureBuildFailure")
+        Assert.includes(cycleReport.results[0]?.failure?.message ?? "", "Circular fixture dependency")
+
+        // 2. Promoting an outer attempt fixture to suite tier via Fixture.override builds ONCE for the overridden suite
+        let suiteOverrideBuilds = 0
+        const outerAttempt = Fixture.attempt("test/promote/target", Layer.succeed(SharedTag, { buildId: 0 }))
+        const suiteReplacement = Fixture.suite(
+          "test/promote/suite-rep",
+          Layer.effect(SharedTag, Effect.sync(() => ({ buildId: ++suiteOverrideBuilds })))
+        )
+
+        const promoteSeen: Array<number> = []
+        const promoteSpec = Spec.suite("outer", [
+          Spec.suite("inner-promoted", [
+            Spec.test("p1", () => Effect.map(SharedTag, (s) => void promoteSeen.push(s.buildId))),
+            Spec.test("p2", () => Effect.map(SharedTag, (s) => void promoteSeen.push(s.buildId)))
+          ]).pipe(Spec.override(Fixture.override(outerAttempt, suiteReplacement)), Spec.sequential)
+        ]).pipe(Spec.provide(outerAttempt))
+
+        const promoteReport = yield* runSubPlan([promoteSpec])
+        Assert.strictEquals(promoteReport.passed, 2)
+        Assert.strictEquals(suiteOverrideBuilds, 1)
+        Assert.equals(promoteSeen, [1, 1])
+
+        // 3. Shared "global" upstream attached to "worker" matrix branches builds ONCE across both branches
+        let sharedGlobalBuilds = 0
+        const sharedGlobal = Fixture.global("test/matrix-up/global", {
+          schema: Schema.Struct({ token: Schema.String }),
+          setup: Effect.sync(() => {
+            sharedGlobalBuilds += 1
+            return { token: `tok-${sharedGlobalBuilds}` }
+          }),
+          layer: ({ token }) => Layer.succeed(SharedTag, { buildId: token.length })
+        })
+        const makeBranchWorker = (name: string) =>
+          Fixture.worker(
+            `test/matrix-up/${name}`,
+            Layer.effect(Engine, Effect.map(SharedTag, (s) => Engine.of({ name: `${name}:${s.buildId}` })))
+          ).pipe(Fixture.provide(sharedGlobal))
+
+        const branchResults: Array<string> = []
+        const matrixUpSpec = Spec.test("reads worker derived from shared global", () =>
+          Effect.map(Engine, (e) => {
+            branchResults.push(e.name)
+            Assert.includes(e.name, ":5")
+          })).pipe(
+            Spec.matrix({
+              chrome: makeBranchWorker("chrome"),
+              firefox: makeBranchWorker("firefox")
+            })
+          )
+        const matrixUpReport = yield* runSubPlan([matrixUpSpec])
+        Assert.strictEquals(matrixUpReport.passed, 2)
+        Assert.strictEquals(sharedGlobalBuilds, 1)
+        Assert.equals(branchResults, ["chrome:5", "firefox:5"])
+
+        // 4. Runtime TypeError guards reject untyped raw Layer on global target and narrower Fixture overrides
+        let threwRawLayer = false
+        try {
+          ;(Fixture.override as unknown as (a: unknown, b: unknown) => unknown)(
+            sharedGlobal,
+            Layer.succeed(SharedTag, { buildId: 99 })
+          )
+        } catch (err) {
+          threwRawLayer = err instanceof TypeError
+        }
+        Assert.isTrue(threwRawLayer)
+
+        let threwNarrower = false
+        try {
+          ;(Fixture.override as unknown as (a: unknown, b: unknown) => unknown)(
+            sharedGlobal,
+            baseDb
+          )
+        } catch (err) {
+          threwNarrower = err instanceof TypeError
+        }
+        Assert.isTrue(threwNarrower)
       }))
   ])
 ])

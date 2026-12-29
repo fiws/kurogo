@@ -49,6 +49,24 @@ import type * as Fixture from "./Fixture.ts"
 import * as Play from "./Play.ts"
 
 /**
+ * Schema for {@link Fixture.Tier} values.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const FixtureTier = Schema.Literals(["global", "worker", "suite", "test", "attempt"])
+
+/**
+ * Type of {@link FixtureTier}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type FixtureTier = Fixture.Tier
+
+/**
  * Execution phase in which a failure occurred.
  *
  * @stability experimental
@@ -196,7 +214,7 @@ export const TestFailure = Schema.Union([
     _tag: Schema.tag("FixtureBuildFailure"),
     phase: Schema.Literal("fixture-build"),
     fixtureId: Schema.String,
-    tier: Schema.Literals(["run", "suite", "test", "attempt"]),
+    tier: FixtureTier,
     message: Schema.String
   }),
   Schema.Struct({
@@ -332,7 +350,8 @@ export const TestResult = Schema.Struct({
   failure: Schema.optional(TestFailure),
   priorFailures: Schema.optional(Schema.Array(FailedAttempt)),
   steps: Schema.Array(StepNode),
-  artifacts: Schema.Array(ArtifactRef)
+  artifacts: Schema.Array(ArtifactRef),
+  workerId: Schema.optional(Schema.Int)
 })
 
 /**
@@ -375,6 +394,53 @@ export const RunReport = Schema.Struct({
 export type RunReport = typeof RunReport.Type
 
 /**
+ * Schema for live events emitted during a test run (available via
+ * `Runner.stream`, {@link TestReporter}, and cross-worker IPC).
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.1.0
+ */
+export const RunnerEvent = Schema.Union([
+  Schema.Struct({
+    _tag: Schema.tag("RunStarted"),
+    totalTests: Schema.Int,
+    workers: Schema.optional(Schema.Int)
+  }),
+  Schema.Struct({
+    _tag: Schema.tag("FixtureBuilt"),
+    fixtureId: Schema.String,
+    tier: FixtureTier,
+    durationMs: Schema.Number,
+    branch: Schema.optional(Schema.String),
+    workerId: Schema.optional(Schema.Int)
+  }),
+  Schema.Struct({
+    _tag: Schema.tag("FixtureFailed"),
+    fixtureId: Schema.String,
+    failure: TestFailure,
+    branch: Schema.optional(Schema.String),
+    workerId: Schema.optional(Schema.Int)
+  }),
+  Schema.Struct({
+    _tag: Schema.tag("TestStarted"),
+    id: Schema.String,
+    path: Schema.Array(Schema.String),
+    attempt: Schema.Int,
+    workerId: Schema.optional(Schema.Int)
+  }),
+  Schema.Struct({
+    _tag: Schema.tag("TestFinished"),
+    result: TestResult,
+    workerId: Schema.optional(Schema.Int)
+  }),
+  Schema.Struct({
+    _tag: Schema.tag("RunFinished"),
+    report: RunReport
+  })
+])
+
+/**
  * Live event emitted during a test run (available via `Runner.stream` and
  * {@link TestReporter}).
  *
@@ -382,29 +448,7 @@ export type RunReport = typeof RunReport.Type
  * @category models
  * @since 0.1.0
  */
-export type RunnerEvent =
-  | { readonly _tag: "RunStarted"; readonly totalTests: number }
-  | {
-    readonly _tag: "FixtureBuilt"
-    readonly fixtureId: string
-    readonly tier: Fixture.Tier
-    readonly durationMs: number
-    readonly branch?: string | undefined
-  }
-  | {
-    readonly _tag: "FixtureFailed"
-    readonly fixtureId: string
-    readonly failure: TestFailure
-    readonly branch?: string | undefined
-  }
-  | {
-    readonly _tag: "TestStarted"
-    readonly id: string
-    readonly path: ReadonlyArray<string>
-    readonly attempt: number
-  }
-  | { readonly _tag: "TestFinished"; readonly result: TestResult }
-  | { readonly _tag: "RunFinished"; readonly report: RunReport }
+export type RunnerEvent = typeof RunnerEvent.Type
 
 /**
  * Pluggable reporter service receiving live {@link RunnerEvent}s.
@@ -553,12 +597,14 @@ const firstLineOf = (text: string): string => text.split(/\r?\n/, 1)[0]?.trim() 
 const formatFixtureFailureBlock = (
   fixtureId: string,
   failure: TestFailure,
-  branch?: string | undefined
+  branch?: string | undefined,
+  workerId?: number | undefined
 ): string => {
   const prefix = branch !== undefined ? `[${branch}] ` : ""
   const tierPart = failure._tag === "FixtureBuildFailure" ? ` [${failure.tier}]` : ""
+  const workerPart = workerId !== undefined ? ` [w${workerId}]` : ""
   const lines: Array<string> = [
-    `  FIXTURE FAIL ${prefix}${fixtureId}${tierPart}`,
+    `  FIXTURE FAIL ${prefix}${fixtureId}${tierPart}${workerPart}`,
     `    [${failure._tag} @ ${failure.phase}]`
   ]
   for (const line of failure.message.split(/\r?\n/)) {
@@ -868,16 +914,19 @@ const terminalConsole: Layer.Layer<TestReporter> = Layer.succeed(
         case "RunStarted":
           return Console.log(`kurogo/testing: running ${event.totalTests} test(s)`)
         case "FixtureBuilt": {
-          if (event.tier !== "run" && event.tier !== "suite") {
+          if (event.tier !== "global" && event.tier !== "worker" && event.tier !== "suite") {
             return Effect.void
           }
           const prefix = event.branch !== undefined ? `[${event.branch}] ` : ""
+          const workerPart = event.workerId !== undefined ? ` [w${event.workerId}]` : ""
           return Console.log(
-            `  READY ${prefix}${event.fixtureId} [${event.tier}] (${Math.round(event.durationMs)}ms)`
+            `  READY ${prefix}${event.fixtureId} [${event.tier}]${workerPart} (${Math.round(event.durationMs)}ms)`
           )
         }
         case "FixtureFailed":
-          return Console.error(formatFixtureFailureBlock(event.fixtureId, event.failure, event.branch))
+          return Console.error(
+            formatFixtureFailureBlock(event.fixtureId, event.failure, event.branch, event.workerId)
+          )
         case "TestFinished": {
           const r = event.result
           if (r.status === "passed") {

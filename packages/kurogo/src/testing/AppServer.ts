@@ -50,6 +50,10 @@ import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Redacted from "effect/Redacted"
+import * as Rpc from "effect/rpc/Rpc"
+import type * as RpcClient from "effect/rpc/RpcClient"
+import type * as RpcClientError from "effect/rpc/RpcClientError"
+import * as RpcGroup from "effect/rpc/RpcGroup"
 import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
@@ -159,6 +163,51 @@ export type ReadinessProbe =
     readonly interval?: Duration.Input | undefined
   }
 
+const UrlPayloadSchema = Schema.Struct({
+  url: Schema.String
+})
+
+const AppServerRpcs = RpcGroup.make(
+  Rpc.make("url", { success: Schema.String }),
+  Rpc.make("recentLogs", { success: Schema.Array(Schema.String) }),
+  Rpc.make("awaitCrash", { success: ServerStartupError })
+)
+
+const hydrateAppServerFromRpc = (
+  id: string,
+  client: RpcClient.FromGroup<typeof AppServerRpcs, RpcClientError.RpcClientError>
+): Layer.Layer<AppServer> =>
+  Layer.effect(
+    AppServer,
+    Effect.gen(function*() {
+      const url = yield* client.url().pipe(Effect.orDie)
+      const crashDeferred = yield* Deferred.make<ServerStartupError>()
+      yield* client.awaitCrash().pipe(
+        Effect.flatMap((err) => Deferred.succeed(crashDeferred, err)),
+        Effect.catch((rpcError) =>
+          Deferred.succeed(
+            crashDeferred,
+            new ServerStartupError({
+              id,
+              reason: "crashed",
+              logs: ["Lost coordinator RPC connection while watching AppServer"],
+              cause: rpcError
+            })
+          )
+        ),
+        Effect.asVoid,
+        Effect.forkScoped({ startImmediately: true })
+      )
+      return AppServer.of({
+        url,
+        recentLogs: client.recentLogs().pipe(
+          Effect.catch(() => Effect.succeed([] as ReadonlyArray<string>))
+        ),
+        awaitCrash: Deferred.await(crashDeferred)
+      })
+    })
+  )
+
 /**
  * Configuration for spawning an external server process via {@link command}.
  *
@@ -166,7 +215,7 @@ export type ReadinessProbe =
  * @category models
  * @since 0.1.0
  */
-export interface CommandServerOptions<R = never, T extends Fixture.Tier = "run"> {
+export interface CommandServerOptions<R = never, T extends Fixture.Tier = "global"> {
   readonly command: string
   readonly args?: ReadonlyArray<string> | undefined
   readonly cwd?: string | undefined
@@ -275,9 +324,10 @@ const formatHttpAddress = (address: HttpServer.HttpServer["Service"]["address"])
  *
  * **Details**
  *
- * Runs directly in the test process on an OS-assigned ephemeral port with zero
- * child-process overhead and lets you inject fake backend `Layer`s while driving
- * real browsers against `AppServer.url`.
+ * Defaults to `"worker"` tier so each worker runs its own ephemeral `port: 0`
+ * server with zero port conflicts and can share in-process fake backend
+ * `Layer`s with tests. Pass `{ tier: "global" }` to run a single shared
+ * in-process server in the coordinator across all workers.
  *
  * @stability experimental
  * @category constructors
@@ -292,7 +342,7 @@ export const inProcess: {
       readonly buildTimeout?: Duration.Input | undefined
       readonly teardownTimeout?: Duration.Input | undefined
     } | undefined
-  ): Fixture.Fixture<AppServer, E | ServerStartupError, R, "run", "live">
+  ): Fixture.Fixture<AppServer, E | ServerStartupError, R, "worker", "live">
   <E, R, T extends Fixture.Tier>(
     id: string,
     serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
@@ -302,7 +352,7 @@ export const inProcess: {
       readonly teardownTimeout?: Duration.Input | undefined
     }
   ): Fixture.Fixture<AppServer, E | ServerStartupError, R, T, "live">
-  <E, R, T extends Fixture.Tier = "run">(
+  <E, R, T extends Fixture.Tier = "worker">(
     id: string,
     serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
     options?: {
@@ -310,8 +360,8 @@ export const inProcess: {
       readonly buildTimeout?: Duration.Input | undefined
       readonly teardownTimeout?: Duration.Input | undefined
     } | undefined
-  ): Fixture.Fixture<AppServer, E | ServerStartupError, R, T | "run", "live">
-} = (<E, R, T extends Fixture.Tier = "run">(
+  ): Fixture.Fixture<AppServer, E | ServerStartupError, R, T | "worker", "live">
+} = (<E, R, T extends Fixture.Tier = "worker">(
   id: string,
   serverLayer: Layer.Layer<HttpServer.HttpServer, E, R>,
   options?: {
@@ -320,7 +370,48 @@ export const inProcess: {
     readonly teardownTimeout?: Duration.Input | undefined
   } | undefined
 ): Fixture.Fixture<AppServer, E | ServerStartupError, R, Fixture.Tier, "live"> => {
-  const tier = (options?.tier ?? "run") as T
+  const tier = (options?.tier ?? "worker") as T
+  const fixtureOptions = {
+    clock: "live" as const,
+    ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
+    ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
+  }
+
+  if (tier === "global") {
+    const setup = Effect.gen(function*() {
+      const ctx = yield* Layer.build(serverLayer)
+      const server = Context.get(ctx, HttpServer.HttpServer)
+      const url = formatHttpAddress(server.address)
+      if (url === undefined) {
+        return yield* new ServerStartupError({
+          id,
+          reason: "invalid-address",
+          logs: [`Unsupported HttpServer address type: ${server.address._tag}`]
+        })
+      }
+      return { url }
+    })
+
+    return Ast.makeGlobalFixture<AppServer, E | ServerStartupError, R, "live">(
+      id,
+      {
+        _tag: "Value",
+        schema: UrlPayloadSchema,
+        setup: setup as Effect.Effect<unknown, unknown, unknown>,
+        hydrate: ((data: { readonly url: string }) =>
+          Layer.succeed(
+            AppServer,
+            AppServer.of({
+              url: data.url,
+              recentLogs: Effect.succeed([]),
+              awaitCrash: Effect.never
+            })
+          )) as (data: unknown) => Layer.Layer<never, unknown, unknown>
+      },
+      fixtureOptions
+    )
+  }
+
   const builtLayer: Layer.Layer<AppServer, E | ServerStartupError, R> = Layer.effect(
     AppServer,
     Effect.gen(function*() {
@@ -341,11 +432,7 @@ export const inProcess: {
     })
   ).pipe(Layer.provide(serverLayer))
 
-  return Ast.makeTierFixture(tier, id, builtLayer, {
-    clock: "live",
-    ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
-    ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
-  })
+  return Ast.makeTierFixture(tier, id, builtLayer, fixtureOptions)
 }) as typeof inProcess
 
 /**
@@ -355,6 +442,9 @@ export const inProcess: {
  * process cleanly (SIGTERM -> `teardownTimeout` -> SIGKILL) when the fixture
  * tier closes.
  *
+ * Defaults to `"global"` tier (starting once in the coordinator and forwarding
+ * `{ url }`, `recentLogs`, and mid-run `awaitCrash` signals to every worker).
+ *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
@@ -362,17 +452,23 @@ export const inProcess: {
 export const command: {
   <R = never>(
     id: string,
-    options: Omit<CommandServerOptions<R, "run">, "tier"> & { readonly tier?: undefined }
-  ): Fixture.Fixture<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, "run", "live">
-  <R = never, T extends Fixture.Tier = "run">(
+    options: Omit<CommandServerOptions<R, "global">, "tier"> & { readonly tier?: undefined }
+  ): Fixture.Fixture<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, "global", "live">
+  <R = never, T extends Fixture.Tier = "global">(
     id: string,
     options: CommandServerOptions<R, T> & { readonly tier: T }
   ): Fixture.Fixture<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T, "live">
-  <R = never, T extends Fixture.Tier = "run">(
+  <R = never, T extends Fixture.Tier = "global">(
     id: string,
     options: CommandServerOptions<R, T>
-  ): Fixture.Fixture<AppServer, ServerStartupError, ChildProcessSpawner.ChildProcessSpawner | R, T | "run", "live">
-} = (<R = never, T extends Fixture.Tier = "run">(
+  ): Fixture.Fixture<
+    AppServer,
+    ServerStartupError,
+    ChildProcessSpawner.ChildProcessSpawner | R,
+    T | "global",
+    "live"
+  >
+} = (<R = never, T extends Fixture.Tier = "global">(
   id: string,
   options: CommandServerOptions<R, T>
 ): Fixture.Fixture<
@@ -382,7 +478,7 @@ export const command: {
   Fixture.Tier,
   "live"
 > => {
-  const tier = (options.tier ?? "run") as T
+  const tier = (options.tier ?? "global") as T
   const buildTimeout = options.buildTimeout ?? "30 seconds"
   const teardownTimeout = options.teardownTimeout ?? "10 seconds"
   const teardownMs = Math.max(100, Duration.toMillis(Duration.fromInputUnsafe(teardownTimeout)))
@@ -561,6 +657,29 @@ export const command: {
     })
   )
 
+  if (tier === "global") {
+    const rpcHandlers = AppServerRpcs.toLayer(
+      Effect.map(AppServer, (server) => ({
+        url: () => Effect.succeed(server.url),
+        recentLogs: () => server.recentLogs,
+        awaitCrash: () => server.awaitCrash
+      }))
+    ).pipe(Layer.provide(layer))
+
+    return Ast.makeGlobalFixture(
+      id,
+      {
+        _tag: "Rpc",
+        rpcs: AppServerRpcs,
+        handlers: rpcHandlers as unknown as Layer.Layer<never, unknown, unknown>,
+        hydrate: ((client: RpcClient.FromGroup<typeof AppServerRpcs, RpcClientError.RpcClientError>) =>
+          hydrateAppServerFromRpc(id, client)) as unknown as (client: unknown) => Layer.Layer<never, unknown, unknown>
+      },
+      { clock: "live", buildTimeout, teardownTimeout },
+      { buildTimeoutGraceMs: OUTER_BUILD_TIMEOUT_GRACE_MS }
+    )
+  }
+
   return Ast.makeTierFixture(
     tier,
     id,
@@ -572,8 +691,8 @@ export const command: {
 
 /**
  * Connects to an already-running server at `url`, optionally verifying a health
- * endpoint once during fixture build so a down target fails fast once instead
- * of timing out every test.
+ * endpoint once in the coordinator (`"global"` tier) so a down target fails
+ * fast once instead of timing out every worker and test.
  *
  * @stability experimental
  * @category constructors
@@ -587,39 +706,44 @@ export const external = (
     readonly expectedStatus?: number | ((status: number) => boolean) | undefined
     readonly buildTimeout?: Duration.Input | undefined
   } | undefined
-): Fixture.Fixture<AppServer, ServerStartupError, never, "run", "live"> => {
+): Fixture.Fixture<AppServer, ServerStartupError, never, "global", "live"> => {
   const buildTimeout = options?.buildTimeout ?? "10 seconds"
-  const layer = Layer.effect(
-    AppServer,
-    Effect.gen(function*() {
-      if (options?.healthPath !== undefined) {
-        const healthUrl = new URL(options.healthPath, url).toString()
-        yield* pollHttpUntilReady(healthUrl, options.expectedStatus, DEFAULT_HTTP_PROBE_INTERVAL).pipe(
-          Effect.timeoutOrElse({
-            duration: buildTimeout,
-            orElse: () =>
-              Effect.fail(
-                new ServerStartupError({
-                  id,
-                  reason: "timeout",
-                  logs: [`Health check failed for ${healthUrl}`]
-                })
-              )
-          })
-        )
-      }
-      return AppServer.of({
-        url,
-        recentLogs: Effect.succeed([]),
-        awaitCrash: Effect.never
-      })
-    })
-  )
+  const setup = Effect.gen(function*() {
+    if (options?.healthPath !== undefined) {
+      const healthUrl = new URL(options.healthPath, url).toString()
+      yield* pollHttpUntilReady(healthUrl, options.expectedStatus, DEFAULT_HTTP_PROBE_INTERVAL).pipe(
+        Effect.timeoutOrElse({
+          duration: buildTimeout,
+          orElse: () =>
+            Effect.fail(
+              new ServerStartupError({
+                id,
+                reason: "timeout",
+                logs: [`Health check failed for ${healthUrl}`]
+              })
+            )
+        })
+      )
+    }
+    return { url }
+  })
 
-  return Ast.makeTierFixture(
-    "run",
+  return Ast.makeGlobalFixture(
     id,
-    layer,
+    {
+      _tag: "Value",
+      schema: UrlPayloadSchema,
+      setup: setup as Effect.Effect<unknown, unknown, unknown>,
+      hydrate: ((data: { readonly url: string }) =>
+        Layer.succeed(
+          AppServer,
+          AppServer.of({
+            url: data.url,
+            recentLogs: Effect.succeed([]),
+            awaitCrash: Effect.never
+          })
+        )) as (data: unknown) => Layer.Layer<never, unknown, unknown>
+    },
     { clock: "live", buildTimeout },
     { buildTimeoutGraceMs: OUTER_BUILD_TIMEOUT_GRACE_MS }
   )

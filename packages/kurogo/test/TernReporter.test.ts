@@ -406,8 +406,21 @@ describe("TernReporter", () => {
       }
 
       const messages = yield* runWithReporter([
-        { _tag: "RunStarted", totalTests: 2 },
-        { _tag: "FixtureBuilt", fixtureId: "db/postgres", tier: "run", durationMs: 85 },
+        { _tag: "RunStarted", totalTests: 2, workers: 2 },
+        { _tag: "FixtureBuilt", fixtureId: "app/server", tier: "global", durationMs: 42 },
+        { _tag: "FixtureBuilt", fixtureId: "db/postgres", tier: "worker", durationMs: 85, workerId: 1 },
+        {
+          _tag: "FixtureFailed",
+          fixtureId: "cache/redis",
+          failure: {
+            _tag: "FixtureBuildFailure",
+            phase: "fixture-build",
+            fixtureId: "cache/redis",
+            tier: "worker",
+            message: "connection refused"
+          },
+          workerId: 1
+        },
         { _tag: "TestStarted", id: "t1", path: defectResult.path, attempt: 2 },
         { _tag: "TestFinished", result: defectResult },
         { _tag: "TestFinished", result: playResult },
@@ -462,7 +475,10 @@ describe("TernReporter", () => {
       assert.isTrue(allJson.includes("POST /api/orders"))
       assert.isTrue(allJson.includes("ReferenceError: foo is not defined"))
       assert.isTrue(allJson.includes("404 Not Found"))
+      assert.isTrue(allJson.includes("app/server"))
       assert.isTrue(allJson.includes("db/postgres"))
+      assert.isTrue(allJson.includes("worker · w1"))
+      assert.isTrue(allJson.includes("Fixture failed: cache/redis [w1]"))
       assert.isTrue(allJson.includes("seed 99"))
 
       // Empty run renders a native Tern empty element.

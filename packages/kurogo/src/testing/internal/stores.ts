@@ -9,13 +9,22 @@ import * as Fiber from "effect/Fiber"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
+import * as Queue from "effect/Queue"
+import * as RpcClient from "effect/rpc/RpcClient"
+import type * as RpcMessage from "effect/rpc/RpcMessage"
+import * as RpcSerialization from "effect/rpc/RpcSerialization"
+import * as RpcServer from "effect/rpc/RpcServer"
+import * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
 import * as AppServer from "../AppServer.ts"
-import type * as Fixture from "../Fixture.ts"
+import * as Fixture from "../Fixture.ts"
 import * as Play from "../Play.ts"
 import type * as Reporter from "../Reporter.ts"
 import * as Ast from "./ast.ts"
 import * as Classify from "./classify.ts"
+
+const defaultCoordinatorWorkerInfo: Fixture.WorkerInfo = { index: 0, count: 1 }
+const rpcTextDecoder = new TextDecoder()
 
 /** @internal */
 export interface TierBuildRecord {
@@ -140,8 +149,9 @@ const isScopeObject = (u: unknown): u is Scope.Scope =>
 
 /**
  * Checks whether `fiber` is owned by an open outer-tier `Scope` (such as a
- * `"run"`-tier `BrowserPool` calling `Effect.forkIn(poolScope)` on demand),
- * recursively inspecting nested `Scope.fork` child scopes.
+ * `"worker"`-tier `BrowserPool` or `"global"`-tier `AppServer` calling
+ * `Effect.forkIn(poolScope)` on demand), recursively inspecting nested
+ * `Scope.fork` child scopes.
  *
  * @internal
  */
@@ -246,8 +256,10 @@ export interface FixtureContextResult {
 
 /** @internal */
 export interface TierStoreBundle {
-  readonly run: TierStore
-  readonly matrixRunByKey: ReadonlyMap<string, TierStore>
+  readonly global: TierStore
+  readonly matrixGlobalByKey: ReadonlyMap<string, TierStore>
+  readonly worker: TierStore
+  readonly matrixWorkerByKey: ReadonlyMap<string, TierStore>
   readonly suiteByKey: ReadonlyMap<string, TierStore>
   readonly test: TierStore
   readonly attempt: TierStore
@@ -330,7 +342,7 @@ const getCacheKey = (
     baseKey = `${fixture.id}#${seq}`
   }
   const parts = [baseKey]
-  if (fixture.tier === "run" && effectiveMatrixKey.length > 0) {
+  if ((fixture.tier === "global" || fixture.tier === "worker") && effectiveMatrixKey.length > 0) {
     parts.push(`@${effectiveMatrixKey}`)
   }
   if (upstreamKeys.length > 0) {
@@ -339,12 +351,173 @@ const getCacheKey = (
   return parts.join("")
 }
 
+const makeInMemoryJsonRpcPair = Effect.fnUntraced(function*(
+  scope: Scope.Scope,
+  coordinatorContext: Context.Context<unknown>
+) {
+  const c2s = yield* Queue.unbounded<readonly [clientId: number, payload: string]>()
+  const s2c = yield* Queue.unbounded<readonly [clientId: number, payload: string]>()
+  const disconnects = yield* Queue.unbounded<number>()
+  const activeClientIds = new Set<number>()
+  const serialization = RpcSerialization.ndjson
+  const serverParser = serialization.makeUnsafe()
+  const clientParser = serialization.makeUnsafe()
+
+  // Register queue shutdown BEFORE reader/server fibers so LIFO closes server & readers first
+  yield* Scope.addFinalizer(
+    scope,
+    Effect.all([Queue.shutdown(c2s), Queue.shutdown(s2c), Queue.shutdown(disconnects)], { discard: true })
+  )
+
+  const serverProtocol = yield* RpcServer.Protocol.make(Effect.fnUntraced(function*(writeRequest) {
+    yield* Effect.forever(
+      Effect.flatMap(Queue.take(c2s), ([clientId, payload]) => {
+        activeClientIds.add(clientId)
+        const decoded = serverParser.decode(payload) as ReadonlyArray<RpcMessage.FromClientEncoded>
+        return Effect.forEach(decoded, (msg) => writeRequest(clientId, msg), { discard: true })
+      })
+    ).pipe(
+      Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void),
+      // Replace context completely so test Supervisor, TestClock, RunnerHooksRef, and local services never leak into handlers
+      Effect.updateContext((_: Context.Context<never>) => coordinatorContext),
+      Effect.forkIn(scope, { startImmediately: true })
+    )
+
+    return {
+      disconnects,
+      send: (clientId, response) =>
+        Effect.suspend(() => {
+          const encoded = serverParser.encode(response)
+          if (encoded === undefined) return Effect.void
+          const text = Predicate.isString(encoded) ? encoded : rpcTextDecoder.decode(encoded)
+          return Queue.offer(s2c, [clientId, text] as const).pipe(Effect.asVoid)
+        }),
+      end: () => Effect.void,
+      clientIds: Effect.sync(() => new Set(activeClientIds)),
+      initialMessage: Effect.succeedNone,
+      supportsAck: true,
+      supportsTransferables: false,
+      supportsSpanPropagation: false,
+      supportsNotifications: true,
+      codecFor: serialization.codecFor
+    }
+  }))
+
+  const clientProtocol = yield* RpcClient.Protocol.make(Effect.fnUntraced(function*(writeResponse) {
+    yield* Effect.forever(
+      Effect.flatMap(Queue.take(s2c), ([clientId, payload]) => {
+        const decoded = clientParser.decode(payload) as ReadonlyArray<RpcMessage.FromServerEncoded>
+        return Effect.forEach(decoded, (msg) => writeResponse(clientId, msg), { discard: true })
+      })
+    ).pipe(
+      Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void),
+      Effect.forkIn(scope, { startImmediately: true })
+    )
+
+    return {
+      send: (clientId, request) =>
+        Effect.suspend(() => {
+          const encoded = clientParser.encode(request)
+          if (encoded === undefined) return Effect.void
+          const text = Predicate.isString(encoded) ? encoded : rpcTextDecoder.decode(encoded)
+          return Queue.offer(c2s, [clientId, text] as const).pipe(Effect.asVoid)
+        }),
+      supportsAck: true,
+      supportsTransferables: false,
+      codecFor: serialization.codecFor
+    }
+  }))
+
+  return { serverProtocol, clientProtocol } as const
+})
+
+const buildGlobalFixtureEffect = (
+  globalKind: Ast.GlobalFixtureKind,
+  store: TierStore,
+  effectiveServices: Context.Context<unknown>
+): Effect.Effect<Context.Context<never>, unknown> =>
+  Effect.suspend(() => {
+    // Fork a per-fixture child scope so partial build failures, buildTimeout, or interruption
+    // immediately release acquired resources instead of leaking them until run end.
+    const fixtureScope = Scope.forkUnsafe(store.scope, "sequential")
+    // Coordinator-side stages always see default WorkerInfo (0/1), while worker hydration keeps the worker's WorkerInfo.
+    const coordinatorServices = Context.add(effectiveServices, Fixture.WorkerInfo, defaultCoordinatorWorkerInfo)
+
+    const work: Effect.Effect<Context.Context<never>, unknown> = (() => {
+      switch (globalKind._tag) {
+        case "Setup":
+          return globalKind.effect.pipe(
+            Effect.provideContext(Context.add(coordinatorServices, Scope.Scope, fixtureScope)),
+            Effect.as(Context.empty())
+          )
+        case "Value":
+          return Effect.gen(function*() {
+            const rawData = yield* globalKind.setup.pipe(
+              Effect.provideContext(Context.add(coordinatorServices, Scope.Scope, fixtureScope))
+            )
+            const jsonCodec = Schema.toCodecJson(globalKind.schema)
+            const encoded = yield* Schema.encodeEffect(jsonCodec)(rawData).pipe(
+              Effect.provideContext(coordinatorServices)
+            )
+            // Round-trip through JSON to verify wire serializability even in single-process mode
+            const wirePayload = encoded === undefined ? undefined : JSON.parse(JSON.stringify(encoded))
+            const decoded = yield* Schema.decodeUnknownEffect(jsonCodec)(wirePayload).pipe(
+              Effect.provideContext(effectiveServices)
+            )
+            const hydratedLayer = globalKind.hydrate(decoded)
+            return yield* Layer.buildWithMemoMap(hydratedLayer, makeBuildMemoMap(store), fixtureScope).pipe(
+              Effect.provideContext(effectiveServices)
+            )
+          })
+        case "Rpc":
+          return Effect.gen(function*() {
+            const handlersCtx = yield* Layer.buildWithMemoMap(
+              globalKind.handlers,
+              makeBuildMemoMap(store),
+              fixtureScope
+            ).pipe(Effect.provideContext(coordinatorServices))
+
+            const coordinatorRpcEnv = Context.merge(coordinatorServices, handlersCtx)
+            const { clientProtocol, serverProtocol } = yield* makeInMemoryJsonRpcPair(
+              fixtureScope,
+              coordinatorRpcEnv
+            )
+
+            const serverEnv = Context.add(coordinatorRpcEnv, RpcServer.Protocol, serverProtocol)
+            yield* RpcServer.make(globalKind.rpcs, { disableFatalDefects: true }).pipe(
+              Effect.updateContext((_: Context.Context<never>) => serverEnv),
+              Effect.forkIn(fixtureScope, { startImmediately: true })
+            )
+
+            const client = yield* RpcClient.make(globalKind.rpcs).pipe(
+              Effect.provideContext(
+                Context.add(
+                  Context.add(effectiveServices, RpcClient.Protocol, clientProtocol),
+                  Scope.Scope,
+                  fixtureScope
+                )
+              )
+            )
+
+            const hydratedLayer = globalKind.hydrate(client)
+            return yield* Layer.buildWithMemoMap(hydratedLayer, makeBuildMemoMap(store), fixtureScope).pipe(
+              Effect.provideContext(effectiveServices)
+            )
+          })
+      }
+    })()
+
+    return work.pipe(
+      Effect.onExit((exit) => Exit.isFailure(exit) ? Scope.close(fixtureScope, exit) : Effect.void)
+    )
+  })
+
 /**
  * Builds `rawFixture` at its declared lifecycle tier inside `stores`, keeping
  * ambient services partitioned by tier (so narrower-tier services never leak
  * into wider-tier builds or wider-tier upstreams), isolating matrix-scoped
- * `"run"` fixtures in per-branch stores, and guarding single-flight cache
- * construction with `Effect.uninterruptibleMask`.
+ * `"global"` and `"worker"` fixtures in per-branch stores, and guarding
+ * single-flight cache construction with `Effect.uninterruptibleMask`.
  *
  * @internal
  */
@@ -356,7 +529,8 @@ export const buildFixtureInStores = (
   attemptHooksContext: Context.Context<never>,
   env: FixtureBuildEnv,
   suiteBindingKey?: string | undefined,
-  suiteBindingKeys?: ReadonlyMap<Ast.FixtureInternal, string> | undefined
+  suiteBindingKeys?: ReadonlyMap<Ast.FixtureInternal, string> | undefined,
+  activeKeys: ReadonlySet<string> = new Set()
 ): Effect.Effect<FixtureContextResult> =>
   Effect.suspend(() => {
     const ov = env.overridesById.get(rawFixture.id)
@@ -366,20 +540,50 @@ export const buildFixtureInStores = (
       ? ov.matrixScopeKey
       : matrixScopeKey
     const resolvedSuiteKey = suiteBindingKey ?? suiteBindingKeys?.get(fixture)
-    const store: TierStore = fixture.tier === "run"
-      ? (effectiveMatrixKey.length > 0 ? stores.matrixRunByKey.get(effectiveMatrixKey) ?? stores.run : stores.run)
+    const store: TierStore = fixture.tier === "global"
+      ? (effectiveMatrixKey.length > 0
+        ? stores.matrixGlobalByKey.get(effectiveMatrixKey) ?? stores.global
+        : stores.global)
+      : fixture.tier === "worker"
+      ? (effectiveMatrixKey.length > 0
+        ? stores.matrixWorkerByKey.get(effectiveMatrixKey) ?? stores.worker
+        : stores.worker)
       : fixture.tier === "suite"
       ? (resolvedSuiteKey !== undefined ? stores.suiteByKey.get(resolvedSuiteKey) : undefined) ?? stores.test
       : fixture.tier === "test"
       ? stores.test
       : stores.attempt
 
-    const isSharedTier = fixture.tier === "run" || fixture.tier === "suite"
+    const isSharedTier = fixture.tier === "global" || fixture.tier === "worker" || fixture.tier === "suite"
     const shouldDedupe = fixture.tier !== "attempt" || (fixture.explicitId && fixture.playPreset === undefined)
     const upstreamKeyList = fixture.upstreams.map((up) =>
       `${getEffectiveUpstreamKey(up.fixture, env)}${up.merge ? "+" : ""}`
     )
     const cacheKey = getCacheKey(fixture, isOverridden, effectiveMatrixKey, env, upstreamKeyList)
+
+    if (activeKeys.has(cacheKey)) {
+      const failure: Reporter.TestFailure = {
+        _tag: "FixtureBuildFailure",
+        phase: "fixture-build",
+        fixtureId: fixture.id,
+        tier: fixture.tier,
+        message: `Circular fixture dependency or override cycle detected involving "${fixture.id}"`
+      }
+      const branchMeta = effectiveMatrixKey.length > 0 ? { branch: effectiveMatrixKey } : {}
+      return env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta }).pipe(
+        Effect.as(
+          {
+            tierContexts: emptyTierContexts,
+            appServers: [],
+            failure,
+            blocked: isSharedTier
+          } satisfies FixtureContextResult
+        )
+      )
+    }
+
+    const nextActiveKeys = new Set(activeKeys)
+    nextActiveKeys.add(cacheKey)
 
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
@@ -434,15 +638,21 @@ export const buildFixtureInStores = (
           const collectedServers: Array<AppServer.AppServer["Service"]> = []
 
           for (const up of fixture.upstreams) {
+            const upResolved = env.overridesById.get(up.fixture.id)?.fixture ?? up.fixture
+            // Shared "global" upstreams referenced by narrower matrix entries (e.g. AppServer inside
+            // PlayFixture.withAppServer across browser matrix branches) live in stores.global unless
+            // explicitly overridden inside the matrix branch.
+            const upMatrixKey = upResolved.tier === "global" && fixture.tier !== "global" ? "" : effectiveMatrixKey
             const upResult = yield* buildFixtureInStores(
               up.fixture,
-              effectiveMatrixKey,
+              upMatrixKey,
               stores,
               buildTierContexts,
               attemptHooksContext,
               env,
               undefined,
-              suiteBindingKeys
+              suiteBindingKeys,
+              nextActiveKeys
             )
             if (upResult.failure !== undefined) {
               return upResult
@@ -481,9 +691,11 @@ export const buildFixtureInStores = (
             ? Context.merge(env.platformContext, Context.merge(attemptHooksContext, ambientForTier))
             : Context.merge(env.platformContext, ambientForTier)
 
-          const buildEffect = Layer.buildWithMemoMap(fixture.layer, makeBuildMemoMap(store), store.scope).pipe(
-            Effect.provideContext(effectiveServices)
-          )
+          const buildEffect = fixture.globalKind !== undefined
+            ? buildGlobalFixtureEffect(fixture.globalKind, store, effectiveServices)
+            : Layer.buildWithMemoMap(fixture.layer, makeBuildMemoMap(store), store.scope).pipe(
+              Effect.provideContext(effectiveServices)
+            )
 
           let timedOut = false
           const buildExit = yield* (

@@ -4,7 +4,7 @@
  * Provides `"attempt"`-tier composable {@link PlayPreset}s (deep-merging routes,
  * held `Network.define` gates, cookies, `onFailure` hooks, and `AppServer` base
  * URLs into one isolated page checkout per attempt), `"attempt"`-tier
- * `Workbench` case openers, and `"run"`-tier browser pool fixtures with
+ * `Workbench` case openers, and `"worker"`-tier browser pool fixtures with
  * automatically derived {@link Fixture.ResourceCapacity} permits.
  *
  * **Example** (Composing a `PlayPreset`, `AppServer`, and `Workbench` fixture)
@@ -304,7 +304,7 @@ export const workbench: {
 }
 
 /**
- * Creates a shared `"run"`-tier {@link Workbench.Workbench} fixture targeting
+ * Creates a shared `"worker"`-tier {@link Workbench.Workbench} fixture targeting
  * a static URL (leaving {@link BrowserPool.BrowserPool} open for matrix swapping).
  *
  * @stability experimental
@@ -318,8 +318,8 @@ export const workbenchUrl = (
     readonly bare?: boolean | undefined
     readonly waitForReady?: boolean | undefined
   } | undefined
-): Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "run", "live"> =>
-  Fixture.run(
+): Fixture.Fixture<Workbench.Workbench, never, BrowserPool.BrowserPool, "worker", "live"> =>
+  Fixture.worker(
     options?.id ?? `kurogo/testing/Workbench(${url})`,
     Workbench.layer({
       url,
@@ -335,18 +335,27 @@ export const workbenchUrl = (
  * `Workbench.layer(...)` while keeping {@link BrowserPool.BrowserPool} open for
  * cross-browser `Spec.matrix` branches.
  *
+ * `"global"` servers narrow to `"worker"` tier so the derived workbench can
+ * safely consume worker-scoped `BrowserPool` fixtures without tier inversion.
+ *
  * @stability experimental
  * @category constructors
  * @since 0.1.0
  */
-export const workbenchFromServer = <E, In, T extends "run" | "suite">(
+export const workbenchFromServer = <E, In, T extends "global" | "worker" | "suite">(
   server: Fixture.Fixture<AppServer.AppServer, E, In, T, "any" | "live">,
   options?: {
     readonly id?: string | undefined
     readonly bare?: boolean | undefined
     readonly waitForReady?: boolean | undefined
   } | undefined
-): Fixture.Fixture<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live"> => {
+): Fixture.Fixture<
+  Workbench.Workbench,
+  E,
+  BrowserPool.BrowserPool | In,
+  T extends "global" ? "worker" : T,
+  "live"
+> => {
   const wbLayer = Layer.unwrap(
     Effect.map(AppServer.AppServer, (appServer) =>
       Workbench.layer({
@@ -356,10 +365,19 @@ export const workbenchFromServer = <E, In, T extends "run" | "suite">(
       }))
   )
   const id = options?.id ?? `kurogo/testing/Workbench(${server.id})`
-  return Ast.makeFixtureObject<Fixture.Fixture<Workbench.Workbench, E, BrowserPool.BrowserPool | In, T, "live">>({
+  const resolvedTier: Fixture.Tier = server.tier === "global" ? "worker" : server.tier
+  return Ast.makeFixtureObject<
+    Fixture.Fixture<
+      Workbench.Workbench,
+      E,
+      BrowserPool.BrowserPool | In,
+      T extends "global" ? "worker" : T,
+      "live"
+    >
+  >({
     id,
     explicitId: true,
-    tier: server.tier,
+    tier: resolvedTier,
     clock: "live",
     capacity: { _tag: "Unbounded" },
     layer: wbLayer,
@@ -385,8 +403,8 @@ const makeBrowserPoolFixture = <In>(
   layer: Layer.Layer<BrowserPool.BrowserPool, never, In>,
   poolOpts: BrowserPool.PoolOptions,
   fixtureOpts: BrowserPoolFixtureOptions
-): Fixture.Fixture<BrowserPool.BrowserPool, never, In, "run", "live"> =>
-  Fixture.run(
+): Fixture.Fixture<BrowserPool.BrowserPool, never, In, "worker", "live"> =>
+  Fixture.worker(
     fixtureOpts.id ?? defaultId,
     layer,
     {
@@ -398,8 +416,8 @@ const makeBrowserPoolFixture = <In>(
   )
 
 /**
- * Creates a `"run"`-tier Chromium {@link BrowserPool.BrowserPool} fixture with
- * automatically derived {@link Fixture.ResourceCapacity} permits.
+ * Creates a `"worker"`-tier Chromium {@link BrowserPool.BrowserPool} fixture
+ * with automatically derived {@link Fixture.ResourceCapacity} permits.
  *
  * @stability experimental
  * @category browsers
@@ -411,7 +429,7 @@ export const chromium = (
   BrowserPool.BrowserPool,
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem,
-  "run",
+  "worker",
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
@@ -424,8 +442,8 @@ export const chromium = (
 }
 
 /**
- * Creates a `"run"`-tier Firefox {@link BrowserPool.BrowserPool} fixture with
- * automatically derived {@link Fixture.ResourceCapacity} permits.
+ * Creates a `"worker"`-tier Firefox {@link BrowserPool.BrowserPool} fixture
+ * with automatically derived {@link Fixture.ResourceCapacity} permits.
  *
  * @stability experimental
  * @category browsers
@@ -437,7 +455,7 @@ export const firefox = (
   BrowserPool.BrowserPool,
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Socket.WebSocketConstructor,
-  "run",
+  "worker",
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
@@ -450,7 +468,7 @@ export const firefox = (
 }
 
 /**
- * Creates a `"run"`-tier TinyBrowser {@link BrowserPool.BrowserPool} fixture
+ * Creates a `"worker"`-tier TinyBrowser {@link BrowserPool.BrowserPool} fixture
  * with automatically derived {@link Fixture.ResourceCapacity} permits.
  *
  * @stability experimental
@@ -463,7 +481,7 @@ export const tinyBrowser = (
   BrowserPool.BrowserPool,
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Socket.WebSocketConstructor,
-  "run",
+  "worker",
   "live"
 > => {
   const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
@@ -484,14 +502,14 @@ export const tinyBrowser = (
  * @since 0.1.0
  */
 export const withAppServer: {
-  <E, In, T extends "run" | "suite">(
+  <E, In, T extends "global" | "worker" | "suite">(
     server: Fixture.Fixture<AppServer.AppServer, E, In, T, "any" | "live">
   ): <EPool, InPool, TPool extends Fixture.Tier>(
     pool:
       & Fixture.Fixture<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
       & Fixture.TierOrder<T, TPool>
   ) => Fixture.Fixture<BrowserPool.BrowserPool, E | EPool, In | InPool, TPool, "live">
-  <EPool, InPool, TPool extends Fixture.Tier, E, In, T extends "run" | "suite">(
+  <EPool, InPool, TPool extends Fixture.Tier, E, In, T extends "global" | "worker" | "suite">(
     pool:
       & Fixture.Fixture<BrowserPool.BrowserPool, EPool, InPool, TPool, "any" | "live">
       & Fixture.TierOrder<T, TPool>,
@@ -501,7 +519,7 @@ export const withAppServer: {
   2,
   (
     pool: Fixture.Fixture<BrowserPool.BrowserPool, unknown, unknown, Fixture.Tier, "any" | "live">,
-    server: Fixture.Fixture<AppServer.AppServer, unknown, unknown, "run" | "suite", "any" | "live">
+    server: Fixture.Fixture<AppServer.AppServer, unknown, unknown, "global" | "worker" | "suite", "any" | "live">
   ) => {
     const poolInternal = Ast.getFixtureInternal(pool)
     const serverInternal = Ast.getFixtureInternal(server)
@@ -519,6 +537,7 @@ export const withAppServer: {
       clock: "live",
       id: `${poolInternal.id}@${serverInternal.id}`,
       layer: decoratedLayer,
+      globalKind: undefined,
       upstreams: [{ fixture: serverInternal, merge: false }, ...poolInternal.upstreams]
     })
   }

@@ -174,10 +174,11 @@ Tests waiting for a slot do not start their execution timeout until a slot is fr
 
 Built-in browser and server helpers (`PlayFixture.chromium`, `PlayFixture.open`, `AppServer.command`, `Fixture.testClock`) are **runner-aware `Fixture`s**. They already carry their safe lifetime, browser slot capacity, live/virtual clock checks, and startup timeouts, and attach to any spec with `Spec.provide` or `Spec.matrix`.
 
-You rarely need to create a custom `Fixture` yourself. Reach for `Fixture.run` / `Fixture.suite` / `Fixture.attempt` / `Fixture.test` (and `Fixture.override` + `Spec.override`) only when you want to:
+You rarely need to create a custom `Fixture` yourself. Reach for `Fixture.global` / `Fixture.globalSetup` / `Fixture.globalRpc` / `Fixture.worker` / `Fixture.suite` / `Fixture.test` / `Fixture.attempt` (and `Fixture.override` + `Spec.override`) when you want to:
 
-- Swap a dependency deep inside a composed spec tree via `Fixture.override(target, replacementLayer)` + `Spec.override(...)` (or as a `Spec.matrix` branch).
-- Deduplicate a shared resource by string ID across independent spec files without wiring it at the top.
+- Start a resource **once across all worker processes** (`Fixture.global` for serialized handles like container URLs, `Fixture.globalSetup` for side-effect-only setup/teardown like DB migrations, or `Fixture.globalRpc` for shared stateful services via Effect RPC).
+- Swap a dependency deep inside a composed spec tree via `Fixture.override(target, replacement)` + `Spec.override(...)` (or as a `Spec.matrix` branch).
+- Deduplicate a shared resource by string ID across independent spec files without wiring it at the top (read `Fixture.WorkerInfo` for the current worker's `{ index, count }`).
 
 ```ts
 import { Context, Effect, Layer } from "effect"
@@ -187,7 +188,7 @@ class PaymentGateway extends Context.Service<PaymentGateway, {
   readonly charge: (cents: number) => Effect.Effect<string>
 }>()("app/PaymentGateway") {}
 
-export const LivePayments = Fixture.run(
+export const LivePayments = Fixture.worker(
   "app/PaymentGateway",
   Layer.succeed(PaymentGateway, { charge: () => Effect.succeed("ch_live") })
 )
@@ -204,6 +205,9 @@ export const withFakePayments = Spec.override(
 ## App servers (`AppServer`)
 
 `AppServer` gives you three ways to run or connect to your app. All three provide the same `AppServer.AppServer` service (with `url`), so your tests never have to hardcode localhost ports.
+
+- `AppServer.command` and `AppServer.external` default to `"global"` tier (starting or health-checking **once** across all workers).
+- `AppServer.inProcess` defaults to `"worker"` tier on an ephemeral `port: 0` so each worker can wire in-process fake backend `Layer`s without port conflicts; pass `{ tier: "global" }` when you want a single shared in-process server.
 
 ```ts
 import { NodeHttpServer } from "@effect/platform-node"
@@ -290,7 +294,7 @@ If a test needs a raw `Page` instead of `Play`, use `PlayFixture.page(contextOpt
 
 ### Browser pools and `Workbench`
 
-- **`PlayFixture.chromium(options?)`**, **`PlayFixture.firefox(options?)`**, and **`PlayFixture.tinyBrowser(options?)`** create run-level browser pools. Set `max` and `maxPagesPerBrowser` to control parallelism; the runner automatically limits concurrent tests to match your pool capacity. On Linux CI containers, pass `sandbox: !process.env.CI` for Chromium and TinyBrowser.
+- **`PlayFixture.chromium(options?)`**, **`PlayFixture.firefox(options?)`**, and **`PlayFixture.tinyBrowser(options?)`** create worker-level browser pools. Set `max` and `maxPagesPerBrowser` to control parallelism; the runner automatically limits concurrent tests to match your pool capacity. On Linux CI containers, pass `sandbox: !process.env.CI` for Chromium and TinyBrowser.
 - **`PlayFixture.withAppServer(server)`** attaches your `AppServer` to a browser pool so relative URLs (like `"/checkout"`) work automatically. Or provide `appServer` outside your specs with `Spec.provide(appServer)` so `PlayFixture.open` _and_ your own layers can both read `AppServer.AppServer` while sharing a single server across browsers.
 - **`PlayFixture.workbenchFromServer(server)`** (or `PlayFixture.workbenchUrl(url)`) provides `Workbench.Workbench` for `effect/ui` component tests, and **`PlayFixture.workbench(caseOrName, options?)`** opens an individual case as a fresh `Play` per attempt.
 
@@ -380,7 +384,7 @@ NodeRuntime.runMain(
 
 Key behaviors of `Spec.matrix`:
 
-- **Clean resource isolation by default**: When matrix entries are run-level fixtures (like `chromium` and `firefox`), branches run one after another—Chromium closes completely before Firefox launches, while `appServer` provided outside `Spec.matrix` starts once and stays running across both. Pass `{ concurrency: "parallel" }` if you want browsers to run at the same time.
+- **Clean resource isolation by default**: When matrix entries are global- or worker-level fixtures (like `chromium` and `firefox`), branches run one after another—Chromium closes completely before Firefox launches, while `appServer` provided outside `Spec.matrix` starts once and stays running across both. Pass `{ concurrency: "parallel" }` if you want browsers to run at the same time.
 - **Preset and override variants too**: `Spec.matrix` also works with attempt/suite presets (like `{ desktop: desktopPlay, mobile: mobilePlay }`, which run in parallel by default) or `Fixture.override` entries (for testing against real vs. stubbed dependencies).
 - **Tagging and skipping**: Each branch is tagged `${tagPrefix}:${name}` (e.g., `browser:chromium`, `browser:firefox`), so you can run a single browser with `-t browser:chromium` or skip a browser-specific edge case with `Spec.skipForTag("browser:firefox", "reason")`.
 
