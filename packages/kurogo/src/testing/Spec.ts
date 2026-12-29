@@ -27,11 +27,11 @@
  *     })),
  *
  *   Spec.each("rounding", { floor: 3.9, ceil: 3.1 }, (input, label) =>
- *     Spec.test(label, () =>
- *       Effect.sync(() => Assert.strictEquals(Math.round(input), label === "floor" ? 4 : 3)))),
+ *     Spec.testSync(label, () =>
+ *       Assert.strictEquals(Math.round(input), label === "floor" ? 4 : 3))),
  *
- *   Spec.prop("addition commutes", [Schema.Int, Schema.Int], (a, b) =>
- *     Effect.sync(() => Assert.strictEquals(a + b, b + a)))
+ *   Spec.propSync("addition commutes", [Schema.Int, Schema.Int], (a, b) =>
+ *     Assert.strictEquals(a + b, b + a))
  * ]).pipe(
  *   Spec.provideShared(Layer.succeed(Config, { base: 2 })),
  *   Spec.timeout("5 seconds"),
@@ -129,6 +129,24 @@ export type TestBodyGuard<Ret> = 0 extends 1 & Ret ? { readonly __bodyError: "Te
     ? [Ret] extends [Effect.Effect<unknown, unknown, unknown>] ? CheckEffectSuccess<Effect.Success<Ret>>
     : { readonly __bodyError: "Test body must return an Effect<void, E, R>" }
   : { readonly __bodyError: "Test body must not be async or return a Promise; return Effect.gen" }
+
+/**
+ * Non-distributive compile-time guard verifying that a synchronous test body
+ * returns `void` (or `never`, such as `Assert.fail(...)`): rejects `any`,
+ * `PromiseLike`, `Effect`, partial unions containing them, and stray non-`void`
+ * return values.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 0.1.0
+ */
+export type SyncTestBodyGuard<Ret> = 0 extends 1 & Ret ? { readonly __bodyError: "Test body must not return `any`" }
+  : [Ret] extends [void] ? unknown
+  : [Extract<Ret, Effect.Effect<unknown, unknown, unknown>>] extends [never]
+    ? [Extract<Ret, PromiseLike<unknown>>] extends [never]
+      ? { readonly __bodyError: "Sync test body must return void (assert on value rather than returning it)" }
+    : { readonly __bodyError: "Sync test body must not be async or return a Promise; use Spec.test" }
+  : { readonly __bodyError: "Sync test body must not return an Effect; use Spec.test" }
 
 /**
  * Options for a leaf test created with {@link test}.
@@ -359,6 +377,30 @@ export const test = <Ret>(
 }
 
 /**
+ * Defines a synchronous leaf test. The callback must return `void` (or `never`,
+ * such as `Assert.fail(...)`) and is executed inside `Effect.sync`, rejecting
+ * accidental `Effect` or `Promise` returns at compile time.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const testSync = <Ret>(
+  name: string,
+  body: (() => Ret) & SyncTestBodyGuard<Types.NoInfer<Ret>>,
+  options?: TestOptions | undefined
+): Spec<never, "any"> => {
+  const site = Runtime.formatCallSite(Runtime.callSite(testSync))
+  return Ast.makeSpecObject(name, {
+    _tag: "Test",
+    name,
+    site,
+    run: () => Effect.sync(body as unknown as () => void),
+    ...(options !== undefined ? { options } : {})
+  })
+}
+
+/**
  * Defines a `Schema` / `Arbitrary` property-based test powered natively by
  * Effect v4's `Arbitrary.checkEffect`, with deterministic shrinking and replay
  * seeds.
@@ -391,6 +433,42 @@ export const prop = <
     inputs,
     run: (values) =>
       (body as unknown as (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown, unknown, unknown>)(...values),
+    ...(options !== undefined ? { options } : {})
+  })
+}
+
+/**
+ * Defines a synchronous `Schema` / `Arbitrary` property-based test powered
+ * natively by Effect v4's `Arbitrary.checkEffect`, with deterministic shrinking
+ * and replay seeds.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const propSync = <
+  const Inputs extends readonly [PropInput, ...ReadonlyArray<PropInput>],
+  Ret
+>(
+  name: string,
+  inputs: Inputs,
+  body: (...values: { readonly [K in keyof Inputs]: PropValue<Inputs[K]> }) => Ret,
+  ...rest: 0 extends 1 & Ret ? [error: { readonly __bodyError: "Test body must not return `any`" }]
+    : [unknown] extends [Ret] ? [options?: PropOptions | undefined]
+    : [unknown] extends [SyncTestBodyGuard<Ret>] ? [options?: PropOptions | undefined]
+    : [error: SyncTestBodyGuard<Ret>]
+): Spec<never, "any"> => {
+  const options = rest[0] as PropOptions | undefined
+  const site = Runtime.formatCallSite(Runtime.callSite(propSync))
+  return Ast.makeSpecObject(name, {
+    _tag: "Prop",
+    name,
+    site,
+    inputs,
+    run: (values) =>
+      Effect.sync(() => {
+        ;(body as unknown as (...args: ReadonlyArray<unknown>) => void)(...values)
+      }),
     ...(options !== undefined ? { options } : {})
   })
 }

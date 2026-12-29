@@ -226,8 +226,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         const sideEffectTree = Spec.suite("suite side-effect", [
           Spec.suite("attempt side-effect", [
-            Spec.test("t1", () => Effect.sync(() => Assert.strictEquals(suiteEffectRuns, 1))),
-            Spec.test("t2", () => Effect.sync(() => Assert.strictEquals(suiteEffectRuns, 1)))
+            Spec.testSync("t1", () => Assert.strictEquals(suiteEffectRuns, 1)),
+            Spec.testSync("t2", () => Assert.strictEquals(suiteEffectRuns, 1))
           ]).pipe(
             Spec.beforeEach(
               Effect.sync(() => {
@@ -521,7 +521,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
     Spec.test("preserves callSite in AssertionFailure and respects Fixture.override capacity", () =>
       Effect.gen(function*() {
         const failReport = yield* runSubPlan([
-          Spec.test("fails with call site", () => Effect.sync(() => Assert.strictEquals(1, 2)))
+          Spec.testSync("fails with call site", () => Assert.strictEquals(1, 2))
         ])
         const failure = failReport.results[0]?.failure
         Assert.hasTag(failure, "AssertionFailure")
@@ -1422,8 +1422,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
               const c = yield* Counter
               Assert.strictEquals(yield* c.inc, 1)
             })),
-          Spec.test("second observes run-scoped fiber stayed alive until run end", () =>
-            Effect.sync(() => Assert.isFalse(outerFiberInterrupted)))
+          Spec.testSync(
+            "second observes run-scoped fiber stayed alive until run end",
+            () => Assert.isFalse(outerFiberInterrupted)
+          )
         ]).pipe(Spec.provide(outerService), Spec.sequential)
 
         const report = yield* runSubPlan([leaked, scoped, outerFork])
@@ -1494,8 +1496,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.hasInterruptsOnly(interruptExit)
 
         const failReport = yield* runSubPlan([
-          Spec.test("throws effect/testing AssertionError", () =>
-            Effect.sync(() => Assert.strictEquals(1, 2, "mismatch")))
+          Spec.testSync("throws effect/testing AssertionError", () => Assert.strictEquals(1, 2, "mismatch"))
         ])
         Assert.strictEquals(failReport.failed, 1)
         const classified = failReport.results[0]?.failure
@@ -1513,17 +1514,17 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           b: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 50 })))
         })
 
-        const passing = Spec.prop(
+        const passing = Spec.propSync(
           "addition commutes",
           [Pair],
-          (pair) => Effect.sync(() => Assert.strictEquals(pair.a + pair.b, pair.b + pair.a)),
+          (pair) => Assert.strictEquals(pair.a + pair.b, pair.b + pair.a),
           { runs: 40, seed: 123 }
         )
 
-        const failing = Spec.prop(
+        const failing = Spec.propSync(
           "falsifies broken bound",
           [Pair],
-          (pair) => Effect.sync(() => Assert.lessThanOrEqualTo(pair.a + pair.b, 20)),
+          (pair) => Assert.lessThanOrEqualTo(pair.a + pair.b, 20),
           {
             runs: 80,
             seed: 123
@@ -1575,12 +1576,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const tableSpec = Spec.each(
           "math",
           { one: 1, two: 2 },
-          (n, key) => Spec.test(`doubles ${key}`, () => Effect.sync(() => Assert.strictEquals(n * 2, n + n)))
+          (n, key) => Spec.testSync(`doubles ${key}`, () => Assert.strictEquals(n * 2, n + n))
         )
 
         const skippedSpec = Spec.suite("skips", [
-          Spec.test("always skipped", () => Effect.sync(() => Assert.fail("must not run"))).pipe(Spec.skip("wip")),
-          Spec.test("conditionally skipped", () => Effect.sync(() => Assert.fail("must not run"))).pipe(
+          Spec.testSync("always skipped", () => Assert.fail("must not run")).pipe(Spec.skip("wip")),
+          Spec.testSync("conditionally skipped", () => Assert.fail("must not run")).pipe(
             Spec.skipIf(() => true, "cond")
           )
         ])
@@ -1649,7 +1650,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         // A skipped suite with leftover .only or an empty .only suite does not drop sibling tests,
         // while --forbid-only still rejects skipped .only markers in CI
         const skippedOnlySuite = Spec.suite("wip", [
-          Spec.test("leftover focused", () => Effect.sync(() => Assert.fail("must not run"))).pipe(Spec.only)
+          Spec.testSync("leftover focused", () => Assert.fail("must not run")).pipe(Spec.only)
         ]).pipe(Spec.skip("wip"))
         const emptyOnlySuite = Spec.suite("empty", []).pipe(Spec.only)
 
@@ -2046,25 +2047,23 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
       Effect.gen(function*() {
         const User = Schema.Struct({ id: Schema.Int, active: Schema.Boolean })
         const report = yield* runSubPlan([
-          Spec.test("object diff", () =>
-            Effect.sync(() =>
-              Assert.equals(
-                { user: { name: "Bob", role: "viewer" }, count: 2 },
-                { user: { name: "Alice", role: "viewer" }, count: 2 }
-              )
+          Spec.testSync("object diff", () =>
+            Assert.equals(
+              { user: { name: "Bob", role: "viewer" }, count: 2 },
+              { user: { name: "Alice", role: "viewer" }, count: 2 }
             )),
-          Spec.test("multiline string diff", () =>
-            Effect.sync(() => Assert.equals("line-1\nactual-2\nline-3", "line-1\nexpected-2\nline-3"))),
-          Spec.test("reference identity diff", () => Effect.sync(() => Assert.strictEquals({ id: 1 }, { id: 1 }))),
-          Spec.test("schema equivalence diff", () =>
-            Effect.sync(() =>
-              Assert.equals(
-                { id: 1, active: false },
-                { id: 1, active: true },
-                { equivalence: Schema.toEquivalence(User) }
-              )
+          Spec.testSync(
+            "multiline string diff",
+            () => Assert.equals("line-1\nactual-2\nline-3", "line-1\nexpected-2\nline-3")
+          ),
+          Spec.testSync("reference identity diff", () => Assert.strictEquals({ id: 1 }, { id: 1 })),
+          Spec.testSync("schema equivalence diff", () =>
+            Assert.equals(
+              { id: 1, active: false },
+              { id: 1, active: true },
+              { equivalence: Schema.toEquivalence(User) }
             )),
-          Spec.test("primitive diff", () => Effect.sync(() => Assert.strictEquals(1, 2)))
+          Spec.testSync("primitive diff", () => Assert.strictEquals(1, 2))
         ])
 
         const objErr = report.results[0]?.failure
@@ -2179,10 +2178,10 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Effect.sleep("5 seconds")
           )).pipe(Spec.timeout("40 millis"))
 
-        const propSpec = Spec.prop(
+        const propSpec = Spec.propSync(
           "always positive",
           [Schema.Int],
-          (n) => Effect.sync(() => Assert.greaterThan(n, 0)),
+          (n) => Assert.greaterThan(n, 0),
           { runs: 25, seed: 42 }
         )
 
@@ -2377,19 +2376,16 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         let branch2Built = false
         const bailPlan = Runner.plan({
           specs: Spec.suite("bail-seq", [
-            Spec.test("first fails", () =>
-              Effect.sync(() => {
-                bailExecuted.push("first")
-                Assert.fail("stop now")
-              })),
-            Spec.test("second skipped by bail", () =>
-              Effect.sync(() => {
-                bailExecuted.push("second")
-              })),
-            Spec.test("third skipped by bail", () =>
-              Effect.sync(() => {
-                bailExecuted.push("third")
-              }))
+            Spec.testSync("first fails", () => {
+              bailExecuted.push("first")
+              Assert.fail("stop now")
+            }),
+            Spec.testSync("second skipped by bail", () => {
+              bailExecuted.push("second")
+            }),
+            Spec.testSync("third skipped by bail", () => {
+              bailExecuted.push("third")
+            })
           ]).pipe(
             Spec.sequential,
             Spec.matrix({
@@ -2424,14 +2420,13 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const makePropPlan = () =>
           Runner.plan({
             specs: [
-              Spec.prop(
+              Spec.propSync(
                 "bound check",
                 [BoundPair],
-                (pair) =>
-                  Effect.sync(() => {
-                    replayedInputs.push([pair.a, pair.b])
-                    Assert.lessThanOrEqualTo(pair.a + pair.b, 20)
-                  }),
+                (pair) => {
+                  replayedInputs.push([pair.a, pair.b])
+                  Assert.lessThanOrEqualTo(pair.a + pair.b, 20)
+                },
                 { runs: 80, seed: 123 }
               )
             ]
@@ -2462,7 +2457,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
     Spec.test("formats -0 vs 0 in Assert.strictEquals and keeps non-assertion defects as DefectFailure", () =>
       Effect.gen(function*() {
-        const negZeroSpec = Spec.test("neg zero", () => Effect.sync(() => Assert.strictEquals(-0, 0)))
+        const negZeroSpec = Spec.testSync("neg zero", () => Assert.strictEquals(-0, 0))
         const defectSpec = Spec.test("real defect", () => Effect.die(new Error("all-defect-boom")))
 
         const report = yield* runSubPlan([negZeroSpec, defectSpec])

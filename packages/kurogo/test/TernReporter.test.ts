@@ -199,8 +199,8 @@ describe("TernReporter", () => {
       const plan = Runner.plan({
         specs: [
           Spec.suite("green suite", [
-            Spec.test("passes cleanly", () => Effect.sync(() => Assert.strictEquals(2 + 2, 4))),
-            Spec.test("skipped case", () => Effect.sync(() => Assert.isTrue(true))).pipe(Spec.skip("not ready"))
+            Spec.testSync("passes cleanly", () => Assert.strictEquals(2 + 2, 4)),
+            Spec.testSync("skipped case", () => Assert.isTrue(true)).pipe(Spec.skip("not ready"))
           ]),
           Spec.suite("outer", [
             Spec.suite("mixed suite", [
@@ -504,7 +504,7 @@ describe("TernReporter", () => {
       const prev = process.env.TERM_PROGRAM
       try {
         process.env.TERM_PROGRAM = "xterm-256color"
-        const plan = Runner.plan({ specs: [Spec.test("ok", () => Effect.sync(() => Assert.isTrue(true)))] })
+        const plan = Runner.plan({ specs: [Spec.testSync("ok", () => Assert.isTrue(true))] })
         yield* Runner.run(plan).pipe(Effect.provide(TernReporter.auto({ fallback })))
       } finally {
         if (prev === undefined) {
@@ -543,8 +543,8 @@ describe("TernReporter", () => {
       const passingRaw: Array<string> = []
       const passingPlan = Runner.plan({
         specs: [
-          Spec.test("one", () => Effect.sync(() => Assert.isTrue(true))),
-          Spec.test("two", () => Effect.sync(() => Assert.strictEquals(1 + 1, 2)))
+          Spec.testSync("one", () => Assert.isTrue(true)),
+          Spec.testSync("two", () => Assert.strictEquals(1 + 1, 2))
         ]
       })
       yield* Runner.run(passingPlan).pipe(

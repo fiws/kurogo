@@ -302,11 +302,11 @@ import * as Assert from "effect/testing/Assert"
 import { Spec } from "kurogo/testing"
 
 const loginTests = Spec.suite("login", [
-  Spec.test("accepts valid credentials", () => Effect.sync(() => Assert.isTrue(true)))
+  Spec.testSync("accepts valid credentials", () => Assert.isTrue(true))
 ])
 
 const logoutTests = Spec.suite("logout", [
-  Spec.test("clears session cookie", () => Effect.sync(() => Assert.isTrue(true)))
+  Spec.testSync("clears session cookie", () => Assert.isTrue(true))
 ])
 
 export const authSpec = Spec.merge([loginTests, logoutTests]).pipe(
@@ -445,11 +445,9 @@ export const mathSpec = Spec.suite("math", [
       Assert.strictEquals(sum, 4)
     })),
 
-  Spec.prop(
-    "addition commutes",
-    [Schema.Int, Schema.Int],
-    (a, b) => Effect.sync(() => Assert.strictEquals(a + b, b + a))
-  )
+  Spec.testSync("multiplies numbers", () => Assert.strictEquals(2 * 3, 6)),
+
+  Spec.propSync("addition commutes", [Schema.Int, Schema.Int], (a, b) => Assert.strictEquals(a + b, b + a))
 ])
 ```
 
@@ -469,7 +467,7 @@ NodeRuntime.runMain(
 )
 ```
 
-`Spec.prop` generates inputs from any Effect `Schema` or `Arbitrary`, shrinks failing cases automatically (including failures thrown by `effect/testing/Assert`), and prints a `--replay` token so you can reproduce the exact same failure.
+Use `Spec.test` / `Spec.prop` for Effectful tests and `Spec.testSync` / `Spec.propSync` for synchronous tests (each rejects mismatched return types at compile time). `Spec.prop` and `Spec.propSync` generate inputs from any Effect `Schema` or `Arbitrary`, shrink failing cases automatically (including failures thrown by `effect/testing/Assert`), and print a `--replay` token so you can reproduce the exact same failure.
 
 ### Assertions (`effect/testing/Assert`)
 

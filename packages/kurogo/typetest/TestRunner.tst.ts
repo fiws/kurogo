@@ -52,9 +52,18 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Spec.runnable(closed)).type.toBe<Spec.Spec<never, "any">>()
   })
 
-  it("rejects async/Promise, nested Effect, non-void, partial unions, and any in Spec.test and Spec.prop", () => {
+  it("rejects async/Promise, nested Effect, non-void, partial unions, and any in Spec.test, Spec.testSync, Spec.prop, and Spec.propSync", () => {
     Spec.test("ok", () => Effect.sync(() => Assert.isTrue(true)))
+    Spec.testSync("ok sync", () => Assert.isTrue(true))
+    Spec.testSync("ok sync never", () => Assert.fail("intentional"))
     Spec.prop("ok prop", [Schema.Int], (n) => Effect.sync(() => Assert.strictEquals(n, n)))
+    Spec.propSync("ok prop sync", [Schema.Int], (n) => Assert.strictEquals(n, n))
+    Spec.propSync("ok prop sync opts", [Schema.Int], (n) => Assert.strictEquals(n, n), { runs: 10 })
+
+    expect(Spec.testSync("typed", () => Assert.isTrue(true))).type.toBe<Spec.Spec<never, "any">>()
+    expect(Spec.propSync("typed prop", [Schema.Int], (n) => Assert.strictEquals(n, n))).type.toBe<
+      Spec.Spec<never, "any">
+    >()
 
     // Spec.test rejections
     expect(Spec.test).type.not.toBeCallableWith("async", async () => {})
@@ -70,6 +79,19 @@ describe("kurogo/testing compile-time guarantees", () => {
       | Effect.Effect<number, "e2">
     expect(Spec.test).type.not.toBeCallableWith("partial non-void union", () => unionEff)
 
+    // Spec.testSync rejections
+    expect(Spec.testSync).type.not.toBeCallableWith("effect", () => Effect.void)
+    expect(Spec.testSync).type.not.toBeCallableWith("async", async () => {})
+    expect(Spec.testSync).type.not.toBeCallableWith("number", () => 42)
+    expect(Spec.testSync).type.not.toBeCallableWith("boolean", () => true)
+    expect(Spec.testSync).type.not.toBeCallableWith("any", () => (undefined as any))
+    expect(Spec.testSync).type.not.toBeCallableWith("partial effect", () => {
+      if (cond) return Effect.void
+    })
+    expect(Spec.testSync).type.not.toBeCallableWith("partial promise", () => {
+      if (cond) return Promise.resolve()
+    })
+
     // Spec.prop rejections (including `any`, non-void, and partial unions while preserving contextual typing)
     expect(Spec.prop).type.not.toBeCallableWith("any prop", [Schema.Int], (n: number) => (n as any))
     expect(Spec.prop).type.not.toBeCallableWith("non-void prop", [Schema.Int], (n: number) => Effect.succeed(n))
@@ -79,6 +101,22 @@ describe("kurogo/testing compile-time guarantees", () => {
       (n: number) => n > 0 ? Effect.void : undefined
     )
     expect(Spec.prop).type.not.toBeCallableWith("promise prop", [Schema.Int], async () => {})
+
+    // Spec.propSync rejections
+    expect(Spec.propSync).type.not.toBeCallableWith("effect prop", [Schema.Int], () => Effect.void)
+    expect(Spec.propSync).type.not.toBeCallableWith("async prop", [Schema.Int], async () => {})
+    expect(Spec.propSync).type.not.toBeCallableWith("bool prop", [Schema.Int], (n: number) => n === n)
+    expect(Spec.propSync).type.not.toBeCallableWith("any prop", [Schema.Int], (n: number) => (n as any))
+    expect(Spec.propSync).type.not.toBeCallableWith(
+      "partial effect prop",
+      [Schema.Int],
+      (n: number) => n > 0 ? Effect.void : undefined
+    )
+    // Unannotated callbacks returning Effect or boolean must also be rejected
+    // @ts-expect-error Expected 4 arguments
+    Spec.propSync("unannotated effect prop", [Schema.Int], (n) => Effect.succeed(n))
+    // @ts-expect-error Expected 4 arguments
+    Spec.propSync("unannotated bool prop", [Schema.Int], (n) => n === n)
   })
 
   it("enforces four-tier ordering on Fixture.provide, provideMerge, and union tiers", () => {
