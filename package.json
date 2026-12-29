@@ -21,7 +21,11 @@
     "docs:dev": "pnpm --filter @kurogo/docs-site dev",
     "docs:build": "pnpm --filter @kurogo/docs-site build",
     "docs:preview": "pnpm --filter @kurogo/docs-site preview",
-    "docs:check": "pnpm --filter @kurogo/docs-site check"
+    "docs:check": "pnpm --filter @kurogo/docs-site check",
+    "report-ui:dev": "pnpm --filter @kurogo/report-ui dev",
+    "report-ui:build": "pnpm --filter @kurogo/report-ui build",
+    "report-ui:preview": "pnpm --filter @kurogo/report-ui preview",
+    "report-ui:check": "pnpm --filter @kurogo/report-ui check"
   },
   "devDependencies": {
     "@effect/docgen": "catalog:",

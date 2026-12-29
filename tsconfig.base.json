@@ -50,7 +50,8 @@
             "**/packages/kurogo/src/bidi-protocol/**/*",
             "**/packages/kurogo/src/cdp-protocol/**/*",
             "**/packages/tools/**/*",
-            "**/packages/docs-site/**/*"
+            "**/packages/docs-site/**/*",
+            "**/packages/report-ui/**/*"
           ],
           "options": {
             "diagnosticSeverity": {

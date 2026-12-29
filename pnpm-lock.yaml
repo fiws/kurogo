@@ -301,6 +301,31 @@ importers:
         specifier: ^0.0.31
         version: 0.0.31
 
+  packages/report-ui:
+    dependencies:
+      '@fontsource-variable/inter':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource-variable/jetbrains-mono':
+        specifier: ^5.3.1
+        version: 5.3.1
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.3
+      kurogo:
+        specifier: workspace:*
+        version: link:../kurogo
+    devDependencies:
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.2.3(effect@4.2.3)(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.15)))
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.12
+      vite:
+        specifier: ^8.4.1
+        version: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.15)
+
   packages/tools/bidi-generator:
     dependencies:
       '@effect/platform-node':
