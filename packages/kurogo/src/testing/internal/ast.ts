@@ -129,6 +129,7 @@ export type SpecNode =
   | {
     readonly _tag: "Suite"
     readonly name: string
+    readonly site?: string | undefined
     readonly children: ReadonlyArray<SpecNode>
     readonly options?: Spec.SuiteOptions | undefined
   }

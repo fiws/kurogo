@@ -67,6 +67,36 @@ export const formatCallSite = (site: Error): string => {
   return line.startsWith("at ") ? line.slice(3).trim() : line
 }
 
+const CALL_SITE_PAREN_RE = /^(?:.*?)\s*\((.+?):(\d+)(?::(\d+))?\)$/
+const CALL_SITE_BARE_RE = /^(.+?):(\d+)(?::(\d+))?$/
+
+/** @internal */
+export const normalizeSlashPath = (filePath: string): string => filePath.replace(/\\/g, "/")
+
+/** @internal */
+export const extractCallSiteFile = (raw: string | undefined): string | undefined => {
+  if (raw === undefined) return undefined
+  const cleaned = raw.trim().replace(/^at\s+/, "")
+  if (cleaned.length === 0 || cleaned === "<unknown>") return undefined
+  const paren = CALL_SITE_PAREN_RE.exec(cleaned)
+  let filePath = paren !== null ? paren[1]!.trim() : CALL_SITE_BARE_RE.exec(cleaned)?.[1]?.trim()
+  if (filePath === undefined || filePath.length === 0) return undefined
+  if (filePath.startsWith("node:") || filePath === "<anonymous>") return undefined
+  if (filePath.startsWith("file://")) {
+    try {
+      const url = new URL(filePath)
+      let pathname = decodeURIComponent(url.pathname)
+      if (/^\/[A-Za-z]:\//.test(pathname)) {
+        pathname = pathname.slice(1)
+      }
+      filePath = pathname
+    } catch {
+      filePath = filePath.slice("file://".length)
+    }
+  }
+  return normalizeSlashPath(filePath)
+}
+
 /** @internal */
 export type RunnerStepKind = "step" | "play"
 

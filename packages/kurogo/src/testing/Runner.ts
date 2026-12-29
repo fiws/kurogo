@@ -52,13 +52,19 @@
 import * as Console from "effect/Console"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import type * as FileSystem from "effect/FileSystem"
 import * as Inspectable from "effect/Inspectable"
 import type * as Layer from "effect/Layer"
+import type * as Path from "effect/Path"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Queue from "effect/Queue"
 import * as Schema from "effect/Schema"
+import type * as Socket from "effect/socket/Socket"
+import type * as Stdio from "effect/Stdio"
 import * as Stream from "effect/Stream"
+import type * as Terminal from "effect/Terminal"
 import type * as Types from "effect/Types"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
@@ -90,6 +96,146 @@ export interface RunPlan<out RPlatform = never> extends Pipeable.Pipeable, Inspe
 }
 
 /**
+ * Runtime type identifier for {@link RunnerConfig} values created via
+ * {@link defineConfig}.
+ *
+ * @stability experimental
+ * @category type IDs
+ * @since 0.1.0
+ */
+export const RunnerConfigTypeId = "~kurogo/testing/Runner/RunnerConfig" as const
+
+/**
+ * Standard Effect platform services provided automatically by `kurogo test`
+ * (`NodeServices.layer` + `Socket.layerWebSocketConstructorGlobal`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export type DefaultCliPlatformServices =
+  | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
+  | Path.Path
+  | Stdio.Stdio
+  | Terminal.Terminal
+  | Socket.WebSocketConstructor
+
+/**
+ * Configuration for a deterministic generated spec manifest managed by
+ * `kurogo test` (auto-updated in dev, verified in CI / `--check`).
+ *
+ * Every spec file matching `include` must default-export a {@link Spec.Spec}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface ManifestConfig {
+  /** Output manifest path resolved relative to `kurogo.config.ts` (e.g. `"test/specs.gen.ts"`). */
+  readonly out: string
+  /** Glob pattern(s) matching spec files relative to `kurogo.config.ts` (e.g. `"test/**\/*.spec.ts"`). */
+  readonly include: string | ReadonlyArray<string>
+  /** Optional glob pattern(s) to exclude. `out`, `node_modules`, and `.git` are always excluded. */
+  readonly exclude?: string | ReadonlyArray<string> | undefined
+  /** Import specifier extension emitted in the generated manifest. Defaults to `"ts"`. */
+  readonly importExtension?: "ts" | "js" | "none" | undefined
+}
+
+/**
+ * Typed `kurogo.config.ts` configuration returned by {@link defineConfig}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface RunnerConfig<
+  out RPlatform = never,
+  out ELayer = never,
+  out ERep = never
+> {
+  readonly [RunnerConfigTypeId]: {
+    readonly _RPlatform: Types.Covariant<RPlatform>
+    readonly _ELayer: Types.Covariant<ELayer>
+    readonly _ERep: Types.Covariant<ERep>
+  }
+  readonly plan: RunPlan<RPlatform>
+  readonly layer?: Layer.Layer<any, ELayer, DefaultCliPlatformServices> | undefined
+  readonly reporter?: Layer.Layer<Reporter.TestReporter, ERep, any> | undefined
+  readonly manifests?: ReadonlyArray<ManifestConfig> | undefined
+  readonly checkFiles?: string | ReadonlyArray<string> | undefined
+}
+
+/**
+ * Returns whether `u` is a {@link RunnerConfig} created by {@link defineConfig}.
+ *
+ * @stability experimental
+ * @category guards
+ * @since 0.1.0
+ */
+export const isRunnerConfig = (u: unknown): u is RunnerConfig<unknown, unknown, unknown> =>
+  Predicate.hasProperty(u, RunnerConfigTypeId)
+
+/**
+ * Declares a type-checked `kurogo.config.ts` configuration for `kurogo test`.
+ *
+ * Any remaining platform services on `plan` (`RunPlan<RPlatform>`) must be
+ * covered by {@link DefaultCliPlatformServices} (provided automatically by
+ * `kurogo test`) plus the optional `layer`. Missing services are rejected at
+ * compile time.
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.1.0
+ */
+export const defineConfig: {
+  <
+    RPlatform extends DefaultCliPlatformServices,
+    ROut = never,
+    ELayer = never,
+    ERep = never
+  >(config: {
+    readonly plan: RunPlan<RPlatform>
+    readonly layer?: Layer.Layer<ROut, ELayer, DefaultCliPlatformServices> | undefined
+    readonly reporter?:
+      | Layer.Layer<Reporter.TestReporter, ERep, DefaultCliPlatformServices | Types.NoInfer<ROut>>
+      | undefined
+    readonly manifests?: ReadonlyArray<ManifestConfig> | undefined
+    readonly checkFiles?: string | ReadonlyArray<string> | undefined
+  }): RunnerConfig<RPlatform, ELayer, ERep>
+  <RPlatform, ELayer = never, ERep = never>(config: {
+    readonly plan: RunPlan<RPlatform>
+    readonly layer: Layer.Layer<
+      Exclude<Types.NoInfer<RPlatform>, DefaultCliPlatformServices>,
+      ELayer,
+      DefaultCliPlatformServices
+    >
+    readonly reporter?:
+      | Layer.Layer<Reporter.TestReporter, ERep, DefaultCliPlatformServices | Types.NoInfer<RPlatform>>
+      | undefined
+    readonly manifests?: ReadonlyArray<ManifestConfig> | undefined
+    readonly checkFiles?: string | ReadonlyArray<string> | undefined
+  }): RunnerConfig<RPlatform, ELayer, ERep>
+} = (config: {
+  readonly plan: RunPlan<unknown>
+  readonly layer?: Layer.Layer<any, unknown, DefaultCliPlatformServices> | undefined
+  readonly reporter?: Layer.Layer<Reporter.TestReporter, unknown, any> | undefined
+  readonly manifests?: ReadonlyArray<ManifestConfig> | undefined
+  readonly checkFiles?: string | ReadonlyArray<string> | undefined
+}): RunnerConfig<unknown, unknown, unknown> => ({
+  [RunnerConfigTypeId]: {
+    _RPlatform: (_: never) => _,
+    _ELayer: (_: never) => _,
+    _ERep: (_: never) => _
+  },
+  plan: config.plan,
+  ...(config.layer !== undefined ? { layer: config.layer } : {}),
+  ...(config.reporter !== undefined ? { reporter: config.reporter } : {}),
+  ...(config.manifests !== undefined ? { manifests: config.manifests } : {}),
+  ...(config.checkFiles !== undefined ? { checkFiles: config.checkFiles } : {})
+})
+
+/**
  * Returns whether `u` is a {@link RunPlan}.
  *
  * @stability experimental
@@ -98,31 +244,21 @@ export interface RunPlan<out RPlatform = never> extends Pipeable.Pipeable, Inspe
  */
 export const isRunPlan = (u: unknown): u is RunPlan<unknown> => Predicate.hasProperty(u, RunPlanTypeId)
 
-const RunPlanRegistry = new WeakMap<RunPlan<unknown>, Planner.RunPlanInternal>()
-
 const RunPlanProto = {
   [RunPlanTypeId]: {
     _RPlatform: (_: never) => _
   },
   ...Inspectable.BaseProto,
   toJSON(this: RunPlan<unknown>) {
-    const internal = RunPlanRegistry.get(this)
+    const internal = Planner.getPlanInternal(this)
     return {
       _id: "kurogo/testing/Runner/RunPlan",
-      specs: internal?.specs.length ?? 0
+      specs: internal.specs.length
     }
   },
   pipe(this: unknown) {
     return Pipeable.pipeArguments(this, arguments)
   }
-}
-
-const getPlanInternal = (runPlan: RunPlan<unknown>): Planner.RunPlanInternal => {
-  const internal = RunPlanRegistry.get(runPlan)
-  if (internal === undefined) {
-    throw new TypeError("Expected a RunPlan created by Runner.plan")
-  }
-  return internal
 }
 
 /**
@@ -138,6 +274,8 @@ export interface RunOptions {
   readonly filter?: string | ReadonlyArray<string> | undefined
   /** Only execute tests carrying this tag (OR when multiple). */
   readonly tag?: string | ReadonlyArray<string> | undefined
+  /** Only execute tests defined in matching spec file path(s) or directory prefix(es) (OR when multiple). */
+  readonly files?: string | ReadonlyArray<string> | undefined
   /** Deterministic seed forwarded to `Spec.prop` property tests. */
   readonly seed?: number | undefined
   /** Replay token from a previous `PropertyFalsified` failure, forwarded to `Spec.prop`. */
@@ -259,7 +397,7 @@ export const plan = <const Specs extends PlanSpecsInput>(config: {
     ? config.specs
     : [config.specs as Spec.Spec.Any]
   const runPlan = Object.create(RunPlanProto) as RunPlan<PlanSpecsRequirements<Specs>>
-  RunPlanRegistry.set(runPlan, {
+  Planner.registerPlanInternal(runPlan, {
     specs: specList.map((s) => Ast.getSpecNode(s)),
     ...(config.artifactsDir !== undefined ? { artifactsDir: config.artifactsDir } : {}),
     defaultArtifactPolicy: config.defaultArtifactPolicy ?? "on-failure",
@@ -290,6 +428,7 @@ export const formatHelp = (): string =>
     "Options:",
     "  -f, --filter <pattern>     Case-insensitive substring filter on test path (repeatable, OR)",
     "  -t, --tag <tag>            Run only tests with tag (repeatable, OR)",
+    "      --file <path>          Run only tests from matching spec file or directory (repeatable, OR)",
     "  -c, --concurrency <n>      Maximum concurrent tests (positive integer)",
     "      --seed <number>        Deterministic seed for Spec.prop property tests",
     "      --replay <token>       Replay token from a prior PropertyFalsified failure",
@@ -314,6 +453,7 @@ export const formatHelp = (): string =>
 export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   const filters: Array<string> = []
   const tags: Array<string> = []
+  const filesList: Array<string> = []
   let seed: number | undefined = undefined
   let replay: string | undefined = undefined
   let forbidOnly = false
@@ -367,6 +507,12 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
       case "-t": {
         const [val, next] = readValue(i, flag, inline)
         if (val !== undefined) tags.push(val)
+        i = next
+        break
+      }
+      case "--file": {
+        const [val, next] = readValue(i, flag, inline)
+        if (val !== undefined) filesList.push(val)
         i = next
         break
       }
@@ -439,12 +585,14 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
 
   const filter = collapseMulti(filters)
   const tag = collapseMulti(tags)
+  const files = collapseMulti(filesList)
 
   return {
     json,
     errors,
     ...(filter !== undefined ? { filter } : {}),
     ...(tag !== undefined ? { tag } : {}),
+    ...(files !== undefined ? { files } : {}),
     ...(seed !== undefined ? { seed } : {}),
     ...(replay !== undefined ? { replay } : {}),
     ...(forbidOnly ? { forbidOnly: true } : {}),
@@ -481,6 +629,23 @@ const listPlanInternal = (
   }
 }
 
+const readRuntimeCwd = (): string | undefined => {
+  try {
+    const proc = (globalThis as { readonly process?: { readonly cwd?: () => string } }).process
+    return proc?.cwd?.()
+  } catch {
+    return undefined
+  }
+}
+
+const withDefaultCwd = (options: RunOptions | undefined): Planner.RunOptionsInternal => {
+  const cwd = readRuntimeCwd()
+  return {
+    ...options,
+    ...(cwd !== undefined ? { cwd } : {})
+  }
+}
+
 /**
  * Evaluates test selection and pre-run validations for a {@link RunPlan}
  * without building any fixtures or executing any tests.
@@ -492,7 +657,7 @@ const listPlanInternal = (
 export const list = <RPlatform>(
   runPlan: RunPlan<RPlatform>,
   options?: RunOptions | undefined
-): ListReport => listPlanInternal(getPlanInternal(runPlan), options ?? {})
+): ListReport => listPlanInternal(Planner.getPlanInternal(runPlan), withDefaultCwd(options))
 
 /**
  * Executes a {@link RunPlan} and returns its structured {@link Reporter.RunReport},
@@ -508,8 +673,8 @@ export const run = <RPlatform>(
 ): Effect.Effect<Reporter.RunReport, never, RPlatform | Reporter.TestReporter> =>
   Effect.flatMap(Reporter.TestReporter, (reporter) =>
     Engine.executePlan<RPlatform>(
-      getPlanInternal(runPlan),
-      options ?? {},
+      Planner.getPlanInternal(runPlan),
+      withDefaultCwd(options),
       (event) => reporter.onEvent(event)
     ))
 
@@ -529,8 +694,8 @@ export const stream = <RPlatform>(
   Stream.callback<Reporter.RunnerEvent, never, RPlatform>(
     Effect.fnUntraced(function*(queue) {
       yield* Engine.executePlan<RPlatform>(
-        getPlanInternal(runPlan),
-        options ?? {},
+        Planner.getPlanInternal(runPlan),
+        withDefaultCwd(options),
         (event) => Queue.offer(queue, event).pipe(Effect.asVoid)
       )
       yield* Queue.end(queue)
@@ -606,8 +771,10 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
   }
 
   if (cli.list === true) {
-    const listed = listPlanInternal(getPlanInternal(runPlan), {
+    const cwd = readRuntimeCwd()
+    const listed = listPlanInternal(Planner.getPlanInternal(runPlan), {
       ...cli,
+      ...(cwd !== undefined ? { cwd } : {}),
       ...(cli.errors.length > 0 ? { preRunErrors: cli.errors } : {})
     })
     if (cli.json) {
@@ -639,13 +806,15 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
 
   const reporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
     ((cli.json ? Reporter.json : Reporter.terminal) as Layer.Layer<Reporter.TestReporter, ERep, RRep>)
+  const cwd = readRuntimeCwd()
   const runOpts: Planner.RunOptionsInternal = {
     ...cli,
+    ...(cwd !== undefined ? { cwd } : {}),
     ...(cli.errors.length > 0 ? { preRunErrors: cli.errors } : {})
   }
   const report = yield* Effect.flatMap(Reporter.TestReporter, (reporter) =>
     Engine.executePlan<RPlatform>(
-      getPlanInternal(runPlan),
+      Planner.getPlanInternal(runPlan),
       runOpts,
       (event) => reporter.onEvent(event)
     )).pipe(Effect.provide(reporterLayer))

@@ -7,6 +7,23 @@ import type * as Reporter from "../Reporter.ts"
 import type * as Spec from "../Spec.ts"
 import * as Ast from "./ast.ts"
 import * as InternalPlayPreset from "./playPreset.ts"
+import * as Runtime from "./runtime.ts"
+
+const RunPlanRegistry = new WeakMap<object, RunPlanInternal>()
+
+/** @internal */
+export const registerPlanInternal = (runPlan: object, internal: RunPlanInternal): void => {
+  RunPlanRegistry.set(runPlan, internal)
+}
+
+/** @internal */
+export const getPlanInternal = (runPlan: object): RunPlanInternal => {
+  const internal = RunPlanRegistry.get(runPlan)
+  if (internal === undefined) {
+    throw new TypeError("Expected a RunPlan created by Runner.plan")
+  }
+  return internal
+}
 
 /** @internal */
 export interface RunPlanInternal {
@@ -22,6 +39,8 @@ export interface RunPlanInternal {
 export interface RunOptionsInternal {
   readonly filter?: string | ReadonlyArray<string> | undefined
   readonly tag?: string | ReadonlyArray<string> | undefined
+  readonly files?: string | ReadonlyArray<string> | undefined
+  readonly cwd?: string | undefined
   readonly seed?: number | undefined
   readonly replay?: string | undefined
   readonly forbidOnly?: boolean | undefined
@@ -101,6 +120,7 @@ export interface PlannedRun {
   readonly plannedTests: ReadonlyArray<PlannedTest>
   readonly tests: ReadonlyArray<ListedTest>
   readonly totalTests: number
+  readonly specFiles: ReadonlySet<string>
   readonly preRunFailures: ReadonlyArray<Reporter.TestFailure>
 }
 
@@ -110,6 +130,7 @@ export interface PlannedTest {
   readonly path: ReadonlyArray<string>
   readonly name: string
   readonly site: string
+  readonly files: ReadonlyArray<string>
   readonly kind: "test" | "prop"
   readonly runTest?: (() => Effect.Effect<unknown, unknown, unknown>) | undefined
   readonly propInputs?: ReadonlyArray<Spec.PropInput> | undefined
@@ -218,6 +239,36 @@ const collapseUnits = (
 }
 
 /** @internal */
+export const collectPlanFiles = (plan: RunPlanInternal): ReadonlySet<string> => {
+  const files = new Set<string>()
+  const walk = (node: Ast.SpecNode): void => {
+    switch (node._tag) {
+      case "Suite": {
+        const f = Runtime.extractCallSiteFile(node.site)
+        if (f !== undefined) files.add(f)
+        for (const child of node.children) walk(child)
+        break
+      }
+      case "Test":
+      case "Prop": {
+        const f = Runtime.extractCallSiteFile(node.site)
+        if (f !== undefined) files.add(f)
+        break
+      }
+      case "Provide":
+      case "Override":
+      case "Matrix":
+      case "ForEach":
+      case "Transform":
+        walk(node.child)
+        break
+    }
+  }
+  for (const spec of plan.specs) walk(spec)
+  return files
+}
+
+/** @internal */
 export const flattenSpecs = (
   nodes: ReadonlyArray<Ast.SpecNode>,
   baseConfig: EffectiveConfig
@@ -225,8 +276,10 @@ export const flattenSpecs = (
   readonly tests: Array<PlannedTest>
   readonly execution: ExecutionUnit
   readonly hasOnly: boolean
+  readonly specFiles: ReadonlySet<string>
 } => {
   const tests: Array<PlannedTest> = []
+  const specFiles = new Set<string>()
   let suiteProvideCounter = 0
   let concurrencyCounter = 0
   let testCounter = 0
@@ -284,6 +337,7 @@ export const flattenSpecs = (
   const visit = (
     node: Ast.SpecNode,
     path: ReadonlyArray<string>,
+    enclosingFiles: ReadonlyArray<string>,
     matrixKey: string,
     matrixBindings: ReadonlyArray<string>,
     fixtures: ReadonlyArray<ScopedFixture>,
@@ -296,6 +350,11 @@ export const flattenSpecs = (
   ): ExecutionUnit => {
     switch (node._tag) {
       case "Suite": {
+        const suiteFile = Runtime.extractCallSiteFile(node.site)
+        if (suiteFile !== undefined) specFiles.add(suiteFile)
+        const nextFiles = suiteFile !== undefined && !enclosingFiles.includes(suiteFile)
+          ? [...enclosingFiles, suiteFile]
+          : enclosingFiles
         const nextPath = node.name.length > 0 ? [...path, node.name] : path
         const opts = node.options
         let nextCfg = cfg
@@ -342,6 +401,7 @@ export const flattenSpecs = (
           visit(
             child,
             nextPath,
+            nextFiles,
             matrixKey,
             matrixBindings,
             fixtures,
@@ -369,6 +429,7 @@ export const flattenSpecs = (
         return visit(
           node.child,
           path,
+          enclosingFiles,
           matrixKey,
           matrixBindings,
           nextFixtures,
@@ -388,6 +449,7 @@ export const flattenSpecs = (
         return visit(
           node.child,
           path,
+          enclosingFiles,
           matrixKey,
           matrixBindings,
           fixtures,
@@ -403,6 +465,7 @@ export const flattenSpecs = (
         return visit(
           node.child,
           path,
+          enclosingFiles,
           matrixKey,
           matrixBindings,
           fixtures,
@@ -451,6 +514,7 @@ export const flattenSpecs = (
               visit(
                 node.child,
                 branchPath,
+                enclosingFiles,
                 nextMatrixKey,
                 nextMatrixBindings,
                 nextFixtures,
@@ -472,6 +536,7 @@ export const flattenSpecs = (
               visit(
                 node.child,
                 branchPath,
+                enclosingFiles,
                 nextMatrixKey,
                 nextMatrixBindings,
                 fixtures,
@@ -546,6 +611,7 @@ export const flattenSpecs = (
         return visit(
           node.child,
           path,
+          enclosingFiles,
           matrixKey,
           matrixBindings,
           fixtures,
@@ -559,6 +625,11 @@ export const flattenSpecs = (
       }
       case "Test":
       case "Prop": {
+        const leafFile = Runtime.extractCallSiteFile(node.site)
+        if (leafFile !== undefined) specFiles.add(leafFile)
+        const testFiles = leafFile !== undefined && !enclosingFiles.includes(leafFile)
+          ? [...enclosingFiles, leafFile]
+          : enclosingFiles
         const opts = node.options
         const combinedTags = [...cfg.tags, ...(opts?.tags ?? [])]
         const tagSkip = cfg.skipForTags.find((entry) => combinedTags.includes(entry.tag))
@@ -599,6 +670,7 @@ export const flattenSpecs = (
             path: testPath,
             name: node.name,
             site: node.site,
+            files: testFiles,
             kind: "test",
             runTest: node.run,
             fixtures: coalesced,
@@ -615,6 +687,7 @@ export const flattenSpecs = (
             path: testPath,
             name: node.name,
             site: node.site,
+            files: testFiles,
             kind: "prop",
             propInputs: node.inputs,
             propRun: node.run,
@@ -636,12 +709,13 @@ export const flattenSpecs = (
   }
 
   const emptyOverrides: ReadonlyMap<string, ScopedOverride> = new Map()
-  const rootUnits = nodes.map((node) => visit(node, [], "", [], [], [], [], [], [], emptyOverrides, baseConfig))
+  const rootUnits = nodes.map((node) => visit(node, [], [], "", [], [], [], [], [], [], emptyOverrides, baseConfig))
 
   return {
     tests,
     execution: collapseUnits("Parallel", rootUnits),
-    hasOnly: tests.some((t) => t.config.only)
+    hasOnly: tests.some((t) => t.config.only),
+    specFiles
   }
 }
 
@@ -662,6 +736,86 @@ export const matchesFilter = (
   if (filters.length === 0) return true
   const haystack = test.path.join(" > ").toLowerCase()
   return filters.some((f) => haystack.includes(f.toLowerCase()))
+}
+
+const isAbsoluteSlashPath = (p: string): boolean => p.startsWith("/") || /^[A-Za-z]:\//.test(p)
+
+const normalizeResolvedPath = (raw: string): string => {
+  const slash = Runtime.normalizeSlashPath(raw)
+  const driveMatch = /^([A-Za-z]:)(\/.*)?$/.exec(slash)
+  const prefix = driveMatch !== null ? driveMatch[1]! : slash.startsWith("/") ? "/" : ""
+  const rest = driveMatch !== null ? (driveMatch[2] ?? "") : slash
+  const out: Array<string> = []
+  for (const seg of rest.split("/")) {
+    if (seg === "" || seg === ".") continue
+    if (seg === "..") {
+      if (out.length > 0 && out[out.length - 1] !== "..") {
+        out.pop()
+      } else if (prefix === "") {
+        out.push("..")
+      }
+    } else {
+      out.push(seg)
+    }
+  }
+  if (prefix === "/") return `/${out.join("/")}`
+  if (prefix.length > 0) return `${prefix}/${out.join("/")}`
+  return out.join("/")
+}
+
+const resolveAgainstCwd = (target: string, cwd: string | undefined): string | undefined => {
+  const slashTarget = Runtime.normalizeSlashPath(target)
+  if (isAbsoluteSlashPath(slashTarget)) {
+    return normalizeResolvedPath(slashTarget)
+  }
+  if (cwd === undefined || cwd.length === 0) return undefined
+  return normalizeResolvedPath(`${Runtime.normalizeSlashPath(cwd)}/${slashTarget}`)
+}
+
+const matchesSingleFileFilter = (
+  candidate: string,
+  rawFilter: string,
+  cwd: string | undefined
+): boolean => {
+  const normalizedCandidate = normalizeResolvedPath(candidate)
+  const slashRaw = Runtime.normalizeSlashPath(rawFilter).replace(/\/+$/, "")
+  if (slashRaw.length === 0) return true
+
+  if (isAbsoluteSlashPath(slashRaw)) {
+    const abs = normalizeResolvedPath(slashRaw)
+    return normalizedCandidate === abs || normalizedCandidate.startsWith(`${abs}/`)
+  }
+
+  const resolved = resolveAgainstCwd(slashRaw, cwd)
+  if (resolved !== undefined && (normalizedCandidate === resolved || normalizedCandidate.startsWith(`${resolved}/`))) {
+    return true
+  }
+
+  // Explicit relative paths (`./foo`, `../foo`, or paths with `/`) only fall back when `cwd` is unavailable
+  const hasExplicitRelative = slashRaw.startsWith("./") || slashRaw.startsWith("../") || slashRaw.includes("/")
+  if (hasExplicitRelative && resolved !== undefined) {
+    return false
+  }
+
+  const trimmed = slashRaw.replace(/^(?:\.\/)+/, "")
+  if (trimmed.length === 0) return true
+  return (
+    normalizedCandidate === trimmed ||
+    normalizedCandidate.endsWith(`/${trimmed}`) ||
+    normalizedCandidate.includes(`/${trimmed}/`)
+  )
+}
+
+/** @internal */
+export const matchesFiles = (
+  test: PlannedTest,
+  files: string | ReadonlyArray<string> | undefined,
+  cwd: string | undefined
+): boolean => {
+  const targets = normalizeFilterValues(files)
+  if (targets.length === 0) return true
+  if (test.files.length === 0) return false
+  return targets.some((target) => test.files.some((candidate) => matchesSingleFileFilter(candidate, target, cwd)))
 }
 
 /** @internal */
@@ -745,7 +899,8 @@ export const planTests = (
 
   const matched = flattened.tests.filter((t) =>
     matchesFilter(t, options.filter) &&
-    matchesTag(t, options.tag)
+    matchesTag(t, options.tag) &&
+    matchesFiles(t, options.files, options.cwd)
   )
 
   const hasActiveOnly = matched.some((t) => t.config.only && t.config.skipReason === undefined)
@@ -768,6 +923,7 @@ export const planTests = (
     plannedTests: filtered,
     tests: listedTests,
     totalTests: listedTests.length,
+    specFiles: flattened.specFiles,
     preRunFailures
   }
 }

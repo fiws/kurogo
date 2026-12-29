@@ -487,13 +487,16 @@ export const suite = <const Children extends ReadonlyArray<Spec.Any>>(
 ): Spec<
   Spec.Requirements<Children[number]>,
   CombineClockUnion<Spec.ClockOf<Children[number]>>
-> =>
-  Ast.makeSpecObject(name, {
+> => {
+  const site = Runtime.formatCallSite(Runtime.callSite(suite))
+  return Ast.makeSpecObject(name, {
     _tag: "Suite",
     name,
+    site,
     children: children.map((child) => Ast.getSpecNode(child)),
     ...(options !== undefined ? { options } : {})
   })
+}
 
 /**
  * Merges multiple specs without adding an extra suite name level.
@@ -507,12 +510,15 @@ export const merge = <const Children extends ReadonlyArray<Spec.Any>>(
 ): Spec<
   Spec.Requirements<Children[number]>,
   CombineClockUnion<Spec.ClockOf<Children[number]>>
-> =>
-  Ast.makeSpecObject("", {
+> => {
+  const site = Runtime.formatCallSite(Runtime.callSite(merge))
+  return Ast.makeSpecObject("", {
     _tag: "Suite",
     name: "",
+    site,
     children: children.map((child) => Ast.getSpecNode(child))
   })
+}
 
 /**
  * Expands a named table of rows into child specs under `name`, preserving full
@@ -541,12 +547,13 @@ export const each: {
     build: (row: Row, key: string) => Spec<R, "any" | "virtual">,
     options?: SuiteOptions | undefined
   ): Spec<R, "virtual">
-} = (<const Row, R, C extends Fixture.ClockMode>(
+} = (function eachImpl<const Row, R, C extends Fixture.ClockMode>(
   name: string,
   rows: Readonly<Record<string, Row>>,
   build: (row: Row, key: string) => Spec<R, C>,
   options?: SuiteOptions | undefined
-): Spec<R, Fixture.ClockMode> => {
+): Spec<R, Fixture.ClockMode> {
+  const site = Runtime.formatCallSite(Runtime.callSite(eachImpl))
   const children = Object.entries(rows).map(([key, row]) => {
     const built = build(row, key)
     const node = Ast.getSpecNode(built)
@@ -557,6 +564,7 @@ export const each: {
   return Ast.makeSpecObject(name, {
     _tag: "Suite",
     name,
+    site,
     children,
     ...(options !== undefined ? { options } : {})
   })

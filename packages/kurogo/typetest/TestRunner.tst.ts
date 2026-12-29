@@ -600,14 +600,88 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(Runner.stream(plan, singleOpts)).type.toBe<Stream.Stream<Reporter.RunnerEvent>>()
 
     // Runner.parseArgs and Runner.formatHelp return types
-    const parsed = Runner.parseArgs(["--help", "--list", "-x", "--replay", "42:0", "-f", "a", "-f", "b"])
+    const parsed = Runner.parseArgs([
+      "--help",
+      "--list",
+      "-x",
+      "--replay",
+      "42:0",
+      "-f",
+      "a",
+      "-f",
+      "b",
+      "--file",
+      "test/a.spec.ts"
+    ])
     expect(parsed).type.toBe<Runner.CliOptions>()
     expect(parsed.help).type.toBe<boolean | undefined>()
     expect(parsed.list).type.toBe<boolean | undefined>()
     expect(parsed.bail).type.toBe<boolean | undefined>()
     expect(parsed.replay).type.toBe<string | undefined>()
+    expect(parsed.files).type.toBe<string | ReadonlyArray<string> | undefined>()
 
     const helpText = Runner.formatHelp()
     expect(helpText).type.toBe<string>()
+  })
+
+  it("checks Runner.defineConfig closed-world RPlatform verification against DefaultCliPlatformServices and custom layer", () => {
+    const simpleSpec = Spec.test("ok", () => Effect.void)
+    const closedPlan = Runner.plan({ specs: simpleSpec })
+
+    // Closed plan (R = never) requires no layer
+    const minimalCfg = Runner.defineConfig({
+      plan: closedPlan,
+      manifests: [{ out: "test/specs.gen.ts", include: ["test/**/*.spec.ts"] }],
+      checkFiles: "test/**/*.spec.ts"
+    })
+    expect(minimalCfg).type.toBe<Runner.RunnerConfig<never, never, never>>()
+
+    // Built-in browser + command AppServer fixtures are covered by DefaultCliPlatformServices (no layer required)
+    const firefoxBrowserSpec = Spec.test("browser", () => Effect.void).pipe(
+      Spec.provide(PlayFixture.open({ html: "<p>hi</p>" })),
+      Spec.provide(PlayFixture.firefox()),
+      Spec.provide(AppServer.command("app/Cmd", {
+        command: "node",
+        ready: { _tag: "Http", url: "http://127.0.0.1:3000" }
+      }))
+    )
+    const defaultPlatformPlan = Runner.plan({ specs: firefoxBrowserSpec })
+    const defaultPlatformCfg = Runner.defineConfig({ plan: defaultPlatformPlan })
+    expect(defaultPlatformCfg).type.toBeAssignableTo<Runner.RunnerConfig<Runner.DefaultCliPlatformServices>>()
+
+    // Unsatisfied custom service MUST require `layer` providing it
+    const needsDbPlan = Runner.plan({
+      specs: Spec.test("uses db", () => Effect.asVoid(Db))
+    })
+    const needsDbAndCachePlan = Runner.plan({
+      specs: Spec.test("uses both", () =>
+        Effect.gen(function*() {
+          yield* Db
+          yield* Cache
+        }))
+    })
+
+    // Missing layer, Layer.empty, partial layer, and layer with unsatisfied In must all fail to compile
+    expect(Runner.defineConfig).type.not.toBeCallableWith({ plan: needsDbPlan })
+    expect(Runner.defineConfig).type.not.toBeCallableWith({ plan: needsDbPlan, layer: Layer.empty })
+    expect(Runner.defineConfig).type.not.toBeCallableWith({ plan: needsDbPlan, layer: cacheOnlyLayer })
+    expect(Runner.defineConfig).type.not.toBeCallableWith({ plan: needsDbPlan, layer: dbLayerNeedingFs })
+
+    const dbLayer = Layer.empty as unknown as Layer.Layer<Db>
+    const dbAndCacheLayer = Layer.empty as unknown as Layer.Layer<Db | Cache>
+    expect(Runner.defineConfig).type.not.toBeCallableWith({ plan: needsDbAndCachePlan, layer: dbLayer })
+
+    // Satisfying layer (exact or superset) compiles cleanly
+    const dbCfg = Runner.defineConfig({ plan: needsDbPlan, layer: dbLayer })
+    expect(dbCfg).type.toBe<Runner.RunnerConfig<Db, never, never>>()
+
+    const supersetCfg = Runner.defineConfig({ plan: needsDbPlan, layer: dbAndCacheLayer })
+    expect(supersetCfg).type.toBe<Runner.RunnerConfig<Db, never, never>>()
+
+    // Reporter requiring unsatisfied FsDep is rejected; reporter requiring Db (satisfied by layer) is accepted
+    const badReporter = Layer.empty as unknown as Layer.Layer<Reporter.TestReporter, never, FsDep>
+    const dbReporter = Layer.empty as unknown as Layer.Layer<Reporter.TestReporter, never, Db>
+    expect(Runner.defineConfig).type.not.toBeCallableWith({ plan: closedPlan, reporter: badReporter })
+    expect(Runner.defineConfig).type.toBeCallableWith({ plan: needsDbPlan, layer: dbLayer, reporter: dbReporter })
   })
 })

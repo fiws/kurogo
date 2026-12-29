@@ -1,0 +1,641 @@
+import * as Argument from "effect/cli/Argument"
+import * as Command from "effect/cli/Command"
+import * as Flag from "effect/cli/Flag"
+import * as Console from "effect/Console"
+import * as Effect from "effect/Effect"
+import * as FileSystem from "effect/FileSystem"
+import type * as Layer from "effect/Layer"
+import * as Option from "effect/Option"
+import * as Path from "effect/Path"
+import * as Predicate from "effect/Predicate"
+import * as ChildProcess from "effect/process/ChildProcess"
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
+import * as Schema from "effect/Schema"
+import * as Engine from "../../testing/internal/engine.ts"
+import * as Planner from "../../testing/internal/planner.ts"
+import * as Reporter from "../../testing/Reporter.ts"
+import * as Runner from "../../testing/Runner.ts"
+import * as TernReporter from "../../testing/TernReporter.ts"
+import * as Manifest from "./manifest.ts"
+import * as CliRuntime from "./runtime.ts"
+
+const DEFAULT_CONFIG_CANDIDATES: ReadonlyArray<string> = [
+  "kurogo.config.ts",
+  "kurogo.config.mts",
+  "test/kurogo.config.ts"
+]
+
+const filesArg = Argument.String("files").pipe(
+  Argument.withDescription("Optional spec file path(s) or directory prefix(es) to run"),
+  Argument.variadic()
+)
+
+const configFlag = Flag.String("config").pipe(
+  Flag.withDescription("Path to kurogo.config.ts (auto-discovered when omitted)"),
+  Flag.optional
+)
+
+const filterFlag = Flag.String("filter").pipe(
+  Flag.withAlias("f"),
+  Flag.withDescription("Case-insensitive substring filter on test path (repeatable, OR)"),
+  Flag.between(0, 64)
+)
+
+const tagFlag = Flag.String("tag").pipe(
+  Flag.withAlias("t"),
+  Flag.withDescription("Run only tests carrying this tag (repeatable, OR)"),
+  Flag.between(0, 64)
+)
+
+const concurrencyFlag = Flag.Int("concurrency").pipe(
+  Flag.withAlias("c"),
+  Flag.withDescription("Maximum concurrent tests (positive integer)"),
+  Flag.filter((n) => n > 0, () => "Expected a positive integer for --concurrency"),
+  Flag.optional
+)
+
+const seedFlag = Flag.Finite("seed").pipe(
+  Flag.withDescription("Deterministic seed for Spec.prop property tests"),
+  Flag.optional
+)
+
+const replayFlag = Flag.String("replay").pipe(
+  Flag.withDescription("Replay token from a prior PropertyFalsified failure"),
+  Flag.optional
+)
+
+const artifactsDirFlag = Flag.String("artifacts-dir").pipe(
+  Flag.withDescription("Directory where failure artifacts are written"),
+  Flag.optional
+)
+
+const reporterFlag = Flag.Literals("reporter", ["auto", "tern", "terminal", "json", "silent"]).pipe(
+  Flag.withDescription("Reporter override"),
+  Flag.optional
+)
+
+const forbidOnlyFlag = Flag.Boolean("forbid-only").pipe(
+  Flag.withDescription("Fail before running if any Spec.only marker is present"),
+  Flag.withDefault(false)
+)
+
+const bailFlag = Flag.Boolean("bail").pipe(
+  Flag.withAlias("x"),
+  Flag.withDescription("Stop scheduling new tests after the first failure"),
+  Flag.withDefault(false)
+)
+
+const listFlag = Flag.Boolean("list").pipe(
+  Flag.withDescription("List matched tests without building fixtures or running tests"),
+  Flag.withDefault(false)
+)
+
+const jsonFlag = Flag.Boolean("json").pipe(
+  Flag.withDescription("Emit machine-readable JSON output"),
+  Flag.withDefault(false)
+)
+
+const syncFlag = Flag.Boolean("sync").pipe(
+  Flag.withDescription("Sync generated manifests before running (default: true locally, false in CI)"),
+  Flag.optional
+)
+
+const checkFlag = Flag.Boolean("check").pipe(
+  Flag.withDescription("Verify manifests and unimported spec files without running tests"),
+  Flag.withDefault(false)
+)
+
+const syncOnlyFlag = Flag.Boolean("sync-only").pipe(
+  Flag.withDescription("Regenerate configured manifests and exit without running tests"),
+  Flag.withDefault(false)
+)
+
+interface LoadedConfig {
+  readonly configPath: string
+  readonly configDir: string
+  readonly config: Runner.RunnerConfig<unknown, unknown, unknown>
+  readonly recoveredManifests: ReadonlyMap<string, string>
+}
+
+const encodeListReportJson = Schema.encodeSync(Schema.fromJsonString(Runner.ListReport, { space: 2 }))
+const encodeCheckReportJson = Schema.encodeSync(Schema.fromJsonString(Manifest.CheckReport, { space: 2 }))
+
+const formatListTerminal = (listed: Runner.ListReport): string => {
+  if (listed.tests.length === 0) {
+    return "No tests matched."
+  }
+  const lines: Array<string> = []
+  for (const t of listed.tests) {
+    const pathStr = t.path.join(" > ")
+    const tagsPart = t.tags.length > 0 ? ` [${t.tags.join(", ")}]` : ""
+    const skipPart = t.skipped ? ` (skipped${t.skipReason !== undefined ? `: ${t.skipReason}` : ""})` : ""
+    lines.push(`  ${pathStr}${tagsPart}${skipPart}`)
+  }
+  const skippedPart = listed.skipped > 0 ? ` (${listed.skipped} skipped)` : ""
+  lines.push(`Listed ${listed.total} test(s)${skippedPart}`)
+  return lines.join("\n")
+}
+
+const resolveConfigPath = Effect.fnUntraced(function*(
+  explicitConfig: Option.Option<string>,
+  cwd: string
+): Effect.fn.Return<string, CliRuntime.KurogoCliError, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const pathSvc = yield* Path.Path
+  if (Option.isSome(explicitConfig)) {
+    const resolved = pathSvc.resolve(cwd, explicitConfig.value)
+    const exists = yield* fs.exists(resolved).pipe(
+      Effect.mapError((error) =>
+        new CliRuntime.KurogoCliError({ message: `Failed to check config "${resolved}": ${error.message}` })
+      )
+    )
+    if (!exists) {
+      return yield* new CliRuntime.KurogoCliError({
+        message: `Config file not found: "${explicitConfig.value}".`
+      })
+    }
+    return resolved
+  }
+
+  for (const candidate of DEFAULT_CONFIG_CANDIDATES) {
+    const resolved = pathSvc.resolve(cwd, candidate)
+    const exists = yield* fs.exists(resolved).pipe(
+      Effect.catch(() => Effect.succeed(false))
+    )
+    if (exists) return resolved
+  }
+
+  return yield* new CliRuntime.KurogoCliError({
+    message: `No kurogo.config.ts found in "${cwd}". Run \`kurogo init\` to create one, or pass \`--config <path>\`.`
+  })
+})
+
+interface RawImportFailure {
+  readonly code: string | undefined
+  readonly message: string
+}
+
+const toRawImportFailure = (error: unknown): RawImportFailure => ({
+  code: Predicate.isObject(error) && Predicate.isString(error.code) ? error.code : undefined,
+  message: error instanceof Error ? error.message : String(error)
+})
+
+const parseBrokenManifestImport = (
+  error: RawImportFailure
+): { readonly missing: string; readonly importer: string } | undefined => {
+  if (error.code !== "ERR_MODULE_NOT_FOUND") return undefined
+  const match = /Cannot find module ['"]([^'"]+)['"] imported from (.+?)(?:\r?\n|$)/.exec(error.message)
+  if (match === null) return undefined
+  const missing = match[1]!
+  const importer = match[2]!.trim().replace(/^['"]|['"]$/g, "")
+  return { missing, importer }
+}
+
+const formatConfigImportError = (configPath: string, error: RawImportFailure): string => {
+  const broken = parseBrokenManifestImport(error)
+  if (broken !== undefined) {
+    if (/\.gen\.[cm]?[tj]s$/.test(broken.missing)) {
+      return [
+        `Failed to load "${configPath}": missing generated manifest "${broken.missing}".`,
+        `Hint: restore "${broken.missing}" from git, run \`kurogo init --force\`, or create a temporary stub (\`export const specs = [] as const\`) and re-run \`kurogo test\`.`
+      ].join("\n")
+    }
+    if (/\.gen\.[cm]?[tj]s$/.test(broken.importer)) {
+      return [
+        `Failed to load "${configPath}": generated manifest "${broken.importer}" imports a deleted or moved spec file ("${broken.missing}").`,
+        `Hint: run \`kurogo test --sync-only\` (or \`kurogo test\` locally) to regenerate "${broken.importer}" and commit the updated manifest.`
+      ].join("\n")
+    }
+  }
+  return `Failed to load "${configPath}": ${error.message}`
+}
+
+let configLoadCounter = 0
+
+const restoreRecoveredManifests = Effect.fnUntraced(function*(
+  recovered: ReadonlyMap<string, string>
+): Effect.fn.Return<void, never, FileSystem.FileSystem> {
+  const fs = yield* FileSystem.FileSystem
+  for (const [filePath, previous] of recovered) {
+    yield* fs.writeFileString(filePath, previous).pipe(Effect.ignore)
+  }
+})
+
+const loadConfig = Effect.fnUntraced(function*(
+  configPath: string,
+  allowManifestRecovery: boolean
+): Effect.fn.Return<LoadedConfig, CliRuntime.KurogoCliError, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const pathSvc = yield* Path.Path
+  const recoveredManifests = new Map<string, string>()
+
+  const attemptImport = Effect.fnUntraced(function*() {
+    const statOpt = yield* fs.stat(configPath).pipe(Effect.option)
+    const mtimeMs = Option.isSome(statOpt) && Option.isSome(statOpt.value.mtime)
+      ? statOpt.value.mtime.value.getTime()
+      : ++configLoadCounter
+    const url = CliRuntime.pathToFileUrl(configPath, `kurogo-config=${mtimeMs}-${++configLoadCounter}`)
+    return yield* Effect.tryPromise({
+      try: () => import(url) as Promise<Record<string, unknown>>,
+      catch: toRawImportFailure
+    }).pipe(Effect.result)
+  })
+
+  let loadedMod: Record<string, unknown> | undefined = undefined
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const res = yield* attemptImport()
+    if (res._tag === "Success") {
+      loadedMod = res.success
+      break
+    }
+
+    const broken = allowManifestRecovery ? parseBrokenManifestImport(res.failure) : undefined
+    if (broken !== undefined) {
+      const importerAbs = pathSvc.resolve(broken.importer)
+      if (!recoveredManifests.has(importerAbs)) {
+        const contentOpt = yield* fs.readFileString(importerAbs).pipe(Effect.option)
+        if (Option.isSome(contentOpt) && Manifest.isGeneratedManifestContent(contentOpt.value)) {
+          recoveredManifests.set(importerAbs, contentOpt.value)
+          yield* fs.writeFileString(importerAbs, Manifest.EMPTY_MANIFEST_CONTENT).pipe(
+            Effect.mapError((error) =>
+              new CliRuntime.KurogoCliError({
+                message: `Failed to reset stale manifest "${importerAbs}": ${error.message}`
+              })
+            )
+          )
+          continue
+        }
+      }
+    }
+
+    yield* restoreRecoveredManifests(recoveredManifests)
+    return yield* new CliRuntime.KurogoCliError({ message: formatConfigImportError(configPath, res.failure) })
+  }
+
+  if (loadedMod === undefined) {
+    yield* restoreRecoveredManifests(recoveredManifests)
+    return yield* new CliRuntime.KurogoCliError({
+      message: `Failed to load "${configPath}": too many broken generated manifests encountered.`
+    })
+  }
+
+  const exported = loadedMod.default
+  const configDir = pathSvc.dirname(configPath)
+
+  if (Runner.isRunnerConfig(exported)) {
+    return { configPath, configDir, config: exported, recoveredManifests }
+  }
+  if (Runner.isRunPlan(exported)) {
+    return {
+      configPath,
+      configDir,
+      config: Runner.defineConfig({
+        plan: exported as Runner.RunPlan<Runner.DefaultCliPlatformServices>
+      }) as Runner.RunnerConfig<unknown, unknown, unknown>,
+      recoveredManifests
+    }
+  }
+
+  yield* restoreRecoveredManifests(recoveredManifests)
+  return yield* new CliRuntime.KurogoCliError({
+    message:
+      `"${configPath}" must default-export a RunnerConfig from \`Runner.defineConfig(...)\` or a RunPlan from \`Runner.plan(...)\`.`
+  })
+})
+
+const formatManifestDiffSummary = (evaluation: Manifest.ManifestEvaluation): string => {
+  const parts: Array<string> = []
+  if (evaluation.added.length > 0) parts.push(`+${evaluation.added.length} added`)
+  if (evaluation.removed.length > 0) parts.push(`-${evaluation.removed.length} removed`)
+  return parts.length > 0 ? ` (${parts.join(", ")})` : ""
+}
+
+const formatStaleManifestErrors = (evaluations: ReadonlyArray<Manifest.ManifestEvaluation>): ReadonlyArray<string> => {
+  const lines: Array<string> = []
+  for (const ev of evaluations) {
+    if (ev.status === "invalid") {
+      for (const issue of ev.issues) {
+        lines.push(issue.message)
+      }
+    } else if (ev.status === "missing" || ev.status === "stale") {
+      const detailParts: Array<string> = []
+      if (ev.added.length > 0) detailParts.push(`added: ${ev.added.join(", ")}`)
+      if (ev.removed.length > 0) detailParts.push(`removed: ${ev.removed.join(", ")}`)
+      const suffix = detailParts.length > 0 ? ` (${detailParts.join("; ")})` : ""
+      lines.push(
+        `Manifest "${ev.outRel}" is ${ev.status}${suffix}. Run \`kurogo test --sync-only\` (or \`kurogo test\` locally) and commit the updated manifest.`
+      )
+    }
+  }
+  return lines
+}
+
+const collapseList = (values: ReadonlyArray<string>): string | ReadonlyArray<string> | undefined =>
+  values.length === 0 ? undefined : values.length === 1 ? values[0] : values
+
+const buildReexecArgs = (
+  configPath: string,
+  flags: {
+    readonly files: ReadonlyArray<string>
+    readonly filter: ReadonlyArray<string>
+    readonly tag: ReadonlyArray<string>
+    readonly concurrency: Option.Option<number>
+    readonly seed: Option.Option<number>
+    readonly replay: Option.Option<string>
+    readonly artifactsDir: Option.Option<string>
+    readonly reporter: Option.Option<"auto" | "tern" | "terminal" | "json" | "silent">
+    readonly forbidOnly: boolean
+    readonly bail: boolean
+    readonly list: boolean
+    readonly json: boolean
+  }
+): ReadonlyArray<string> => {
+  const args: Array<string> = ["test", "--config", configPath, "--no-sync"]
+  for (const f of flags.filter) args.push("--filter", f)
+  for (const t of flags.tag) args.push("--tag", t)
+  if (Option.isSome(flags.concurrency)) args.push("--concurrency", String(flags.concurrency.value))
+  if (Option.isSome(flags.seed)) args.push("--seed", String(flags.seed.value))
+  if (Option.isSome(flags.replay)) args.push("--replay", flags.replay.value)
+  if (Option.isSome(flags.artifactsDir)) args.push("--artifacts-dir", flags.artifactsDir.value)
+  if (Option.isSome(flags.reporter)) args.push("--reporter", flags.reporter.value)
+  if (flags.forbidOnly) args.push("--forbid-only")
+  if (flags.bail) args.push("--bail")
+  if (flags.list) args.push("--list")
+  if (flags.json) args.push("--json")
+  for (const file of flags.files) args.push(file)
+  return args
+}
+
+const resolveReporterLayer = (
+  reporterOpt: Option.Option<"auto" | "tern" | "terminal" | "json" | "silent">,
+  json: boolean,
+  configReporter: Layer.Layer<Reporter.TestReporter, unknown, any> | undefined
+): Layer.Layer<Reporter.TestReporter, unknown, any> => {
+  if (Option.isSome(reporterOpt)) {
+    switch (reporterOpt.value) {
+      case "auto":
+        return TernReporter.auto()
+      case "tern":
+        return TernReporter.layer()
+      case "terminal":
+        return Reporter.terminal
+      case "json":
+        return Reporter.json
+      case "silent":
+        return Reporter.silent
+    }
+  }
+  if (json) return Reporter.json
+  if (configReporter !== undefined) return configReporter
+  return TernReporter.auto()
+}
+
+const collectUnimportedErrors = (
+  unimported: ReadonlyArray<string>,
+  configPath: string
+): ReadonlyArray<string> =>
+  unimported.length === 0
+    ? []
+    : [
+      `Unimported spec ${unimported.length === 1 ? "file" : "files"} not included in "${configPath}":\n${
+        unimported.map((file) => `  - ${file}`).join("\n")
+      }\nImport ${unimported.length === 1 ? "it" : "them"} in your plan or exclude from \`checkFiles\`.`
+    ]
+
+/** @internal */
+export const testCommand = Command.make("test", {
+  files: filesArg,
+  config: configFlag,
+  filter: filterFlag,
+  tag: tagFlag,
+  concurrency: concurrencyFlag,
+  seed: seedFlag,
+  replay: replayFlag,
+  artifactsDir: artifactsDirFlag,
+  reporter: reporterFlag,
+  forbidOnly: forbidOnlyFlag,
+  bail: bailFlag,
+  list: listFlag,
+  json: jsonFlag,
+  sync: syncFlag,
+  check: checkFlag,
+  syncOnly: syncOnlyFlag
+}).pipe(
+  Command.withDescription("Sync or verify test manifests and execute your typed kurogo/testing plan."),
+  Command.withHandler(Effect.fnUntraced(function*(flags) {
+    const runtime = yield* CliRuntime.CliRuntimeRef
+    const shouldSync = Option.getOrElse(flags.sync, () => !CliRuntime.isCiEnv(runtime.env))
+    const allowRecovery = !flags.check && (flags.syncOnly || shouldSync)
+    const configPath = yield* resolveConfigPath(flags.config, runtime.cwd)
+    const loaded = yield* loadConfig(configPath, allowRecovery)
+    const { config, configDir, recoveredManifests } = loaded
+    const manifests = config.manifests ?? []
+    const manifestOuts = manifests.map((m) => m.out)
+
+    const evaluations: Array<Manifest.ManifestEvaluation> = []
+    for (const manifest of manifests) {
+      evaluations.push(yield* Manifest.evaluateManifest(configDir, manifest))
+    }
+
+    const invalidEvals = evaluations.filter((ev) => ev.status === "invalid")
+
+    // --check: never writes files; verifies manifests + checkFiles and exits
+    if (flags.check) {
+      const unimported = config.checkFiles !== undefined
+        ? yield* Manifest.checkUnimportedFiles(configDir, config.checkFiles, config.plan, manifestOuts)
+        : []
+      const errors = [
+        ...formatStaleManifestErrors(evaluations),
+        ...collectUnimportedErrors(unimported, configPath)
+      ]
+      const ok = errors.length === 0
+      const report: Manifest.CheckReport = {
+        ok,
+        manifests: evaluations.map(Manifest.toCheckSummary),
+        unimportedFiles: [...unimported],
+        errors
+      }
+      if (flags.json) {
+        yield* Console.log(encodeCheckReportJson(report))
+        if (!ok) {
+          return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
+        }
+        return
+      }
+      if (!ok) {
+        return yield* new CliRuntime.KurogoCliError({ message: errors.join("\n") })
+      }
+      const summary = evaluations.length === 0
+        ? "All checks passed."
+        : `All checks passed (${evaluations.length} ${evaluations.length === 1 ? "manifest" : "manifests"} up to date).`
+      yield* Console.log(summary)
+      return
+    }
+
+    // Fail fast on any invalid default exports before writing or running
+    if (invalidEvals.length > 0) {
+      yield* restoreRecoveredManifests(recoveredManifests)
+      const messages = formatStaleManifestErrors(invalidEvals)
+      return yield* new CliRuntime.KurogoCliError({ message: messages.join("\n") })
+    }
+
+    const staleEvals = evaluations.filter((ev) =>
+      ev.status === "missing" || ev.status === "stale" || recoveredManifests.has(ev.outAbs)
+    )
+
+    // --sync-only: write stale manifests and exit without running tests
+    if (flags.syncOnly) {
+      for (const ev of staleEvals) {
+        yield* Manifest.writeManifest(ev)
+        const action = ev.status === "missing" ? "created" : "updated"
+        yield* Console.log(`${action} ${ev.outRel}${formatManifestDiffSummary(ev)}`)
+      }
+      if (staleEvals.length === 0) {
+        yield* Console.log(
+          `Manifests already up to date (${evaluations.length} ${evaluations.length === 1 ? "manifest" : "manifests"}).`
+        )
+      }
+      return
+    }
+
+    if (staleEvals.length > 0) {
+      if (!shouldSync) {
+        return yield* new CliRuntime.KurogoCliError({
+          message: formatStaleManifestErrors(staleEvals).join("\n")
+        })
+      }
+
+      for (const ev of staleEvals) {
+        yield* Manifest.writeManifest(ev)
+        if (!flags.json) {
+          const action = ev.status === "missing" ? "created" : "updated"
+          yield* Console.error(`${action} ${ev.outRel}${formatManifestDiffSummary(ev)}`)
+        }
+      }
+
+      if (runtime.binPath === undefined) {
+        return yield* new CliRuntime.KurogoCliError({
+          message:
+            `Updated manifests on disk, but could not determine CLI binary path to re-exec. Re-run \`kurogo test\`.`
+        })
+      }
+
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const reexecArgs = buildReexecArgs(configPath, flags)
+      const exitCode = yield* spawner.exitCode(
+        ChildProcess.make(runtime.execPath, [...runtime.execArgv, runtime.binPath, ...reexecArgs], {
+          cwd: runtime.cwd,
+          stdin: "inherit",
+          stdout: "inherit",
+          stderr: "inherit"
+        })
+      ).pipe(
+        Effect.mapError((error) =>
+          new CliRuntime.KurogoCliError({
+            message: `Failed to re-exec kurogo test after updating manifests: ${error.message}`
+          })
+        )
+      )
+
+      if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
+        return yield* new CliRuntime.KurogoCliError({
+          message: "",
+          exitCode: Number(exitCode),
+          silent: true
+        })
+      }
+      return
+    }
+
+    const unimported = config.checkFiles !== undefined
+      ? yield* Manifest.checkUnimportedFiles(configDir, config.checkFiles, config.plan, manifestOuts)
+      : []
+    const preRunErrors = collectUnimportedErrors(unimported, configPath)
+
+    const filter = collapseList(flags.filter)
+    const tag = collapseList(flags.tag)
+    const files = collapseList(flags.files)
+
+    const runOpts: Planner.RunOptionsInternal = {
+      cwd: runtime.cwd,
+      ...(filter !== undefined ? { filter } : {}),
+      ...(tag !== undefined ? { tag } : {}),
+      ...(files !== undefined ? { files } : {}),
+      ...(Option.isSome(flags.seed) ? { seed: flags.seed.value } : {}),
+      ...(Option.isSome(flags.replay) ? { replay: flags.replay.value } : {}),
+      ...(flags.forbidOnly ? { forbidOnly: true } : {}),
+      ...(flags.bail ? { bail: true } : {}),
+      ...(Option.isSome(flags.artifactsDir) ? { artifactsDir: flags.artifactsDir.value } : {}),
+      ...(Option.isSome(flags.concurrency) ? { concurrency: flags.concurrency.value } : {}),
+      ...(preRunErrors.length > 0 ? { preRunErrors } : {})
+    }
+
+    const planInternal = Planner.getPlanInternal(config.plan)
+
+    if (flags.list) {
+      const planned = Planner.planTests(planInternal, runOpts)
+      const listed: Runner.ListReport = planned.preRunFailures.length > 0
+        ? {
+          total: 0,
+          skipped: 0,
+          preRunFailures: planned.preRunFailures,
+          tests: []
+        }
+        : {
+          total: planned.tests.length,
+          skipped: planned.tests.filter((t) => t.skipped).length,
+          preRunFailures: [],
+          tests: planned.tests
+        }
+
+      if (flags.json) {
+        yield* Console.log(encodeListReportJson(listed))
+      } else if (listed.preRunFailures.length > 0) {
+        yield* Console.error(
+          listed.preRunFailures.map((pre) => `PRE-RUN ERROR [${pre._tag}]: ${pre.message}`).join("\n")
+        )
+      } else {
+        yield* Console.log(formatListTerminal(listed))
+      }
+
+      if (listed.preRunFailures.length > 0) {
+        return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
+      }
+      return
+    }
+
+    const reporterLayer = resolveReporterLayer(flags.reporter, flags.json, config.reporter)
+
+    const executeEffect = Effect.flatMap(Reporter.TestReporter, (reporter) =>
+      Engine.executePlan<unknown>(
+        planInternal,
+        runOpts,
+        (event) => reporter.onEvent(event)
+      )).pipe(Effect.provide(reporterLayer))
+
+    const providedEffect = config.layer !== undefined
+      ? executeEffect.pipe(Effect.provide(config.layer))
+      : executeEffect
+
+    const report = yield* (providedEffect as Effect.Effect<
+      Reporter.RunReport,
+      unknown,
+      Runner.DefaultCliPlatformServices
+    >).pipe(
+      Effect.mapError((error) =>
+        new CliRuntime.KurogoCliError({
+          message: `Failed to build config layer or reporter: ${error instanceof Error ? error.message : String(error)}`
+        })
+      )
+    )
+
+    const hasFailure = report.failed > 0 ||
+      report.blocked > 0 ||
+      report.preRunFailures.length > 0 ||
+      report.teardownFailures.length > 0
+
+    if (hasFailure) {
+      return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
+    }
+  }))
+)

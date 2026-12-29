@@ -4,7 +4,13 @@
 
 ## Quick start
 
-A typical browser setup has two parts: your spec files describing the tests, and a small runner script that attaches your app server and browser pool.
+Bootstrap a project with `kurogo init` (requires `@effect/platform-node` alongside `kurogo` and `effect`):
+
+```sh
+pnpm kurogo init
+```
+
+This creates three files: a `test/example.spec.ts` spec, a generated `test/specs.gen.ts` manifest, and a typed `kurogo.config.ts` config. Every `*.spec.ts` file default-exports its root `Spec`:
 
 ```ts
 // test/checkout.spec.ts
@@ -18,7 +24,7 @@ const checkoutPlay = PlayFixture.open({
   viewport: { width: 1280, height: 800 }
 })
 
-export const checkoutSpec = Spec.suite("checkout", [
+export default Spec.suite("checkout", [
   Spec.test("places an order", () =>
     Effect.gen(function*() {
       const play = yield* Play.Play
@@ -29,11 +35,9 @@ export const checkoutSpec = Spec.suite("checkout", [
 ```
 
 ```ts
-// test/runner.ts
-import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Effect } from "effect"
+// kurogo.config.ts
 import { AppServer, PlayFixture, Runner, Spec } from "kurogo/testing"
-import { checkoutSpec } from "./checkout.spec.ts"
+import { specs } from "./test/specs.gen.ts"
 
 const appServer = AppServer.command("app/Vite", {
   command: "pnpm",
@@ -45,33 +49,33 @@ const chromium = PlayFixture.chromium({
   sandbox: !process.env.CI
 }).pipe(PlayFixture.withAppServer(appServer))
 
-export const plan = Runner.plan({
-  specs: checkoutSpec.pipe(Spec.provide(chromium)),
-  artifactsDir: ".test-artifacts"
+export default Runner.defineConfig({
+  plan: Runner.plan({
+    specs: Spec.merge(specs).pipe(Spec.provide(chromium)),
+    artifactsDir: ".test-artifacts"
+  }),
+  manifests: [
+    { out: "test/specs.gen.ts", include: ["test/**/*.spec.ts"] }
+  ]
 })
-
-NodeRuntime.runMain(
-  Runner.runCli(plan).pipe(
-    Effect.provide(NodeServices.layer),
-    Effect.asVoid
-  )
-)
 ```
 
-Run the suite directly with Node (or `tsx`):
+Run the suite with `kurogo test`:
 
 ```sh
-node test/runner.ts
-node test/runner.ts --filter "checkout"
+pnpm kurogo test
+pnpm kurogo test test/checkout.spec.ts
+pnpm kurogo test --filter "checkout"
 ```
 
 Out of the box, this setup:
 
+- Auto-syncs `test/specs.gen.ts` locally whenever you add, rename, or remove `*.spec.ts` files (and verifies freshness in CI without mutating files), while keeping **100% static TypeScript checking** of every service requirement and clock mode across all specs.
+- Provides `NodeServices.layer` and `Socket.layerWebSocketConstructorGlobal` automatically, and rejects any unsatisfied custom services at compile time in `Runner.defineConfig(...)`.
 - Starts Vite on a free port once, waits until it is ready, and stops it when tests finish.
 - Shares a Chromium pool across tests while giving each test (and each retry) its own clean, isolated page.
 - Automatically resolves relative paths like `"/checkout"` against the running app server.
 - Saves screenshots, DOM snapshots, and server logs to `.test-artifacts` whenever a test fails.
-- Checks at compile time that every service your tests depend on is actually provided.
 
 ## Setup and cleanup (`Spec` lifecycles)
 
@@ -397,34 +401,57 @@ Beyond regular assertion failures and timeouts, the runner checks for several ea
 
 ## Running from the CLI
 
-`Runner.runCli(plan)` parses standard flags from `process.argv` and exits with code `1` on any failure. Repeating `--filter` or `--tag` matches **any** of the given values (OR), while combining different flags narrows results (AND).
+Use the `kurogo` CLI (`kurogo init` and `kurogo test`) with `kurogo.config.ts`. Passing positional file or directory paths runs only tests from those files through your full typed plan, while repeating `--filter` or `--tag` matches **any** of the given values (OR) and combining different flags narrows results (AND).
 
-| Flag                    | Short | Purpose                                                                 |
+| Flag / Argument         | Short | Purpose                                                                 |
 | ----------------------- | ----- | ----------------------------------------------------------------------- |
+| `[files...]`            |       | Run only tests from matching spec file path(s) or directory prefix(es)  |
+| `--config <path>`       |       | Path to `kurogo.config.ts` (auto-discovered when omitted)               |
 | `--filter <pattern>`    | `-f`  | Case-insensitive substring match on `"Suite > Test"`                    |
 | `--tag <tag>`           | `-t`  | Run only tests with `<tag>` (e.g. `-t browser:chromium`)                |
 | `--concurrency <n>`     | `-c`  | Override maximum concurrent tests                                       |
 | `--bail`                | `-x`  | Stop after the first failing or blocked test                            |
 | `--forbid-only`         |       | Fail immediately if any `Spec.only` was left in the code (use in CI)    |
 | `--artifacts-dir <dir>` |       | Directory where screenshots, DOM snapshots, and server logs are written |
+| `--reporter <name>`     |       | Override reporter (`auto`, `tern`, `terminal`, `json`, or `silent`)     |
 | `--list`                |       | List matched tests without starting servers or browsers                 |
 | `--json`                |       | Output a structured JSON report to stdout (great for CI and agents)     |
+| `--sync` / `--no-sync`  |       | Sync manifests before running (defaults to sync locally, check in CI)   |
+| `--check`               |       | Verify manifests and `checkFiles` coverage without running tests        |
+| `--sync-only`           |       | Regenerate configured manifests and exit without running tests          |
 | `--seed <number>`       |       | Fixed seed for `Spec.prop` property tests                               |
 | `--replay <token>`      |       | Replay token printed by a failing `Spec.prop` test                      |
 | `--help`                | `-h`  | Print CLI flags and exit                                                |
 
 ```sh
+# Bootstrap a new project (use --browser firefox or --browser none for unit-only)
+pnpm kurogo init
+
 # Preview which tests would run without launching browsers
-node test/runner.ts --list
+pnpm kurogo test --list
+
+# Run a single spec file or directory through kurogo.config.ts
+pnpm kurogo test test/checkout.spec.ts
 
 # Run checkout and cart tests on Chromium only, stopping at the first failure
-node test/runner.ts -t browser:chromium -f "checkout" -f "cart" --bail
+pnpm kurogo test -t browser:chromium -f "checkout" -f "cart" --bail
 
-# Typical CI command
-CI=true node test/runner.ts --forbid-only --artifacts-dir .test-artifacts --json
+# Verify manifests (and checkFiles coverage) without launching browsers
+pnpm kurogo test --check --json
+
+# Typical CI command (fails fast if any manifest is stale or Spec.only is left behind)
+CI=true pnpm kurogo test --forbid-only --artifacts-dir .test-artifacts --json
 ```
 
-If you want to invoke the runner from TypeScript instead of the CLI, use `Runner.run(plan, options?)` (returns the final report) or `Runner.stream(plan, options?)` (streams live events). Built-in reporters include `Reporter.terminal`, `Reporter.json`, `Reporter.silent`, and `Reporter.composite(...reporters)`.
+### Typed manifests and `checkFiles`
+
+- **`manifests`** in `Runner.defineConfig(...)` maintains deterministic `specs.gen.ts` files (commit them to git so `tsc`/`tsgo` checks every spec on a fresh clone). Each matched `*.spec.ts` file must default-export a `Spec`; `kurogo test` auto-updates manifests in dev (including when files are added, renamed, or deleted) and fails fast in CI if any manifest is stale.
+- **`checkFiles`** in `Runner.defineConfig(...)` offers a zero-codegen guardrail when you prefer hand-written imports: any matching `*.spec.ts` file on disk that is not imported in your `plan` fails pre-run with a `PreRunViolation`.
+- **`layer`** in `Runner.defineConfig(...)` lets you provide custom platform services required by your `RunPlan<RPlatform>` (standard `NodeServices` and `Socket.WebSocketConstructor` are provided automatically).
+
+### Standalone scripts and programmatic execution
+
+If you prefer a standalone runner script without `kurogo.config.ts`, pass your plan directly to `Runner.runCli(plan)` and run it with `node test/runner.ts`. To invoke the runner from TypeScript, use `Runner.run(plan, options?)` (returns the final report) or `Runner.stream(plan, options?)` (streams live events). Built-in reporters include `TernReporter.auto()`, `Reporter.terminal`, `Reporter.json`, `Reporter.silent`, and `Reporter.composite(...reporters)`.
 
 ## Using it as a regular Effect test runner
 
