@@ -5,6 +5,8 @@ import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as FileSystem from "effect/FileSystem"
+import * as Option from "effect/Option"
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Pull from "effect/Pull"
 import * as Schedule from "effect/Schedule"
 import type * as Scope from "effect/Scope"
@@ -57,6 +59,55 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     })
   }
 
+  const tests = plannedRun.plannedTests
+  const indexed = Scheduler.indexPlanFixtures(tests)
+
+  if (preRunFailures.length === 0 && effectiveWorkers > 1) {
+    const schedule = Scheduler.compileSchedule(plannedRun, indexed)
+    const hasClockConflictBail = options.bail === true &&
+      schedule.skippedOrInvalidTests.some((t) => t.config.skipReason === undefined)
+
+    if (schedule.runnableTests.length > 0 && !hasClockConflictBail && options._workerSpawner === undefined) {
+      if (options.workerEntry === undefined) {
+        preRunFailures.push({
+          _tag: "PreRunViolation",
+          phase: "pre-run",
+          message:
+            `Multi-worker execution (workers=${effectiveWorkers}) requires \`workerEntry\` when called programmatically via Runner.run/Runner.stream. Use \`kurogo test --workers ${effectiveWorkers}\`, \`Runner.runCli(plan)\`, or provide \`workerEntry\` in RunOptions.`
+        })
+      } else if (
+        Option.isNone(
+          Context.getOption(platformContext as Context.Context<unknown>, ChildProcessSpawner.ChildProcessSpawner)
+        )
+      ) {
+        preRunFailures.push({
+          _tag: "PreRunViolation",
+          phase: "pre-run",
+          message:
+            `Multi-worker execution (workers=${effectiveWorkers}) requires \`ChildProcessSpawner\` (e.g. \`NodeServices.layer\`) to spawn worker processes.`
+        })
+      }
+    }
+
+    // Spawn worker processes only when >= 2 parallel work units can actually run concurrently;
+    // otherwise fast-path in-process (zero child-process startup or TCP overhead).
+    if (
+      preRunFailures.length === 0 &&
+      schedule.runnableTests.length > 0 &&
+      !hasClockConflictBail &&
+      schedule.maxParallelUnits > 1
+    ) {
+      return yield* Coordinator.executePlanMultiWorker<RPlatform>(
+        plan,
+        options,
+        plannedRun,
+        emit,
+        indexed,
+        schedule
+      )
+    }
+  }
+
   if (preRunFailures.length > 0) {
     yield* emit({
       _tag: "RunStarted",
@@ -79,10 +130,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     return report
   }
 
-  if (effectiveWorkers > 1) {
-    return yield* Coordinator.executePlanMultiWorker<RPlatform>(plan, options, plannedRun, emit)
-  }
-
   yield* emit({
     _tag: "RunStarted",
     totalTests: plannedRun.totalTests
@@ -95,8 +142,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   const globalConcurrencySemaphore = Semaphore.makeUnsafe(Math.max(1, effectiveConcurrency))
   let bailed = false
 
-  const tests = plannedRun.plannedTests
-  const indexed = Scheduler.indexPlanFixtures(tests)
   const inlineIds = indexed.inlineIds
   let inlineCounter = indexed.inlineCount
   const overrideIds = indexed.overrideIds

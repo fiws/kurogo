@@ -458,6 +458,7 @@ Pass `--workers <n>` (`-w <n>`) to `kurogo test` or a standalone `Runner.runCli(
 - **Five fixture tiers with strict LIFO teardown**: `Fixture.global`, `Fixture.globalSetup`, `Fixture.globalRpc`, `AppServer.command`, and `AppServer.external` run **once** in the coordinator process and tear down only after every worker exits. `Fixture.worker` (including `PlayFixture.chromium`/`firefox` pools and default `AppServer.inProcess`) runs once per worker process and can read `Fixture.WorkerInfo` (`{ index, count }`). `Spec.provideShared` / `Spec.beforeAll` (`suite` tier) stay atomic on one worker and close immediately when their suite finishes.
 - **Cross-worker limits & matrix barriers**: `Fixture` `capacity` limits on global fixtures, `Spec.concurrency(n)`, `Spec.sequential`, and sequential `Spec.matrix` barriers are all coordinated across workers.
 - **Crash isolation**: If a worker process crashes mid-test, the coordinator releases its held permits, fails only the active test with exit code and stderr tail, and completes remaining tests on healthy workers.
+- **Deterministic imports**: Each worker imports `kurogo.config.ts` and your spec files to construct an identical test plan (verified by fingerprint at handshake), so keep module top-level code deterministic and side-effect-free—put once-per-run work in `Fixture.global` or `Fixture.globalSetup`. When a filtered run has at most one parallel work unit, the runner automatically fast-paths in-process without spawning child workers.
 
 ### Typed manifests and `checkFiles`
 

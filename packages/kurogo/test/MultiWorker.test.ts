@@ -1255,8 +1255,11 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
         )
       )
 
-      const seqRes = yield* runInMemoryMultiWorker(Runner.plan({ specs: seqMatrixInSuite }), { workers: 2 })
-      assert.strictEqual(seqRes.report.passed, 2)
+      const seqSibling = Spec.testSync("sibling", () => Assert.isTrue(true))
+      const seqRes = yield* runInMemoryMultiWorker(Runner.plan({ specs: [seqMatrixInSuite, seqSibling] }), {
+        workers: 2
+      })
+      assert.strictEqual(seqRes.report.passed, 3)
       assert.strictEqual(seqSuiteBuilds, 1, `Expected 1 suite build, log=${JSON.stringify(seqLog)}`)
       assert.isBelow(seqLog.indexOf("a-release"), seqLog.indexOf("b-setup"))
       assert.isBelow(seqLog.indexOf("b-release"), seqLog.indexOf("outer-suite-release"))
@@ -1305,8 +1308,11 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
         )
       )
 
-      const parRes = yield* runInMemoryMultiWorker(Runner.plan({ specs: parMatrixInSuite }), { workers: 2 })
-      assert.strictEqual(parRes.report.passed, 2)
+      const parSibling = Spec.testSync("par-sibling", () => Assert.isTrue(true))
+      const parRes = yield* runInMemoryMultiWorker(Runner.plan({ specs: [parMatrixInSuite, parSibling] }), {
+        workers: 2
+      })
+      assert.strictEqual(parRes.report.passed, 3)
       assert.strictEqual(parSuiteBuilds, 1)
       assert.isBelow(parLog.indexOf("x-release"), parLog.indexOf("outer-p-release"))
       assert.isBelow(parLog.indexOf("y-release"), parLog.indexOf("outer-p-release"))
@@ -1344,21 +1350,94 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
         layer: (s) => Layer.succeed(InnerM, s)
       })
 
-      const spec = Spec.test("nested", () =>
-        Effect.gen(function*() {
-          Assert.strictEquals(yield* OuterM, "o")
-          Assert.strictEquals(yield* InnerM, "i")
-        })).pipe(
-          Spec.matrix({ i1: innerMat }, { tagPrefix: "inner" }),
-          Spec.matrix({ o1: outerMat }, { tagPrefix: "outer" })
-        )
+      const spec = Spec.suite("nested-body", [
+        Spec.test("nested-1", () =>
+          Effect.gen(function*() {
+            Assert.strictEquals(yield* OuterM, "o")
+            Assert.strictEquals(yield* InnerM, "i")
+          })),
+        Spec.test("nested-2", () =>
+          Effect.gen(function*() {
+            Assert.strictEquals(yield* OuterM, "o")
+            Assert.strictEquals(yield* InnerM, "i")
+          }))
+      ]).pipe(
+        Spec.matrix({ i1: innerMat }, { tagPrefix: "inner" }),
+        Spec.matrix({ o1: outerMat }, { tagPrefix: "outer" })
+      )
 
       const { report } = yield* runInMemoryMultiWorker(Runner.plan({ specs: spec }), { workers: 2 })
-      assert.strictEqual(report.passed, 1)
+      assert.strictEqual(report.passed, 2)
       assert.isBelow(
         timeline.indexOf("inner-release"),
         timeline.indexOf("outer-release"),
         `Expected inner-release before outer-release, got: ${JSON.stringify(timeline)}`
+      )
+    }))
+
+  it.live("fast-paths single-unit runs in-process without spawning workers while preserving workerEntry validation and upstream BlockedByFixture.fixtureId", () =>
+    Effect.gen(function*() {
+      // 1. Filtered single-test run with workers: 4 fast-paths in-process (0 workers spawned)
+      let spawned = 0
+      const plan = Runner.plan({
+        workers: 4,
+        specs: Spec.suite("fast-path", [
+          Spec.testSync("only-one", () => Assert.isTrue(true)),
+          Spec.testSync("other-1", () => Assert.isTrue(true)),
+          Spec.testSync("other-2", () => Assert.isTrue(true))
+        ])
+      })
+      const fastRes = yield* runInMemoryMultiWorker(plan, {
+        workers: 4,
+        filter: "only-one",
+        customSpawner: () =>
+          Effect.sync(() => {
+            spawned += 1
+            return { exitCode: Effect.succeed(0), stderrTail: () => [], kill: Effect.void }
+          })
+      })
+      assert.strictEqual(spawned, 0)
+      assert.strictEqual(fastRes.report.passed, 1)
+      assert.strictEqual(fastRes.report.failed, 0)
+
+      // 2. Missing programmatic workerEntry still fails fast even on a 1-test plan
+      const singlePlan = Runner.plan({
+        specs: Spec.testSync("solo", () => Assert.isTrue(true))
+      })
+      const missingRes = yield* Runner.run(singlePlan, { workers: 2 }).pipe(
+        Effect.provide(Reporter.silent)
+      )
+      assert.strictEqual(missingRes.preRunFailures.length, 1)
+      assert.strictEqual(missingRes.preRunFailures[0]?._tag, "PreRunViolation")
+      assert.include(missingRes.preRunFailures[0]?.message ?? "", "workerEntry")
+
+      // 3. Downstream global blocked by failed upstream global reports the root upstream fixtureId
+      class RootGlobal extends Context.Service<RootGlobal, string>()("mw/RootGlobalFail") {}
+      class ChildGlobal extends Context.Service<ChildGlobal, string>()("mw/ChildGlobalFail") {}
+      const rootFail = Fixture.global("mw/root-fail", {
+        schema: Schema.String,
+        setup: Effect.fail("root boom"),
+        layer: (s) => Layer.succeed(RootGlobal, s)
+      })
+      const childBlocked = Fixture.global("mw/child-blocked", {
+        schema: Schema.String,
+        setup: Effect.map(RootGlobal, (r) => `${r}:child`),
+        layer: (s) => Layer.succeed(ChildGlobal, s)
+      }).pipe(Fixture.provide(rootFail))
+
+      const chainPlan = Runner.plan({
+        specs: Spec.suite("dep-fail", [
+          Spec.test("d1", () => Effect.asVoid(ChildGlobal)),
+          Spec.test("d2", () => Effect.asVoid(ChildGlobal))
+        ]).pipe(Spec.provide(childBlocked))
+      })
+      const chainRes = yield* runInMemoryMultiWorker(chainPlan, { workers: 2 })
+      assert.strictEqual(chainRes.report.blocked, 2)
+      const blocked = chainRes.report.results.find((r) => r.failure?._tag === "BlockedByFixture")
+      assert.isDefined(blocked)
+      assert.strictEqual(
+        blocked.failure?._tag === "BlockedByFixture" ? blocked.failure.fixtureId : undefined,
+        "mw/root-fail"
       )
     }))
 

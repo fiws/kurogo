@@ -160,7 +160,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   plan: Planner.RunPlanInternal,
   options: Planner.RunOptionsInternal,
   plannedRun: Planner.PlannedRun,
-  emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>
+  emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>,
+  preIndexed?: Scheduler.IndexedPlanFixtures | undefined,
+  preCompiled?: Scheduler.CompiledSchedule | undefined
 ): Effect.fn.Return<Reporter.RunReport, never, RPlatform> {
   const platformContext = yield* Effect.context<RPlatform>()
   const liveClock = yield* Clock.Clock
@@ -168,8 +170,8 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   const preRunFailures: Array<Reporter.TestFailure> = [...plannedRun.preRunFailures]
   const teardownFailures: Array<Reporter.TestFailure> = []
 
-  const indexed = Scheduler.indexPlanFixtures(plannedRun.plannedTests)
-  const schedule = Scheduler.compileSchedule(plannedRun, indexed)
+  const indexed = preIndexed ?? Scheduler.indexPlanFixtures(plannedRun.plannedTests)
+  const schedule = preCompiled ?? Scheduler.compileSchedule(plannedRun, indexed)
   const effectiveWorkers = Math.max(1, options.workers ?? plan.defaultWorkers)
   const actualWorkers = schedule.runnableTests.length === 0
     ? 1
@@ -764,7 +766,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                   failure: {
                     _tag: "BlockedByFixture",
                     phase: "fixture-build",
-                    fixtureId: fixture.id,
+                    fixtureId: depFixtureId,
                     message: `Blocked by failed global fixture "${depFixtureId}": ${
                       firstLineOf(depRes.built.failure.message)
                     }`
