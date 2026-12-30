@@ -233,18 +233,24 @@ const restoreRecoveredManifests = Effect.fnUntraced(function*(
 
 const loadConfig = Effect.fnUntraced(function*(
   configPath: string,
-  allowManifestRecovery: boolean
+  allowManifestRecovery: boolean,
+  stableImportUrl = false
 ): Effect.fn.Return<LoadedConfig, CliRuntime.KurogoCliError, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
   const pathSvc = yield* Path.Path
   const recoveredManifests = new Map<string, string>()
 
-  const attemptImport = Effect.fnUntraced(function*() {
-    const statOpt = yield* fs.stat(configPath).pipe(Effect.option)
-    const mtimeMs = Option.isSome(statOpt) && Option.isSome(statOpt.value.mtime)
-      ? statOpt.value.mtime.value.getTime()
-      : ++configLoadCounter
-    const url = CliRuntime.pathToFileUrl(configPath, `kurogo-config=${mtimeMs}-${++configLoadCounter}`)
+  const attemptImport = Effect.fnUntraced(function*(attempt: number) {
+    let url: string
+    if (stableImportUrl && attempt === 0) {
+      url = CliRuntime.pathToFileUrl(configPath)
+    } else {
+      const statOpt = yield* fs.stat(configPath).pipe(Effect.option)
+      const mtimeMs = Option.isSome(statOpt) && Option.isSome(statOpt.value.mtime)
+        ? statOpt.value.mtime.value.getTime()
+        : ++configLoadCounter
+      url = CliRuntime.pathToFileUrl(configPath, `kurogo-config=${mtimeMs}-${++configLoadCounter}`)
+    }
     return yield* Effect.tryPromise({
       try: () => import(url) as Promise<Record<string, unknown>>,
       catch: toRawImportFailure
@@ -253,7 +259,7 @@ const loadConfig = Effect.fnUntraced(function*(
 
   let loadedMod: Record<string, unknown> | undefined = undefined
   for (let attempt = 0; attempt < 8; attempt++) {
-    const res = yield* attemptImport()
+    const res = yield* attemptImport(attempt)
     if (res._tag === "Success") {
       loadedMod = res.success
       break
@@ -442,7 +448,7 @@ export const testCommand = Command.make("test", {
     // Worker process entrypoint: skip manifests, checkFiles, and reporter; inherit config.layer + WorkerInfo
     const workerEnv = Protocol.readWorkerEnv(runtime.env)
     if (workerEnv !== undefined) {
-      const workerLoaded = yield* loadConfig(configPath, false)
+      const workerLoaded = yield* loadConfig(configPath, false, true)
       const workerPlanInternal = Planner.getPlanInternal(workerLoaded.config.plan)
       const workerEffect = WorkerRuntime.runWorker<unknown>(workerPlanInternal, { env: workerEnv })
       const providedWorker = (

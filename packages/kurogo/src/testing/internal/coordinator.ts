@@ -68,10 +68,40 @@ const pushTailLine = (ring: Array<string>, line: string): void => {
   }
 }
 
+const prepareWorkerCompileCache: Effect.Effect<string | undefined> = Effect.tryPromise({
+  try: async () => {
+    const proc = (globalThis as {
+      readonly process?: { readonly env?: Readonly<Record<string, string | undefined>> | undefined } | undefined
+    }).process
+    const env = proc?.env
+    if (env?.NODE_DISABLE_COMPILE_CACHE !== undefined && env.NODE_DISABLE_COMPILE_CACHE.length > 0) {
+      return undefined
+    }
+    const mod = await import("node:module") as {
+      readonly enableCompileCache?: () => { readonly status: number; readonly directory?: string | undefined }
+      readonly flushCompileCache?: () => void
+    }
+    const result = mod.enableCompileCache?.()
+    if (result !== undefined && (result.status === 1 || result.status === 2)) {
+      mod.flushCompileCache?.()
+      const existing = env?.NODE_COMPILE_CACHE
+      if (existing !== undefined && existing.length > 0) return existing
+      if (Predicate.isString(result.directory) && result.directory.length > 0) {
+        return result.directory
+      }
+    }
+    return env?.NODE_COMPILE_CACHE !== undefined && env.NODE_COMPILE_CACHE.length > 0
+      ? env.NODE_COMPILE_CACHE
+      : undefined
+  },
+  catch: () => undefined
+}).pipe(Effect.catch(() => Effect.succeed(undefined)))
+
 const makeRealWorkerSpawner = (
   workerEntry: Runner.WorkerEntry,
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
-  cwd: string | undefined
+  cwd: string | undefined,
+  compileCacheDir: string | undefined
 ): Planner.CustomWorkerSpawner =>
 (env) =>
   Effect.gen(function*() {
@@ -82,7 +112,8 @@ const makeRealWorkerSpawner = (
       [Protocol.WORKER_ENV.TOKEN]: env.token,
       [Protocol.WORKER_ENV.ID]: String(env.workerId),
       [Protocol.WORKER_ENV.INDEX]: String(env.workerIndex),
-      [Protocol.WORKER_ENV.COUNT]: String(env.workerCount)
+      [Protocol.WORKER_ENV.COUNT]: String(env.workerCount),
+      ...(compileCacheDir !== undefined ? { NODE_COMPILE_CACHE: compileCacheDir } : {})
     }
 
     const cmd = workerEntry._tag === "Config"
@@ -324,7 +355,8 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       yield* emit({ _tag: "RunFinished", report })
       return report
     }
-    workerSpawner = makeRealWorkerSpawner(options.workerEntry, spawnerOpt.value, options.cwd)
+    const compileCacheDir = yield* prepareWorkerCompileCache
+    workerSpawner = makeRealWorkerSpawner(options.workerEntry, spawnerOpt.value, options.cwd, compileCacheDir)
   }
 
   const transport = options._workerTransport ?? Protocol.loadNodeSocketTransport()

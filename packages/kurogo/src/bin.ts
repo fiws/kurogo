@@ -24,7 +24,20 @@ const writeMissingPlatformNodeHint = (): void => {
   }
 }
 
+const enableNodeCompileCache = async (): Promise<void> => {
+  try {
+    const mod = await import("node:module") as {
+      readonly enableCompileCache?: () => unknown
+    }
+    mod.enableCompileCache?.()
+  } catch {
+    // Ignore on runtimes or Node versions without module.enableCompileCache
+  }
+}
+
 const runBin = async (): Promise<void> => {
+  await enableNodeCompileCache()
+
   let NodeRuntime: typeof NodeRuntimeModule
   let NodeServices: typeof NodeServicesModule
   try {
