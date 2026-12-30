@@ -52,8 +52,8 @@ describe("AppRoute", () => {
     assert.strictEqual(homeHref("quick-start"), "/#quick-start")
     assert.strictEqual(testRunnerHref(), "/test-runner")
     assert.strictEqual(
-      testRunnerHref("setup-and-cleanup-spec-lifecycles"),
-      "/test-runner#setup-and-cleanup-spec-lifecycles"
+      testRunnerHref("setup-cleanup-and-fixtures"),
+      "/test-runner#setup-cleanup-and-fixtures"
     )
     assert.strictEqual(troubleshootingHref(), "/troubleshooting")
     assert.strictEqual(
@@ -68,12 +68,12 @@ describe("AppRoute", () => {
     assert.strictEqual(resolveSiteHref("/", "quick-start"), "/#quick-start")
     assert.strictEqual(resolveSiteHref("/test-runner"), "/test-runner")
     assert.strictEqual(
-      resolveSiteHref("/test-runner", "setup-and-cleanup-spec-lifecycles"),
-      "/test-runner#setup-and-cleanup-spec-lifecycles"
+      resolveSiteHref("/test-runner", "setup-cleanup-and-fixtures"),
+      "/test-runner#setup-cleanup-and-fixtures"
     )
     assert.strictEqual(
-      resolveSiteHref("/test-runner#running-from-the-cli"),
-      "/test-runner#running-from-the-cli"
+      resolveSiteHref("/test-runner#configuration-and-cli"),
+      "/test-runner#configuration-and-cli"
     )
     assert.strictEqual(resolveSiteHref("/troubleshooting"), "/troubleshooting")
     assert.strictEqual(
@@ -543,9 +543,10 @@ describe("buildDocsSiteData", () => {
     assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
 
     assert.strictEqual(data.testRunner.title, "Test Runner (kurogo/testing)")
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "setup-and-cleanup-spec-lifecycles"))
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "app-servers-appserver"))
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "using-it-as-a-regular-effect-test-runner"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "writing-tests"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "browsers-and-app-servers"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "setup-cleanup-and-fixtures"))
+    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "configuration-and-cli"))
     assert.isTrue(data.testRunner.codeBlocks.length >= 6)
 
     const searchTestRunner = searchDocs(data.searchIndex, "test runner")
