@@ -19,6 +19,7 @@ import * as Coordinator from "./coordinator.ts"
 import * as Planner from "./planner.ts"
 import * as Scheduler from "./scheduler.ts"
 import * as Stores from "./stores.ts"
+import * as TerminalReporter from "./terminalReporter.ts"
 
 const BAIL_SIGNAL = Symbol.for("kurogo/testing/BailSignal")
 
@@ -108,10 +109,13 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
   }
 
+  const suiteCounts = TerminalReporter.computeSuiteCounts(tests)
+
   if (preRunFailures.length > 0) {
     yield* emit({
       _tag: "RunStarted",
-      totalTests: plannedRun.totalTests
+      totalTests: plannedRun.totalTests,
+      ...(options.seed !== undefined ? { seed: options.seed } : {})
     })
     const report: Reporter.RunReport = {
       passed: 0,
@@ -132,7 +136,9 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
 
   yield* emit({
     _tag: "RunStarted",
-    totalTests: plannedRun.totalTests
+    totalTests: plannedRun.totalTests,
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...(suiteCounts !== undefined ? { suiteCounts } : {})
   })
 
   const allResults: Array<Reporter.TestResult> = []

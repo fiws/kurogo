@@ -46,6 +46,7 @@ import * as Layer from "effect/Layer"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
 import type * as Fixture from "./Fixture.ts"
+import * as TerminalReporter from "./internal/terminalReporter.ts"
 import * as Play from "./Play.ts"
 
 /**
@@ -405,7 +406,9 @@ export const RunnerEvent = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("RunStarted"),
     totalTests: Schema.Int,
-    workers: Schema.optional(Schema.Int)
+    workers: Schema.optional(Schema.Int),
+    seed: Schema.optional(Schema.Number),
+    suiteCounts: Schema.optional(Schema.Record(Schema.String, Schema.Int))
   }),
   Schema.Struct({
     _tag: Schema.tag("FixtureBuilt"),
@@ -460,158 +463,6 @@ export type RunnerEvent = typeof RunnerEvent.Type
 export class TestReporter extends Context.Service<TestReporter, {
   readonly onEvent: (event: RunnerEvent) => Effect.Effect<void>
 }>()("kurogo/testing/TestReporter") {}
-
-const formatPath = (path: ReadonlyArray<string>): string => path.join(" > ")
-
-const MAX_STEP_LINES = 24
-const MAX_LIST_ITEMS = 10
-
-const appendStepTree = (
-  steps: ReadonlyArray<StepNode>,
-  depth: number,
-  out: Array<string>
-): void => {
-  for (const step of steps) {
-    if (out.length >= MAX_STEP_LINES) return
-    const icon = step.status === "passed" ? "✓" : step.status === "interrupted" ? "⊘" : "✗"
-    const indent = "  ".repeat(depth)
-    const loc = step.status !== "passed" && step.callSite !== undefined ? ` @ ${step.callSite}` : ""
-    out.push(`${indent}${icon} ${step.label} (${Math.round(step.durationMs)}ms)${loc}`)
-    if (step.children.length > 0) {
-      appendStepTree(step.children, depth + 1, out)
-    }
-  }
-}
-
-const appendCappedList = (
-  lines: Array<string>,
-  heading: string,
-  items: ReadonlyArray<string>
-): void => {
-  lines.push(`    ${heading} (${items.length}):`)
-  const visible = items.slice(0, MAX_LIST_ITEMS)
-  for (const item of visible) {
-    lines.push(`      - ${item}`)
-  }
-  if (items.length > MAX_LIST_ITEMS) {
-    lines.push(`      ... (+${items.length - MAX_LIST_ITEMS} more)`)
-  }
-}
-
-const formatFailureBlock = (result: TestResult): string => {
-  const attemptsSuffix = result.attempts > 1 ? `, ${result.attempts} attempts` : ""
-  const lines: Array<string> = [
-    `  FAIL ${formatPath(result.path)} (${Math.round(result.durationMs)}ms${attemptsSuffix})`
-  ]
-  const failure = result.failure
-  if (failure !== undefined) {
-    lines.push(`    [${failure._tag} @ ${failure.phase}]`)
-    if (
-      failure._tag === "AssertionFailure" &&
-      failure.callSite !== undefined &&
-      !failure.message.includes(failure.callSite)
-    ) {
-      lines.push(`    At: ${failure.callSite}`)
-    } else if (result.site.length > 0 && !failure.message.includes(result.site)) {
-      lines.push(`    Test: ${result.site}`)
-    }
-    for (const line of failure.message.split("\n")) {
-      lines.push(`    ${line}`)
-    }
-
-    switch (failure._tag) {
-      case "AssertionFailure": {
-        if (failure.diff !== undefined && failure.diff.length > 0 && !failure.message.includes(failure.diff)) {
-          lines.push("    Diff:")
-          for (const line of failure.diff.split("\n")) {
-            lines.push(`      ${line}`)
-          }
-        }
-        break
-      }
-      case "PlayStepFailure": {
-        if (failure.pendingRequests.length > 0 && !failure.message.includes("Pending held requests:")) {
-          appendCappedList(lines, "Pending requests", failure.pendingRequests)
-        }
-        if (failure.pageErrors.length > 0 && !failure.message.includes("Uncaught page errors:")) {
-          appendCappedList(lines, "Page errors", failure.pageErrors)
-        }
-        if (failure.consoleErrors.length > 0 && !failure.message.includes("Console errors:")) {
-          appendCappedList(lines, "Console errors", failure.consoleErrors)
-        }
-        break
-      }
-      case "PropertyFalsified": {
-        lines.push(`    Property: ${failure.runs} run(s), ${failure.shrinks} shrink(s)`)
-        if (failure.replay !== undefined && !failure.message.includes(failure.replay)) {
-          lines.push(`    Replay: ${failure.replay}`)
-        }
-        break
-      }
-      case "TimeoutFailure": {
-        if (failure.activeStep !== undefined && !failure.message.includes(failure.activeStep)) {
-          lines.push(`    Active step: ${failure.activeStep}`)
-        }
-        if (failure.liveFibers.length > 0) {
-          const shown = failure.liveFibers.slice(0, MAX_LIST_ITEMS).map((id) => `#${id}`).join(", ")
-          const extra = failure.liveFibers.length > MAX_LIST_ITEMS
-            ? ` (+${failure.liveFibers.length - MAX_LIST_ITEMS} more)`
-            : ""
-          lines.push(`    Live fibers (${failure.liveFibers.length}): ${shown}${extra}`)
-        }
-        break
-      }
-    }
-  }
-
-  if (result.steps.length > 0) {
-    const stepLines: Array<string> = []
-    appendStepTree(result.steps, 0, stepLines)
-    lines.push("    Steps:")
-    for (const sl of stepLines) {
-      lines.push(`      ${sl}`)
-    }
-  }
-
-  if (result.priorFailures !== undefined && result.priorFailures.length > 0) {
-    lines.push("    Prior attempts:")
-    for (const pf of result.priorFailures) {
-      const firstLine = pf.failure.message.split("\n")[0] ?? pf.failure._tag
-      lines.push(`      - attempt ${pf.attempt} (${Math.round(pf.durationMs)}ms): [${pf.failure._tag}] ${firstLine}`)
-    }
-  }
-
-  if (result.artifacts.length > 0) {
-    lines.push("    Artifacts:")
-    for (const art of result.artifacts) {
-      lines.push(
-        `      - ${art.name} (${art.mediaType}, ${art.bytes}B)${art.path !== undefined ? `: ${art.path}` : ""}`
-      )
-    }
-  }
-  return lines.join("\n")
-}
-
-const firstLineOf = (text: string): string => text.split(/\r?\n/, 1)[0]?.trim() ?? ""
-
-const formatFixtureFailureBlock = (
-  fixtureId: string,
-  failure: TestFailure,
-  branch?: string | undefined,
-  workerId?: number | undefined
-): string => {
-  const prefix = branch !== undefined ? `[${branch}] ` : ""
-  const tierPart = failure._tag === "FixtureBuildFailure" ? ` [${failure.tier}]` : ""
-  const workerPart = workerId !== undefined ? ` [w${workerId}]` : ""
-  const lines: Array<string> = [
-    `  FIXTURE FAIL ${prefix}${fixtureId}${tierPart}${workerPart}`,
-    `    [${failure._tag} @ ${failure.phase}]`
-  ]
-  for (const line of failure.message.split(/\r?\n/)) {
-    lines.push(`    ${line}`)
-  }
-  return lines.join("\n")
-}
 
 const ESC = "\u001b"
 const ST = "\u001b\\"
@@ -906,115 +757,76 @@ export const programStatus = (
     })
   )
 
-const terminalConsole: Layer.Layer<TestReporter> = Layer.succeed(
-  TestReporter,
-  TestReporter.of({
-    onEvent: (event) => {
-      switch (event._tag) {
-        case "RunStarted": {
-          const workerPart = event.workers !== undefined && event.workers > 1
-            ? ` across ${event.workers} workers`
-            : ""
-          return Console.log(`kurogo/testing: running ${event.totalTests} test(s)${workerPart}`)
-        }
-        case "FixtureBuilt": {
-          if (event.tier !== "global" && event.tier !== "worker" && event.tier !== "suite") {
-            return Effect.void
-          }
-          const prefix = event.branch !== undefined ? `[${event.branch}] ` : ""
-          const workerPart = event.workerId !== undefined ? ` [w${event.workerId}]` : ""
-          return Console.log(
-            `  READY ${prefix}${event.fixtureId} [${event.tier}]${workerPart} (${Math.round(event.durationMs)}ms)`
-          )
-        }
-        case "FixtureFailed":
-          return Console.error(
-            formatFixtureFailureBlock(event.fixtureId, event.failure, event.branch, event.workerId)
-          )
-        case "TestFinished": {
-          const r = event.result
-          if (r.status === "passed") {
-            if (r.flaky === true) {
-              const lines = [
-                `  PASS ${formatPath(r.path)} (${Math.round(r.durationMs)}ms) [flaky: passed on attempt ${r.attempts}]`
-              ]
-              for (const pf of r.priorFailures ?? []) {
-                const firstLine = firstLineOf(pf.failure.message) || pf.failure._tag
-                lines.push(
-                  `    Prior failure (attempt ${pf.attempt}, ${
-                    Math.round(pf.durationMs)
-                  }ms): [${pf.failure._tag}] ${firstLine}`
-                )
-              }
-              return Console.log(lines.join("\n"))
-            }
-            return Console.log(`  PASS ${formatPath(r.path)} (${Math.round(r.durationMs)}ms)`)
-          }
-          if (r.status === "skipped") {
-            return Console.log(
-              `  SKIP ${formatPath(r.path)}${r.skipReason !== undefined ? ` (${r.skipReason})` : ""}`
-            )
-          }
-          if (r.status === "blocked") {
-            const reason = r.failure !== undefined ? firstLineOf(r.failure.message) : ""
-            return Console.log(
-              `  BLCK ${formatPath(r.path)}${reason.length > 0 ? ` (${reason})` : ""}`
-            )
-          }
-          return Console.error(formatFailureBlock(r))
-        }
-        case "RunFinished": {
-          const rep = event.report
-          const lines: Array<string> = []
-          for (const pre of rep.preRunFailures) {
-            lines.push(`PRE-RUN ERROR [${pre._tag}]: ${pre.message}`)
-          }
-          for (const td of rep.teardownFailures) {
-            lines.push(`TEARDOWN ERROR [${td._tag}]: ${td.message}`)
-          }
-          if (rep.total === 0 && rep.preRunFailures.length === 0) {
-            lines.push("No tests matched.")
-          }
-          const flakyPart = rep.flaky > 0 ? ` (${rep.flaky} flaky)` : ""
-          const seedPart = rep.seed !== undefined ? `, seed=${rep.seed}` : ""
-          lines.push(
-            `Summary: ${rep.passed} passed${flakyPart}, ${rep.failed} failed, ${rep.blocked} blocked, ${rep.skipped} skipped (${rep.total} total) in ${
-              Math.round(rep.durationMs)
-            }ms${seedPart}`
-          )
-          return rep.failed + rep.blocked + rep.preRunFailures.length + rep.teardownFailures.length > 0
-            ? Console.error(lines.join("\n"))
-            : Console.log(lines.join("\n"))
-        }
-        default:
-          return Effect.void
-      }
-    }
-  })
-)
+/**
+ * Configuration options for {@link terminalWith}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.1.0
+ */
+export interface TerminalOptions {
+  /**
+   * Enable or disable ANSI colors.
+   * Defaults to auto-detection (`NO_COLOR`, `FORCE_COLOR`, `TERM`, TTY/CI).
+   */
+  readonly color?: boolean | undefined
+  /**
+   * Target column width for right-aligned durations, diagnostic boxes, and the
+   * summary meter bar. Defaults to `process.stdout.columns` clamped to `76..100`
+   * (or `92` when unavailable).
+   */
+  readonly width?: number | undefined
+  /**
+   * Base working directory stripped from displayed file paths.
+   * Defaults to `process.cwd()`.
+   */
+  readonly cwd?: string | undefined
+  /**
+   * Whether to emit TTY-gated OSC 7501 Program Status sequences alongside
+   * terminal output. Defaults to `true`.
+   */
+  readonly programStatus?: boolean | undefined
+}
 
 /**
- * Human-readable terminal reporter printing test progress, failure details,
- * captured artifacts, and a final summary via Effect `Console`, alongside
- * TTY-gated OSC 7501 Program Status sequences for terminals such as Rex,
- * Tern, and Ghostty.
+ * Configurable human-readable static terminal reporter printing suite-grouped
+ * progress trees, box-framed failure diagnostics, captured artifacts, and a
+ * proportional meter summary via Effect `Console`, alongside optional
+ * TTY-gated OSC 7501 Program Status sequences.
  *
  * @stability experimental
  * @category reporters
  * @since 0.1.0
  */
-export const terminal: Layer.Layer<TestReporter> = Layer.effect(
-  TestReporter,
-  Effect.gen(function*() {
-    const consoleCtx = yield* Layer.build(terminalConsole)
-    const statusCtx = yield* Layer.build(programStatus())
-    const consoleRep = Context.get(consoleCtx, TestReporter)
-    const statusRep = Context.get(statusCtx, TestReporter)
-    return TestReporter.of({
-      onEvent: (event) => Effect.andThen(consoleRep.onEvent(event), statusRep.onEvent(event))
+export const terminalWith = (
+  options?: TerminalOptions | undefined
+): Layer.Layer<TestReporter> =>
+  Layer.effect(
+    TestReporter,
+    Effect.gen(function*() {
+      const consoleRep = yield* TerminalReporter.makeTerminalConsole(options)
+      if (options?.programStatus === false) {
+        return TestReporter.of(consoleRep)
+      }
+      const statusCtx = yield* Layer.build(programStatus())
+      const statusRep = Context.get(statusCtx, TestReporter)
+      return TestReporter.of({
+        onEvent: (event) => Effect.andThen(consoleRep.onEvent(event), statusRep.onEvent(event))
+      })
     })
-  })
-)
+  )
+
+/**
+ * Human-readable static terminal reporter printing suite-grouped progress
+ * trees, box-framed failure diagnostics, captured artifacts, and a
+ * proportional meter summary via Effect `Console`, alongside TTY-gated
+ * OSC 7501 Program Status sequences for terminals such as Rex, Tern, and Ghostty.
+ *
+ * @stability experimental
+ * @category reporters
+ * @since 0.1.0
+ */
+export const terminal: Layer.Layer<TestReporter> = terminalWith()
 
 const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(RunReport, { space: 2 }))
 

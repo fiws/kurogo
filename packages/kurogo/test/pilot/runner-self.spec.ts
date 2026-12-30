@@ -2207,37 +2207,39 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           specs: [flakySpec, diffSpec, timeoutSpec, propSpec, retriedFailSpec]
         })
 
+        const ansiRe = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g")
+        const stripAnsi = (s: string): string => s.replace(ansiRe, "")
+
         const { errText, logText } = yield* Effect.gen(function*() {
           yield* Runner.run(plan).pipe(Effect.provide(Reporter.terminal))
           const logs = yield* TestConsole.logLines
           const errs = yield* TestConsole.errorLines
           return {
-            logText: logs.map(String).join("\n"),
-            errText: errs.map(String).join("\n")
+            logText: stripAnsi(logs.map(String).join("\n")),
+            errText: stripAnsi(errs.map(String).join("\n"))
           }
         }).pipe(Effect.provide(TestConsole.layer))
 
         // Flaky pass + prior failure summary in logs; summary includes flaky count in error stream
-        Assert.includes(logText, "[flaky: passed on attempt 2]")
-        Assert.includes(logText, "Prior failure (attempt 1")
+        Assert.includes(logText, "flaky (attempt 2)")
+        Assert.includes(logText, "#1 failed (")
         Assert.includes(logText, "transient glitch")
         Assert.includes(errText, "1 passed (1 flaky)")
 
         // Diff + step tree
-        Assert.includes(errText, "--- expected")
-        Assert.includes(errText, "+++ actual")
-        Assert.includes(errText, "Steps:")
+        Assert.includes(errText, "├─ diff  (- expected  + actual)")
+        Assert.includes(errText, "├─ steps")
         Assert.includes(errText, "compare payload")
 
         // Timeout live fibers + active step
-        Assert.includes(errText, "Live fibers (")
+        Assert.includes(errText, "├─ live fibers (")
         Assert.includes(errText, "await backend")
 
         // Property runs/shrinks
-        Assert.includes(errText, "Property:")
+        Assert.includes(errText, "Falsified after")
 
         // Prior attempts on permanently failing retried test
-        Assert.includes(errText, "Prior attempts:")
+        Assert.includes(errText, "├─ prior attempts")
         Assert.includes(errText, "failed attempt 1")
       })),
 
@@ -2556,30 +2558,35 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
 
         const plan = Runner.plan({ specs: [okSpec, badSpec] })
 
+        const ansiRe = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g")
+        const stripAnsi = (s: string): string => s.replace(ansiRe, "")
+
         const { errText, logText } = yield* Effect.gen(function*() {
           yield* Runner.run(plan, { seed: 777 }).pipe(Effect.provide(Reporter.terminal))
           const logs = yield* TestConsole.logLines
           const errs = yield* TestConsole.errorLines
           return {
-            logText: logs.map(String).join("\n"),
-            errText: errs.map(String).join("\n")
+            logText: stripAnsi(logs.map(String).join("\n")),
+            errText: stripAnsi(errs.map(String).join("\n"))
           }
         }).pipe(Effect.provide(TestConsole.layer))
 
         const emptyLogText = yield* Effect.gen(function*() {
           yield* Runner.run(plan, { filter: "never-matches-anything-xyz" }).pipe(Effect.provide(Reporter.terminal))
           const emptyLogs = yield* TestConsole.logLines
-          return emptyLogs.map(String).join("\n")
+          return stripAnsi(emptyLogs.map(String).join("\n"))
         }).pipe(Effect.provide(TestConsole.layer))
 
-        Assert.includes(logText, "READY rep/ok-run [worker]")
-        Assert.includes(errText, "FIXTURE FAIL rep/bad-run [worker]")
-        const blckLines = logText.split("\n").filter((line) => line.includes("BLCK "))
+        Assert.includes(logText, "● rep/ok-run")
+        Assert.includes(logText, "✕ rep/bad-run")
+        Assert.includes(errText, "╭─ FIXTURE  rep/bad-run")
+        Assert.includes(errText, "blocked 2 tests in uses bad run")
+        const blckLines = logText.split("\n").filter((line) => line.includes("⊘ "))
         Assert.strictEquals(blckLines.length, 2)
         for (const line of blckLines) {
           Assert.isFalse(line.includes("second detail line"))
         }
-        Assert.includes(errText, ", seed=777")
+        Assert.includes(logText, "seed 777")
         Assert.includes(emptyLogText, "No tests matched.")
       }))
   ]),
@@ -3455,7 +3462,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           workerId: 2
         }
         const sampleEvents: ReadonlyArray<Reporter.RunnerEvent> = [
-          { _tag: "RunStarted", totalTests: 1, workers: 4 },
+          { _tag: "RunStarted", totalTests: 1, workers: 4, seed: 42, suiteCounts: { suite: 1 } },
           { _tag: "FixtureBuilt", fixtureId: "app/db", tier: "global", durationMs: 12 },
           { _tag: "FixtureBuilt", fixtureId: "app/browser", tier: "worker", durationMs: 45, workerId: 2 },
           { _tag: "TestStarted", id: "t#1", path: ["suite", "t1"], attempt: 1, workerId: 2 },

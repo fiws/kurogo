@@ -30,6 +30,7 @@ import * as Planner from "./planner.ts"
 import * as Protocol from "./protocol.ts"
 import * as Scheduler from "./scheduler.ts"
 import * as Stores from "./stores.ts"
+import * as TerminalReporter from "./terminalReporter.ts"
 
 const MAX_WORKER_STDERR_LINES = 50
 const WORKER_BOOT_TIMEOUT_MS = 30_000
@@ -306,12 +307,17 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   const hasClockConflictBail = options.bail === true &&
     schedule.skippedOrInvalidTests.some((t) => t.config.skipReason === undefined)
 
+  const suiteCounts = TerminalReporter.computeSuiteCounts(plannedRun.plannedTests)
+  const seedMeta = options.seed !== undefined ? { seed: options.seed } : {}
+
   // If no runnable tests exist or --bail immediately stops on a clock conflict, skip spawning workers
   if (schedule.runnableTests.length === 0 || hasClockConflictBail) {
     yield* emit({
       _tag: "RunStarted",
       totalTests: plannedRun.totalTests,
-      workers: 1
+      workers: 1,
+      ...seedMeta,
+      ...(suiteCounts !== undefined ? { suiteCounts } : {})
     })
     for (const planned of schedule.skippedOrInvalidTests) {
       const failedConflict = yield* emitSkippedOrConflict(planned)
@@ -334,7 +340,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         message:
           `Multi-worker execution (workers=${effectiveWorkers}) requires \`workerEntry\` when called programmatically via Runner.run/Runner.stream. Use \`kurogo test --workers ${effectiveWorkers}\`, \`Runner.runCli(plan)\`, or provide \`workerEntry\` in RunOptions.`
       })
-      yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests })
+      yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests, ...seedMeta })
       const report = assembleReport()
       yield* emit({ _tag: "RunFinished", report })
       return report
@@ -350,7 +356,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         message:
           `Multi-worker execution (workers=${effectiveWorkers}) requires \`ChildProcessSpawner\` (e.g. \`NodeServices.layer\`) to spawn worker processes.`
       })
-      yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests })
+      yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests, ...seedMeta })
       const report = assembleReport()
       yield* emit({ _tag: "RunFinished", report })
       return report
@@ -371,7 +377,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       phase: "pre-run",
       message: listenResult.failure.message
     })
-    yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests })
+    yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests, ...seedMeta })
     const report = assembleReport()
     yield* emit({ _tag: "RunFinished", report })
     return report
@@ -380,7 +386,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   yield* emit({
     _tag: "RunStarted",
     totalTests: plannedRun.totalTests,
-    workers: actualWorkers
+    workers: actualWorkers,
+    ...seedMeta,
+    ...(suiteCounts !== undefined ? { suiteCounts } : {})
   })
 
   for (const planned of schedule.skippedOrInvalidTests) {
