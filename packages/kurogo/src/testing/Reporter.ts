@@ -461,6 +461,7 @@ export type RunnerEvent = typeof RunnerEvent.Type
  * @since 0.4.0
  */
 export class TestReporter extends Context.Service<TestReporter, {
+  /** Handles a live {@link RunnerEvent} emitted during a test run. */
   readonly onEvent: (event: RunnerEvent) => Effect.Effect<void>
 }>()("kurogo/testing/TestReporter") {}
 

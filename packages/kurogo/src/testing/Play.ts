@@ -182,19 +182,28 @@ export class PlayError extends Schema.Error<PlayError>(
   "kurogo/testing/Play/PlayError"
 )({
   _tag: Schema.tag("PlayError"),
+  /** 1-based index of the step that failed. */
   stepIndex: Schema.Int,
+  /** Human-readable label of the failing step. */
   stepLabel: Schema.String,
+  /** Page URL at the time of failure, when available. */
   pageUrl: Schema.OptionFromOptional(Schema.String).pipe(
     Schema.withConstructorDefault(Effect.succeed(Option.none()))
   ),
+  /** Ordered {@link StepRecord} entries recorded up to and including the failure. */
   transcript: Schema.Array(StepRecord),
+  /** Held network requests still pending when the failure occurred. */
   pendingRequests: Schema.Array(Schema.String),
+  /** Uncaught page exceptions captured during the play session. */
   pageErrors: Schema.Array(Schema.String),
+  /** Browser console error messages captured during the play session. */
   consoleErrors: Schema.Array(Schema.String),
+  /** Underlying error that caused the step or end-of-scope check to fail. */
   cause: Schema.Defect()
 }) {
   readonly [PlayErrorTypeId] = PlayErrorTypeId
 
+  /** Formatted multi-line diagnostic report including transcript, cause, and captured browser diagnostics. */
   override get message(): string {
     const lines: Array<string> = [
       `Play failed at step ${this.stepIndex}: ${this.stepLabel}`

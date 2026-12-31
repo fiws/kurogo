@@ -87,8 +87,11 @@ export const ServerStartupErrorTypeId = "~kurogo/testing/AppServer/ServerStartup
  * @since 0.4.0
  */
 export class AppServer extends Context.Service<AppServer, {
+  /** Resolved base URL where the running application server is listening. */
   readonly url: string
+  /** Reads the bounded buffer of recent stdout/stderr log lines captured from the server. */
   readonly recentLogs: Effect.Effect<ReadonlyArray<string>>
+  /** Resolves with a {@link ServerStartupError} if the server crashes unexpectedly mid-run. */
   readonly awaitCrash: Effect.Effect<ServerStartupError>
 }>()("kurogo/testing/AppServer") {}
 
@@ -103,14 +106,20 @@ export class AppServer extends Context.Service<AppServer, {
 export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
   "kurogo/testing/AppServer/ServerStartupError"
 )("ServerStartupError", {
+  /** Identifier of the application server that failed. */
   id: Schema.String,
+  /** Categorized startup or crash failure mode. */
   reason: Schema.Literals(["exited-early", "crashed", "timeout", "spawn-failed", "invalid-address"]),
+  /** Process exit code if the server process terminated. */
   exitCode: Schema.optional(Schema.Int),
+  /** Recent captured stdout/stderr log lines from the server process. */
   logs: Schema.Array(Schema.String),
+  /** Underlying spawn, readiness, or process error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ServerStartupErrorTypeId] = ServerStartupErrorTypeId
 
+  /** Formatted failure summary including failure `reason`, `exitCode`, `cause`, and recent log tail. */
   override get message(): string {
     const header = this.exitCode !== undefined
       ? `App server "${this.id}" failed (${this.reason}, exitCode=${this.exitCode})`

@@ -30,7 +30,7 @@ import {
 } from "../src/domain/Routes.ts"
 import { searchDocs } from "../src/domain/Search.ts"
 import { buildDocsSiteData } from "../vite/docsPlugin.ts"
-import { parseInterfaceSignature, resolveJsDocLinks } from "../vite/interfaceParser.ts"
+import { parseClassSignature, parseInterfaceSignature, resolveJsDocLinks } from "../vite/interfaceParser.ts"
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..")
 
@@ -369,6 +369,94 @@ describe("interfaceParser", () => {
     assert.include(rewritten, "`{@link Ignored}`")
     assert.include(rewritten, "// {@link AlsoIgnored}")
   })
+
+  it("parses Schema.Error, Schema.TaggedError, Data.TaggedError, and Context.Service classes", () => {
+    const schemaErrorSrc = `export class DemoError extends Schema.Error<DemoError>("demo/DemoError")({
+  _tag: Schema.tag("DemoError"),
+  /** Primary reason. */
+  reason: DemoReason,
+  /** Optional code. */
+  code: Schema.optional(Schema.Union([Schema.String, Schema.Int])),
+  /** Optional URL wrapped as Option. */
+  url: Schema.OptionFromOptional(Schema.String).pipe(
+    Schema.withConstructorDefault(Effect.succeed(Option.none()))
+  ),
+  /** Underlying defect. */
+  cause: Schema.optional(Schema.Defect())
+}) {
+  readonly [TypeId] = TypeId
+
+  /** Delegates to reason. */
+  override readonly cause = this.reason
+
+  /** Formatted summary. */
+  override get message(): string {
+    return this.reason.message
+  }
+}`
+    const parsedError = parseClassSignature(schemaErrorSrc)
+    assert.isNotNull(parsedError)
+    assert.strictEqual(parsedError.name, "DemoError")
+    assert.isFalse(parsedError.hasMethods)
+    assert.deepStrictEqual(
+      parsedError.members.map((m) => [m.name, m.optional, m.typeSignature]),
+      [
+        ["_tag", false, "\"DemoError\""],
+        ["reason", false, "DemoReason"],
+        ["code", true, "string | number"],
+        ["url", false, "Option.Option<string>"],
+        ["cause", false, "DemoReason"],
+        ["message", false, "string"]
+      ]
+    )
+    assert.strictEqual(parsedError.members.find((m) => m.name === "cause")?.jsdoc, "Delegates to reason.")
+
+    const taggedErrorSrc = `export class StartupError extends Schema.TaggedError<StartupError>(
+  "demo/StartupError"
+)("StartupError", {
+  /** Failure mode. */
+  mode: Schema.Literals(["timeout", "crashed"]),
+  logs: Schema.Array(Schema.String)
+}) {
+  readonly [TypeId] = TypeId
+}`
+    const parsedTagged = parseClassSignature(taggedErrorSrc)
+    assert.isNotNull(parsedTagged)
+    assert.deepStrictEqual(
+      parsedTagged.members.map((m) => [m.name, m.typeSignature]),
+      [
+        ["_tag", "\"StartupError\""],
+        ["mode", "\"timeout\" | \"crashed\""],
+        ["logs", "ReadonlyArray<string>"]
+      ]
+    )
+
+    const dataErrorSrc = `export class CliError extends Data.TaggedError("CliError")<{
+  /** Exit status. */
+  readonly exitCode: number
+}> {}`
+    const parsedData = parseClassSignature(dataErrorSrc)
+    assert.isNotNull(parsedData)
+    assert.deepStrictEqual(
+      parsedData.members.map((m) => [m.name, m.typeSignature]),
+      [
+        ["_tag", "\"CliError\""],
+        ["exitCode", "number"]
+      ]
+    )
+
+    const serviceSrc = `export class Reporter extends Context.Service<Reporter, {
+  /** Handles a live event. */
+  readonly onEvent: (event: string) => Effect.Effect<void>
+}>()("demo/Reporter") {}`
+    const parsedService = parseClassSignature(serviceSrc)
+    assert.isNotNull(parsedService)
+    assert.isTrue(parsedService.hasMethods)
+    assert.deepStrictEqual(
+      parsedService.members.map((m) => [m.name, m.kind, m.signature]),
+      [["onEvent", "method", "onEvent(event: string): Effect.Effect<void>"]]
+    )
+  })
 })
 
 describe("searchDocs", () => {
@@ -564,6 +652,101 @@ describe("buildDocsSiteData", () => {
     assert.isDefined(runnerMod)
     assert.isTrue(runnerMod.overviewCodeBlocks.length >= 1)
 
+    // Schema.Error, Schema.TaggedError, and Context.Service classes expose structured fields/methods
+    const browserErrorMod = data.modulesBySlug["BrowserError"]!
+    const browserErrorExports = browserErrorMod.categories.flatMap((c) => c.exports)
+    const browserErrorClass = browserErrorExports.find((e) => e.name === "BrowserError" && e.kind === "class")!
+    assert.strictEqual(browserErrorClass.memberLayout, "properties")
+    assert.isNull(browserErrorClass.rawSignature)
+    assert.deepStrictEqual(
+      browserErrorClass.members.map((m) => [m.name, m.optional === true, codeToText(m.signature!.lines)]),
+      [
+        ["_tag", false, "\"BrowserError\""],
+        ["reason", false, "BrowserErrorReason"],
+        ["cause", false, "BrowserErrorReason"],
+        ["message", false, "string"]
+      ]
+    )
+    assert.isTrue(browserErrorClass.members.every((m) => m.sourceUrl?.includes("/src/BrowserError.ts#L")))
+
+    const timeoutErrorClass = browserErrorExports.find((e) => e.name === "TimeoutError" && e.kind === "class")!
+    assert.strictEqual(timeoutErrorClass.memberLayout, "properties")
+    assert.deepStrictEqual(
+      timeoutErrorClass.members.map((m) => [m.name, m.optional === true, codeToText(m.signature!.lines)]),
+      [
+        ["_tag", false, "\"TimeoutError\""],
+        ["operation", false, "string"],
+        ["selector", true, "string"],
+        ["duration", true, "string"],
+        ["description", true, "string"],
+        ["cause", true, "unknown"],
+        ["message", false, "string"]
+      ]
+    )
+    assert.isTrue(timeoutErrorClass.members.find((m) => m.name === "operation")!.body.blocks.length > 0)
+
+    const protocolErrorClass = browserErrorExports.find((e) => e.name === "ProtocolError" && e.kind === "class")!
+    assert.strictEqual(
+      codeToText(protocolErrorClass.members.find((m) => m.name === "code")!.signature!.lines),
+      "string | number"
+    )
+
+    const closedErrorClass = browserErrorExports.find((e) => e.name === "ClosedError" && e.kind === "class")!
+    assert.strictEqual(
+      codeToText(closedErrorClass.members.find((m) => m.name === "target")!.signature!.lines),
+      "\"browser\" | \"context\" | \"page\" | \"frame\""
+    )
+
+    const cdpErrorClass = data.modulesBySlug["cdp/CdpError"]!.categories
+      .flatMap((c) => c.exports)
+      .find((e) => e.name === "CdpError" && e.kind === "class")!
+    assert.deepStrictEqual(cdpErrorClass.members.map((m) => m.name), ["_tag", "reason", "cause", "message"])
+
+    const bidiErrorClass = data.modulesBySlug["bidi/BidiError"]!.categories
+      .flatMap((c) => c.exports)
+      .find((e) => e.name === "BidiError" && e.kind === "class")!
+    assert.deepStrictEqual(bidiErrorClass.members.map((m) => m.name), ["_tag", "reason", "cause", "message"])
+
+    const appServerExports = data.modulesBySlug["testing/AppServer"]!.categories.flatMap((c) => c.exports)
+    const startupErrorClass = appServerExports.find((e) => e.name === "ServerStartupError" && e.kind === "class")!
+    assert.deepStrictEqual(
+      startupErrorClass.members.map((m) => m.name),
+      ["_tag", "id", "reason", "exitCode", "logs", "cause", "message"]
+    )
+    const appServerClass = appServerExports.find((e) => e.name === "AppServer" && e.kind === "class")!
+    assert.deepStrictEqual(appServerClass.members.map((m) => m.name), ["url", "recentLogs", "awaitCrash"])
+
+    const playErrorClass = play.categories
+      .flatMap((c) => c.exports)
+      .find((e) => e.name === "PlayError" && e.kind === "class")!
+    assert.strictEqual(
+      codeToText(playErrorClass.members.find((m) => m.name === "pageUrl")!.signature!.lines),
+      "Option.Option<string>"
+    )
+    assert.strictEqual(
+      codeToText(playErrorClass.members.find((m) => m.name === "transcript")!.signature!.lines),
+      "ReadonlyArray<StepRecord>"
+    )
+
+    const assertionErrorClass = data.modulesBySlug["testing/Expect"]!.categories
+      .flatMap((c) => c.exports)
+      .find((e) => e.name === "AssertionError" && e.kind === "class")!
+    assert.deepStrictEqual(
+      assertionErrorClass.members.map((m) => m.name),
+      ["_tag", "assertion", "expected", "actual", "selector", "description", "duration", "cause", "message"]
+    )
+
+    const testReporterClass = data.modulesBySlug["testing/Reporter"]!.categories
+      .flatMap((c) => c.exports)
+      .find((e) => e.name === "TestReporter" && e.kind === "class")!
+    assert.strictEqual(testReporterClass.memberLayout, "entries")
+    assert.deepStrictEqual(testReporterClass.members.map((m) => [m.name, m.kind]), [["onEvent", "method"]])
+
+    assert.isTrue(
+      searchDocs(data.searchIndex, "TimeoutError.operation").some((i) => i.title === "TimeoutError.operation")
+    )
+    assert.isTrue(searchDocs(data.searchIndex, "TestReporter.onEvent").some((i) => i.title === "TestReporter.onEvent"))
+
     assert.strictEqual(data.troubleshooting.title, "CI & Troubleshooting")
     assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "linux-container-sandbox-flags"))
     assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "github-actions-ci"))
@@ -639,6 +822,18 @@ describe("buildDocsSiteData", () => {
     assert.isTrue(browserContextPreview.body.blocks.length > 0)
     assert.isTrue(browserContextPreview.members.some((m) => m.name === "newPage"))
     assert.isTrue(browserContextPreview.members.some((m) => m.name === "cookies"))
+
+    // Export preview for a Schema.Error class exposes its structured properties
+    const timeoutPreview = resolveLinkPreview(data, {
+      slug: "BrowserError",
+      hash: "timeouterror-class"
+    })
+    assert.isNotNull(timeoutPreview)
+    assert.strictEqual(timeoutPreview.kind, "export")
+    assert.strictEqual(timeoutPreview.badge, "class")
+    assert.isTrue(timeoutPreview.members.some((m) => m.name === "operation"))
+    assert.isTrue(timeoutPreview.members.some((m) => m.name === "selector" && m.optional))
+    assert.isFalse(timeoutPreview.members.some((m) => m.name === "[ReasonTypeId]"))
 
     // Module preview
     const modPreview = resolveLinkPreview(data, { slug: "BrowserContext", hash: null })
