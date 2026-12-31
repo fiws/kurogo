@@ -44,12 +44,16 @@ export const ReasonTypeId = "~kurogo/BrowserError/Reason" as const
  */
 export class TransportError extends Schema.Error<TransportError>("kurogo/BrowserError/TransportError")({
   _tag: Schema.tag("TransportError"),
+  /** Human-readable description of the transport failure. */
   description: Schema.optional(Schema.String),
+  /** WebSocket close status code, when the connection closed with a close frame. */
   closeCode: Schema.optional(Schema.Int),
+  /** Underlying transport or protocol error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted error summary including `closeCode` when present. */
   override get message(): string {
     const base = this.description ?? "Browser transport failed"
     return this.closeCode === undefined ? base : `${base} (close code ${this.closeCode})`
@@ -66,13 +70,18 @@ export class TransportError extends Schema.Error<TransportError>("kurogo/Browser
  */
 export class ProtocolError extends Schema.Error<ProtocolError>("kurogo/BrowserError/ProtocolError")({
   _tag: Schema.tag("ProtocolError"),
+  /** Protocol command or method name that failed, when known. */
   method: Schema.optional(Schema.String),
+  /** Protocol-specific error code (numeric CDP code or BiDi error string). */
   code: Schema.optional(Schema.Union([Schema.String, Schema.Int])),
+  /** Error description returned by the browser backend or payload validator. */
   description: Schema.optional(Schema.String),
+  /** Underlying backend protocol error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted error summary including `method` and `code` when present. */
   override get message(): string {
     const base = this.description ?? "Browser protocol error"
     const prefix = this.method === undefined ? "" : `${this.method}: `
@@ -90,11 +99,14 @@ export class ProtocolError extends Schema.Error<ProtocolError>("kurogo/BrowserEr
  */
 export class UnsupportedError extends Schema.Error<UnsupportedError>("kurogo/BrowserError/UnsupportedError")({
   _tag: Schema.tag("UnsupportedError"),
+  /** Name of the unsupported capability or API. */
   feature: Schema.String,
+  /** Additional explanation of why the feature is unavailable on the active backend. */
   description: Schema.optional(Schema.String)
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted error summary for the unsupported feature. */
   override get message(): string {
     return this.description ?? `Browser backend does not support ${this.feature}`
   }
@@ -110,14 +122,20 @@ export class UnsupportedError extends Schema.Error<UnsupportedError>("kurogo/Bro
  */
 export class LaunchError extends Schema.Error<LaunchError>("kurogo/BrowserError/LaunchError")({
   _tag: Schema.tag("LaunchError"),
+  /** Path to the browser executable that failed to launch, when resolved. */
   executablePath: Schema.optional(Schema.String),
+  /** Process exit code if the browser terminated during startup. */
   exitCode: Schema.optional(Schema.Int),
+  /** Captured standard error output from the browser process. */
   stderr: Schema.optional(Schema.String),
+  /** Human-readable description of why launching or connecting failed. */
   description: Schema.String,
+  /** Underlying process spawn or connection error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted launch failure summary including `executablePath` and `exitCode` when present. */
   override get message(): string {
     const prefix = this.executablePath === undefined ? "" : `${this.executablePath}: `
     const suffix = this.exitCode === undefined ? "" : ` (exit code ${this.exitCode})`
@@ -134,13 +152,18 @@ export class LaunchError extends Schema.Error<LaunchError>("kurogo/BrowserError/
  */
 export class NavigationError extends Schema.Error<NavigationError>("kurogo/BrowserError/NavigationError")({
   _tag: Schema.tag("NavigationError"),
+  /** Target URL whose navigation failed. */
   url: Schema.String,
+  /** Browser-reported network or document error string (e.g. `net::ERR_NAME_NOT_RESOLVED`). */
   errorText: Schema.optional(Schema.String),
+  /** Additional diagnostic description of the navigation failure. */
   description: Schema.optional(Schema.String),
+  /** Underlying backend error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted navigation failure summary including `url` and error details. */
   override get message(): string {
     const detail = this.errorText ?? this.description ?? "navigation failed"
     return `Navigation to ${this.url} failed: ${detail}`
@@ -157,14 +180,20 @@ export class NavigationError extends Schema.Error<NavigationError>("kurogo/Brows
  */
 export class EvaluationError extends Schema.Error<EvaluationError>("kurogo/BrowserError/EvaluationError")({
   _tag: Schema.tag("EvaluationError"),
+  /** Exception summary text reported by the JavaScript runtime. */
   text: Schema.String,
+  /** 0-based line number where the exception occurred, when available. */
   lineNumber: Schema.optional(Schema.Int),
+  /** 0-based column number where the exception occurred, when available. */
   columnNumber: Schema.optional(Schema.Int),
+  /** Formatted JavaScript stack trace from the page execution context. */
   stackTrace: Schema.optional(Schema.String),
+  /** Remote exception description (e.g. `TypeError: Cannot read properties of null`). */
   exceptionDescription: Schema.optional(Schema.String)
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Exception message (`exceptionDescription` when available, otherwise `text`). */
   override get message(): string {
     return this.exceptionDescription ?? this.text
   }
@@ -179,12 +208,16 @@ export class EvaluationError extends Schema.Error<EvaluationError>("kurogo/Brows
  */
 export class StrictModeError extends Schema.Error<StrictModeError>("kurogo/BrowserError/StrictModeError")({
   _tag: Schema.tag("StrictModeError"),
+  /** Locator description or selector expression that resolved to multiple elements. */
   selector: Schema.String,
+  /** Number of DOM elements matched by the locator. */
   count: Schema.Int,
+  /** Optional custom description of the strict-mode violation. */
   description: Schema.optional(Schema.String)
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted strict-mode violation message including `selector` and `count`. */
   override get message(): string {
     return this.description ?? `Strict mode violation: locator "${this.selector}" resolved to ${this.count} elements`
   }
@@ -202,12 +235,16 @@ export class ActionabilityError extends Schema.Error<ActionabilityError>(
   "kurogo/BrowserError/ActionabilityError"
 )({
   _tag: Schema.tag("ActionabilityError"),
+  /** Locator description or selector targeted by the action. */
   selector: Schema.String,
+  /** Action that could not be performed (e.g. `"click"`, `"fill"`, `"check"`). */
   action: Schema.String,
+  /** Reason the target element failed actionability checks (e.g. disabled, hidden, or not editable). */
   description: Schema.String
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted actionability failure message including `action`, `selector`, and `description`. */
   override get message(): string {
     return `Cannot ${this.action} locator "${this.selector}": ${this.description}`
   }
@@ -223,14 +260,20 @@ export class ActionabilityError extends Schema.Error<ActionabilityError>(
  */
 export class TimeoutError extends Schema.Error<TimeoutError>("kurogo/BrowserError/TimeoutError")({
   _tag: Schema.tag("TimeoutError"),
+  /** Operation or protocol command that timed out (e.g. `"click"`, `"waitFor"`). */
   operation: Schema.String,
+  /** Locator selector targeted by the operation, when applicable. */
   selector: Schema.optional(Schema.String),
+  /** Formatted timeout duration that elapsed (e.g. `"5s"`). */
   duration: Schema.optional(Schema.String),
+  /** Additional diagnostic description of the timeout. */
   description: Schema.optional(Schema.String),
+  /** Underlying backend timeout error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted timeout message including `operation`, `selector`, and `duration` when present. */
   override get message(): string {
     if (this.description !== undefined) return this.description
     const target = this.selector === undefined ? this.operation : `${this.operation}("${this.selector}")`
@@ -247,12 +290,16 @@ export class TimeoutError extends Schema.Error<TimeoutError>("kurogo/BrowserErro
  */
 export class ClosedError extends Schema.Error<ClosedError>("kurogo/BrowserError/ClosedError")({
   _tag: Schema.tag("ClosedError"),
+  /** Browser resource that closed before the operation completed. */
   target: Schema.Literals(["browser", "context", "page", "frame"]),
+  /** Additional detail about why the target closed. */
   description: Schema.optional(Schema.String),
+  /** Underlying close or detach error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted close failure message. */
   override get message(): string {
     return this.description ?? `Browser ${this.target} closed`
   }
@@ -267,14 +314,20 @@ export class ClosedError extends Schema.Error<ClosedError>("kurogo/BrowserError/
  */
 export class DownloadError extends Schema.Error<DownloadError>("kurogo/BrowserError/DownloadError")({
   _tag: Schema.tag("DownloadError"),
+  /** Source URL of the download that failed or was canceled. */
   url: Schema.String,
+  /** Suggested filename reported by the browser, when available. */
   suggestedFilename: Schema.optional(Schema.String),
+  /** Terminal download state reported by the browser, if known. */
   status: Schema.optional(Schema.Literals(["canceled", "failed"])),
+  /** Additional description of why the download failed or could not be saved. */
   description: Schema.optional(Schema.String),
+  /** Underlying I/O or backend error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted download failure message including `suggestedFilename` and `url`. */
   override get message(): string {
     if (this.description !== undefined) return this.description
     const target = this.suggestedFilename !== undefined && this.suggestedFilename.length > 0
@@ -367,12 +420,15 @@ export const BrowserErrorReason: Schema.Union<[
  */
 export class BrowserError extends Schema.Error<BrowserError>("kurogo/BrowserError/BrowserError")({
   _tag: Schema.tag("BrowserError"),
+  /** Structured failure reason carrying typed error details. */
   reason: BrowserErrorReason
 }) {
   readonly [TypeId] = TypeId
 
+  /** Underlying error cause, delegating to `reason`. */
   override readonly cause = this.reason
 
+  /** Human-readable error message, delegating to `reason.message`. */
   override get message(): string {
     return this.reason.message
   }

@@ -69,16 +69,24 @@ export class AssertionError extends Schema.Error<AssertionError>(
   "kurogo/testing/Expect/AssertionError"
 )({
   _tag: Schema.tag("AssertionError"),
+  /** Name of the assertion that failed (e.g. `"Expect.visible"`, `"Expect.text"`). */
   assertion: Schema.String,
+  /** Formatted description of the expected value or condition. */
   expected: Schema.String,
+  /** Last observed value before the assertion timed out, when available. */
   actual: Schema.optional(Schema.String),
+  /** Target locator selector, when asserting on a DOM element. */
   selector: Schema.optional(Schema.String),
+  /** Optional user-provided label describing the assertion. */
   description: Schema.optional(Schema.String),
+  /** Formatted polling timeout duration that elapsed. */
   duration: Schema.optional(Schema.String),
+  /** Underlying `BrowserError` or exception encountered while polling, if any. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [AssertionErrorTypeId] = AssertionErrorTypeId
 
+  /** Multi-line formatted assertion failure showing expected vs. received values. */
   override get message(): string {
     const target = this.description !== undefined && this.selector !== undefined
       ? ` [${this.description}] ("${this.selector}")`

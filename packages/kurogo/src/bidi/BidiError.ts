@@ -25,12 +25,16 @@ const ReasonTypeId = "~kurogo/bidi/BidiError/Reason" as const
  */
 export class TransportError extends Schema.Error<TransportError>("kurogo/bidi/BidiError/TransportError")({
   _tag: Schema.tag("TransportError"),
+  /** Human-readable description of the transport failure. */
   description: Schema.optional(Schema.String),
+  /** WebSocket close status code, when the socket closed with a close frame. */
   closeCode: Schema.optional(Schema.Int),
+  /** Underlying socket or transport error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted error summary including `closeCode` when present. */
   override get message(): string {
     const base = this.description ?? "BiDi transport failed"
     return this.closeCode === undefined ? base : `${base} (close code ${this.closeCode})`
@@ -47,14 +51,20 @@ export class TransportError extends Schema.Error<TransportError>("kurogo/bidi/Bi
  */
 export class ProtocolError extends Schema.Error<ProtocolError>("kurogo/bidi/BidiError/ProtocolError")({
   _tag: Schema.tag("ProtocolError"),
+  /** WebDriver BiDi command method name (e.g. `"browsingContext.navigate"`), when known. */
   method: Schema.optional(Schema.String),
+  /** WebDriver BiDi error code string (e.g. `"no such frame"`, `"invalid argument"`). */
   error: Schema.optional(Schema.String),
+  /** Error message returned by the BiDi endpoint or frame parser. */
   description: Schema.optional(Schema.String),
+  /** Remote stack trace returned by the BiDi server, when provided. */
   stacktrace: Schema.optional(Schema.String),
+  /** Underlying parse or transport error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted error summary including `method` and `error` code when present. */
   override get message(): string {
     const base = this.description ?? "BiDi protocol error"
     const prefix = this.method === undefined ? "" : `${this.method}: `
@@ -71,10 +81,12 @@ export class ProtocolError extends Schema.Error<ProtocolError>("kurogo/bidi/Bidi
  */
 export class ClosedError extends Schema.Error<ClosedError>("kurogo/bidi/BidiError/ClosedError")({
   _tag: Schema.tag("ClosedError"),
+  /** Additional detail about why the BiDi client or transport closed. */
   description: Schema.optional(Schema.String)
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted close message. */
   override get message(): string {
     return this.description ?? "BiDi connection closed"
   }
@@ -90,10 +102,12 @@ export class ClosedError extends Schema.Error<ClosedError>("kurogo/bidi/BidiErro
  */
 export class TimeoutError extends Schema.Error<TimeoutError>("kurogo/bidi/BidiError/TimeoutError")({
   _tag: Schema.tag("TimeoutError"),
+  /** WebDriver BiDi command method name that exceeded its response deadline. */
   method: Schema.String
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted timeout message including `method`. */
   override get message(): string {
     return `BiDi command ${this.method} timed out`
   }
@@ -109,11 +123,14 @@ export class TimeoutError extends Schema.Error<TimeoutError>("kurogo/bidi/BidiEr
  */
 export class ValidationError extends Schema.Error<ValidationError>("kurogo/bidi/BidiError/ValidationError")({
   _tag: Schema.tag("ValidationError"),
+  /** Description of the schema validation or JSON serialization failure. */
   description: Schema.String,
+  /** Underlying `Schema` parse or serialization error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Validation failure description. */
   override get message(): string {
     return this.description
   }
@@ -185,12 +202,15 @@ export const BidiErrorReason: Schema.Union<[
  */
 export class BidiError extends Schema.Error<BidiError>("kurogo/bidi/BidiError/BidiError")({
   _tag: Schema.tag("BidiError"),
+  /** Structured WebDriver BiDi failure reason carrying typed error details. */
   reason: BidiErrorReason
 }) {
   readonly [TypeId] = TypeId
 
+  /** Underlying error cause, delegating to `reason`. */
   override readonly cause = this.reason
 
+  /** Human-readable error message, delegating to `reason.message`. */
   override get message(): string {
     return this.reason.message
   }

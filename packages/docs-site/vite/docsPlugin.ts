@@ -21,6 +21,7 @@ import type {
   TokenSpan
 } from "../src/domain/DocsData.ts"
 import {
+  parseClassSignature,
   type ParsedInterface,
   type ParsedInterfaceMember,
   parseInterfaceSignature,
@@ -701,6 +702,7 @@ const symbolKindPriority = (kind: string | null): number => {
 }
 
 interface ParsedInterfacePlan {
+  readonly kind: "interface" | "class"
   readonly parsed: ParsedInterface
   readonly layout: "entries" | "properties"
   readonly publicMembers: ReadonlyArray<{
@@ -716,6 +718,7 @@ interface ModuleDraft {
   readonly importPath: string
   readonly relTsPath: string
   readonly sourceUrl: string
+  readonly sourceLines: ReadonlyArray<string> | null
   readonly moduleSince: string | null
   readonly overviewBlocks: ReadonlyArray<Markdown.Block>
   readonly rawCategories: ReadonlyArray<RawCategory>
@@ -724,29 +727,57 @@ interface ModuleDraft {
   readonly memberAnchors: ReadonlyMap<string, string>
 }
 
-const buildMemberSourceLineMap = (
+const extractEntrySourceUrl = (
+  rawBlocks: ReadonlyArray<Markdown.Block>,
+  relTsPath: string
+): string | null => {
+  for (const block of rawBlocks) {
+    const maybeSource = extractSourceLink(block)
+    if (maybeSource !== null) {
+      return fixSourceUrl(maybeSource, relTsPath)
+    }
+  }
+  return null
+}
+
+const parseSourceLineAnchor = (
   sourceLines: ReadonlyArray<string> | null,
   entrySourceUrl: string | null
-): { readonly baseUrl: string; readonly lineByKey: ReadonlyMap<string, number> } | null => {
+): { readonly baseUrl: string; readonly startLine: number; readonly slice: string } | null => {
   if (sourceLines === null || entrySourceUrl === null) return null
   const match = entrySourceUrl.match(/^(.*)#L(\d+)$/)
   if (!match) return null
   const baseUrl = match[1]
   const startLine = Number.parseInt(match[2], 10)
   if (!Number.isFinite(startLine) || startLine < 1 || startLine > sourceLines.length) return null
+  return {
+    baseUrl,
+    startLine,
+    slice: sourceLines.slice(startLine - 1).join("\n")
+  }
+}
 
-  const slice = sourceLines.slice(startLine - 1).join("\n")
-  const parsed = parseInterfaceSignature(slice)
+const buildMemberSourceLineMap = (
+  sourceLines: ReadonlyArray<string> | null,
+  entrySourceUrl: string | null,
+  kind: "interface" | "class"
+): { readonly baseUrl: string; readonly lineByKey: ReadonlyMap<string, number> } | null => {
+  const anchor = parseSourceLineAnchor(sourceLines, entrySourceUrl)
+  if (anchor === null) return null
+
+  const parsed = kind === "class"
+    ? parseClassSignature(anchor.slice)
+    : parseInterfaceSignature(anchor.slice)
   if (parsed === null) return null
 
   const lineByKey = new Map<string, number>()
   for (const m of parsed.members) {
     const key = `${m.kind}:${m.name}`
     if (!lineByKey.has(key)) {
-      lineByKey.set(key, startLine + m.lineOffset)
+      lineByKey.set(key, anchor.startLine + m.lineOffset)
     }
   }
-  return { baseUrl, lineByKey }
+  return { baseUrl: anchor.baseUrl, lineByKey }
 }
 
 export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData> => {
@@ -979,6 +1010,8 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       const entryAnchors = new Map<string, { readonly id: string; readonly priority: number }>()
       const memberAnchors = new Map<string, string>()
       const interfacePlans = new Map<string, ParsedInterfacePlan>()
+      const tsFilePath = path.join(kurogoDir, "src", relTsPath)
+      const sourceLines = fs.existsSync(tsFilePath) ? fs.readFileSync(tsFilePath, "utf8").split("\n") : null
 
       for (const rawCat of rawCategories) {
         for (const rawEntry of rawCat.entries) {
@@ -988,9 +1021,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
             entryAnchors.set(rawEntry.name, { id: rawEntry.id, priority })
           }
 
-          for (const rawMember of rawEntry.members) {
-            memberAnchors.set(`${rawEntry.name}.${rawMember.name}`, rawMember.id)
-          }
+          let planned = false
 
           if (rawEntry.kind === "interface" && rawEntry.members.length === 0) {
             const rawSigText = extractRawSignature(rawEntry.blocks)
@@ -1011,12 +1042,49 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
                     return { id, member }
                   })
                   interfacePlans.set(rawEntry.id, {
+                    kind: "interface",
                     parsed: parsedIface,
                     layout: parsedIface.hasMethods ? "entries" : "properties",
                     publicMembers: plannedMembers
                   })
+                  planned = true
                 }
               }
+            }
+          } else if (rawEntry.kind === "class") {
+            const entrySourceUrl = extractEntrySourceUrl(rawEntry.blocks, relTsPath)
+            const anchor = parseSourceLineAnchor(sourceLines, entrySourceUrl)
+            if (anchor !== null) {
+              const parsedClass = parseClassSignature(anchor.slice)
+              if (parsedClass !== null) {
+                const publicMembers = parsedClass.members.filter((m) => !m.isComputed)
+                if (publicMembers.length > 0) {
+                  const plannedMembers = publicMembers.map((member) => {
+                    const id = slugger(
+                      member.kind === "call"
+                        ? `${rawEntry.name}-call`
+                        : `${rawEntry.name}-${member.name}`
+                    )
+                    if (member.kind !== "call") {
+                      memberAnchors.set(`${rawEntry.name}.${member.name}`, id)
+                    }
+                    return { id, member }
+                  })
+                  interfacePlans.set(rawEntry.id, {
+                    kind: "class",
+                    parsed: parsedClass,
+                    layout: parsedClass.hasMethods ? "entries" : "properties",
+                    publicMembers: plannedMembers
+                  })
+                  planned = true
+                }
+              }
+            }
+          }
+
+          if (!planned) {
+            for (const rawMember of rawEntry.members) {
+              memberAnchors.set(`${rawEntry.name}.${rawMember.name}`, rawMember.id)
             }
           }
         }
@@ -1029,6 +1097,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         importPath,
         relTsPath,
         sourceUrl,
+        sourceLines,
         moduleSince,
         overviewBlocks,
         rawCategories,
@@ -1293,6 +1362,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         importPath,
         relTsPath,
         sourceUrl,
+        sourceLines,
         moduleSince,
         overviewBlocks,
         rawCategories,
@@ -1300,8 +1370,6 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       } = draft
 
       const resolveLink = makeLinkResolver(draft)
-      const tsFilePath = path.join(kurogoDir, "src", relTsPath)
-      const sourceLines = fs.existsSync(tsFilePath) ? fs.readFileSync(tsFilePath, "utf8").split("\n") : null
 
       const firstOverviewPara = overviewBlocks.find((b) => b._tag === "Paragraph")
       const summary = firstOverviewPara && firstOverviewPara._tag === "Paragraph"
@@ -1337,7 +1405,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
           const plan = interfacePlans.get(rawEntry.id)
 
           if (plan !== undefined) {
-            const lineInfo = buildMemberSourceLineMap(sourceLines, finalized.sourceUrl)
+            const lineInfo = buildMemberSourceLineMap(sourceLines, finalized.sourceUrl, plan.kind)
             const members: Array<ExportMember> = plan.publicMembers.map(({ id: memberId, member }) => {
               let bodyDoc: Markdown.Document = { blocks: [] }
               let memberCodeBlocks: ReadonlyArray<HighlightedCode> = []
@@ -1409,8 +1477,10 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
               deprecated: rawEntry.deprecated,
               body: linkedEntryBody,
               codeBlocks: finalized.codeBlocks,
-              signature: highlightInterfaceHeader(plan.parsed.header),
-              rawSignature: finalized.signature,
+              signature: plan.kind === "class"
+                ? finalized.signature ?? highlight(plan.parsed.header, "ts")
+                : highlightInterfaceHeader(plan.parsed.header),
+              rawSignature: plan.kind === "class" ? null : finalized.signature,
               memberLayout: plan.layout,
               sourceUrl: finalized.sourceUrl,
               since: finalized.since,
@@ -1593,6 +1663,10 @@ export const docsPlugin = (repoRoot: string): Plugin => {
       if (fs.existsSync(modulesDir)) {
         for (const rel of fs.globSync("**/*.ts.md", { cwd: modulesDir })) {
           this.addWatchFile(path.join(modulesDir, rel))
+          const srcPath = path.join(kurogoDir, "src", rel.replace(/\.md$/, ""))
+          if (fs.existsSync(srcPath)) {
+            this.addWatchFile(srcPath)
+          }
         }
       }
       const data = isBuild

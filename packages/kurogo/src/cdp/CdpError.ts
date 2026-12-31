@@ -24,12 +24,16 @@ const ReasonTypeId = "~kurogo/cdp/CdpError/Reason" as const
  */
 export class TransportError extends Schema.Error<TransportError>("kurogo/cdp/CdpError/TransportError")({
   _tag: Schema.tag("TransportError"),
+  /** Human-readable description of the transport failure. */
   description: Schema.optional(Schema.String),
+  /** WebSocket close status code, when the socket closed with a close frame. */
   closeCode: Schema.optional(Schema.Int),
+  /** Underlying socket or pipe error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted error summary including `closeCode` when present. */
   override get message(): string {
     const base = this.description ?? "CDP transport failed"
     return this.closeCode === undefined ? base : `${base} (close code ${this.closeCode})`
@@ -46,15 +50,22 @@ export class TransportError extends Schema.Error<TransportError>("kurogo/cdp/Cdp
  */
 export class ProtocolError extends Schema.Error<ProtocolError>("kurogo/cdp/CdpError/ProtocolError")({
   _tag: Schema.tag("ProtocolError"),
+  /** CDP command method name (e.g. `"Page.navigate"`), when known. */
   method: Schema.optional(Schema.String),
+  /** Attached CDP target session ID, when scoped to a session. */
   sessionId: Schema.optional(Schema.String),
+  /** Numeric JSON-RPC / CDP error code returned by the browser. */
   code: Schema.optional(Schema.Int),
+  /** Optional raw error `data` payload returned by CDP. */
   data: Schema.optional(Schema.Unknown),
+  /** Error message returned by CDP or the frame parser. */
   description: Schema.optional(Schema.String),
+  /** Underlying parse or transport error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted error summary including `method` and `code` when present. */
   override get message(): string {
     const base = this.description ?? "CDP protocol error"
     const prefix = this.method === undefined ? "" : `${this.method}: `
@@ -71,13 +82,18 @@ export class ProtocolError extends Schema.Error<ProtocolError>("kurogo/cdp/CdpEr
  */
 export class HttpError extends Schema.Error<HttpError>("kurogo/cdp/CdpError/HttpError")({
   _tag: Schema.tag("HttpError"),
+  /** HTTP status code returned by the CDP discovery endpoint. */
   status: Schema.Int,
+  /** Discovery endpoint URL that returned the error status. */
   url: Schema.optional(Schema.String),
+  /** Response body excerpt or diagnostic description. */
   description: Schema.optional(Schema.String),
+  /** Underlying HTTP client error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted HTTP failure message including `status` and `url`. */
   override get message(): string {
     const base = this.url === undefined
       ? `CDP HTTP status ${this.status}`
@@ -95,11 +111,14 @@ export class HttpError extends Schema.Error<HttpError>("kurogo/cdp/CdpError/Http
  */
 export class ClosedError extends Schema.Error<ClosedError>("kurogo/cdp/CdpError/ClosedError")({
   _tag: Schema.tag("ClosedError"),
+  /** Detached CDP target session ID, when a session closed rather than the whole transport. */
   sessionId: Schema.optional(Schema.String),
+  /** Additional detail about why the client or session closed. */
   description: Schema.optional(Schema.String)
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted close or detach message. */
   override get message(): string {
     if (this.description !== undefined) return this.description
     return this.sessionId === undefined ? "CDP connection closed" : `CDP session ${this.sessionId} detached`
@@ -115,11 +134,14 @@ export class ClosedError extends Schema.Error<ClosedError>("kurogo/cdp/CdpError/
  */
 export class TimeoutError extends Schema.Error<TimeoutError>("kurogo/cdp/CdpError/TimeoutError")({
   _tag: Schema.tag("TimeoutError"),
+  /** CDP command method name that exceeded its response deadline. */
   method: Schema.String,
+  /** Attached CDP target session ID, when scoped to a session. */
   sessionId: Schema.optional(Schema.String)
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Formatted timeout message including `method` and `sessionId` when present. */
   override get message(): string {
     return this.sessionId === undefined
       ? `CDP command ${this.method} timed out`
@@ -137,11 +159,14 @@ export class TimeoutError extends Schema.Error<TimeoutError>("kurogo/cdp/CdpErro
  */
 export class ValidationError extends Schema.Error<ValidationError>("kurogo/cdp/CdpError/ValidationError")({
   _tag: Schema.tag("ValidationError"),
+  /** Description of the schema validation or serialization failure. */
   description: Schema.String,
+  /** Underlying `Schema` parse error, if available. */
   cause: Schema.optional(Schema.Defect())
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
+  /** Validation failure description. */
   override get message(): string {
     return this.description
   }
@@ -215,12 +240,15 @@ export const CdpErrorReason: Schema.Union<[
  */
 export class CdpError extends Schema.Error<CdpError>("kurogo/cdp/CdpError/CdpError")({
   _tag: Schema.tag("CdpError"),
+  /** Structured CDP failure reason carrying typed error details. */
   reason: CdpErrorReason
 }) {
   readonly [TypeId] = TypeId
 
+  /** Underlying error cause, delegating to `reason`. */
   override readonly cause = this.reason
 
+  /** Human-readable error message, delegating to `reason.message`. */
   override get message(): string {
     return this.reason.message
   }

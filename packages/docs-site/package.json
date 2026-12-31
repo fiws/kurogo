@@ -23,6 +23,7 @@
     "@effect/vitest": "catalog:",
     "@types/node": "^26.6.6",
     "cf": "^1.1.0",
+    "oxc-parser": "^0.165.1",
     "shiki": "^4.6.1",
     "vite": "^8.4.1"
   }
