@@ -6,6 +6,7 @@ import {
   moduleHref,
   playgroundHref,
   referenceHref,
+  testRunnerHref,
   troubleshootingHref
 } from "../domain/Routes.ts"
 
@@ -44,6 +45,7 @@ export const renderSidebarNav = <M>(
     h.div.class("sidebar-section sidebar-primary").children(
       h.ul.class("sidebar-list").children(
         h.li.children(link(homeHref(), "Guide", route._tag === "Home")),
+        h.li.children(link(testRunnerHref(), "Test Runner", route._tag === "TestRunner")),
         h.li.children(link(troubleshootingHref(), "Troubleshooting", route._tag === "Troubleshooting")),
         h.li.children(link(playgroundHref(), "Playground", route._tag === "Playground")),
         h.li.children(link(referenceHref(), "API Reference", route._tag === "Reference"))

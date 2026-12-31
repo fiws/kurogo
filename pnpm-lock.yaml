@@ -288,6 +288,9 @@ importers:
       '@context-dot-dev/blood-browser':
         specifier: ^0.1.1
         version: 0.1.1
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       effect:
         specifier: 'catalog:'
         version: 4.2.2

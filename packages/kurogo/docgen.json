@@ -3,6 +3,7 @@
   "projectHomepage": "https://github.com/fiws/kurogo",
   "srcLink": "https://github.com/fiws/kurogo/tree/main/packages/kurogo/src/",
   "exclude": [
+    "src/bin.ts",
     "src/**/index.ts",
     "src/internal/**/*.ts",
     "src/testing/internal/**/*.ts",

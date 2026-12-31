@@ -1,0 +1,1176 @@
+import * as Console from "effect/Console"
+import * as Effect from "effect/Effect"
+import * as Predicate from "effect/Predicate"
+import * as Ref from "effect/Ref"
+import type * as Reporter from "../Reporter.ts"
+
+const ESC = String.fromCharCode(27)
+const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`, "g")
+const MAX_STEP_LINES = 24
+const MAX_LIST_ITEMS = 10
+const DEFAULT_WIDTH = 92
+const MIN_WIDTH = 76
+const MAX_WIDTH = 100
+
+/** @internal */
+export interface TerminalFormatterOptions {
+  readonly color?: boolean | undefined
+  readonly width?: number | undefined
+  readonly cwd?: string | undefined
+}
+
+interface RuntimeProcess {
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined
+  readonly stdout?: {
+    readonly isTTY?: boolean | undefined
+    readonly columns?: number | undefined
+  } | undefined
+  readonly cwd?: (() => string) | undefined
+}
+
+const getRuntimeProcess = (): RuntimeProcess | undefined =>
+  (globalThis as { readonly process?: RuntimeProcess | undefined }).process
+
+const detectColor = (): boolean => {
+  const proc = getRuntimeProcess()
+  const env = proc?.env
+  if (env?.NO_COLOR !== undefined && env.NO_COLOR.length > 0) return false
+  if (env?.FORCE_COLOR !== undefined && env.FORCE_COLOR.length > 0) {
+    return env.FORCE_COLOR !== "0"
+  }
+  if (env?.TERM === "dumb") return false
+  if (proc?.stdout?.isTTY === true) return true
+  if (
+    env?.CI !== undefined &&
+    env.CI.length > 0 &&
+    (env.GITHUB_ACTIONS !== undefined ||
+      env.GITLAB_CI !== undefined ||
+      env.CIRCLECI !== undefined ||
+      env.BUILDKITE !== undefined)
+  ) {
+    return true
+  }
+  return false
+}
+
+const detectWidth = (explicit?: number | undefined): number => {
+  if (explicit !== undefined && Number.isFinite(explicit)) {
+    return Math.max(60, Math.floor(explicit))
+  }
+  const cols = getRuntimeProcess()?.stdout?.columns
+  if (cols !== undefined && Number.isFinite(cols) && cols >= 60) {
+    return Math.max(MIN_WIDTH, Math.min(Math.floor(cols), MAX_WIDTH))
+  }
+  return DEFAULT_WIDTH
+}
+
+const detectCwd = (explicit?: string | undefined): string | undefined => {
+  if (explicit !== undefined) return explicit
+  try {
+    return getRuntimeProcess()?.cwd?.()
+  } catch {
+    return undefined
+  }
+}
+
+const stripAnsi = (s: string): string => s.replace(ANSI_RE, "")
+const visLen = (s: string): number => stripAnsi(s).length
+
+interface Palette {
+  readonly bold: (text: string) => string
+  readonly dim: (text: string) => string
+  readonly gray: (text: string) => string
+  readonly red: (text: string) => string
+  readonly boldRed: (text: string) => string
+  readonly green: (text: string) => string
+  readonly boldGreen: (text: string) => string
+  readonly yellow: (text: string) => string
+  readonly boldYellow: (text: string) => string
+  readonly magenta: (text: string) => string
+  readonly boldMagenta: (text: string) => string
+  readonly cyan: (text: string) => string
+  readonly boldCyan: (text: string) => string
+  readonly pillFail: (text: string) => string
+  readonly pillPass: (text: string) => string
+  readonly pillFixture: (text: string) => string
+}
+
+const makePalette = (useColor: boolean): Palette => {
+  const sgr = (...codes: ReadonlyArray<number>) => (text: string): string =>
+    useColor ? `\u001b[${codes.join(";")}m${text}\u001b[0m` : text
+  return {
+    bold: sgr(1),
+    dim: sgr(2),
+    gray: sgr(90),
+    red: sgr(31),
+    boldRed: sgr(1, 31),
+    green: sgr(32),
+    boldGreen: sgr(1, 32),
+    yellow: sgr(33),
+    boldYellow: sgr(1, 33),
+    magenta: sgr(35),
+    boldMagenta: sgr(1, 35),
+    cyan: sgr(36),
+    boldCyan: sgr(1, 36),
+    pillFail: sgr(41, 97, 1),
+    pillPass: sgr(42, 30, 1),
+    pillFixture: sgr(45, 97, 1)
+  }
+}
+
+/** @internal */
+export const suiteKeyOf = (path: ReadonlyArray<string>): string =>
+  path.length > 1 ? path.slice(0, -1).join(" › ") : "Tests"
+
+/** @internal */
+export const computeSuiteCounts = (
+  tests: ReadonlyArray<{ readonly path: ReadonlyArray<string> }>
+): Readonly<Record<string, number>> | undefined => {
+  if (tests.length === 0) return undefined
+  const counts: Record<string, number> = {}
+  for (const t of tests) {
+    const key = suiteKeyOf(t.path)
+    counts[key] = (counts[key] ?? 0) + 1
+  }
+  return counts
+}
+
+const stripFileScheme = (raw: string): string => raw.startsWith("file://") ? raw.slice("file://".length) : raw
+
+const relPath = (raw: string, cwd: string | undefined): string => {
+  if (raw.length === 0) return ""
+  const clean = stripFileScheme(raw.trim())
+  if (cwd === undefined || cwd.length === 0) return clean
+  const prefix = cwd.endsWith("/") ? cwd : `${cwd}/`
+  return clean.startsWith(prefix) ? clean.slice(prefix.length) : clean
+}
+
+const CALL_SITE_PAREN_RE = /^(.*?)\s*\((.+?):(\d+)(?::(\d+))?\)$/
+const CALL_SITE_BARE_RE = /^(.+?):(\d+)(?::(\d+))?$/
+
+const formatLocation = (raw: string, cwd: string | undefined): string => {
+  const cleaned = raw.trim().replace(/^at\s+/, "")
+  if (cleaned.length === 0 || cleaned === "<unknown>") return ""
+  const paren = CALL_SITE_PAREN_RE.exec(cleaned)
+  if (paren !== null) {
+    const file = relPath(paren[2]!, cwd)
+    const line = paren[3]!
+    const col = paren[4]
+    return col !== undefined ? `${file}:${line}:${col}` : `${file}:${line}`
+  }
+  const bare = CALL_SITE_BARE_RE.exec(cleaned)
+  if (bare !== null) {
+    const file = relPath(bare[1]!, cwd)
+    const line = bare[2]!
+    const col = bare[3]
+    return col !== undefined ? `${file}:${line}:${col}` : `${file}:${line}`
+  }
+  return relPath(cleaned, cwd)
+}
+
+const fmtMs = (ms: number): string => {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms"
+  if (ms < 1) return "<1ms"
+  if (ms < 1_000) return `${Math.round(ms)}ms`
+  if (ms < 10_000) return `${(ms / 1_000).toFixed(2)}s`
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}s`
+  const secs = Math.floor(ms / 1_000)
+  return `${Math.floor(secs / 60)}m ${secs % 60}s`
+}
+
+const fmtBytes = (bytes: number): string => {
+  if (bytes < 1_024) return `${bytes} B`
+  if (bytes < 1_024 * 1_024) return `${(bytes / 1_024).toFixed(1)} KB`
+  return `${(bytes / (1_024 * 1_024)).toFixed(1)} MB`
+}
+
+const truncatePlain = (str: string, maxLen: number): string => {
+  if (maxLen <= 0) return ""
+  if (str.length <= maxLen) return str
+  if (maxLen === 1) return "…"
+  return `${str.slice(0, maxLen - 1)}…`
+}
+
+const padRightVis = (str: string, target: number): string => {
+  const len = visLen(str)
+  return len >= target ? str : str + " ".repeat(target - len)
+}
+
+const padLeftVis = (str: string, target: number): string => {
+  const len = visLen(str)
+  return len >= target ? str : " ".repeat(target - len) + str
+}
+
+const spread = (left: string, right: string, width: number, minGap = 2): string => {
+  const gap = Math.max(minGap, width - visLen(left) - visLen(right))
+  return `${left}${" ".repeat(gap)}${right}`
+}
+
+const wrapPlain = (text: string, maxWidth: number): ReadonlyArray<string> => {
+  const width = Math.max(20, maxWidth)
+  const out: Array<string> = []
+  for (const para of text.split(/\r?\n/)) {
+    if (para.length <= width) {
+      out.push(para)
+      continue
+    }
+    let rem = para
+    while (rem.length > width) {
+      const slice = rem.slice(0, width)
+      const sp = slice.lastIndexOf(" ")
+      const cut = sp > Math.floor(width * 0.4) ? sp : width
+      out.push(rem.slice(0, cut))
+      rem = rem.slice(cut).trimStart()
+    }
+    if (rem.length > 0) out.push(rem)
+  }
+  return out
+}
+
+const firstLineOf = (text: string): string => text.split(/\r?\n/, 1)[0]?.trim() ?? ""
+
+const splitMatrixPath = (
+  path: ReadonlyArray<string>
+): { readonly branch: string | undefined; readonly suites: ReadonlyArray<string>; readonly leaf: string } => {
+  if (path.length === 0) {
+    return { branch: undefined, suites: [], leaf: "" }
+  }
+  if (path.length >= 2 && path[0]!.startsWith("[") && path[0]!.endsWith("]")) {
+    return {
+      branch: path[0]!.slice(1, -1),
+      suites: path.slice(1, -1),
+      leaf: path[path.length - 1]!
+    }
+  }
+  return {
+    branch: undefined,
+    suites: path.slice(0, -1),
+    leaf: path[path.length - 1]!
+  }
+}
+
+const extractPlayDetails = (
+  failure: Extract<Reporter.TestFailure, { readonly _tag: "PlayStepFailure" }>
+): { readonly pageUrl: string | undefined; readonly cause: string } => {
+  const lines = failure.message.split(/\r?\n/)
+  let pageUrl: string | undefined = undefined
+  const causeLines: Array<string> = []
+  let inBoilerplate = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (i === 0 && line.startsWith("Play failed at step ")) continue
+    if (line.startsWith("Page URL: ")) {
+      pageUrl = line.slice("Page URL: ".length).trim()
+      continue
+    }
+    if (/^\s+[✓✗]\s+\d+\.\s+/.test(line)) continue
+    if (
+      line === "Pending held requests:" ||
+      line === "Uncaught page errors:" ||
+      line === "Console errors:"
+    ) {
+      inBoilerplate = true
+      continue
+    }
+    if (inBoilerplate) {
+      if (line.trim() === "" || line.startsWith("  - ")) continue
+      inBoilerplate = false
+    }
+    if (line.trim().length > 0 || causeLines.length > 0) {
+      causeLines.push(line)
+    }
+  }
+  while (causeLines.length > 0 && causeLines[causeLines.length - 1]!.trim() === "") {
+    causeLines.pop()
+  }
+  return { pageUrl, cause: causeLines.join("\n") || failure.message }
+}
+
+const STACK_FRAME_RE = /^\s*at\s+(?:(.*?)\s+\((.+?)(?::(\d+))?(?::(\d+))?\)|(.+?)(?::(\d+))?(?::(\d+))?)\s*$/
+
+const isLibraryFile = (file: string): boolean =>
+  file.startsWith("node:") ||
+  file.includes("/node_modules/") ||
+  file.startsWith("node_modules/") ||
+  file === "<anonymous>" ||
+  file.startsWith("internal/")
+
+interface ParsedStack {
+  readonly header: string
+  readonly frames: ReadonlyArray<{ readonly fn: string; readonly loc: string; readonly app: boolean }>
+}
+
+const parseStackTrace = (message: string, cwd: string | undefined): ParsedStack | undefined => {
+  const lines = message.split(/\r?\n/)
+  const firstFrameIdx = lines.findIndex((l) => STACK_FRAME_RE.test(l))
+  if (firstFrameIdx === -1) return undefined
+  const header = lines.slice(0, firstFrameIdx).filter((l) => l.trim().length > 0).join("\n")
+  const frames: Array<{ readonly fn: string; readonly loc: string; readonly app: boolean }> = []
+  for (let i = firstFrameIdx; i < lines.length; i++) {
+    const m = STACK_FRAME_RE.exec(lines[i]!)
+    if (m === null) continue
+    const fn = (m[1] ?? "").trim()
+    const rawFile = stripFileScheme((m[2] ?? m[5] ?? "").trim())
+    if (rawFile.length === 0) continue
+    const line = m[3] ?? m[6]
+    const col = m[4] ?? m[7]
+    const loc = `${relPath(rawFile, cwd)}${line !== undefined ? `:${line}` : ""}${col !== undefined ? `:${col}` : ""}`
+    frames.push({ fn, loc, app: !isLibraryFile(rawFile) })
+  }
+  return frames.length > 0 ? { header, frames } : undefined
+}
+
+const isLineDiff = (diff: string): boolean =>
+  diff.includes("\n") && (diff.startsWith("--- ") || /^(?:[-+]) /m.test(diff))
+
+interface FlatStep {
+  readonly step: Reporter.StepNode
+  readonly depth: number
+}
+
+const flattenSteps = (
+  steps: ReadonlyArray<Reporter.StepNode>,
+  depth: number,
+  out: Array<FlatStep>
+): void => {
+  for (const step of steps) {
+    if (out.length >= MAX_STEP_LINES) return
+    out.push({ step, depth })
+    if (step.children.length > 0) {
+      flattenSteps(step.children, depth + 1, out)
+    }
+  }
+}
+
+type PendingFixture =
+  | {
+    readonly kind: "ready"
+    readonly fixtureId: string
+    readonly tier: Reporter.FixtureTier
+    readonly branch?: string | undefined
+    readonly workerId?: number | undefined
+    readonly durationMs: number
+  }
+  | {
+    readonly kind: "failed"
+    readonly fixtureId: string
+    readonly tier: Reporter.FixtureTier | undefined
+    readonly branch?: string | undefined
+    readonly workerId?: number | undefined
+    readonly failure: Reporter.TestFailure
+  }
+
+interface TerminalState {
+  readonly width: number
+  readonly cwd: string | undefined
+  readonly palette: Palette
+  readonly workers: number
+  readonly seed: number | undefined
+  readonly suiteCounts: ReadonlyMap<string, number> | undefined
+  readonly pendingFixtures: Array<PendingFixture>
+  readonly failedFixtures: Array<Extract<PendingFixture, { readonly kind: "failed" }>>
+  readonly blockedCountByFixture: Map<string, number>
+  readonly blockedSuitesByFixture: Map<string, Set<string>>
+  readonly bufferedSuites: Map<string, Array<Reporter.TestResult>>
+  readonly flushedFailures: Array<Reporter.TestResult>
+  readonly flushedSuiteCount: number
+}
+
+const makeInitialState = (options?: TerminalFormatterOptions | undefined): TerminalState => ({
+  width: detectWidth(options?.width),
+  cwd: detectCwd(options?.cwd),
+  palette: makePalette(options?.color ?? detectColor()),
+  workers: 1,
+  seed: undefined,
+  suiteCounts: undefined,
+  pendingFixtures: [],
+  failedFixtures: [],
+  blockedCountByFixture: new Map(),
+  blockedSuitesByFixture: new Map(),
+  bufferedSuites: new Map(),
+  flushedFailures: [],
+  flushedSuiteCount: 0
+})
+
+const styleDur = (c: Palette, ms: number, failed = false): string => {
+  const txt = fmtMs(ms)
+  if (failed && ms >= 1_000) return c.red(txt)
+  if (ms >= 3_000) return c.boldYellow(txt)
+  if (ms >= 1_000) return c.yellow(txt)
+  return c.dim(txt)
+}
+
+const colorDiffLine = (c: Palette, line: string): string => {
+  if (line.startsWith("- ")) return c.green(line)
+  if (line.startsWith("+ ")) return c.red(line)
+  return c.dim(line)
+}
+
+const renderMeterBar = (c: Palette, rep: Reporter.RunReport, totalWidth: number): string => {
+  const total = Math.max(1, rep.total)
+  const pctNum = rep.total === 0 ? 0 : Math.round((rep.passed / total) * 100)
+  const pctLabel = `${pctNum}%`.padStart(4)
+  const barWidth = Math.max(20, totalWidth - 2 - pctLabel.length)
+  const cleanPass = Math.max(0, rep.passed - rep.flaky)
+  const segs = [
+    { n: cleanPass, color: c.green },
+    { n: rep.flaky, color: c.yellow },
+    { n: rep.failed, color: c.red },
+    { n: rep.blocked, color: c.magenta },
+    { n: rep.skipped, color: c.gray }
+  ].filter((s) => s.n > 0)
+
+  if (segs.length === 0) {
+    return `${c.dim("─".repeat(barWidth))}  ${c.dim(pctLabel)}`
+  }
+
+  let remaining = barWidth
+  const parts = segs.map((s, i) => {
+    const cells = i === segs.length - 1
+      ? Math.max(1, remaining)
+      : Math.max(1, Math.round((s.n / total) * barWidth))
+    const clamped = Math.min(cells, remaining)
+    remaining -= clamped
+    return s.color("━".repeat(clamped))
+  })
+  if (remaining > 0) parts.push(c.dim("─".repeat(remaining)))
+  const hasErr = rep.failed + rep.blocked + rep.preRunFailures.length + rep.teardownFailures.length > 0
+  const pctStyled = hasErr ? c.dim(pctLabel) : c.green(pctLabel)
+  return `${parts.join("")}  ${pctStyled}`
+}
+
+const renderFixturesBlock = (state: TerminalState, out: Array<string>): void => {
+  if (state.pendingFixtures.length === 0) return
+  const batch = state.pendingFixtures.splice(0, state.pendingFixtures.length)
+  const c = state.palette
+  const w = state.width
+
+  const nFail = batch.filter((f) => f.kind === "failed").length
+  const nReady = batch.length - nFail
+  const tallyParts: Array<string> = []
+  if (nReady > 0) tallyParts.push(c.green(`${nReady} ready`))
+  if (nFail > 0) tallyParts.push(c.red(`${nFail} failed`))
+
+  out.push(spread(c.bold("fixtures"), tallyParts.join(c.dim(" · ")), w))
+
+  batch.forEach((fx, i) => {
+    const joint = c.dim(i === batch.length - 1 ? "└─ " : "├─ ")
+    const scopeParts: Array<string> = []
+    if (fx.tier !== undefined) scopeParts.push(fx.tier)
+    if (fx.workerId !== undefined) scopeParts.push(`w${fx.workerId}`)
+    const scope = scopeParts.length > 0 ? `  ${c.dim(scopeParts.join(" · "))}` : ""
+    const branch = fx.branch !== undefined ? `${c.cyan(fx.branch)}${c.dim(" › ")}` : ""
+
+    if (fx.kind === "ready") {
+      const left = `${joint}${c.cyan("●")} ${branch}${fx.fixtureId}${scope}`
+      out.push(spread(left, styleDur(c, fx.durationMs), w))
+    } else {
+      const right = c.dim("—")
+      const head = `${joint}${c.red("✕")} ${branch}${c.boldRed(fx.fixtureId)}${scope}  `
+      const maxMsg = Math.max(16, w - visLen(head) - visLen(right) - 2)
+      const msg = c.red(truncatePlain(firstLineOf(fx.failure.message), maxMsg))
+      out.push(spread(`${head}${msg}`, right, w))
+    }
+  })
+  out.push("")
+}
+
+const renderSuiteBlock = (
+  state: TerminalState,
+  items: ReadonlyArray<Reporter.TestResult>,
+  out: Array<string>
+): number => {
+  if (items.length === 0) return state.flushedSuiteCount
+  renderFixturesBlock(state, out)
+
+  const c = state.palette
+  const w = state.width
+  const { branch, suites } = splitMatrixPath(items[0]!.path)
+
+  const sPass = items.filter((r) => r.status === "passed").length
+  const sFlaky = items.filter((r) => r.status === "passed" && r.flaky === true).length
+  const sFail = items.filter((r) => r.status === "failed").length
+  const sBlock = items.filter((r) => r.status === "blocked").length
+  const sSkip = items.filter((r) => r.status === "skipped").length
+  const sDur = items.reduce((acc, r) => acc + r.durationMs, 0)
+
+  const suiteText = suites.length > 0 ? suites.join(" › ") : "Tests"
+  const tallyParts: Array<string> = []
+  if (sFail > 0) tallyParts.push(c.red(`${sFail} failed`))
+  if (sFlaky > 0) tallyParts.push(c.yellow(`${sFlaky} flaky`))
+  if (sBlock > 0) tallyParts.push(c.magenta(`${sBlock} blocked`))
+  if (sSkip > 0) tallyParts.push(c.dim(`${sSkip} skipped`))
+
+  const ratio = sFail === 0 && sBlock === 0 && sSkip === 0 && sFlaky === 0
+    ? c.green(`${sPass}/${items.length}`)
+    : c.dim(`${sPass}/${items.length}`)
+  const tally = tallyParts.length > 0 ? `${ratio} ${c.dim("·")} ${tallyParts.join(c.dim(" · "))}` : ratio
+  const durRight = sDur > 0 ? styleDur(c, sDur, sFail > 0) : c.dim("—")
+  const rightHeader = `${tally}  ${durRight}`
+
+  const branchPrefix = branch !== undefined ? `${c.cyan(branch)}${c.dim(" › ")}` : ""
+  const maxSuiteLen = Math.max(16, w - visLen(branchPrefix) - visLen(rightHeader) - 2)
+  const truncatedSuite = truncatePlain(suiteText, maxSuiteLen)
+  const styledSuite = sFail > 0
+    ? c.boldRed(truncatedSuite)
+    : sBlock > 0
+    ? c.boldMagenta(truncatedSuite)
+    : c.bold(truncatedSuite)
+  const suiteTitle = `${branchPrefix}${styledSuite}`
+
+  out.push(spread(suiteTitle, rightHeader, w))
+
+  items.forEach((r, i) => {
+    const last = i === items.length - 1
+    const joint = c.dim(last ? "└─ " : "├─ ")
+    const rail = c.dim(last ? "   " : "│  ")
+    const leaf = r.path[r.path.length - 1] ?? r.name
+
+    if (r.status === "passed") {
+      if (r.flaky === true) {
+        const right = styleDur(c, r.durationMs)
+        const suffix = `  ${c.yellow("flaky")} ${c.dim(`(attempt ${r.attempts})`)}`
+        const maxLeaf = Math.max(18, w - 5 - visLen(suffix) - visLen(right) - 2)
+        const left = `${joint}${c.yellow("↻")} ${c.bold(truncatePlain(leaf, maxLeaf))}${suffix}`
+        out.push(spread(left, right, w))
+        const priorFailures = r.priorFailures ?? []
+        priorFailures.forEach((pf, pi) => {
+          const subJoint = c.dim(pi === priorFailures.length - 1 ? "└─" : "├─")
+          const pfx = `${rail}${subJoint} ${c.dim(`#${pf.attempt} failed (${fmtMs(pf.durationMs)}):`)} `
+          const rawMsg = firstLineOf(pf.failure.message) || pf.failure._tag
+          const msg = truncatePlain(rawMsg, Math.max(16, w - visLen(pfx)))
+          out.push(`${pfx}${c.dim(msg)}`)
+        })
+      } else {
+        const right = styleDur(c, r.durationMs)
+        const maxLeaf = Math.max(18, w - 5 - visLen(right) - 2)
+        out.push(spread(`${joint}${c.green("✓")} ${truncatePlain(leaf, maxLeaf)}`, right, w))
+      }
+    } else if (r.status === "failed") {
+      state.flushedFailures.push(r)
+      const num = state.flushedFailures.length
+      const right = styleDur(c, r.durationMs, true)
+      const ref = `  ${c.boldRed(`[${num}]`)}${r.attempts > 1 ? ` ${c.dim(`(${r.attempts} attempts)`)}` : ""}`
+      const maxLeaf = Math.max(18, w - 5 - visLen(ref) - visLen(right) - 2)
+      out.push(spread(`${joint}${c.red("✕")} ${c.boldRed(truncatePlain(leaf, maxLeaf))}${ref}`, right, w))
+    } else if (r.status === "skipped") {
+      const right = c.dim("skip")
+      const base = `${joint}${c.dim("○")} ${c.dim(leaf)}`
+      const rem = w - visLen(base) - visLen(right) - 5
+      const reason = r.skipReason !== undefined && r.skipReason.length > 0 && rem >= 12
+        ? ` ${c.dim(`— ${truncatePlain(r.skipReason, rem)}`)}`
+        : ""
+      out.push(spread(`${base}${reason}`, right, w))
+    } else {
+      const right = c.magenta("blck")
+      const fxId = r.failure !== undefined && "fixtureId" in r.failure && Predicate.isString(r.failure.fixtureId)
+        ? r.failure.fixtureId
+        : undefined
+      const fallbackReason = r.failure !== undefined ? firstLineOf(r.failure.message) : ""
+      const note = fxId !== undefined
+        ? ` ${c.dim(`— fixture "${fxId}"`)}`
+        : fallbackReason.length > 0
+        ? ` ${c.dim(`— ${truncatePlain(fallbackReason, 36)}`)}`
+        : ""
+      const maxLeaf = Math.max(18, w - 5 - visLen(note) - visLen(right) - 2)
+      out.push(spread(`${joint}${c.magenta("⊘")} ${c.magenta(truncatePlain(leaf, maxLeaf))}${note}`, right, w))
+    }
+  })
+
+  out.push("")
+  return state.flushedSuiteCount + 1
+}
+
+const renderFixtureBox = (
+  state: TerminalState,
+  fx: Extract<PendingFixture, { readonly kind: "failed" }>,
+  out: Array<string>
+): void => {
+  const c = state.palette
+  const w = state.width
+  const border = c.magenta("│")
+  const count = state.blockedCountByFixture.get(fx.fixtureId) ?? 0
+  const suites = Array.from(state.blockedSuitesByFixture.get(fx.fixtureId) ?? [])
+
+  const meta = [
+    c.red(fx.failure._tag),
+    fx.tier !== undefined ? c.dim(fx.tier) : undefined,
+    fx.branch !== undefined ? c.cyan(fx.branch) : undefined,
+    fx.workerId !== undefined ? c.dim(`w${fx.workerId}`) : undefined
+  ].filter((x): x is string => x !== undefined)
+
+  out.push(`${c.magenta("╭─")}${c.pillFixture(" FIXTURE ")} ${c.bold(fx.fixtureId)}`)
+  out.push(`${border}  ${meta.join(c.dim(" · "))}`)
+  out.push(border)
+  for (const line of wrapPlain(fx.failure.message, w - 4)) {
+    out.push(`${border}  ${c.boldRed(line)}`)
+  }
+  if (count > 0) {
+    const suiteList = suites.length > 0 ? ` in ${suites.join(", ")}` : ""
+    out.push(border)
+    out.push(`${c.magenta("├─")} ${c.dim("impact")}`)
+    out.push(`${border}  ${c.magenta(`blocked ${count} test${count === 1 ? "" : "s"}${suiteList}`)}`)
+  }
+  out.push(c.magenta(`╰${"─".repeat(w - 1)}`))
+  out.push("")
+}
+
+const renderSystemFailureBox = (
+  state: TerminalState,
+  badge: string,
+  failure: Reporter.TestFailure,
+  out: Array<string>
+): void => {
+  const c = state.palette
+  const w = state.width
+  const border = c.red("│")
+
+  const titleDetail = failure._tag === "TeardownFailure" && failure.fixtureId !== undefined
+    ? `${failure.fixtureId}${failure.timedOut ? " (timed out)" : ""}`
+    : failure._tag
+  const meta = [
+    c.red(failure._tag),
+    c.dim(`@${failure.phase}`),
+    failure._tag === "TeardownFailure" && failure.timedOut ? c.yellow("timed out") : undefined
+  ].filter((x): x is string => x !== undefined)
+
+  out.push(`${c.red("╭─")}${c.pillFail(` ${badge} `)} ${c.bold(titleDetail)}`)
+  out.push(`${border}  ${meta.join(c.dim(" · "))}`)
+  out.push(border)
+  for (const line of wrapPlain(failure.message, w - 4)) {
+    out.push(`${border}  ${line}`)
+  }
+  out.push(c.red(`╰${"─".repeat(w - 1)}`))
+  out.push("")
+}
+
+const appendStackOrMessage = (
+  border: string,
+  tee: (title: string) => string,
+  c: Palette,
+  w: number,
+  cwd: string | undefined,
+  message: string,
+  out: Array<string>
+): void => {
+  const parsed = parseStackTrace(message, cwd)
+  if (parsed !== undefined) {
+    for (const line of wrapPlain(parsed.header, w - 4)) {
+      out.push(`${border}  ${c.bold(line)}`)
+    }
+    out.push(border)
+    out.push(tee("stacktrace"))
+    let hidden = 0
+    for (const fr of parsed.frames) {
+      if (fr.app) {
+        if (hidden > 0) {
+          out.push(`${border}  ${c.dim(`⋯ ${hidden} library frame${hidden === 1 ? "" : "s"}`)}`)
+          hidden = 0
+        }
+        out.push(`${border}  ${c.red("❯")} ${fr.fn.length > 0 ? `${c.bold(fr.fn)}  ` : ""}${c.cyan(fr.loc)}`)
+      } else {
+        hidden += 1
+      }
+    }
+    if (hidden > 0) {
+      out.push(`${border}  ${c.dim(`⋯ ${hidden} library frame${hidden === 1 ? "" : "s"}`)}`)
+    }
+  } else {
+    for (const line of wrapPlain(message, w - 4)) {
+      out.push(`${border}  ${line}`)
+    }
+  }
+}
+
+const renderFailureBox = (
+  state: TerminalState,
+  index: number,
+  total: number,
+  r: Reporter.TestResult,
+  out: Array<string>
+): void => {
+  const c = state.palette
+  const w = state.width
+  const f = r.failure
+  const { branch, suites, leaf } = splitMatrixPath(r.path)
+  const pathLabel = `${branch !== undefined ? `${c.cyan(branch)}${c.dim(" › ")}` : ""}${
+    suites.length > 0 ? `${c.dim(suites.join(" › "))}${c.dim(" › ")}` : ""
+  }${c.bold(leaf)}`
+
+  const rawSite = f !== undefined && f._tag === "AssertionFailure" && f.callSite !== undefined
+    ? f.callSite
+    : r.site
+  const site = formatLocation(rawSite, state.cwd)
+
+  const border = c.red("│")
+  const tee = (title: string): string => `${c.red("├─")} ${c.dim(title)}`
+
+  out.push(`${c.red("╭─")}${c.boldRed(`[${index}/${total}]`)} ${c.pillFail(" FAIL ")} ${pathLabel}`)
+  const meta = [
+    site.length > 0 ? c.cyan(site) : undefined,
+    f !== undefined ? c.red(f._tag) : undefined,
+    f !== undefined && f.phase !== "execution" ? c.dim(`@${f.phase}`) : undefined,
+    c.dim(fmtMs(r.durationMs)),
+    r.attempts > 1 ? c.yellow(`${r.attempts} attempts`) : undefined,
+    r.workerId !== undefined ? c.dim(`w${r.workerId}`) : undefined
+  ].filter((x): x is string => x !== undefined)
+  if (meta.length > 0) {
+    out.push(`${border}  ${meta.join(c.dim(" · "))}`)
+  }
+  out.push(border)
+
+  if (f !== undefined) {
+    switch (f._tag) {
+      case "PlayStepFailure": {
+        const { cause, pageUrl } = extractPlayDetails(f)
+        for (const line of wrapPlain(cause, w - 4)) {
+          out.push(`${border}  ${c.bold(line)}`)
+        }
+        if (pageUrl !== undefined && pageUrl.length > 0) {
+          out.push(`${border}  ${c.dim("url:")} ${c.cyan(pageUrl)}`)
+        }
+
+        if (r.steps.length === 0 && f.transcript.length > 0) {
+          out.push(border)
+          out.push(tee("play transcript"))
+          const innerW = w - 11
+          for (const step of f.transcript.slice(0, MAX_STEP_LINES)) {
+            const icon = step.status === "passed" ? c.green("✓") : c.red("✕")
+            const durCol = padLeftVis(styleDur(c, step.durationMs, step.status === "failed"), 6)
+            const rawText = truncatePlain(`${step.index + 1}. ${step.label}`, innerW - 2)
+            const styledText = step.status === "passed" ? c.dim(rawText) : rawText
+            const gap = Math.max(2, innerW - rawText.length)
+            out.push(`${border}  ${icon} ${styledText}${" ".repeat(gap)}${durCol}`)
+          }
+        }
+
+        if (f.pendingRequests.length > 0 || f.pageErrors.length > 0 || f.consoleErrors.length > 0) {
+          out.push(border)
+          out.push(tee("browser diagnostics"))
+          const appendDiag = (label: string, items: ReadonlyArray<string>, colorFn: (s: string) => string) => {
+            for (const item of items.slice(0, MAX_LIST_ITEMS)) {
+              out.push(`${border}  ${colorFn(padRightVis(label, 9))} ${colorFn(item)}`)
+            }
+            if (items.length > MAX_LIST_ITEMS) {
+              out.push(`${border}  ${padRightVis("", 9)} ${c.dim(`… (+${items.length - MAX_LIST_ITEMS} more)`)}`)
+            }
+          }
+          appendDiag("pending", f.pendingRequests, c.yellow)
+          appendDiag("page err", f.pageErrors, c.red)
+          appendDiag("console", f.consoleErrors, (s) => s)
+        }
+        break
+      }
+
+      case "AssertionFailure": {
+        if (f.operator === "Assert.fail") {
+          const reason = f.label ?? f.actual
+          for (const line of wrapPlain(reason, w - 4)) {
+            out.push(`${border}  ${c.bold(line)}`)
+          }
+          break
+        }
+        const heading = f.label !== undefined ? `${f.operator} — ${f.label}` : f.operator
+        for (const line of wrapPlain(heading, w - 4)) {
+          out.push(`${border}  ${c.bold(line)}`)
+        }
+        if (f.diff !== undefined && f.diff.length > 0 && isLineDiff(f.diff)) {
+          out.push(border)
+          out.push(tee(`diff  (${c.green("- expected")}  ${c.red("+ actual")})`))
+          for (const line of f.diff.split(/\r?\n/)) {
+            if (line.startsWith("--- ") || line.startsWith("+++ ")) continue
+            out.push(`${border}  ${colorDiffLine(c, line)}`)
+          }
+        } else {
+          if (f.diff !== undefined && f.diff.length > 0) {
+            for (const line of wrapPlain(f.diff, w - 4)) {
+              out.push(`${border}  ${c.yellow(line)}`)
+            }
+          }
+          out.push(`${border}  ${c.green("expected:")} ${f.expected}`)
+          out.push(`${border}  ${c.red("actual:  ")} ${f.actual}`)
+        }
+        break
+      }
+
+      case "PropertyFalsified": {
+        out.push(
+          `${border}  ${
+            c.bold(
+              `Falsified after ${f.runs} run${f.runs === 1 ? "" : "s"} (${f.shrinks} shrink${
+                f.shrinks === 1 ? "" : "s"
+              })`
+            )
+          }`
+        )
+        for (const line of wrapPlain(f.message, w - 4)) {
+          out.push(`${border}  ${line}`)
+        }
+        if (f.replay !== undefined && f.replay.length > 0) {
+          out.push(border)
+          out.push(tee("reproduce"))
+          out.push(`${border}  ${c.cyan(`kurogo test --replay ${f.replay}`)}`)
+        }
+        break
+      }
+
+      case "TimeoutFailure": {
+        for (const line of wrapPlain(f.message, w - 4)) {
+          out.push(`${border}  ${c.bold(line)}`)
+        }
+        out.push(`${border}  ${c.dim("budget:")} ${c.yellow(fmtMs(f.budgetMs))}`)
+        if (f.activeStep !== undefined && f.activeStep.length > 0) {
+          out.push(`${border}  ${c.dim("active step:")} ${f.activeStep}`)
+        }
+        if (f.liveFibers.length > 0) {
+          const shown = f.liveFibers.slice(0, MAX_LIST_ITEMS).map((id) => `#${id}`).join(", ")
+          const more = f.liveFibers.length > MAX_LIST_ITEMS
+            ? ` (+${f.liveFibers.length - MAX_LIST_ITEMS} more)`
+            : ""
+          out.push(border)
+          out.push(tee(`live fibers (${f.liveFibers.length})`))
+          out.push(`${border}  ${c.dim(`${shown}${more}`)}`)
+        }
+        break
+      }
+
+      case "InvariantViolation": {
+        if (f.reasons.length > 0) {
+          for (const reason of f.reasons) {
+            switch (reason._tag) {
+              case "VacuousTest":
+                out.push(`${border}  ${c.yellow("vacuous")}  No assertions recorded in "${reason.testName}"`)
+                break
+              case "UnawaitedOperation":
+                out.push(
+                  `${border}  ${c.boldRed("unawaited")}  ${reason.operations.length} un-yielded Play step(s)`
+                )
+                for (const op of reason.operations.slice(0, MAX_LIST_ITEMS)) {
+                  const loc = formatLocation(op.callSite, state.cwd)
+                  out.push(`${border}    ${c.dim("•")} ${op.label}${loc.length > 0 ? `  ${c.cyan(loc)}` : ""}`)
+                }
+                break
+              case "LeakedFiber": {
+                const summary = reason.fibers
+                  .slice(0, MAX_LIST_ITEMS)
+                  .map((fib) => `#${fib.fiberId} (${fib.blockedOn})`)
+                  .join(", ")
+                out.push(`${border}  ${c.boldRed("leaked fibers")}  ${summary}`)
+                break
+              }
+              case "ClockDeadlock":
+                out.push(
+                  `${border}  ${
+                    c.boldRed("clock deadlock")
+                  }  ${reason.blockedFibers.length} fiber(s) blocked on sleeps (${
+                    reason.pendingSleepsMs.slice(0, 6).map(fmtMs).join(", ")
+                  })`
+                )
+                break
+              case "LiveWaitInVirtualClock":
+                out.push(
+                  `${border}  ${c.boldRed("virtual clock")}  Live wait detected on fiber #${reason.fiberId}`
+                )
+                break
+            }
+          }
+        } else {
+          for (const line of wrapPlain(f.message, w - 4)) {
+            out.push(`${border}  ${line}`)
+          }
+        }
+        break
+      }
+
+      case "UnexpectedDomainError": {
+        if (f.tag !== undefined && f.tag.length > 0) {
+          out.push(`${border}  ${c.dim("error:")} ${c.boldRed(f.tag)}`)
+        }
+        appendStackOrMessage(border, tee, c, w, state.cwd, f.message, out)
+        break
+      }
+
+      case "FixtureCrashed":
+      case "FixtureBuildFailure":
+      case "BlockedByFixture": {
+        out.push(`${border}  ${c.dim("fixture:")} ${c.bold(f.fixtureId)}`)
+        appendStackOrMessage(border, tee, c, w, state.cwd, f.message, out)
+        break
+      }
+
+      case "TeardownFailure": {
+        if (f.fixtureId !== undefined) {
+          out.push(
+            `${border}  ${c.dim("fixture:")} ${c.bold(f.fixtureId)}${f.timedOut ? ` ${c.yellow("(timed out)")}` : ""}`
+          )
+        }
+        appendStackOrMessage(border, tee, c, w, state.cwd, f.message, out)
+        break
+      }
+
+      case "DefectFailure":
+      case "PreRunViolation": {
+        appendStackOrMessage(border, tee, c, w, state.cwd, f.message, out)
+        break
+      }
+    }
+  }
+
+  if (r.steps.length > 0) {
+    const flat: Array<FlatStep> = []
+    flattenSteps(r.steps, 0, flat)
+    out.push(border)
+    out.push(tee("steps"))
+    for (const { depth, step } of flat) {
+      const icon = step.status === "passed" ? c.green("✓") : step.status === "interrupted" ? c.yellow("⊘") : c.red("✕")
+      const indent = "  ".repeat(depth)
+      const text = step.status === "passed" ? c.dim(step.label) : step.label
+      const loc = step.status !== "passed" && step.callSite !== undefined
+        ? formatLocation(step.callSite, state.cwd)
+        : ""
+      const locPart = loc.length > 0 ? `  ${c.cyan(loc)}` : ""
+      out.push(`${border}  ${indent}${icon} ${text}  ${c.dim(fmtMs(step.durationMs))}${locPart}`)
+    }
+  }
+
+  if (r.priorFailures !== undefined && r.priorFailures.length > 0) {
+    out.push(border)
+    out.push(tee("prior attempts"))
+    for (const pf of r.priorFailures) {
+      const msg = firstLineOf(pf.failure.message) || pf.failure._tag
+      out.push(
+        `${border}  ${c.dim(`#${pf.attempt}`)} ${c.dim(`(${fmtMs(pf.durationMs)})`)} ${c.red(pf.failure._tag)}  ${msg}`
+      )
+    }
+  }
+
+  if (r.artifacts.length > 0) {
+    out.push(border)
+    out.push(tee("artifacts"))
+    for (const art of r.artifacts) {
+      const location = art.path !== undefined ? c.cyan(art.path) : art.name
+      out.push(
+        `${border}  ${c.dim(padRightVis(art.mediaType, 11))} ${c.dim(padLeftVis(fmtBytes(art.bytes), 7))}  ${location}`
+      )
+    }
+  }
+
+  out.push(c.red(`╰${"─".repeat(w - 1)}`))
+  out.push("")
+}
+
+/** @internal */
+export const makeTerminalConsole = (
+  options?: TerminalFormatterOptions | undefined
+): Effect.Effect<Reporter.TestReporter["Service"]> =>
+  Effect.gen(function*() {
+    const stateRef = yield* Ref.make<TerminalState>(makeInitialState(options))
+
+    const onEvent = Effect.fnUntraced(function*(event: Reporter.RunnerEvent) {
+      switch (event._tag) {
+        case "RunStarted": {
+          const fresh = makeInitialState(options)
+          const workers = event.workers ?? 1
+          const suiteCounts = event.suiteCounts !== undefined
+            ? new Map(Object.entries(event.suiteCounts))
+            : undefined
+          const nextState: TerminalState = {
+            ...fresh,
+            workers,
+            seed: event.seed,
+            suiteCounts
+          }
+          yield* Ref.set(stateRef, nextState)
+
+          const c = nextState.palette
+          const leftHead = `${c.boldCyan("◆")} ${c.bold("kurogo test")}`
+          const metaParts: Array<string> = [
+            `${event.totalTests} test${event.totalTests === 1 ? "" : "s"}`
+          ]
+          if (workers > 1) metaParts.push(`${workers} workers`)
+          if (event.seed !== undefined) metaParts.push(`seed ${event.seed}`)
+          const rightHead = metaParts.map((m) => c.dim(m)).join(` ${c.dim("│")} `)
+          yield* Console.log(
+            ["", spread(leftHead, rightHead, nextState.width), c.dim("━".repeat(nextState.width))].join("\n")
+          )
+          return
+        }
+
+        case "FixtureBuilt": {
+          if (event.tier !== "global" && event.tier !== "worker" && event.tier !== "suite") return
+          yield* Ref.update(stateRef, (s) => {
+            s.pendingFixtures.push({
+              kind: "ready",
+              fixtureId: event.fixtureId,
+              tier: event.tier,
+              branch: event.branch,
+              workerId: event.workerId,
+              durationMs: event.durationMs
+            })
+            return s
+          })
+          return
+        }
+
+        case "FixtureFailed": {
+          yield* Ref.update(stateRef, (s) => {
+            const entry: Extract<PendingFixture, { readonly kind: "failed" }> = {
+              kind: "failed",
+              fixtureId: event.fixtureId,
+              tier: event.failure._tag === "FixtureBuildFailure" ? event.failure.tier : undefined,
+              branch: event.branch,
+              workerId: event.workerId,
+              failure: event.failure
+            }
+            s.pendingFixtures.push(entry)
+            s.failedFixtures.push(entry)
+            return s
+          })
+          return
+        }
+
+        case "TestFinished": {
+          const r = event.result
+          const linesToFlush = yield* Ref.modify(stateRef, (s) => {
+            if (
+              r.status === "blocked" &&
+              r.failure !== undefined &&
+              "fixtureId" in r.failure &&
+              Predicate.isString(r.failure.fixtureId)
+            ) {
+              const fxId = r.failure.fixtureId
+              s.blockedCountByFixture.set(fxId, (s.blockedCountByFixture.get(fxId) ?? 0) + 1)
+              let suites = s.blockedSuitesByFixture.get(fxId)
+              if (suites === undefined) {
+                suites = new Set()
+                s.blockedSuitesByFixture.set(fxId, suites)
+              }
+              const { branch, suites: segs } = splitMatrixPath(r.path)
+              const label = `${branch !== undefined ? `${branch} › ` : ""}${
+                segs.length > 0 ? segs.join(" › ") : "Tests"
+              }`
+              suites.add(label)
+            }
+
+            const key = suiteKeyOf(r.path)
+            let list = s.bufferedSuites.get(key)
+            if (list === undefined) {
+              list = []
+              s.bufferedSuites.set(key, list)
+            }
+            list.push(r)
+
+            const expected = s.suiteCounts?.get(key)
+            if (expected !== undefined && list.length >= expected) {
+              s.bufferedSuites.delete(key)
+              const out: Array<string> = []
+              const nextCount = renderSuiteBlock(s, list, out)
+              return [out, { ...s, flushedSuiteCount: nextCount }] as const
+            }
+            return [undefined, s] as const
+          })
+
+          if (linesToFlush !== undefined && linesToFlush.length > 0) {
+            yield* Console.log(linesToFlush.join("\n"))
+          }
+          return
+        }
+
+        case "RunFinished": {
+          const rep = event.report
+          const { errLines, logLines } = yield* Ref.modify(stateRef, (s) => {
+            const logs: Array<string> = []
+            const errs: Array<string> = []
+            let flushedSuiteCount = s.flushedSuiteCount
+
+            for (const list of s.bufferedSuites.values()) {
+              flushedSuiteCount = renderSuiteBlock({ ...s, flushedSuiteCount }, list, logs)
+            }
+            s.bufferedSuites.clear()
+            renderFixturesBlock(s, logs)
+
+            if (rep.total === 0 && rep.preRunFailures.length === 0) {
+              logs.push(s.palette.dim("No tests matched."))
+              logs.push("")
+            }
+
+            for (const pre of rep.preRunFailures) {
+              renderSystemFailureBox(s, "PRE-RUN", pre, errs)
+            }
+            for (const fx of s.failedFixtures) {
+              renderFixtureBox(s, fx, errs)
+            }
+            for (let i = 0; i < s.flushedFailures.length; i++) {
+              renderFailureBox(s, i + 1, s.flushedFailures.length, s.flushedFailures[i]!, errs)
+            }
+            for (const td of rep.teardownFailures) {
+              renderSystemFailureBox(s, "TEARDOWN", td, errs)
+            }
+
+            const c = s.palette
+            const runnerErrors = rep.preRunFailures.length + rep.teardownFailures.length
+            const hasErr = rep.failed + rep.blocked + runnerErrors > 0
+            const assertions = rep.results.reduce((n, r) => n + r.assertionCount, 0)
+
+            const summaryParts: Array<string> = []
+            if (rep.passed > 0) {
+              const flk = rep.flaky > 0 ? ` ${c.yellow(`(${rep.flaky} flaky)`)}` : ""
+              summaryParts.push(`${c.green(`${rep.passed} passed`)}${flk}`)
+            }
+            if (rep.failed > 0) summaryParts.push(c.boldRed(`${rep.failed} failed`))
+            if (rep.blocked > 0) summaryParts.push(c.magenta(`${rep.blocked} blocked`))
+            if (rep.skipped > 0) summaryParts.push(c.dim(`${rep.skipped} skipped`))
+            if (runnerErrors > 0) {
+              summaryParts.push(c.boldRed(`${runnerErrors} runner error${runnerErrors === 1 ? "" : "s"}`))
+            }
+            if (!hasErr) {
+              if (rep.total === 0) {
+                summaryParts.push(c.dim("0 tests"))
+              } else {
+                if (assertions > 0) summaryParts.push(c.dim(`${assertions} assertion${assertions === 1 ? "" : "s"}`))
+                if (flushedSuiteCount > 0) {
+                  summaryParts.push(c.dim(`${flushedSuiteCount} suite${flushedSuiteCount === 1 ? "" : "s"}`))
+                }
+              }
+            }
+            if (rep.seed !== undefined && s.seed === undefined) {
+              summaryParts.push(c.dim(`seed ${rep.seed}`))
+            }
+
+            const summaryBlock = [
+              renderMeterBar(c, rep, s.width),
+              `${hasErr ? c.pillFail(" FAIL ") : c.pillPass(" PASS ")}  ${summaryParts.join(c.dim(" · "))}  ${
+                c.dim("in")
+              } ${c.bold(fmtMs(rep.durationMs))}`,
+              ""
+            ]
+
+            if (hasErr) {
+              errs.push(...summaryBlock)
+            } else {
+              logs.push(...summaryBlock)
+            }
+
+            return [
+              { logLines: logs, errLines: errs },
+              { ...s, flushedSuiteCount }
+            ] as const
+          })
+
+          if (logLines.length > 0) {
+            yield* Console.log(logLines.join("\n"))
+          }
+          if (errLines.length > 0) {
+            yield* Console.error(errLines.join("\n"))
+          }
+          return
+        }
+
+        default:
+          return
+      }
+    })
+
+    return { onEvent }
+  })

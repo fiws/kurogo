@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause"
+import * as Context from "effect/Context"
 import type * as Deferred from "effect/Deferred"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
@@ -39,6 +40,101 @@ export const setRawAssertion = <T extends object>(value: T, assertion: Effect.Ef
 /** @internal */
 export const getRawAssertion = (value: unknown): Effect.Effect<void, any, any> | undefined =>
   typeof value === "object" && value !== null ? RawAssertionRegistry.get(value) : undefined
+
+const PendingOpSettleRegistry = new WeakMap<object, () => void>()
+
+/** @internal */
+export const setPendingOpSettler = <T extends object>(value: T, settle: () => void): T => {
+  PendingOpSettleRegistry.set(value, settle)
+  return value
+}
+
+/** @internal */
+export const settlePendingOpFor = (value: unknown): void => {
+  if (typeof value === "object" && value !== null) {
+    const settle = PendingOpSettleRegistry.get(value)
+    if (settle !== undefined) {
+      PendingOpSettleRegistry.delete(value)
+      settle()
+    }
+  }
+}
+
+/** @internal */
+export const formatCallSite = (site: Error): string => {
+  const line = site.stack?.split("\n")[1]?.trim()
+  if (line === undefined || line.length === 0) return "<unknown>"
+  return line.startsWith("at ") ? line.slice(3).trim() : line
+}
+
+const CALL_SITE_PAREN_RE = /^(?:.*?)\s*\((.+?):(\d+)(?::(\d+))?\)$/
+const CALL_SITE_BARE_RE = /^(.+?):(\d+)(?::(\d+))?$/
+
+/** @internal */
+export const normalizeSlashPath = (filePath: string): string => filePath.replace(/\\/g, "/")
+
+/** @internal */
+export const extractCallSiteFile = (raw: string | undefined): string | undefined => {
+  if (raw === undefined) return undefined
+  const cleaned = raw.trim().replace(/^at\s+/, "")
+  if (cleaned.length === 0 || cleaned === "<unknown>") return undefined
+  const paren = CALL_SITE_PAREN_RE.exec(cleaned)
+  let filePath = paren !== null ? paren[1]!.trim() : CALL_SITE_BARE_RE.exec(cleaned)?.[1]?.trim()
+  if (filePath === undefined || filePath.length === 0) return undefined
+  if (filePath.startsWith("node:") || filePath === "<anonymous>") return undefined
+  if (filePath.startsWith("file://")) {
+    try {
+      const url = new URL(filePath)
+      let pathname = decodeURIComponent(url.pathname)
+      if (/^\/[A-Za-z]:\//.test(pathname)) {
+        pathname = pathname.slice(1)
+      }
+      filePath = pathname
+    } catch {
+      filePath = filePath.slice("file://".length)
+    }
+  }
+  return normalizeSlashPath(filePath)
+}
+
+/** @internal */
+export type RunnerStepKind = "step" | "play"
+
+/** @internal */
+export interface RunnerHooks {
+  readonly withStep: <A, E, R>(
+    meta: {
+      readonly kind: RunnerStepKind
+      readonly label: string
+      readonly callSite?: string | undefined
+    },
+    effect: Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R>
+  readonly onPlayStep: (record: StepRecord, callSite: string | undefined) => void
+  readonly trackPendingOp: (kind: "play-step", label: string, callSite: string) => number
+  readonly settlePendingOp: (id: number) => void
+  readonly recordCheck: (label: string) => void
+  readonly onPlayFailure: (
+    ctx: FailureHookContext,
+    page: Page.Page
+  ) => Effect.Effect<void>
+}
+
+/** @internal */
+export const RunnerHooksRef: Context.Reference<RunnerHooks | undefined> = Context.Reference<
+  RunnerHooks | undefined
+>("kurogo/testing/internal/RunnerHooks", {
+  defaultValue: () => undefined
+})
+
+/** @internal */
+export const recordCheckEffect = (label: string): Effect.Effect<void> =>
+  Effect.flatMap(RunnerHooksRef, (hooks) => {
+    if (hooks !== undefined) {
+      hooks.recordCheck(label)
+    }
+    return Effect.void
+  })
 
 /** @internal */
 export const callSite = (fn: Function): Error => {
@@ -295,6 +391,7 @@ export interface PlayRuntime {
   readonly nextStepIndex: () => number
   readonly setLastFailure: (failure: LastFailure | undefined) => void
   readonly getLastFailure: () => LastFailure | undefined
+  readonly runnerHooks: RunnerHooks | undefined
 }
 
 /** @internal */

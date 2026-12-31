@@ -262,6 +262,68 @@ layer(testLayer, { excludeTestServices: true })("TodoItem", (it) => {
 
 You can also call `Workbench.open(pool, target, { url })` inline or `Workbench.fromPool(pool, url)` without `Workbench.layer`, pass a `"<Component>/<key>"` string to avoid importing browser-only `.cases.ts` files in Node, or set `bare: false` / `waitForReady: false` (paired with `Workbench.readyLocator`) when testing the DevTools overlay or held view transitions. Note that `DevToolsVite.plugin` does not apply when `process.env.VITEST` is set; run Vite outside Vitest or override its `apply` hook if starting it inside a test suite.
 
+## Built-in test runner (`kurogo/testing`)
+
+If you prefer not to manage browser lifecycles and timeouts through Vitest hooks, `kurogo/testing` includes a built-in Effect test runner. Declare your app server and browser pools once, control plain `Layer` setup right on `Spec` (`Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`, `Spec.beforeEach`, `Spec.forEach`), get fresh isolated pages per test and per retry, run the same specs across multiple browsers, and automatically capture screenshots and server logs on failure.
+
+```ts
+import { NodeRuntime, NodeServices } from "@effect/platform-node"
+import { Effect } from "effect"
+import * as Socket from "effect/socket/Socket"
+import { Locator } from "kurogo"
+import { AppServer, Play, PlayFixture, Runner, Spec } from "kurogo/testing"
+
+const appServer = AppServer.command("app/Vite", {
+  command: "pnpm",
+  args: ["vite", "--port", "0"],
+  ready: { _tag: "LogUrl", pattern: /Local:\s+(https?:\/\/\S+)/ }
+})
+
+const checkoutPlay = PlayFixture.open({
+  url: "/checkout",
+  failOnPageError: true,
+  viewport: { width: 1280, height: 800 }
+})
+
+const checkoutSpec = Spec.suite("checkout", [
+  Spec.test("displays order button", () =>
+    Effect.gen(function*() {
+      const play = yield* Play.Play
+      yield* play.expect(Locator.role("button", { name: "Place order" })).toBeVisible()
+    }))
+]).pipe(Spec.provide(checkoutPlay))
+
+const chromium = PlayFixture.chromium({
+  sandbox: !process.env.CI,
+  max: 2,
+  maxPagesPerBrowser: 4
+})
+
+const firefox = PlayFixture.firefox({
+  max: 2,
+  maxPagesPerBrowser: 4
+})
+
+const plan = Runner.plan({
+  specs: checkoutSpec.pipe(
+    Spec.matrix({ chromium, firefox }, { tagPrefix: "browser" }),
+    Spec.provide(appServer)
+  ),
+  artifactsDir: ".test-artifacts",
+  defaultArtifactPolicy: "on-failure"
+})
+
+NodeRuntime.runMain(
+  Runner.runCli(plan).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.provide(Socket.layerWebSocketConstructorGlobal),
+    Effect.asVoid
+  )
+)
+```
+
+Run the suite directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for `Spec` lifecycles, fixtures, `Spec.matrix`, CLI options, and unit/property testing.
+
 ## Browsers and raw protocol access
 
 Concrete browser launchers and connectors live under `kurogo/browsers` (or individual subpaths like `kurogo/browsers/Chromium`):
@@ -338,13 +400,19 @@ const setTokyoTimezone = (page: Page.Page) =>
 
 ### `kurogo/testing`
 
-| Module      | Purpose                                                                |
-| ----------- | ---------------------------------------------------------------------- |
-| `Play`      | Scoped test cursor with transcripts, failure snapshots, and end-checks |
-| `Expect`    | Standalone auto-retrying web assertions and `Effect`-aware `poll`      |
-| `Network`   | `Schema`-typed request definitions and `HeldRequest` handles           |
-| `Dialogs`   | Dialog matchers and actions for test expectations                      |
-| `Workbench` | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor |
+| Module        | Purpose                                                                                                                                      |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Play`        | Scoped test cursor with transcripts, failure snapshots, and end-checks                                                                       |
+| `Expect`      | Standalone auto-retrying web assertions and `Effect`-aware `poll`                                                                            |
+| `Network`     | `Schema`-typed request definitions and `HeldRequest` handles                                                                                 |
+| `Dialogs`     | Dialog matchers and actions for test expectations                                                                                            |
+| `Workbench`   | Mounts `effect/ui` `Case`s served by `DevToolsVite` as a `Play` cursor                                                                       |
+| `Spec`        | Tests, suites, plain `Layer`/Effect lifecycles (`provideShared`, `provideEach`, `beforeAll`, `beforeEach`, `forEach`), `matrix`, and options |
+| `Fixture`     | Runner-aware fixtures with explicit lifetimes, slot limits, `override`, and `TestClock`/`TestConsole`                                        |
+| `AppServer`   | Managed app servers (`command`, `inProcess`, `external`) with readiness checks and log capture                                               |
+| `PlayFixture` | Reusable `Play` presets, `Workbench` fixtures, and Chromium/Firefox/TinyBrowser pools                                                        |
+| `Reporter`    | Terminal, JSON, silent, and custom test reporters                                                                                            |
+| `Runner`      | Test plans (`Runner.plan`), CLI entrypoint, and programmatic execution                                                                       |
 
 ### Protocol & client subpaths
 

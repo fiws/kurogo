@@ -27,6 +27,9 @@
     "blood-browser",
     "automation"
   ],
+  "bin": {
+    "kurogo": "./src/bin.ts"
+  },
   "sideEffects": [],
   "exports": {
     "./package.json": "./package.json",
@@ -38,6 +41,7 @@
     "./cdp": "./src/cdp/index.ts",
     "./cdp-protocol": "./src/cdp-protocol/index.ts",
     "./*": "./src/*.ts",
+    "./bin": null,
     "./internal/*": null,
     "./testing/internal/*": null,
     "./index": null,
@@ -53,6 +57,9 @@
   ],
   "publishConfig": {
     "access": "public",
+    "bin": {
+      "kurogo": "./dist/bin.js"
+    },
     "exports": {
       "./package.json": "./package.json",
       ".": "./dist/index.js",
@@ -63,6 +70,7 @@
       "./cdp": "./dist/cdp/index.js",
       "./cdp-protocol": "./dist/cdp-protocol/index.js",
       "./*": "./dist/*.js",
+      "./bin": null,
       "./internal/*": null,
       "./testing/internal/*": null,
       "./index": null,
@@ -76,10 +84,17 @@
     "prepack": "node -e \"if(!/^pnpm\\//.test(process.env.npm_config_user_agent||'')){console.error('Use pnpm pack/publish to resolve catalog: peerDependencies');process.exit(1)}\" && pnpm -w run readme:check && pnpm clean && pnpm build"
   },
   "peerDependencies": {
+    "@effect/platform-node": "catalog:",
     "effect": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "@effect/platform-node": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@context-dot-dev/blood-browser": "^0.1.1",
+    "@effect/platform-node": "catalog:",
     "effect": "catalog:",
     "tinybrowser": "^0.0.17"
   }
