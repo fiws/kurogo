@@ -41,7 +41,7 @@
 
   --shadow-popup: 0 20px 48px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.06);
   --shadow-drawer: 0 12px 32px rgba(9, 9, 11, 0.18);
-  --preview-delay: 700ms;
+  --preview-delay: 450ms;
 
   color-scheme: light;
 }
