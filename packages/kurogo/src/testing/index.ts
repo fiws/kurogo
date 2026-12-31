@@ -8,7 +8,7 @@
 
 /**
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export * as AppServer from "./AppServer.ts"
 
@@ -26,7 +26,7 @@ export * as Expect from "./Expect.ts"
 
 /**
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export * as Fixture from "./Fixture.ts"
 
@@ -44,31 +44,31 @@ export * as Play from "./Play.ts"
 
 /**
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export * as PlayFixture from "./PlayFixture.ts"
 
 /**
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export * as Reporter from "./Reporter.ts"
 
 /**
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export * as Runner from "./Runner.ts"
 
 /**
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export * as Spec from "./Spec.ts"
 
 /**
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export * as TernReporter from "./TernReporter.ts"
 

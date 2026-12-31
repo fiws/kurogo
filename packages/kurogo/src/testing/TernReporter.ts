@@ -17,7 +17,7 @@
  *
  * @see https://docs.stencil.so/tern/protocol/sdks.html
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
@@ -38,7 +38,7 @@ const textDecoder = new TextDecoder()
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type TspVerb = "q" | "o" | "f" | "b" | "s" | "x"
 
@@ -47,7 +47,7 @@ export type TspVerb = "q" | "o" | "f" | "b" | "s" | "x"
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface EncodeFrameOptions {
   readonly apcLimit?: number | undefined
@@ -60,7 +60,7 @@ export interface EncodeFrameOptions {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface TernReporterOptions {
   /**
@@ -194,7 +194,7 @@ const formatParams = (params?: Readonly<Record<string, string>>): string => {
  *
  * @stability experimental
  * @category encoding
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const encodeMessage = (
   verb: TspVerb,
@@ -220,7 +220,7 @@ export const encodeMessage = (
  *
  * @stability experimental
  * @category encoding
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const encodeOpen = (payload: {
   readonly id: string
@@ -238,7 +238,7 @@ export const encodeOpen = (payload: {
  *
  * @stability experimental
  * @category encoding
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const encodeStylesheet = (
   sf: string,
@@ -267,7 +267,7 @@ const DEFAULT_SURFACE_CSS = [
  *
  * @stability experimental
  * @category encoding
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const encodeFrame = (
   sf: string,
@@ -281,7 +281,7 @@ export const encodeFrame = (
  *
  * @stability experimental
  * @category encoding
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const encodeClose = (
   id: string,
@@ -312,7 +312,7 @@ const getCwd = (): string | undefined => {
  *
  * @stability experimental
  * @category detection
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isAvailable = (
   env: Readonly<Record<string, string | undefined>> = getRuntimeProcess()?.env ?? {}
@@ -1322,7 +1322,7 @@ const makeLiveBannerContent = (
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const layer = (
   options?: TernReporterOptions | undefined
@@ -2413,7 +2413,7 @@ export const layer = (
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const auto = (
   options?: TernReporterOptions | undefined

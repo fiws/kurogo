@@ -47,7 +47,7 @@
  * ```
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import * as Console from "effect/Console"
 import type * as Duration from "effect/Duration"
@@ -80,7 +80,7 @@ import type * as Spec from "./Spec.ts"
  *
  * @stability experimental
  * @category type IDs
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const RunPlanTypeId = "~kurogo/testing/Runner/RunPlan" as const
 
@@ -89,7 +89,7 @@ export const RunPlanTypeId = "~kurogo/testing/Runner/RunPlan" as const
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface RunPlan<out RPlatform = never> extends Pipeable.Pipeable, Inspectable.Inspectable {
   readonly [RunPlanTypeId]: {
@@ -103,7 +103,7 @@ export interface RunPlan<out RPlatform = never> extends Pipeable.Pipeable, Inspe
  *
  * @stability experimental
  * @category type IDs
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const RunnerConfigTypeId = "~kurogo/testing/Runner/RunnerConfig" as const
 
@@ -113,7 +113,7 @@ export const RunnerConfigTypeId = "~kurogo/testing/Runner/RunnerConfig" as const
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type DefaultCliPlatformServices =
   | ChildProcessSpawner.ChildProcessSpawner
@@ -131,7 +131,7 @@ export type DefaultCliPlatformServices =
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface ManifestConfig {
   /** Output manifest path resolved relative to `kurogo.config.ts` (e.g. `"test/specs.gen.ts"`). */
@@ -149,7 +149,7 @@ export interface ManifestConfig {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface RunnerConfig<
   out RPlatform = never,
@@ -173,7 +173,7 @@ export interface RunnerConfig<
  *
  * @stability experimental
  * @category guards
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isRunnerConfig = (u: unknown): u is RunnerConfig<unknown, unknown, unknown> =>
   Predicate.hasProperty(u, RunnerConfigTypeId)
@@ -188,7 +188,7 @@ export const isRunnerConfig = (u: unknown): u is RunnerConfig<unknown, unknown, 
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const defineConfig: {
   <
@@ -242,7 +242,7 @@ export const defineConfig: {
  *
  * @stability experimental
  * @category guards
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isRunPlan = (u: unknown): u is RunPlan<unknown> => Predicate.hasProperty(u, RunPlanTypeId)
 
@@ -273,7 +273,7 @@ const RunPlanProto = {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type WorkerEntry =
   | {
@@ -297,7 +297,7 @@ export type WorkerEntry =
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface RunOptions {
   /** Case-insensitive substring filter(s) matched against `"Suite > Test"` (OR when multiple). */
@@ -329,7 +329,7 @@ export interface RunOptions {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface CliOptions extends RunOptions {
   /** Emit machine-readable JSON output (`RunReport` or `ListReport`). */
@@ -347,7 +347,7 @@ export interface CliOptions extends RunOptions {
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const ListedTest = Schema.Struct({
   id: Schema.String,
@@ -364,7 +364,7 @@ export const ListedTest = Schema.Struct({
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ListedTest = typeof ListedTest.Type
 
@@ -374,7 +374,7 @@ export type ListedTest = typeof ListedTest.Type
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const ListReport = Schema.Struct({
   total: Schema.Int,
@@ -388,7 +388,7 @@ export const ListReport = Schema.Struct({
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ListReport = typeof ListReport.Type
 
@@ -398,7 +398,7 @@ export type ListReport = typeof ListReport.Type
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type PlanSpecsInput = Spec.Spec.Any | ReadonlyArray<Spec.Spec.Any>
 
@@ -417,7 +417,7 @@ type PlanSpecsRequirements<S extends PlanSpecsInput> = S extends ReadonlyArray<S
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const plan = <const Specs extends PlanSpecsInput>(config: {
   readonly specs: Specs
@@ -455,7 +455,7 @@ const collapseMulti = (values: ReadonlyArray<string>): string | ReadonlyArray<st
  *
  * @stability experimental
  * @category cli
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const formatHelp = (): string =>
   [
@@ -485,7 +485,7 @@ export const formatHelp = (): string =>
  *
  * @stability experimental
  * @category cli
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   const filters: Array<string> = []
@@ -705,7 +705,7 @@ const withDefaultCwd = (options: RunOptions | undefined): Planner.RunOptionsInte
  *
  * @stability experimental
  * @category execution
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const list = <RPlatform>(
   runPlan: RunPlan<RPlatform>,
@@ -718,7 +718,7 @@ export const list = <RPlatform>(
  *
  * @stability experimental
  * @category execution
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const run = <RPlatform>(
   runPlan: RunPlan<RPlatform>,
@@ -738,7 +738,7 @@ export const run = <RPlatform>(
  *
  * @stability experimental
  * @category execution
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const stream = <RPlatform>(
   runPlan: RunPlan<RPlatform>,
@@ -840,7 +840,7 @@ const readDefaultScriptWorkerEntry = (
  *
  * @stability experimental
  * @category cli
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep = never>(
   runPlan: RunPlan<RPlatform>,

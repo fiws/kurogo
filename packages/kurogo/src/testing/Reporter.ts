@@ -36,7 +36,7 @@
  * ```
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import * as Console from "effect/Console"
 import * as Context from "effect/Context"
@@ -54,7 +54,7 @@ import * as Play from "./Play.ts"
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const FixtureTier = Schema.Literals(["global", "worker", "suite", "test", "attempt"])
 
@@ -63,7 +63,7 @@ export const FixtureTier = Schema.Literals(["global", "worker", "suite", "test",
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type FixtureTier = Fixture.Tier
 
@@ -72,7 +72,7 @@ export type FixtureTier = Fixture.Tier
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const FailurePhase = Schema.Literals([
   "pre-run",
@@ -88,7 +88,7 @@ export const FailurePhase = Schema.Literals([
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type FailurePhase = typeof FailurePhase.Type
 
@@ -97,7 +97,7 @@ export type FailurePhase = typeof FailurePhase.Type
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const ArtifactRef = Schema.Struct({
   name: Schema.String,
@@ -111,7 +111,7 @@ export const ArtifactRef = Schema.Struct({
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ArtifactRef = typeof ArtifactRef.Type
 
@@ -120,7 +120,7 @@ export type ArtifactRef = typeof ArtifactRef.Type
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface StepNode {
   readonly kind: "step" | "play"
@@ -136,7 +136,7 @@ export interface StepNode {
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const StepNode: Schema.Codec<StepNode> = Schema.Struct({
   kind: Schema.Literals(["step", "play"]),
@@ -152,7 +152,7 @@ export const StepNode: Schema.Codec<StepNode> = Schema.Struct({
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const InvariantReason = Schema.Union([
   Schema.Struct({
@@ -194,7 +194,7 @@ export const InvariantReason = Schema.Union([
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type InvariantReason = typeof InvariantReason.Type
 
@@ -203,7 +203,7 @@ export type InvariantReason = typeof InvariantReason.Type
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const TestFailure = Schema.Union([
   Schema.Struct({
@@ -299,7 +299,7 @@ export const TestFailure = Schema.Union([
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type TestFailure = typeof TestFailure.Type
 
@@ -308,7 +308,7 @@ export type TestFailure = typeof TestFailure.Type
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const FailedAttempt = Schema.Struct({
   attempt: Schema.Int,
@@ -323,7 +323,7 @@ export const FailedAttempt = Schema.Struct({
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type FailedAttempt = typeof FailedAttempt.Type
 
@@ -333,7 +333,7 @@ export type FailedAttempt = typeof FailedAttempt.Type
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const TestResult = Schema.Struct({
   id: Schema.String,
@@ -360,7 +360,7 @@ export const TestResult = Schema.Struct({
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type TestResult = typeof TestResult.Type
 
@@ -369,7 +369,7 @@ export type TestResult = typeof TestResult.Type
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const RunReport = Schema.Struct({
   passed: Schema.Int,
@@ -390,7 +390,7 @@ export const RunReport = Schema.Struct({
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type RunReport = typeof RunReport.Type
 
@@ -400,7 +400,7 @@ export type RunReport = typeof RunReport.Type
  *
  * @stability experimental
  * @category schemas
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const RunnerEvent = Schema.Union([
   Schema.Struct({
@@ -449,7 +449,7 @@ export const RunnerEvent = Schema.Union([
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type RunnerEvent = typeof RunnerEvent.Type
 
@@ -458,7 +458,7 @@ export type RunnerEvent = typeof RunnerEvent.Type
  *
  * @stability experimental
  * @category services
- * @since 0.1.0
+ * @since 0.4.0
  */
 export class TestReporter extends Context.Service<TestReporter, {
   readonly onEvent: (event: RunnerEvent) => Effect.Effect<void>
@@ -473,7 +473,7 @@ const OSC_7501_VALUE_RE = /[^A-Za-z0-9_.,+/-]+/g
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error" | "clear"
 
@@ -482,7 +482,7 @@ export type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "erro
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface ProgramStatusPayload {
   /** Current execution state of the program. */
@@ -506,7 +506,7 @@ export interface ProgramStatusPayload {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface ProgramStatusOptions {
   /**
@@ -533,7 +533,7 @@ const sanitizeOscValue = (value: string): string => value.trim().replace(OSC_750
  *
  * @stability experimental
  * @category encoding
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const encodeProgramStatus = (payload: ProgramStatusPayload): string => {
   const parts: Array<string> = [`state=${payload.state}`]
@@ -613,7 +613,7 @@ interface ProgramStatusStateRef {
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const programStatus = (
   options?: ProgramStatusOptions | undefined
@@ -762,7 +762,7 @@ export const programStatus = (
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface TerminalOptions {
   /**
@@ -796,7 +796,7 @@ export interface TerminalOptions {
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const terminalWith = (
   options?: TerminalOptions | undefined
@@ -824,7 +824,7 @@ export const terminalWith = (
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const terminal: Layer.Layer<TestReporter> = terminalWith()
 
@@ -836,7 +836,7 @@ const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(RunReport, { sp
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const json: Layer.Layer<TestReporter> = Layer.succeed(
   TestReporter,
@@ -853,7 +853,7 @@ export const json: Layer.Layer<TestReporter> = Layer.succeed(
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const silent: Layer.Layer<TestReporter> = Layer.succeed(
   TestReporter,
@@ -869,7 +869,7 @@ export const silent: Layer.Layer<TestReporter> = Layer.succeed(
  *
  * @stability experimental
  * @category reporters
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const composite = <
   const Reporters extends ReadonlyArray<Layer.Layer<TestReporter, unknown, unknown>>

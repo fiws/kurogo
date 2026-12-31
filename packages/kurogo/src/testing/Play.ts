@@ -266,7 +266,7 @@ export const isPlay = (u: unknown): u is Play => Predicate.hasProperty(u, PlayTy
  *
  * @stability experimental
  * @category services
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const Play: Context.Service<Play, Play> = Context.Service<Play>(
   "kurogo/testing/Play"

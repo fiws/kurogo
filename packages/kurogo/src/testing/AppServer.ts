@@ -34,7 +34,7 @@
  * ```
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import * as Cause from "effect/Cause"
 import * as Context from "effect/Context"
@@ -73,7 +73,7 @@ const FORCE_KILL_REAP_HEADROOM_MS = 1250
  *
  * @stability experimental
  * @category type IDs
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const ServerStartupErrorTypeId = "~kurogo/testing/AppServer/ServerStartupError" as const
 
@@ -84,7 +84,7 @@ export const ServerStartupErrorTypeId = "~kurogo/testing/AppServer/ServerStartup
  *
  * @stability experimental
  * @category services
- * @since 0.1.0
+ * @since 0.4.0
  */
 export class AppServer extends Context.Service<AppServer, {
   readonly url: string
@@ -98,7 +98,7 @@ export class AppServer extends Context.Service<AppServer, {
  *
  * @stability experimental
  * @category errors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
   "kurogo/testing/AppServer/ServerStartupError"
@@ -132,7 +132,7 @@ export class ServerStartupError extends Schema.TaggedError<ServerStartupError>(
  *
  * @stability experimental
  * @category guards
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isServerStartupError = (u: unknown): u is ServerStartupError =>
   Predicate.hasProperty(u, ServerStartupErrorTypeId)
@@ -143,7 +143,7 @@ export const isServerStartupError = (u: unknown): u is ServerStartupError =>
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ReadinessProbe =
   | {
@@ -213,7 +213,7 @@ const hydrateAppServerFromRpc = (
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface CommandServerOptions<R = never, T extends Fixture.Tier = "global"> {
   readonly command: string
@@ -331,7 +331,7 @@ const formatHttpAddress = (address: HttpServer.HttpServer["Service"]["address"])
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const inProcess: {
   <E, R>(
@@ -447,7 +447,7 @@ export const inProcess: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const command: {
   <R = never>(
@@ -696,7 +696,7 @@ export const command: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const external = (
   id: string,

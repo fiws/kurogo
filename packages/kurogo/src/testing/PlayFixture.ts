@@ -49,7 +49,7 @@
  * ```
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import * as Effect from "effect/Effect"
 import type * as FileSystem from "effect/FileSystem"
@@ -106,7 +106,7 @@ type PlayOptionsR<O> = O extends unknown ? ExtractRoutesR<O> | ExtractDialogsR<O
  *
  * @stability experimental
  * @category type IDs
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const PlayPresetTypeId = Ast.PlayPresetTypeId
 
@@ -116,7 +116,7 @@ export const PlayPresetTypeId = Ast.PlayPresetTypeId
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
 
@@ -129,7 +129,7 @@ export type ArtifactPolicy = "off" | "on-failure" | "on-retry" | "always"
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface PlayPreset<out R = never>
   extends Fixture.Fixture<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">
@@ -148,7 +148,7 @@ export interface PlayPreset<out R = never>
  *
  * @stability experimental
  * @category guards
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isPlayPreset = (u: unknown): u is PlayPreset<unknown> => Predicate.hasProperty(u, PlayPresetTypeId)
 
@@ -188,7 +188,7 @@ const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/testing/Pl
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const open: {
   (): PlayPreset<never>
@@ -223,7 +223,7 @@ export const open: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const page = (
   options?: BrowserContext.ContextOptions | undefined
@@ -256,7 +256,7 @@ export const page = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const workbench: {
   <C extends Case.AnyComponent = Case.AnyComponent>(
@@ -309,7 +309,7 @@ export const workbench: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const workbenchUrl = (
   url: string,
@@ -340,7 +340,7 @@ export const workbenchUrl = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const workbenchFromServer = <E, In, T extends "global" | "worker" | "suite">(
   server: Fixture.Fixture<AppServer.AppServer, E, In, T, "any" | "live">,
@@ -421,7 +421,7 @@ const makeBrowserPoolFixture = <In>(
  *
  * @stability experimental
  * @category browsers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const chromium = (
   options?: (Chromium.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolFixtureOptions) | undefined
@@ -447,7 +447,7 @@ export const chromium = (
  *
  * @stability experimental
  * @category browsers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const firefox = (
   options?: (Firefox.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolFixtureOptions) | undefined
@@ -473,7 +473,7 @@ export const firefox = (
  *
  * @stability experimental
  * @category browsers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const tinyBrowser = (
   options?: (TinyBrowser.LaunchOptions & BrowserPool.PoolOptions & BrowserPoolFixtureOptions) | undefined
@@ -499,7 +499,7 @@ export const tinyBrowser = (
  *
  * @stability experimental
  * @category combinators
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const withAppServer: {
   <E, In, T extends "global" | "worker" | "suite">(

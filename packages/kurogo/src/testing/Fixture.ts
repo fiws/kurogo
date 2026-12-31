@@ -48,7 +48,7 @@
  * ```
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
@@ -74,7 +74,7 @@ import * as Ast from "./internal/ast.ts"
  *
  * @stability experimental
  * @category type IDs
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const FixtureTypeId = Ast.FixtureTypeId
 
@@ -90,7 +90,7 @@ export const FixtureTypeId = Ast.FixtureTypeId
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type Tier = "global" | "worker" | "suite" | "test" | "attempt"
 
@@ -99,7 +99,7 @@ export type Tier = "global" | "worker" | "suite" | "test" | "attempt"
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type AllowedUpstream<T extends Tier> = T extends "global" ? "global"
   : T extends "worker" ? "global" | "worker"
@@ -115,7 +115,7 @@ export type AllowedUpstream<T extends Tier> = T extends "global" ? "global"
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface WorkerInfo {
   readonly index: number
@@ -131,7 +131,7 @@ export interface WorkerInfo {
  *
  * @stability experimental
  * @category services
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const WorkerInfo: Context.Reference<WorkerInfo> = Context.Reference<WorkerInfo>(
   "kurogo/testing/WorkerInfo",
@@ -145,7 +145,7 @@ export const WorkerInfo: Context.Reference<WorkerInfo> = Context.Reference<Worke
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type NarrowerTier<A extends Tier, B extends Tier> = A extends infer TA extends Tier
   ? B extends infer TB extends Tier ? [TA] extends [AllowedUpstream<TB>] ? TB : TA
@@ -158,7 +158,7 @@ export type NarrowerTier<A extends Tier, B extends Tier> = A extends infer TA ex
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type TierOrder<Upstream extends Tier, Downstream extends Tier> = [
   Downstream extends infer D extends Tier ? [Upstream] extends [AllowedUpstream<D>] ? never : D
@@ -173,7 +173,7 @@ export type TierOrder<Upstream extends Tier, Downstream extends Tier> = [
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ClockMode = "any" | "live" | "virtual"
 
@@ -183,7 +183,7 @@ export type ClockMode = "any" | "live" | "virtual"
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type MergeClock<A extends ClockMode, B extends ClockMode> =
   ("virtual" extends B ? ("live" extends A ? true : false) : false) extends true ? never
@@ -200,7 +200,7 @@ export type MergeClock<A extends ClockMode, B extends ClockMode> =
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ClockCompat<A extends ClockMode, B extends ClockMode> = [MergeClock<A, B>] extends [never] ? {
     readonly __clockError:
@@ -214,7 +214,7 @@ export type ClockCompat<A extends ClockMode, B extends ClockMode> = [MergeClock<
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type ResourceCapacity =
   | { readonly _tag: "Unbounded" }
@@ -226,7 +226,7 @@ export type ResourceCapacity =
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface FixtureOptions<C extends ClockMode = "any"> {
   /** Clock domain required by this fixture. Defaults to `"any"`. */
@@ -245,7 +245,7 @@ export interface FixtureOptions<C extends ClockMode = "any"> {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface Fixture<
   in Out,
@@ -271,14 +271,14 @@ export interface Fixture<
  * Utility types for extracting components of a {@link Fixture}.
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export declare namespace Fixture {
   /**
    * Any fixture regardless of service types.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Any = Fixture<never, unknown, unknown, Tier, ClockMode>
 
@@ -286,7 +286,7 @@ export declare namespace Fixture {
    * Services provided by `F` (distributive over unions, `never` on `never`).
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Out<F> = F extends Fixture<infer O, unknown, unknown, Tier, ClockMode> ? O : never
 
@@ -294,7 +294,7 @@ export declare namespace Fixture {
    * Typed layer construction errors of `F`.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Error<F> = F extends Fixture<never, infer E, unknown, Tier, ClockMode> ? E : never
 
@@ -302,7 +302,7 @@ export declare namespace Fixture {
    * Services required by `F`.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type In<F> = F extends Fixture<never, unknown, infer I, Tier, ClockMode> ? I : never
 
@@ -310,7 +310,7 @@ export declare namespace Fixture {
    * Lifecycle tier of `F`.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type TierOf<F> = F extends Fixture<never, unknown, unknown, infer T, ClockMode> ? T : never
 
@@ -318,7 +318,7 @@ export declare namespace Fixture {
    * Clock domain of `F`.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type ClockOf<F> = F extends Fixture<never, unknown, unknown, Tier, infer C> ? C : never
 }
@@ -329,7 +329,7 @@ export declare namespace Fixture {
  *
  * @stability experimental
  * @category type IDs
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const FixtureOverrideTypeId = "~kurogo/testing/FixtureOverride" as const
 
@@ -339,7 +339,7 @@ export const FixtureOverrideTypeId = "~kurogo/testing/FixtureOverride" as const
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface FixtureOverride<
   in Out,
@@ -357,14 +357,14 @@ export interface FixtureOverride<
  * Utility types for extracting components of a {@link FixtureOverride}.
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export declare namespace FixtureOverride {
   /**
    * Any fixture override regardless of service types.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Any = FixtureOverride<never, unknown, unknown, Tier, ClockMode>
 
@@ -372,7 +372,7 @@ export declare namespace FixtureOverride {
    * Services provided by the overridden target.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Out<O> = O extends FixtureOverride<infer Out, unknown, unknown, Tier, ClockMode> ? Out : never
 
@@ -380,7 +380,7 @@ export declare namespace FixtureOverride {
    * Typed layer construction errors of the replacement.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Error<O> = O extends FixtureOverride<never, infer E, unknown, Tier, ClockMode> ? E : never
 
@@ -388,7 +388,7 @@ export declare namespace FixtureOverride {
    * Services required by the replacement layer.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type In<O> = O extends FixtureOverride<never, unknown, infer In, Tier, ClockMode> ? In : never
 
@@ -396,7 +396,7 @@ export declare namespace FixtureOverride {
    * Lifecycle tier of the overridden target.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type TierOf<O> = O extends FixtureOverride<never, unknown, unknown, infer T, ClockMode> ? T : never
 
@@ -404,7 +404,7 @@ export declare namespace FixtureOverride {
    * Clock domain of the overridden target.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type ClockOf<O> = O extends FixtureOverride<never, unknown, unknown, Tier, infer C> ? C : never
 }
@@ -414,7 +414,7 @@ export declare namespace FixtureOverride {
  *
  * @stability experimental
  * @category guards
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isFixture = (u: unknown): u is Fixture.Any => Predicate.hasProperty(u, FixtureTypeId)
 
@@ -423,7 +423,7 @@ export const isFixture = (u: unknown): u is Fixture.Any => Predicate.hasProperty
  *
  * @stability experimental
  * @category guards
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isFixtureOverride = (u: unknown): u is FixtureOverride.Any =>
   Predicate.hasProperty(u, FixtureOverrideTypeId)
@@ -455,7 +455,7 @@ export const isFixtureOverride = (u: unknown): u is FixtureOverride.Any =>
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const global: {
   <
@@ -568,7 +568,7 @@ export const global: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const globalSetup: {
   <A, E = never, R = never>(
@@ -611,7 +611,7 @@ export const globalSetup: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const globalRpc: {
   <
@@ -721,7 +721,7 @@ export const globalRpc: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const worker: {
   <Out, E = never, In = never>(
@@ -750,7 +750,7 @@ export const worker: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const suite: {
   <Out, E = never, In = never>(
@@ -780,7 +780,7 @@ export const suite: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const test: {
   <Out, E = never, In = never>(
@@ -810,7 +810,7 @@ export const test: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const attempt: {
   <Out, E = never, In = never>(
@@ -841,7 +841,7 @@ export const attempt: {
  *
  * @stability experimental
  * @category combinators
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const provide: {
   <OutUp, EUp, InUp, TUp extends Tier, CUp extends ClockMode>(
@@ -895,7 +895,7 @@ export const provide: {
  *
  * @stability experimental
  * @category combinators
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const provideMerge: {
   <OutUp, EUp, InUp, TUp extends Tier, CUp extends ClockMode>(
@@ -958,7 +958,7 @@ export const provideMerge: {
  *
  * @stability experimental
  * @category combinators
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const override: {
   <
@@ -1062,7 +1062,7 @@ export const override: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const testClock = (
   options?: TestClock.TestClock.Options | undefined
@@ -1080,7 +1080,7 @@ export const testClock = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const testConsole = (): Fixture<TestConsole.TestConsole, never, never, "attempt", "any"> =>
   Ast.makeTierFixture("attempt", "kurogo/testing/TestConsole", TestConsole.layer, { clock: "any" })
@@ -1115,7 +1115,7 @@ const downgradeVirtualClock = (node: Ast.FixtureInternal): Ast.FixtureInternal =
  *
  * @stability experimental
  * @category combinators
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const bridgeLiveClock = <Out, E, In, T extends Tier>(
   fixture: Fixture<Out, E, In, T, "virtual">

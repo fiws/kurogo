@@ -41,7 +41,7 @@
  * ```
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import type * as Arbitrary from "effect/Arbitrary"
 import type * as Duration from "effect/Duration"
@@ -66,7 +66,7 @@ import type * as Reporter from "./Reporter.ts"
  *
  * @stability experimental
  * @category type IDs
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const SpecTypeId = Ast.SpecTypeId
 
@@ -75,7 +75,7 @@ export const SpecTypeId = Ast.SpecTypeId
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface ProvideLayerOptions<CH extends Fixture.ClockMode = "any"> {
   /** Display label used in reporter output and failure messages. */
@@ -95,7 +95,7 @@ export interface ProvideLayerOptions<CH extends Fixture.ClockMode = "any"> {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface ProvideEachOptions<CH extends Fixture.ClockMode = "any"> extends ProvideLayerOptions<CH> {
   /**
@@ -121,7 +121,7 @@ type CheckEffectSuccess<A> = 0 extends 1 & A ? { readonly __bodyError: "Test Eff
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type TestBodyGuard<Ret> = 0 extends 1 & Ret ? { readonly __bodyError: "Test body must not return `any`" }
   : [Ret] extends [never] ? { readonly __bodyError: "Test body must return an Effect<void, E, R>" }
@@ -138,7 +138,7 @@ export type TestBodyGuard<Ret> = 0 extends 1 & Ret ? { readonly __bodyError: "Te
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type SyncTestBodyGuard<Ret> = 0 extends 1 & Ret ? { readonly __bodyError: "Test body must not return `any`" }
   : [Ret] extends [void] ? unknown
@@ -153,7 +153,7 @@ export type SyncTestBodyGuard<Ret> = 0 extends 1 & Ret ? { readonly __bodyError:
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface TestOptions {
   readonly timeout?: Duration.Input | undefined
@@ -174,7 +174,7 @@ export interface TestOptions {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface SuiteOptions {
   readonly timeout?: Duration.Input | undefined
@@ -196,7 +196,7 @@ export interface SuiteOptions {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface PropOptions extends TestOptions {
   readonly runs?: number | undefined
@@ -212,7 +212,7 @@ export interface PropOptions extends TestOptions {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type PropInput = Schema.Top | Arbitrary.Arbitrary<unknown>
 
@@ -221,7 +221,7 @@ export type PropInput = Schema.Top | Arbitrary.Arbitrary<unknown>
  *
  * @stability experimental
  * @category utility types
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type PropValue<I> = I extends Arbitrary.Arbitrary<infer A> ? A
   : I extends Schema.Top ? I["Type"]
@@ -233,7 +233,7 @@ export type PropValue<I> = I extends Arbitrary.Arbitrary<infer A> ? A
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface Spec<out R = never, out C extends Fixture.ClockMode = "any">
   extends Pipeable.Pipeable, Inspectable.Inspectable
@@ -249,14 +249,14 @@ export interface Spec<out R = never, out C extends Fixture.ClockMode = "any">
  * Utility types for inspecting {@link Spec} type parameters.
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 export declare namespace Spec {
   /**
    * Any `Spec` regardless of service requirements or clock mode.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Any = Spec<unknown, Fixture.ClockMode>
 
@@ -264,7 +264,7 @@ export declare namespace Spec {
    * Required Effect services `R` of `S`.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type Requirements<S> = S extends Spec<infer R, Fixture.ClockMode> ? R : never
 
@@ -272,7 +272,7 @@ export declare namespace Spec {
    * Static clock mode `C` of `S`.
    *
    * @category utility types
-   * @since 0.1.0
+   * @since 0.4.0
    */
   export type ClockOf<S> = S extends Spec<unknown, infer C> ? C : "any"
 }
@@ -282,7 +282,7 @@ export declare namespace Spec {
  *
  * @stability experimental
  * @category guards
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const isSpec = (u: unknown): u is Spec.Any => Predicate.hasProperty(u, SpecTypeId)
 
@@ -308,7 +308,7 @@ type GateClockCompat<ChildClock extends Fixture.ClockMode, FixtureClock extends 
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export type MatrixEntry = Fixture.Fixture.Any | Fixture.FixtureOverride.Any
 
@@ -317,7 +317,7 @@ export type MatrixEntry = Fixture.Fixture.Any | Fixture.FixtureOverride.Any
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface MatrixOptions {
   /** Prefix for branch tags (`${tagPrefix}:${key}`). Defaults to `"matrix"`. */
@@ -356,7 +356,7 @@ type NonEmptyEntries<Entries extends Readonly<Record<string, MatrixEntry>>> = [k
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const test = <Ret>(
   name: string,
@@ -383,7 +383,7 @@ export const test = <Ret>(
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const testSync = <Ret>(
   name: string,
@@ -407,7 +407,7 @@ export const testSync = <Ret>(
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const prop = <
   const Inputs extends readonly [PropInput, ...ReadonlyArray<PropInput>],
@@ -444,7 +444,7 @@ export const prop = <
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const propSync = <
   const Inputs extends readonly [PropInput, ...ReadonlyArray<PropInput>],
@@ -478,7 +478,7 @@ export const propSync = <
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const suite = <const Children extends ReadonlyArray<Spec.Any>>(
   name: string,
@@ -503,7 +503,7 @@ export const suite = <const Children extends ReadonlyArray<Spec.Any>>(
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const merge = <const Children extends ReadonlyArray<Spec.Any>>(
   children: Children & CheckChildrenClock<Spec.ClockOf<Children[number]>>
@@ -526,7 +526,7 @@ export const merge = <const Children extends ReadonlyArray<Spec.Any>>(
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const each: {
   <const Row, R>(
@@ -580,7 +580,7 @@ export const each: {
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const provide: {
   <Out, E, In, T extends Fixture.Tier, CH extends Fixture.ClockMode>(
@@ -638,7 +638,7 @@ const wrapInlineLayer = (
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const provideShared: {
   <Out, E, In>(
@@ -692,7 +692,7 @@ export const provideShared: {
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const provideEach: {
   <Out, E, In>(
@@ -751,7 +751,7 @@ export const provideEach: {
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const beforeAll: {
   <A, E, REff>(
@@ -807,7 +807,7 @@ export const beforeAll: {
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const beforeEach: {
   <A, E, REff>(
@@ -871,7 +871,7 @@ export const beforeEach: {
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const forEach: {
   <R, A, E2, R2, C extends Fixture.ClockMode = "any">(
@@ -905,7 +905,7 @@ export const forEach: {
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const override: {
   <
@@ -995,7 +995,7 @@ export const override: {
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const matrix: {
   <const Entries extends Readonly<Record<string, MatrixEntry>>>(
@@ -1076,7 +1076,7 @@ const wrapTransform = <R, C extends Fixture.ClockMode>(
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const timeout: {
   (duration: Duration.Input): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1092,7 +1092,7 @@ export const timeout: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const teardownTimeout: {
   (duration: Duration.Input): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1111,7 +1111,7 @@ export const teardownTimeout: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const retry: {
   (policy: number | Schedule.Schedule<unknown, Reporter.TestFailure, unknown>): <R, C extends Fixture.ClockMode>(
@@ -1139,7 +1139,7 @@ export const retry: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const tag: {
   (...tags: ReadonlyArray<string>): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1156,7 +1156,7 @@ export const tag: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const only = <R, C extends Fixture.ClockMode>(self: Spec<R, C>): Spec<R, C> =>
   wrapTransform(self, { _tag: "Only" })
@@ -1166,7 +1166,7 @@ export const only = <R, C extends Fixture.ClockMode>(self: Spec<R, C>): Spec<R, 
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const skip: {
   (reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1182,7 +1182,7 @@ export const skip: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const skipForTag: {
   (tagName: string, reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1198,7 +1198,7 @@ export const skipForTag: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const skipIf: {
   (predicate: () => boolean, reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1214,7 +1214,7 @@ export const skipIf: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const sequential = <R, C extends Fixture.ClockMode>(self: Spec<R, C>): Spec<R, C> =>
   wrapTransform(self, { _tag: "Concurrency", mode: "sequential" })
@@ -1225,7 +1225,7 @@ export const sequential = <R, C extends Fixture.ClockMode>(self: Spec<R, C>): Sp
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const concurrency: {
   (limit: number): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1241,7 +1241,7 @@ export const concurrency: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const artifacts: {
   (policy: PlayFixture.ArtifactPolicy): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1259,7 +1259,7 @@ export const artifacts: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const allowZeroAssertions: {
   (reason: string): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1276,7 +1276,7 @@ export const allowZeroAssertions: {
  *
  * @stability experimental
  * @category aspects
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const detectLeakedFibers: {
   (enabled: boolean): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
@@ -1295,7 +1295,7 @@ export const detectLeakedFibers: {
  *
  * @stability experimental
  * @category execution
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const step: {
   (label: string): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
@@ -1319,6 +1319,6 @@ export const step: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const runnable = <C extends Fixture.ClockMode>(spec: Spec<never, C>): Spec<never, C> => spec
