@@ -2123,6 +2123,8 @@ html[data-theme="dark"] .demo-line-num.is-failed {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 20px;
+  font-feature-settings: "liga" 0;
+  font-variant-ligatures: none;
   tab-size: 2;
   white-space: pre;
   word-wrap: normal;
@@ -2134,6 +2136,13 @@ html[data-theme="dark"] .demo-line-num.is-failed {
 .demo-code-highlight {
   pointer-events: none;
   color: var(--text);
+}
+
+.demo-code-highlight code {
+  display: block;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
 }
 
 .demo-code-textarea {
