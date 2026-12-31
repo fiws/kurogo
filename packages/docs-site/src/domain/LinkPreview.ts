@@ -3,6 +3,8 @@ import type { DocsSiteData, HighlightedCode } from "./DocsData.ts"
 import { moduleHref } from "./Routes.ts"
 
 export const LINK_PREVIEW_POPUP_ID = "docs-link-preview"
+export const LINK_PREVIEW_OPEN_DELAY_MS = 700
+export const LINK_PREVIEW_CLOSE_DELAY_MS = 180
 
 const TRIGGER_PREFIX = "docs-lp"
 

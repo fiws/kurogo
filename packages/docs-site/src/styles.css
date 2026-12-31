@@ -41,6 +41,7 @@
 
   --shadow-popup: 0 20px 48px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.06);
   --shadow-drawer: 0 12px 32px rgba(9, 9, 11, 0.18);
+  --preview-delay: 700ms;
 
   color-scheme: light;
 }
@@ -2893,6 +2894,73 @@ html[data-theme="dark"] .demo-error-title {
 }
 
 /* ── Link Preview Tooltip Card ────────────────────────────────────────── */
+
+@keyframes link-preview-dwell-fill {
+  from {
+    transform: scaleX(0);
+    opacity: 0.7;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+a[data-preview-card-trigger="docs-link-preview"]:has(> code) > code {
+  position: relative;
+  display: inline-block;
+  clip-path: inset(0 round 4px);
+  vertical-align: baseline;
+}
+
+a[data-preview-card-trigger="docs-link-preview"]:not(:has(> code)) {
+  position: relative;
+}
+
+a[data-preview-card-trigger="docs-link-preview"]:has(> code) > code::after,
+a[data-preview-card-trigger="docs-link-preview"]:not(:has(> code))::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-bottom: 2px solid var(--accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+}
+
+a[data-preview-card-trigger="docs-link-preview"]:not(:has(> code))::after {
+  inset: auto 0 -2px 0;
+  height: 2px;
+  background: var(--accent);
+  border-bottom: 0;
+  border-radius: 999px;
+}
+
+body:not(:has(.link-preview-popup[data-open]))
+  a[data-preview-card-trigger="docs-link-preview"]:has(> code):hover > code::after,
+body:not(:has(.link-preview-popup[data-open]))
+  a[data-preview-card-trigger="docs-link-preview"]:not(:has(> code)):hover::after,
+body:not(:has(.link-preview-popup[data-open]))
+  a[data-preview-card-trigger="docs-link-preview"]:has(> code):focus-visible > code::after,
+body:not(:has(.link-preview-popup[data-open]))
+  a[data-preview-card-trigger="docs-link-preview"]:not(:has(> code)):focus-visible::after {
+  animation: link-preview-dwell-fill var(--preview-delay) linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes link-preview-dwell-fill {
+    from {
+      transform: scaleX(1);
+      opacity: 0.25;
+    }
+    to {
+      transform: scaleX(1);
+      opacity: 0.9;
+    }
+  }
+}
 
 .link-preview-positioner {
   z-index: 60;

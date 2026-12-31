@@ -5,6 +5,8 @@ import { PreviewCardTrigger } from "effect/ui/kit/PreviewCard"
 import { docsData } from "virtual:docs"
 import type { HighlightedCode } from "../domain/DocsData.ts"
 import {
+  LINK_PREVIEW_CLOSE_DELAY_MS,
+  LINK_PREVIEW_OPEN_DELAY_MS,
   LINK_PREVIEW_POPUP_ID,
   makePreviewTriggerId,
   parsePreviewTarget,
@@ -127,8 +129,8 @@ export const renderMarkdown = <M>(
                 props: {
                   open: false,
                   popupId: LINK_PREVIEW_POPUP_ID,
-                  delay: 250,
-                  closeDelay: 180
+                  delay: LINK_PREVIEW_OPEN_DELAY_MS,
+                  closeDelay: LINK_PREVIEW_CLOSE_DELAY_MS
                 }
               }).children(content)
             }
