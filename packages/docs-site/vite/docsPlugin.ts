@@ -301,6 +301,172 @@ const rewriteReadmeBlocks = (blocks: ReadonlyArray<Markdown.Block>): ReadonlyArr
     })
   )
 
+const AMBIGUOUS_EXPORT_NAMES = new Set([
+  // Common Kurogo export names that overlap with Effect / DOM / generic terminology
+  "Command",
+  "Cookie",
+  "Event",
+  "Permission",
+  "Point",
+  "Route",
+  "Session",
+  "Target",
+  // Common TypeScript / JS / Effect globals
+  "Array",
+  "Boolean",
+  "Case",
+  "Cause",
+  "Chunk",
+  "Clock",
+  "Config",
+  "Console",
+  "Context",
+  "DateTime",
+  "Document",
+  "Duration",
+  "Effect",
+  "Element",
+  "Error",
+  "Exit",
+  "Fiber",
+  "FileSystem",
+  "Function",
+  "Headers",
+  "Http",
+  "Layer",
+  "LogMatch",
+  "Logger",
+  "Map",
+  "Metric",
+  "Never",
+  "Node",
+  "Number",
+  "Object",
+  "Option",
+  "Path",
+  "Pool",
+  "Process",
+  "Promise",
+  "Queue",
+  "ReadonlyArray",
+  "Record",
+  "Redacted",
+  "Ref",
+  "RegExp",
+  "Request",
+  "Resource",
+  "Response",
+  "Result",
+  "Schema",
+  "Scope",
+  "Set",
+  "Socket",
+  "Span",
+  "Stream",
+  "String",
+  "Symbol",
+  "Tag",
+  "TestClock",
+  "TestConsole",
+  "Unknown",
+  "URL",
+  "Void",
+  "Window"
+])
+
+const INSTANCE_RECEIVERS: Readonly<Record<string, ReadonlyArray<readonly [moduleName: string, typeName: string]>>> = {
+  browser: [["Browser", "Browser"]],
+  context: [["BrowserContext", "BrowserContext"]],
+  page: [["Page", "Page"], ["Frame", "FrameOps"]],
+  frame: [["Frame", "Frame"], ["Frame", "FrameOps"]],
+  pool: [["BrowserPool", "BrowserPool"]],
+  clock: [["BrowserClock", "BrowserClock"]],
+  play: [["Play", "Play"]],
+  "play.network": [["Play", "PlayNetwork"]],
+  "play.expect": [["Play", "PlayExpect"]],
+  "play.dialogs": [["Play", "PlayDialogs"]],
+  wb: [["Workbench", "Workbench"]]
+}
+
+const extractCodeSymbol = (raw: string): string | null => {
+  const trimmed = raw.trim()
+  if (trimmed === "" || trimmed.includes(".*")) return null
+
+  const callMatch = trimmed.match(/^([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){0,2})\([^)]*\)$/)
+  if (callMatch) return callMatch[1]
+
+  if (/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){0,2}$/.test(trimmed)) {
+    return trimmed
+  }
+
+  return null
+}
+
+const autoLinkInlines = (
+  inlines: ReadonlyArray<Markdown.Inline>,
+  resolveHref: (rawCode: string) => string | null
+): ReadonlyArray<Markdown.Inline> =>
+  inlines.map((inline): Markdown.Inline => {
+    switch (inline._tag) {
+      case "InlineCode": {
+        const href = resolveHref(inline.value)
+        if (href === null) return inline
+        return {
+          _tag: "Link",
+          url: href,
+          title: Option.none(),
+          content: [inline]
+        }
+      }
+      case "Emphasis":
+      case "Strong":
+      case "Strikethrough":
+        return {
+          ...inline,
+          content: autoLinkInlines(inline.content, resolveHref)
+        }
+      // Never nest links inside existing links
+      case "Link":
+      default:
+        return inline
+    }
+  })
+
+const autoLinkBlocks = (
+  blocks: ReadonlyArray<Markdown.Block>,
+  resolveHref: (rawCode: string) => string | null
+): ReadonlyArray<Markdown.Block> =>
+  blocks.map((block): Markdown.Block => {
+    switch (block._tag) {
+      case "Paragraph":
+        return { ...block, content: autoLinkInlines(block.content, resolveHref) }
+      case "List": {
+        const [first, ...rest] = block.items
+        return {
+          ...block,
+          items: [
+            { ...first, blocks: autoLinkBlocks(first.blocks, resolveHref) },
+            ...rest.map((item) => ({ ...item, blocks: autoLinkBlocks(item.blocks, resolveHref) }))
+          ]
+        }
+      }
+      case "Blockquote":
+      case "Island":
+        return { ...block, blocks: autoLinkBlocks(block.blocks, resolveHref) }
+      case "Table":
+        return {
+          ...block,
+          bodyRows: block.bodyRows.map((row) => ({
+            ...row,
+            cells: row.cells.map((cell) => ({ ...cell, content: autoLinkInlines(cell.content, resolveHref) }))
+          }))
+        }
+      // Keep headings and code blocks untouched
+      default:
+        return block
+    }
+  })
+
 const stripLeadingSpaces = (spans: Array<TokenSpan>, count: number): Array<TokenSpan> => {
   let remaining = count
   const out: Array<TokenSpan> = []
@@ -668,29 +834,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       }
     }
 
-    // 1. Parse README.md for the Home / Guide page
-    const guide = buildGuidePageData({
-      filePath: readmePath,
-      defaultTitle: pkg.name,
-      defaultDescription: pkg.description,
-      transformBlocks: rewriteReadmeBlocks,
-      prependToc: [{ id: "interactive-demo", text: "Interactive demo", depth: 2 }]
-    })
-
-    // 1b. Parse Test Runner guide
-    const testRunner = buildGuidePageData({
-      filePath: testRunnerPath,
-      defaultTitle: "Test Runner (kurogo/testing)",
-      defaultDescription:
-        "Built-in Effect test runner for browser suites: Spec lifecycles, fixtures, managed app servers, Play presets, Spec.matrix, failure artifacts, and unit tests."
-    })
-
-    // 1c. Parse CI & Troubleshooting guide
-    const troubleshooting = buildGuidePageData({
-      filePath: troubleshootingPath,
-      defaultTitle: "CI & Troubleshooting",
-      defaultDescription: "CI setup, Docker images, Linux sandbox flags, and common launch error fixes."
-    })
+    const searchIndex: Array<SearchItem> = []
 
     // 2. Discover & parse all generated docgen module markdown files (Pass 1: structure + symbol index)
     const mdFiles = Array.from(fs.globSync("**/*.ts.md", { cwd: modulesDir }))
@@ -703,7 +847,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       )
     }
 
-    const searchIndex: Array<SearchItem> = [
+    const searchIndexBase: Array<SearchItem> = [
       {
         id: "guide:playground",
         title: "Interactive Playground",
@@ -712,70 +856,9 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         path: "/playground",
         hash: null,
         keywords: "playground demo interactive sandbox locator intercept dialog play strict mode live"
-      },
-      {
-        id: "guide:test-runner",
-        title: testRunner.title,
-        subtitle: "Guide · Spec, Fixtures, AppServer, PlayFixture, Runner",
-        kind: "guide",
-        path: "/test-runner",
-        hash: null,
-        keywords:
-          "test runner kurogo/testing fixture spec provideShared provideEach beforeAll beforeEach forEach override assert appserver playfixture reporter runner matrix clock"
-      },
-      {
-        id: "guide:troubleshooting",
-        title: troubleshooting.title,
-        subtitle: "Guide · GitHub Actions, Docker, Linux sandbox, and launch errors",
-        kind: "guide",
-        path: "/troubleshooting",
-        hash: null,
-        keywords:
-          "troubleshooting ci docker linux container no-sandbox sandbox github actions shared libraries timeout tinybrowser chromium"
       }
     ]
-
-    for (const tocItem of guide.toc) {
-      if (tocItem.depth === 2) {
-        searchIndex.push({
-          id: `guide:${tocItem.id}`,
-          title: tocItem.text,
-          subtitle: "Guide",
-          kind: "guide",
-          path: "/",
-          hash: tocItem.id,
-          keywords: `guide readme ${tocItem.text}`
-        })
-      }
-    }
-
-    for (const tocItem of testRunner.toc) {
-      if (tocItem.depth === 2) {
-        searchIndex.push({
-          id: `test-runner:${tocItem.id}`,
-          title: tocItem.text,
-          subtitle: testRunner.title,
-          kind: "guide",
-          path: "/test-runner",
-          hash: tocItem.id,
-          keywords: `test runner kurogo/testing fixture spec assert ${tocItem.text}`
-        })
-      }
-    }
-
-    for (const tocItem of troubleshooting.toc) {
-      if (tocItem.depth === 2) {
-        searchIndex.push({
-          id: `troubleshooting:${tocItem.id}`,
-          title: tocItem.text,
-          subtitle: troubleshooting.title,
-          kind: "guide",
-          path: "/troubleshooting",
-          hash: tocItem.id,
-          keywords: `troubleshooting ci docker linux sandbox ${tocItem.text}`
-        })
-      }
-    }
+    searchIndex.push(...searchIndexBase)
 
     const drafts: Array<ModuleDraft> = []
     const draftsByName = new Map<string, Array<ModuleDraft>>()
@@ -959,6 +1042,22 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       draftsByName.set(name, list)
     }
 
+    const uniqueExportsByName = new Map<string, { readonly slug: string; readonly hash: string } | null>()
+    for (const draft of drafts) {
+      for (const [entryName, info] of draft.entryAnchors) {
+        if (!/^[A-Z][A-Za-z0-9_]*$/.test(entryName)) continue
+        if (draftsByName.has(entryName) || AMBIGUOUS_EXPORT_NAMES.has(entryName)) continue
+        if (uniqueExportsByName.has(entryName)) {
+          const prev = uniqueExportsByName.get(entryName)
+          if (prev !== undefined && prev !== null && (prev.slug !== draft.slug || prev.hash !== info.id)) {
+            uniqueExportsByName.set(entryName, null)
+          }
+        } else {
+          uniqueExportsByName.set(entryName, { slug: draft.slug, hash: info.id })
+        }
+      }
+    }
+
     const pickModuleByName = (modName: string, currentGroup: string): ModuleDraft | null => {
       const candidates = draftsByName.get(modName)
       if (!candidates || candidates.length === 0) return null
@@ -969,44 +1068,204 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       )
     }
 
-    const makeLinkResolver = (currentDraft: ModuleDraft) => (target: string, label: string): string => {
-      const renderText = label === target && !label.includes(" ") ? `\`${label}\`` : label
-      const linkTo = (targetSlug: string, hash: string | null): string => {
-        if (targetSlug === currentDraft.slug && hash !== null) {
-          return `[${renderText}](#${hash})`
+    const resolveSymbolTarget = (
+      symbol: string,
+      currentDraft: ModuleDraft | null,
+      options?: { readonly allowBareLocal?: boolean }
+    ): { readonly slug: string; readonly hash: string | null } | null => {
+      const currentGroup = currentDraft?.group ?? pkg.name
+
+      if (!symbol.includes(".")) {
+        if (currentDraft && options?.allowBareLocal !== false) {
+          const localEntry = currentDraft.entryAnchors.get(symbol)
+          if (localEntry) return { slug: currentDraft.slug, hash: localEntry.id }
         }
-        const href = hash ? `/modules/${targetSlug}#${hash}` : `/modules/${targetSlug}`
-        return `[${renderText}](${href})`
+        const targetMod = pickModuleByName(symbol, currentGroup)
+        if (targetMod) return { slug: targetMod.slug, hash: null }
+        const uniqueExport = uniqueExportsByName.get(symbol)
+        if (uniqueExport) return uniqueExport
+        return null
       }
 
-      if (!target.includes(".")) {
-        const localEntry = currentDraft.entryAnchors.get(target)
-        if (localEntry) return linkTo(currentDraft.slug, localEntry.id)
-        const targetMod = pickModuleByName(target, currentDraft.group)
-        if (targetMod) return linkTo(targetMod.slug, null)
-        return `\`${label}\``
+      const parts = symbol.split(".")
+
+      // Instance method shorthand (e.g. `page.click(loc)`, `context.addRoute`, `play.network.keepPending`)
+      if (parts.length === 2 || parts.length === 3) {
+        const receiverKey = parts.slice(0, -1).join(".")
+        const memberName = parts[parts.length - 1]
+        const candidates = INSTANCE_RECEIVERS[receiverKey]
+        if (candidates) {
+          for (const [modName, typeName] of candidates) {
+            const targetMod = pickModuleByName(modName, currentGroup)
+            if (!targetMod) continue
+            const memberId = targetMod.memberAnchors.get(`${typeName}.${memberName}`)
+            if (memberId) return { slug: targetMod.slug, hash: memberId }
+          }
+        }
       }
 
-      const parts = target.split(".")
-      const targetMod = pickModuleByName(parts[0], currentDraft.group)
+      const targetMod = pickModuleByName(parts[0], currentGroup)
       if (targetMod) {
         if (parts.length === 2) {
           const entry = targetMod.entryAnchors.get(parts[1])
-          if (entry) return linkTo(targetMod.slug, entry.id)
+          if (entry) return { slug: targetMod.slug, hash: entry.id }
+          const sameNamedMember = targetMod.memberAnchors.get(`${targetMod.name}.${parts[1]}`)
+          if (sameNamedMember) return { slug: targetMod.slug, hash: sameNamedMember }
         } else if (parts.length === 3) {
           const memberId = targetMod.memberAnchors.get(`${parts[1]}.${parts[2]}`)
-          if (memberId) return linkTo(targetMod.slug, memberId)
+          if (memberId) return { slug: targetMod.slug, hash: memberId }
+          if (
+            (parts[0] === "Page" && parts[1] === "Page") ||
+            (parts[0] === "Frame" && parts[1] === "Frame")
+          ) {
+            const frameMod = pickModuleByName("Frame", currentGroup)
+            const inheritedId = frameMod?.memberAnchors.get(`FrameOps.${parts[2]}`)
+            if (frameMod && inheritedId) return { slug: frameMod.slug, hash: inheritedId }
+          }
           const entry = targetMod.entryAnchors.get(parts[1])
-          if (entry) return linkTo(targetMod.slug, entry.id)
+          if (entry) return { slug: targetMod.slug, hash: entry.id }
         }
       }
 
-      if (parts.length === 2) {
-        const localMemberId = currentDraft.memberAnchors.get(target)
-        if (localMemberId) return linkTo(currentDraft.slug, localMemberId)
+      if (currentDraft && parts.length === 2) {
+        const localMemberId = currentDraft.memberAnchors.get(symbol)
+        if (localMemberId) return { slug: currentDraft.slug, hash: localMemberId }
       }
 
+      return null
+    }
+
+    const formatTargetHref = (
+      target: { readonly slug: string; readonly hash: string | null },
+      currentDraft: ModuleDraft | null
+    ): string => {
+      if (currentDraft && target.slug === currentDraft.slug && target.hash !== null) {
+        return `#${target.hash}`
+      }
+      return target.hash ? `/modules/${target.slug}#${target.hash}` : `/modules/${target.slug}`
+    }
+
+    const makeInlineAutoLinker = (
+      currentDraft: ModuleDraft | null,
+      selfEntryId: string | null,
+      selfMemberId: string | null
+    ) =>
+    (rawCode: string): string | null => {
+      const symbol = extractCodeSymbol(rawCode)
+      if (symbol === null) return null
+      // In guides, skip bare lowercase words (e.g. `max`, `url`, `plan`, `cookies`, `layer`).
+      if (currentDraft === null && !symbol.includes(".") && !/^[A-Z]/.test(symbol)) {
+        return null
+      }
+      const target = resolveSymbolTarget(symbol, currentDraft, {
+        allowBareLocal: currentDraft !== null
+      })
+      if (target === null) return null
+      if (currentDraft !== null && target.slug === currentDraft.slug) {
+        if (selfMemberId !== null && target.hash === selfMemberId) return null
+        if (selfEntryId !== null && selfMemberId === null && target.hash === selfEntryId) return null
+        if (selfEntryId === null && selfMemberId === null && target.hash === null) return null
+      }
+      return formatTargetHref(target, currentDraft)
+    }
+
+    const makeLinkResolver = (currentDraft: ModuleDraft) => (target: string, label: string): string => {
+      const renderText = label === target && !label.includes(" ") ? `\`${label}\`` : label
+      const resolved = resolveSymbolTarget(target, currentDraft, { allowBareLocal: true })
+      if (resolved !== null) {
+        return `[${renderText}](${formatTargetHref(resolved, currentDraft)})`
+      }
       return `\`${label}\``
+    }
+
+    // 2b. Parse README.md and guides now that the full module/symbol index is ready for auto-linking
+    const guideAutoLinker = makeInlineAutoLinker(null, null, null)
+    const guide = buildGuidePageData({
+      filePath: readmePath,
+      defaultTitle: pkg.name,
+      defaultDescription: pkg.description,
+      transformBlocks: (blocks) => autoLinkBlocks(rewriteReadmeBlocks(blocks), guideAutoLinker),
+      prependToc: [{ id: "interactive-demo", text: "Interactive demo", depth: 2 }]
+    })
+
+    const testRunner = buildGuidePageData({
+      filePath: testRunnerPath,
+      defaultTitle: "Test Runner (kurogo/testing)",
+      defaultDescription:
+        "Built-in Effect test runner for browser suites: Spec lifecycles, fixtures, managed app servers, Play presets, Spec.matrix, failure artifacts, and unit tests.",
+      transformBlocks: (blocks) => autoLinkBlocks(blocks, guideAutoLinker)
+    })
+
+    const troubleshooting = buildGuidePageData({
+      filePath: troubleshootingPath,
+      defaultTitle: "CI & Troubleshooting",
+      defaultDescription: "CI setup, Docker images, Linux sandbox flags, and common launch error fixes.",
+      transformBlocks: (blocks) => autoLinkBlocks(blocks, guideAutoLinker)
+    })
+
+    searchIndex.push(
+      {
+        id: "guide:test-runner",
+        title: testRunner.title,
+        subtitle: "Guide · Spec, Fixtures, AppServer, PlayFixture, Runner",
+        kind: "guide",
+        path: "/test-runner",
+        hash: null,
+        keywords:
+          "test runner kurogo/testing fixture spec provideShared provideEach beforeAll beforeEach forEach override assert appserver playfixture reporter runner matrix clock"
+      },
+      {
+        id: "guide:troubleshooting",
+        title: troubleshooting.title,
+        subtitle: "Guide · GitHub Actions, Docker, Linux sandbox, and launch errors",
+        kind: "guide",
+        path: "/troubleshooting",
+        hash: null,
+        keywords:
+          "troubleshooting ci docker linux container no-sandbox sandbox github actions shared libraries timeout tinybrowser chromium"
+      }
+    )
+
+    for (const tocItem of guide.toc) {
+      if (tocItem.depth === 2) {
+        searchIndex.push({
+          id: `guide:${tocItem.id}`,
+          title: tocItem.text,
+          subtitle: "Guide",
+          kind: "guide",
+          path: "/",
+          hash: tocItem.id,
+          keywords: `guide readme ${tocItem.text}`
+        })
+      }
+    }
+
+    for (const tocItem of testRunner.toc) {
+      if (tocItem.depth === 2) {
+        searchIndex.push({
+          id: `test-runner:${tocItem.id}`,
+          title: tocItem.text,
+          subtitle: testRunner.title,
+          kind: "guide",
+          path: "/test-runner",
+          hash: tocItem.id,
+          keywords: `test runner kurogo/testing fixture spec assert ${tocItem.text}`
+        })
+      }
+    }
+
+    for (const tocItem of troubleshooting.toc) {
+      if (tocItem.depth === 2) {
+        searchIndex.push({
+          id: `troubleshooting:${tocItem.id}`,
+          title: tocItem.text,
+          subtitle: troubleshooting.title,
+          kind: "guide",
+          path: "/troubleshooting",
+          hash: tocItem.id,
+          keywords: `troubleshooting ci docker linux sandbox ${tocItem.text}`
+        })
+      }
     }
 
     const formatCategoryName = (rawName: string): string => {
@@ -1056,6 +1315,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
       const overviewCodeBlocks = collectCodeBlocks(overviewBlocks).map((cb) =>
         highlight(cb.value, Option.getOrNull(cb.language))
       )
+      const linkedOverviewBlocks = autoLinkBlocks(overviewBlocks, makeInlineAutoLinker(draft, null, null))
 
       const toc: Array<TocEntry> = []
       const categories: Array<ModuleCategory> = []
@@ -1068,6 +1328,12 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         for (const rawEntry of rawCat.entries) {
           toc.push({ id: rawEntry.id, text: rawEntry.name, depth: 3, mono: true })
           const finalized = finalizeEntryBlocks(rawEntry.blocks, relTsPath, highlight)
+          const linkedEntryBody = Markdown.encodeDocument({
+            blocks: autoLinkBlocks(
+              Markdown.decodeDocument(finalized.body).blocks,
+              makeInlineAutoLinker(draft, rawEntry.id, null)
+            )
+          })
           const plan = interfacePlans.get(rawEntry.id)
 
           if (plan !== undefined) {
@@ -1080,7 +1346,12 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
               if (member.jsdoc !== null) {
                 const linkedMd = resolveJsDocLinks(member.jsdoc, resolveLink)
                 const parsedMd = MarkdownParser.parseMarkdownLenient(linkedMd, { islands: {} })
-                bodyDoc = parsedMd.document
+                bodyDoc = {
+                  blocks: autoLinkBlocks(
+                    parsedMd.document.blocks,
+                    makeInlineAutoLinker(draft, rawEntry.id, memberId)
+                  )
+                }
                 memberCodeBlocks = collectCodeBlocks(bodyDoc.blocks).map((cb) =>
                   highlight(cb.value, Option.getOrNull(cb.language))
                 )
@@ -1136,7 +1407,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
               name: rawEntry.name,
               kind: rawEntry.kind,
               deprecated: rawEntry.deprecated,
-              body: finalized.body,
+              body: linkedEntryBody,
               codeBlocks: finalized.codeBlocks,
               signature: highlightInterfaceHeader(plan.parsed.header),
               rawSignature: finalized.signature,
@@ -1153,12 +1424,18 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
                 highlight,
                 highlightDocgenMemberSignature
               )
+              const linkedMemberBody = Markdown.encodeDocument({
+                blocks: autoLinkBlocks(
+                  Markdown.decodeDocument(memberFinalized.body).blocks,
+                  makeInlineAutoLinker(draft, rawEntry.id, rawMember.id)
+                )
+              })
               return {
                 id: rawMember.id,
                 name: rawMember.name,
                 kind: rawMember.kind,
                 deprecated: rawMember.deprecated,
-                body: memberFinalized.body,
+                body: linkedMemberBody,
                 codeBlocks: memberFinalized.codeBlocks,
                 signature: memberFinalized.signature,
                 sourceUrl: memberFinalized.sourceUrl,
@@ -1171,7 +1448,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
               name: rawEntry.name,
               kind: rawEntry.kind,
               deprecated: rawEntry.deprecated,
-              body: finalized.body,
+              body: linkedEntryBody,
               codeBlocks: finalized.codeBlocks,
               signature: finalized.signature,
               sourceUrl: finalized.sourceUrl,
@@ -1209,7 +1486,7 @@ export const buildDocsSiteData = async (repoRoot: string): Promise<DocsSiteData>
         summary,
         since: moduleSince,
         importCode: highlight(importLine, "ts"),
-        overview: Markdown.encodeDocument({ blocks: overviewBlocks }),
+        overview: Markdown.encodeDocument({ blocks: linkedOverviewBlocks }),
         overviewCodeBlocks,
         overviewHeadingIds,
         categories,

@@ -18,6 +18,7 @@ import { ReferencePage } from "../pages/ReferencePage.ts"
 import { TestRunnerPage } from "../pages/TestRunnerPage.ts"
 import { TroubleshootingPage } from "../pages/TroubleshootingPage.ts"
 import { BrandMark, GitHubIcon, MenuIcon, SearchIcon } from "./Icons.ts"
+import { LinkPreviewCard } from "./LinkPreviewCard.ts"
 import { MobileNav } from "./MobileNav.ts"
 import { SearchDialog } from "./SearchDialog.ts"
 import { renderSidebarNav } from "./Sidebar.ts"
@@ -317,6 +318,9 @@ export const App = Html.component({
         onEmit: {
           Closed: () => AppMessage.ClosedMobileNav()
         }
+      }),
+      LinkPreviewCard(h, {
+        key: `link-preview-${AppRoute.printPath(model.route)}`
       })
     )
   }

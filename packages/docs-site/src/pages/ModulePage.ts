@@ -28,7 +28,8 @@ const renderMember = <M>(
   h: Html.H<M>,
   member: ExportMember,
   keyPrefix: string,
-  parentSince: string | null
+  parentSince: string | null,
+  moduleSlug: string
 ) => {
   const showSince = member.since !== null && member.since !== parentSince
   return h.div.id(member.id).class("api-member").children(
@@ -67,7 +68,8 @@ const renderMember = <M>(
         keyPrefix: `${keyPrefix}-body`,
         palette: docsData.palette,
         codeBlocks: member.codeBlocks,
-        headingLevelOffset: 2
+        headingLevelOffset: 2,
+        currentModuleSlug: moduleSlug
       })
       : undefined,
     member.signature
@@ -82,7 +84,8 @@ const renderMember = <M>(
 const renderPropertyRow = <M>(
   h: Html.H<M>,
   member: ExportMember,
-  keyPrefix: string
+  keyPrefix: string,
+  moduleSlug: string
 ) => {
   const isSingleLineType = member.signature !== null && member.signature.lines.length <= 1
   return h.div.id(member.id).class("api-prop").children(
@@ -127,7 +130,8 @@ const renderPropertyRow = <M>(
           keyPrefix: `${keyPrefix}-body`,
           palette: docsData.palette,
           codeBlocks: member.codeBlocks,
-          headingLevelOffset: 3
+          headingLevelOffset: 3,
+          currentModuleSlug: moduleSlug
         })
       )
       : undefined
@@ -174,7 +178,8 @@ const renderExport = <M>(
         keyPrefix: `${keyPrefix}-body`,
         palette: docsData.palette,
         codeBlocks: entry.codeBlocks,
-        headingLevelOffset: 2
+        headingLevelOffset: 2,
+        currentModuleSlug: moduleSlug
       })
       : undefined,
     entry.signature
@@ -200,10 +205,12 @@ const renderExport = <M>(
     entry.members.length > 0
       ? entry.memberLayout === "properties"
         ? h.div.class("api-properties").children(
-          entry.members.map((member) => renderPropertyRow(h, member, `${keyPrefix}-p-${member.id}`))
+          entry.members.map((member) => renderPropertyRow(h, member, `${keyPrefix}-p-${member.id}`, moduleSlug))
         )
         : h.div.class("api-members").children(
-          entry.members.map((member) => renderMember(h, member, `${keyPrefix}-m-${member.id}`, effectiveSince))
+          entry.members.map((member) =>
+            renderMember(h, member, `${keyPrefix}-m-${member.id}`, effectiveSince, moduleSlug)
+          )
         )
       : undefined
   )
@@ -283,7 +290,8 @@ export const ModulePage = Html.component({
             keyPrefix: `${mod.slug}-overview`,
             palette: docsData.palette,
             codeBlocks: mod.overviewCodeBlocks,
-            headingIds: mod.overviewHeadingIds
+            headingIds: mod.overviewHeadingIds,
+            currentModuleSlug: mod.slug
           })
         )
         : undefined,
