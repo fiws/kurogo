@@ -13,6 +13,12 @@ import { DEMO_SCENARIOS, getScenarioById } from "../src/demo/scenarios.ts"
 import { tokenizeTs } from "../src/demo/syntaxHighlight.ts"
 import { createVirtualTransport, decodeBidiBody, type DemoEvent } from "../src/demo/tinyBrowserRuntime.ts"
 import {
+  makePreviewTriggerId,
+  parsePreviewTarget,
+  parsePreviewTriggerId,
+  resolveLinkPreview
+} from "../src/domain/LinkPreview.ts"
+import {
   AppRoute,
   homeHref,
   moduleHref,
@@ -584,5 +590,113 @@ describe("buildDocsSiteData", () => {
     assert.include(rootReadme, "Intercept.mockHtml")
     assert.include(rootReadme, "sandbox: false")
     assert.include(rootReadme, "--no-sandbox")
+  })
+
+  it("parses link preview targets and resolves module, export, and member docs", async () => {
+    const data = await buildDocsSiteData(repoRoot)
+
+    assert.deepStrictEqual(
+      parsePreviewTarget("/modules/BrowserContext#browsercontext-interface", "Browser"),
+      { slug: "BrowserContext", hash: "browsercontext-interface" }
+    )
+    assert.deepStrictEqual(
+      parsePreviewTarget("/modules/testing/Play", null),
+      { slug: "testing/Play", hash: null }
+    )
+    assert.deepStrictEqual(
+      parsePreviewTarget("#sessions-interface", "Browser"),
+      { slug: "Browser", hash: "sessions-interface" }
+    )
+    assert.isNull(parsePreviewTarget("#installation", null))
+    assert.isNull(parsePreviewTarget("https://example.com", "Browser"))
+    assert.isNull(parsePreviewTarget("/test-runner", "Browser"))
+
+    const triggerId = makePreviewTriggerId(
+      { slug: "testing/Play", hash: "play-interface" },
+      "Browser-0-1"
+    )
+    assert.deepStrictEqual(parsePreviewTriggerId(triggerId), {
+      slug: "testing/Play",
+      hash: "play-interface"
+    })
+    assert.isNull(parsePreviewTriggerId("not-a-preview-id"))
+
+    // Export preview (e.g. BrowserContext.BrowserContext link in Browser.newContext)
+    const browserContextPreview = resolveLinkPreview(data, {
+      slug: "BrowserContext",
+      hash: "browsercontext-interface"
+    })
+    assert.isNotNull(browserContextPreview)
+    assert.strictEqual(browserContextPreview.kind, "export")
+    assert.strictEqual(browserContextPreview.title, "BrowserContext")
+    assert.strictEqual(browserContextPreview.badge, "interface")
+    assert.strictEqual(browserContextPreview.href, "/modules/BrowserContext#browsercontext-interface")
+    assert.isNotNull(browserContextPreview.signature)
+    assert.include(
+      codeToText(browserContextPreview.signature.lines),
+      "export interface BrowserContext"
+    )
+    assert.isTrue(browserContextPreview.body.blocks.length > 0)
+    assert.isTrue(browserContextPreview.members.some((m) => m.name === "newPage"))
+    assert.isTrue(browserContextPreview.members.some((m) => m.name === "cookies"))
+
+    // Module preview
+    const modPreview = resolveLinkPreview(data, { slug: "BrowserContext", hash: null })
+    assert.isNotNull(modPreview)
+    assert.strictEqual(modPreview.kind, "module")
+    assert.strictEqual(modPreview.badge, "module")
+    assert.isTrue(modPreview.members.length > 0)
+
+    // Member preview
+    const browser = data.modulesBySlug["Browser"]!
+    const browserInterface = browser.categories
+      .flatMap((c) => c.exports)
+      .find((e) => e.name === "Browser" && e.kind === "interface")!
+    const newContextMember = browserInterface.members.find((m) => m.name === "newContext")!
+    const memberPreview = resolveLinkPreview(data, {
+      slug: "Browser",
+      hash: newContextMember.id
+    })
+    assert.isNotNull(memberPreview)
+    assert.strictEqual(memberPreview.kind, "member")
+    assert.strictEqual(memberPreview.owner, "Browser")
+    assert.strictEqual(memberPreview.title, "newContext")
+    assert.strictEqual(memberPreview.badge, "method")
+
+    // Verify Browser.newContext actually links to BrowserContext.BrowserContext
+    assert.include(JSON.stringify(newContextMember.body), "/modules/BrowserContext#browsercontext-interface")
+
+    // Unknown target returns null
+    assert.isNull(resolveLinkPreview(data, { slug: "BrowserContext", hash: "does-not-exist" }))
+    assert.isNull(resolveLinkPreview(data, { slug: "NonExistent", hash: null }))
+
+    // Auto-linking turns API mentions in guides and module docs into real internal links
+    const guideDocJson = JSON.stringify(data.guide.document)
+    assert.include(guideDocJson, "\"url\":\"/modules/testing/Play\"")
+    assert.include(guideDocJson, "\"url\":\"/modules/Frame#frameops-click\"")
+    assert.include(guideDocJson, "\"url\":\"/modules/BrowserContext#browsercontext-addroute\"")
+    assert.include(guideDocJson, "\"url\":\"/modules/BrowserError#strictmodeerror-class\"")
+
+    const testRunnerJson = JSON.stringify(data.testRunner.document)
+    assert.include(testRunnerJson, "\"url\":\"/modules/testing/Spec#provideshared\"")
+    assert.include(testRunnerJson, "\"url\":\"/modules/testing/Runner#runcli\"")
+    assert.include(testRunnerJson, "\"url\":\"/modules/testing/PlayFixture#chromium\"")
+
+    const troubleshootingJson = JSON.stringify(data.troubleshooting.document)
+    assert.include(troubleshootingJson, "\"url\":\"/modules/browsers/TinyBrowser#layerlaunch\"")
+    assert.include(troubleshootingJson, "\"url\":\"/modules/testing/Spec#matrix\"")
+    assert.include(troubleshootingJson, "\"url\":\"/modules/testing/Reporter#runreport-type-alias\"")
+
+    // Generic globals like Effect/Scope/Schema/TestClock must not be auto-linked
+    assert.notInclude(guideDocJson, "\"value\":\"Effect\"},\"url\"")
+    assert.notInclude(guideDocJson, "\"value\":\"TestClock\"},\"url\"")
+
+    // Module overviews auto-link references too, and inherited Page/Frame.frame resolves to FrameOps.frame
+    const locatorOverviewJson = JSON.stringify(data.modulesBySlug["Locator"]!.overview)
+    assert.include(locatorOverviewJson, "\"url\":\"/modules/Page#page-interface\"")
+    assert.include(locatorOverviewJson, "\"url\":\"/modules/Frame#frame-interface\"")
+    assert.include(locatorOverviewJson, "\"url\":\"/modules/BrowserError#strictmodeerror-class\"")
+    const locatorExportsJson = JSON.stringify(data.modulesBySlug["Locator"]!.categories)
+    assert.include(locatorExportsJson, "\"url\":\"/modules/Frame#frameops-frame\"")
   })
 })
