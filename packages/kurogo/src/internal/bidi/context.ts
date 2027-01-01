@@ -133,6 +133,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
   readonly pageSetups?: ReadonlyArray<InternalDrivers.PageSetupEffect> | undefined
   readonly defaultTimeout?: Duration.Duration | undefined
   readonly scope: Scope.Scope
+  readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
   readonly isBrowserClosed?: (() => boolean) | undefined
   readonly isContextDestroyed?: ((contextId: BrowsingContext.BrowsingContext) => boolean) | undefined
   readonly isOwnedByOtherPage?:
@@ -144,6 +145,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
   readonly onClose?: (() => void) | undefined
 }): Effect.fn.Return<ContextHandle, BrowserError.BrowserError> {
   const { bidi, contextOptions, defaultTimeout, isDefault, pageSetups, scope, userContext } = options
+  const cleanup = options.cleanup ?? InternalLifecycle.makeCleanupRunner()
   let closed = false
 
   const getClosedTarget = (): "browser" | "context" | undefined => {
@@ -230,7 +232,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
     if (isDefault) return closePopups
     return closePopups.pipe(
       Effect.andThen(
-        InternalLifecycle.bestEffortCleanup(bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }))
+        cleanup.run(bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }))
       )
     )
   })
@@ -312,6 +314,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
       initialInterceptors,
       initialInitScripts,
       defaultTimeout,
+      cleanup,
       getClosedTarget,
       closeContext,
       isOwnedByOtherPage: options.isOwnedByOtherPage,
@@ -352,7 +355,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         Effect.suspend(() => {
           if (targetClosed) return Effect.void
           targetClosed = true
-          return InternalLifecycle.bestEffortCleanup(bidi.send(BrowsingContext.close, { context: contextId }))
+          return cleanup.run(bidi.send(BrowsingContext.close, { context: contextId }))
         })
       const created = yield* InternalLifecycle.acquireRemote({
         ownerScope: scope,
@@ -362,6 +365,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         }).pipe(BidiErrors.mapBidiError),
         release: (created) => closeContextOnce(created.context)
       })
+      cleanup.reset()
       const handle = yield* registerPage(created.context, closeContextOnce(created.context))
       if (pageSetups !== undefined) {
         yield* InternalDrivers.runPageSetups(handle.page, pageSetups)
@@ -399,7 +403,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
           const closePopupContext = Effect.suspend(() =>
             options.isContextDestroyed?.(contextId) === true
               ? Effect.void
-              : InternalLifecycle.bestEffortCleanup(bidi.send(BrowsingContext.close, { context: contextId }))
+              : cleanup.run(bidi.send(BrowsingContext.close, { context: contextId }))
           )
           const handleExit = yield* restore(
             registerPage(contextId, closePopupContext).pipe(Scope.provide(popupScope))

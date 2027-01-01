@@ -1,7 +1,8 @@
-import type * as Duration from "effect/Duration"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
+import * as Option from "effect/Option"
 import * as Scope from "effect/Scope"
 
 /**
@@ -100,6 +101,89 @@ export const bestEffortCleanup = <A, E, R>(
     Effect.timeoutOption(timeout),
     Effect.ignore
   )
+
+const isTimeoutError = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null || !("reason" in error)) return false
+  const reason = error.reason
+  return typeof reason === "object" && reason !== null && "_tag" in reason && reason._tag === "TimeoutError"
+}
+
+/**
+ * Resolves the per-RPC timeout used for best-effort browser teardown RPCs,
+ * capping {@link DEFAULT_CLEANUP_TIMEOUT} to a finite `forceKillAfter` budget
+ * when a launcher configures a tighter shutdown window.
+ *
+ * @internal
+ */
+export const resolveCleanupTimeout = (
+  forceKillAfter?: Duration.Input | undefined
+): Duration.Duration => {
+  const defaultTimeout = Duration.fromInputUnsafe(DEFAULT_CLEANUP_TIMEOUT)
+  if (forceKillAfter === undefined) return defaultTimeout
+  const killBudget = Duration.fromInputUnsafe(forceKillAfter)
+  if (!Duration.isFinite(killBudget)) return defaultTimeout
+  return Duration.min(defaultTimeout, Duration.max(Duration.zero, killBudget))
+}
+
+/**
+ * Per-browser coordinator for best-effort protocol teardown RPCs.
+ *
+ * Caps each cleanup RPC to {@link timeout} and short-circuits remaining
+ * teardown RPCs once a root-level cleanup RPC times out so closing a frozen
+ * browser does not stack `O(pages + contexts)` sequential timeouts before
+ * process termination.
+ *
+ * @internal
+ */
+export interface CleanupRunner {
+  readonly timeout: Duration.Duration
+  readonly isTimedOut: () => boolean
+  readonly reset: () => void
+  readonly run: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<void, never, R>
+  readonly runSecondary: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<void, never, R>
+}
+
+/** @internal */
+export const makeCleanupRunner = (
+  timeout: Duration.Input = DEFAULT_CLEANUP_TIMEOUT
+): CleanupRunner => {
+  const resolvedTimeout = Duration.fromInputUnsafe(timeout)
+  let timedOut = false
+  return {
+    timeout: resolvedTimeout,
+    isTimedOut: () => timedOut,
+    reset: () => {
+      timedOut = false
+    },
+    run: <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<void, never, R> =>
+      Effect.suspend(() => {
+        if (timedOut) return Effect.void
+        return effect.pipe(
+          Effect.timeoutOption(resolvedTimeout),
+          Effect.tap((opt) =>
+            Option.isNone(opt)
+              ? Effect.sync(() => {
+                timedOut = true
+              })
+              : Effect.void
+          ),
+          Effect.tapError((error) =>
+            isTimeoutError(error)
+              ? Effect.sync(() => {
+                timedOut = true
+              })
+              : Effect.void
+          ),
+          Effect.ignore
+        )
+      }),
+    runSecondary: <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<void, never, R> =>
+      Effect.suspend(() => {
+        if (timedOut) return Effect.void
+        return bestEffortCleanup(effect, resolvedTimeout)
+      })
+  }
+}
 
 /**
  * Dispatches a paired press (`down`) and release (`up`) with an optional

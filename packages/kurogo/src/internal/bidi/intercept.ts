@@ -107,8 +107,12 @@ export const makeBidiInterceptDriver = (options: {
   readonly ownerScope: Scope.Scope
   readonly belongsToPage: (contextId: BrowsingContext.BrowsingContext | null) => boolean
   readonly getResponseCollector?: (() => Network.Collector | undefined) | undefined
+  readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
 }): InternalIntercept.InterceptDriver => {
   const { belongsToPage, bidi, contextId, getResponseCollector, ownerScope } = options
+  const runCleanup = options.cleanup !== undefined
+    ? options.cleanup.runSecondary
+    : InternalLifecycle.bestEffortCleanup
   const activeIntercepts: Array<Network.Intercept> = []
 
   const getResponseBody = (requestId: Network.Request) =>
@@ -129,7 +133,7 @@ export const makeBidiInterceptDriver = (options: {
     const toRemove = activeIntercepts.splice(0, activeIntercepts.length)
     return Effect.forEach(
       toRemove,
-      (intercept) => InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeIntercept, { intercept })),
+      (intercept) => runCleanup(bidi.send(Network.removeIntercept, { intercept })),
       { concurrency: "unbounded", discard: true }
     )
   })
@@ -154,7 +158,7 @@ export const makeBidiInterceptDriver = (options: {
               Effect.uninterruptible(
                 Effect.suspend(() => {
                   if (abandoned) {
-                    return InternalLifecycle.bestEffortCleanup(
+                    return runCleanup(
                       bidi.send(Network.removeIntercept, { intercept: added.intercept })
                     )
                   }
@@ -171,7 +175,7 @@ export const makeBidiInterceptDriver = (options: {
             if (addedIntercept !== undefined) {
               const orphan = addedIntercept
               addedIntercept = undefined
-              yield* InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeIntercept, { intercept: orphan }))
+              yield* runCleanup(bidi.send(Network.removeIntercept, { intercept: orphan }))
             }
             return yield* Effect.failCause(exit.cause)
           }
@@ -181,7 +185,7 @@ export const makeBidiInterceptDriver = (options: {
           if (stale.length > 0) {
             yield* Effect.forEach(
               stale,
-              (intercept) => InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeIntercept, { intercept })),
+              (intercept) => runCleanup(bidi.send(Network.removeIntercept, { intercept })),
               { concurrency: "unbounded", discard: true }
             )
           }

@@ -151,8 +151,12 @@ export const makeCdpInterceptDriver = (
     readonly getOopifSessions?: (() => ReadonlyArray<CdpClient.CdpSession>) | undefined
     readonly isClosed?: (() => boolean) | undefined
     readonly ensureOpen?: Effect.Effect<void, BrowserError.BrowserError> | undefined
+    readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
   }
 ): CdpInterceptController => {
+  const runCleanup = options?.cleanup !== undefined
+    ? options.cleanup.runSecondary
+    : InternalLifecycle.bestEffortCleanup
   let currentPatterns: ReadonlyArray<Fetch.RequestPattern> | undefined = undefined
   const pausedSessions = new Map<Intercept.RequestId, Array<CdpClient.CdpSession>>()
   const oopifPausedChannel = InternalChannel.makeEventChannel<InternalIntercept.PausedRequest>({
@@ -241,10 +245,10 @@ export const makeCdpInterceptDriver = (
       currentPatterns = undefined
       const oopifs = options?.getOopifSessions?.() ?? []
       const tasks: Array<Effect.Effect<void>> = [
-        InternalLifecycle.bestEffortCleanup(cdp.send(Fetch.disable))
+        runCleanup(cdp.send(Fetch.disable))
       ]
       for (const session of oopifs) {
-        tasks.push(InternalLifecycle.bestEffortCleanup(session.send(Fetch.disable)))
+        tasks.push(runCleanup(session.send(Fetch.disable)))
       }
       return tasks.length === 1 ? tasks[0] : Effect.all(tasks, { concurrency: "unbounded", discard: true })
     }),
@@ -354,7 +358,7 @@ export const makeCdpInterceptDriver = (
       while (currentPatterns !== applied) {
         const target: ReadonlyArray<Fetch.RequestPattern> | undefined = currentPatterns
         if (target === undefined) {
-          yield* InternalLifecycle.bestEffortCleanup(session.send(Fetch.disable))
+          yield* runCleanup(session.send(Fetch.disable))
           applied = undefined
           continue
         }

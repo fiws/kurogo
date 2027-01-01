@@ -35,6 +35,7 @@ import * as InternalEncoding from "../internal/encoding.ts"
 import * as InternalErrors from "../internal/errors.ts"
 import * as InternalFiles from "../internal/files.ts"
 import * as InternalLauncher from "../internal/launcher.ts"
+import * as InternalLifecycle from "../internal/lifecycle.ts"
 import type * as Page from "../Page.ts"
 
 /**
@@ -457,7 +458,10 @@ export const launch: (
     capabilities: options?.capabilities,
     downloadsPath,
     explicitDownloadsPath,
-    fs
+    fs,
+    cleanup: InternalLifecycle.makeCleanupRunner(
+      InternalLifecycle.resolveCleanupTimeout(options?.forceKillAfter)
+    )
   }).pipe(Effect.provideService(BidiClient.BidiClient, client))
 })
 
