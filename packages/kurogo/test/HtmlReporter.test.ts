@@ -512,4 +512,116 @@ describe("HtmlReporter", () => {
       assert.strictEqual(bundle.meta.branch, "feat/config-provider")
       assert.strictEqual(bundle.meta.commit, "abcdef1")
     }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect("relativizes file:// and cwd-prefixed site and callSite paths in ReportBundle", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const pathSvc = yield* Path.Path
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-html-relsite-" })
+      const outFile = pathSvc.join(tmpDir, "relsite.html")
+      const repoCwd = "/home/runner/work/kurogo/kurogo"
+
+      const reporter = yield* Reporter.TestReporter.pipe(
+        Effect.provide(
+          HtmlReporter.layer({
+            outputPath: outFile,
+            cwd: repoCwd,
+            templateHtml: minimalTemplate,
+            quiet: true
+          })
+        )
+      )
+
+      yield* reporter.onEvent({
+        _tag: "RunStarted",
+        totalTests: 1,
+        workers: 1
+      })
+
+      yield* reporter.onEvent({
+        _tag: "RunFinished",
+        report: {
+          passed: 0,
+          flaky: 0,
+          failed: 1,
+          skipped: 0,
+          blocked: 0,
+          total: 1,
+          durationMs: 12,
+          preRunFailures: [],
+          teardownFailures: [],
+          results: [{
+            id: "t-rel",
+            path: ["suite", "relativizes"],
+            name: "relativizes",
+            tags: [],
+            site: "file:///home/runner/work/kurogo/kurogo/packages/kurogo/test/pilot/runner-self.spec.ts:60:10",
+            status: "failed",
+            attempts: 2,
+            durationMs: 12,
+            assertionCount: 1,
+            failure: {
+              _tag: "AssertionFailure",
+              phase: "execution",
+              operator: "strictEquals",
+              expected: "1",
+              actual: "2",
+              callSite: "fn (file:///home/runner/work/kurogo/kurogo/packages/kurogo/test/a.spec.ts:15:4)",
+              message: "mismatch"
+            },
+            priorFailures: [{
+              attempt: 1,
+              durationMs: 5,
+              failure: {
+                _tag: "InvariantViolation",
+                phase: "invariant-check",
+                reasons: [{
+                  _tag: "UnawaitedOperation",
+                  operations: [{
+                    kind: "play-step",
+                    label: "click",
+                    callSite: "/home/runner/work/kurogo/kurogo/packages/kurogo/test/b.spec.ts:22:7"
+                  }]
+                }],
+                message: "unawaited"
+              },
+              steps: [{
+                kind: "step",
+                label: "outer",
+                status: "failed",
+                durationMs: 5,
+                callSite: "file:///home/runner/work/kurogo/kurogo/packages/kurogo/test/b.spec.ts:20:3",
+                children: []
+              }],
+              artifacts: []
+            }],
+            steps: [{
+              kind: "step",
+              label: "check",
+              status: "failed",
+              durationMs: 12,
+              callSite: "file:///home/runner/work/kurogo/kurogo/packages/kurogo/test/a.spec.ts:14:2",
+              children: []
+            }],
+            artifacts: []
+          }]
+        }
+      })
+
+      const bundle = extractEmbeddedBundle(yield* fs.readFileString(outFile))
+      const res = bundle.report.results[0]!
+      assert.strictEqual(res.site, "packages/kurogo/test/pilot/runner-self.spec.ts:60:10")
+      assert.strictEqual(res.steps[0]?.callSite, "packages/kurogo/test/a.spec.ts:14:2")
+      assert.strictEqual(
+        res.failure?._tag === "AssertionFailure" ? res.failure.callSite : undefined,
+        "fn (packages/kurogo/test/a.spec.ts:15:4)"
+      )
+      const prior = res.priorFailures?.[0]
+      assert.strictEqual(prior?.steps[0]?.callSite, "packages/kurogo/test/b.spec.ts:20:3")
+      const invReason = prior?.failure._tag === "InvariantViolation" ? prior.failure.reasons[0] : undefined
+      assert.strictEqual(
+        invReason?._tag === "UnawaitedOperation" ? invReason.operations[0]?.callSite : undefined,
+        "packages/kurogo/test/b.spec.ts:22:7"
+      )
+    }).pipe(Effect.provide(NodeServices.layer)))
 })

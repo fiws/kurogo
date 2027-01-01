@@ -288,6 +288,45 @@ const escapeJsonForScriptTag = (json: string): string =>
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029")
 
+const normalizeSteps = (
+  steps: ReadonlyArray<Reporter.StepNode>,
+  cwd: string
+): ReadonlyArray<Reporter.StepNode> =>
+  steps.map((step) => ({
+    ...step,
+    ...(step.callSite !== undefined ? { callSite: TestingRuntime.relativizeCallSite(step.callSite, cwd) } : {}),
+    children: step.children.length > 0 ? normalizeSteps(step.children, cwd) : step.children
+  }))
+
+const normalizeFailure = (
+  failure: Reporter.TestFailure,
+  cwd: string
+): Reporter.TestFailure => {
+  switch (failure._tag) {
+    case "AssertionFailure":
+      return failure.callSite !== undefined
+        ? { ...failure, callSite: TestingRuntime.relativizeCallSite(failure.callSite, cwd) }
+        : failure
+    case "InvariantViolation":
+      return {
+        ...failure,
+        reasons: failure.reasons.map((reason) =>
+          reason._tag === "UnawaitedOperation"
+            ? {
+              ...reason,
+              operations: reason.operations.map((op) => ({
+                ...op,
+                callSite: TestingRuntime.relativizeCallSite(op.callSite, cwd)
+              }))
+            }
+            : reason
+        )
+      }
+    default:
+      return failure
+  }
+}
+
 const escapeHtmlText = (value: string): string =>
   value
     .replace(/&/g, "&amp;")
@@ -809,6 +848,8 @@ export const layer = (
                   )
                   rewrittenPrior.push({
                     ...pf,
+                    failure: normalizeFailure(pf.failure, cwd),
+                    steps: normalizeSteps(pf.steps, cwd),
                     artifacts: pfArtifacts
                   })
                 }
@@ -827,6 +868,9 @@ export const layer = (
 
               rewrittenResults.push({
                 ...result,
+                site: TestingRuntime.relativizeCallSite(result.site, cwd),
+                ...(result.failure !== undefined ? { failure: normalizeFailure(result.failure, cwd) } : {}),
+                steps: normalizeSteps(result.steps, cwd),
                 artifacts: finalArtifacts,
                 ...(rewrittenPrior !== undefined ? { priorFailures: rewrittenPrior } : {})
               })
@@ -848,9 +892,15 @@ export const layer = (
               meta,
               report: {
                 ...event.report,
-                results: rewrittenResults
+                results: rewrittenResults,
+                preRunFailures: event.report.preRunFailures.map((f) => normalizeFailure(f, cwd)),
+                teardownFailures: event.report.teardownFailures.map((f) => normalizeFailure(f, cwd))
               },
-              fixtures: [...state.fixtures],
+              fixtures: state.fixtures.map((fixture) =>
+                fixture.failure !== undefined
+                  ? { ...fixture, failure: normalizeFailure(fixture.failure, cwd) }
+                  : fixture
+              ),
               ...(Object.keys(bundleArtifacts).length > 0 ? { artifacts: bundleArtifacts } : {})
             }
 

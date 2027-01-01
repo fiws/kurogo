@@ -203,9 +203,14 @@ export const renderTestDetail = <M>(
             result.status === "skipped" || result.status === "blocked" ? "—" : formatDuration(result.durationMs)
           )
         ),
-        h.span.class("meta-item is-mono").children(
-          `${result.assertionCount} assertion${result.assertionCount === 1 ? "" : "s"}`
-        ),
+        result.assertionCount > 0 ||
+          result.zeroAssertionsReason !== undefined ||
+          (activeAttempt.failure?._tag === "InvariantViolation" &&
+            activeAttempt.failure.reasons.some((r) => r._tag === "VacuousTest"))
+          ? h.span.class("meta-item is-mono").children(
+            `${result.assertionCount} assertion${result.assertionCount === 1 ? "" : "s"}`
+          )
+          : null,
         result.attempts > 1
           ? h.span.class("meta-item is-mono").children(`${result.attempts} attempts`)
           : null,

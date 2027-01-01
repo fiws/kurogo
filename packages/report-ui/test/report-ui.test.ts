@@ -266,6 +266,74 @@ describe("ReportTree URL hash routing", () => {
         )
       )
     ))
+
+  it.effect("hides 0 assertions for normal tests but shows it for zeroAssertionsReason and VacuousTest", () =>
+    Effect.gen(function*() {
+      const base = getMockReportBundle("all-passed")
+      const unitPass = {
+        ...base.report.results[0]!,
+        id: "t-unit-pass",
+        path: ["unit", "plain assert pass"],
+        name: "plain assert pass",
+        assertionCount: 0,
+        zeroAssertionsReason: undefined
+      }
+      const allowedZero = {
+        ...base.report.results[0]!,
+        id: "t-allowed-zero",
+        path: ["unit", "smoke allowed zero"],
+        name: "smoke allowed zero",
+        assertionCount: 0,
+        zeroAssertionsReason: "Smoke boot test"
+      }
+      const vacuousFail = {
+        ...base.report.results[0]!,
+        id: "t-vacuous",
+        path: ["unit", "vacuous fail"],
+        name: "vacuous fail",
+        status: "failed" as const,
+        assertionCount: 0,
+        zeroAssertionsReason: undefined,
+        failure: {
+          _tag: "InvariantViolation" as const,
+          phase: "invariant-check" as const,
+          reasons: [{ _tag: "VacuousTest" as const, testName: "vacuous fail" }],
+          message: "VacuousTest"
+        }
+      }
+      const customBundle: ReportBundle = {
+        ...base,
+        report: {
+          ...base.report,
+          passed: 2,
+          failed: 1,
+          total: 3,
+          results: [unitPass, allowedZero, vacuousFail]
+        }
+      }
+
+      const play = yield* HtmlPlay.make(ReportApp, {}).pipe(
+        Effect.provide(
+          ReportDataSource.layerBundle(customBundle).pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(FetchHttpClient.layer, KeyValueStore.layerMemory, TestHost.layer())
+            )
+          )
+        )
+      )
+
+      // Default picks the failing vacuous test -> shows "0 assertions"
+      yield* play.expect(Locator.text("0 assertions")).toExist()
+
+      // Switch to normal passing unit test with 0 tracked assertions -> hides "0 assertions"
+      yield* play.click(HtmlLocator.role("button", { name: /^All/ }))
+      yield* play.click(Locator.text("plain assert pass"))
+      yield* play.expect(Locator.text("0 assertions")).toBeAbsent()
+
+      // Switch to test with explicit zeroAssertionsReason -> shows "0 assertions"
+      yield* play.click(Locator.text("smoke allowed zero"))
+      yield* play.expect(Locator.text("0 assertions")).toExist()
+    }))
 })
 
 describe("ReportDataSource.layerEmbedded", () => {
