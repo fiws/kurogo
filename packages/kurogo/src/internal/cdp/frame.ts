@@ -18,6 +18,7 @@ import * as InternalEncoding from "../encoding.ts"
 import * as InternalErrors from "../errors.ts"
 import * as InternalFiles from "../files.ts"
 import * as InternalJs from "../js.ts"
+import * as InternalLifecycle from "../lifecycle.ts"
 import * as InternalLocator from "../locator.ts"
 import * as InternalProtos from "../protos.ts"
 import * as CdpErrors from "./errors.ts"
@@ -325,7 +326,9 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
 
         if (Option.isNone(state.parentFrame)) {
           yield* Effect.addFinalizer((exit) =>
-            Exit.hasInterrupts(exit) ? state.cdp.send(CdpPage.stopLoading).pipe(Effect.ignore) : Effect.void
+            Exit.hasInterrupts(exit)
+              ? InternalLifecycle.bestEffortCleanup(state.cdp.send(CdpPage.stopLoading))
+              : Effect.void
           )
         }
 

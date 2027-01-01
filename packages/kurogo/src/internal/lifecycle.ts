@@ -76,6 +76,32 @@ export const acquireRemote = <A, E>(options: {
     ))
 
 /**
+ * Default timeout applied to best-effort protocol teardown RPCs so closing a
+ * page, context, or browser cannot hang indefinitely when the remote end stops
+ * responding.
+ *
+ * @internal
+ */
+export const DEFAULT_CLEANUP_TIMEOUT: Duration.Input = "2 seconds"
+
+/**
+ * Runs a best-effort cleanup effect with a bounded timeout and ignores any
+ * failure or timeout. Wrapping with `Effect.timeoutOption` preserves any
+ * shorter client-level timeout (`cdpTimeout` / `bidiTimeout`) configured by the
+ * caller.
+ *
+ * @internal
+ */
+export const bestEffortCleanup = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  timeout: Duration.Input = DEFAULT_CLEANUP_TIMEOUT
+): Effect.Effect<void, never, R> =>
+  effect.pipe(
+    Effect.timeoutOption(timeout),
+    Effect.ignore
+  )
+
+/**
  * Dispatches a paired press (`down`) and release (`up`) with an optional
  * interruptible `delay` between them, ensuring `up` is always sent if the
  * fiber is interrupted while waiting.
@@ -92,7 +118,7 @@ export const pressWithDelay = <E>(options: {
       yield* options.down
       if (options.delay !== undefined) {
         yield* restore(Effect.sleep(options.delay)).pipe(
-          Effect.onError(() => options.up.pipe(Effect.ignore))
+          Effect.onError(() => bestEffortCleanup(options.up))
         )
       }
       yield* options.up

@@ -198,10 +198,14 @@ describe("BloodBrowser", () => {
         command: string
         args: ReadonlyArray<string>
         env: Record<string, unknown> | undefined
+        killSignal: unknown
+        forceKillAfter: unknown
       } = {
         command: "",
         args: [],
-        env: undefined
+        env: undefined,
+        killSignal: undefined,
+        forceKillAfter: undefined
       }
 
       const { fd3Sink, fd4Stream } = yield* makePipeCdpResponder()
@@ -215,6 +219,8 @@ describe("BloodBrowser", () => {
           captured.command = command.command
           captured.args = command.args as ReadonlyArray<string>
           captured.env = command.options.env as Record<string, unknown> | undefined
+          captured.killSignal = command.options.killSignal
+          captured.forceKillAfter = command.options.forceKillAfter
         }
         return Effect.succeed(mockHandle)
       })
@@ -238,6 +244,8 @@ describe("BloodBrowser", () => {
       )
 
       assert.strictEqual(captured.command, "/usr/local/bin/blood-browser")
+      assert.strictEqual(captured.killSignal, "SIGTERM")
+      assert.strictEqual(captured.forceKillAfter, "2 seconds")
       assert.deepStrictEqual(captured.args, [
         "--no-startup-window",
         "--user-data-dir=/tmp/kurogo-blood-browser-test",

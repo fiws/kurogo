@@ -1,6 +1,6 @@
 import * as Config from "effect/Config"
 import * as Deferred from "effect/Deferred"
-import type * as Duration from "effect/Duration"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
 import type * as Layer from "effect/Layer"
@@ -15,6 +15,30 @@ import * as InternalErrors from "./errors.ts"
 import * as InternalFiles from "./files.ts"
 
 const MAX_DIAGNOSTIC_PATHS = 10
+
+/**
+ * Default grace period after sending `SIGTERM` before escalating to `SIGKILL`
+ * when shutting down a launched browser child process.
+ *
+ * @internal
+ */
+export const DEFAULT_FORCE_KILL_AFTER: Duration.Input = "2 seconds"
+
+/**
+ * Resolves a launcher's `forceKillAfter` option into the value passed to
+ * `ChildProcess.make`. Defaults to {@link DEFAULT_FORCE_KILL_AFTER} when
+ * omitted, and maps infinite durations (`Duration.infinity`) to `undefined` to
+ * opt out of `SIGKILL` escalation.
+ *
+ * @internal
+ */
+export const resolveForceKillAfter = (
+  forceKillAfter: Duration.Input | undefined
+): Duration.Input | undefined => {
+  if (forceKillAfter === undefined) return DEFAULT_FORCE_KILL_AFTER
+  const duration = Duration.fromInputUnsafe(forceKillAfter)
+  return Duration.isFinite(duration) ? duration : undefined
+}
 
 const SANDBOX_ERROR_RE =
   /no usable sandbox|without --no-sandbox|pass --no-sandbox|suid sandbox|landlock sandbox|sandbox not enforced|failed to move to new namespace|clone_newuser|unprivileged user namespaces?|sandbox_host_linux|zygote_host_impl_linux.*sandbox|sandbox.*(?:operation not permitted|eperm|permission denied)/i

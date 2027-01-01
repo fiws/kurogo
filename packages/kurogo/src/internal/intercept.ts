@@ -14,6 +14,7 @@ import type * as BrowserError from "../BrowserError.ts"
 import type * as Intercept from "../Intercept.ts"
 import * as InternalEncoding from "./encoding.ts"
 import * as InternalJs from "./js.ts"
+import * as InternalLifecycle from "./lifecycle.ts"
 
 /** @internal */
 export const ActionTypeId = "~kurogo/Intercept/Action" as const
@@ -859,7 +860,7 @@ export const makeInterceptManager = Effect.fnUntraced(function*(options: {
           : reconcileSemaphore.withPermit(
             Effect.suspend(() => {
               removeLocalBatch(batch)
-              return reconcileLocked().pipe(Effect.ignore)
+              return InternalLifecycle.bestEffortCleanup(reconcileLocked())
             })
           )
     ).pipe(Effect.asVoid)
@@ -951,7 +952,7 @@ export const makeContextInterceptorRegistry = Effect.fnUntraced(function*(option
           Effect.gen(function*() {
             // Sync before publishing so concurrent page snapshots never see an uncommitted route.
             yield* syncAllPages([...entries, ...batch]).pipe(
-              Effect.onError(() => syncAllPages([...entries]).pipe(Effect.ignore))
+              Effect.onError(() => InternalLifecycle.bestEffortCleanup(syncAllPages([...entries])))
             )
             entries.push(...batch)
             version += 1
@@ -965,7 +966,7 @@ export const makeContextInterceptorRegistry = Effect.fnUntraced(function*(option
           : semaphore.withPermit(
             Effect.gen(function*() {
               removeBatch(batch)
-              yield* syncAllPages([...entries]).pipe(Effect.ignore)
+              yield* InternalLifecycle.bestEffortCleanup(syncAllPages([...entries]))
             })
           )
     ).pipe(Effect.asVoid)

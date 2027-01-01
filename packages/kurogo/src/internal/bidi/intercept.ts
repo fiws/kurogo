@@ -15,6 +15,7 @@ import type * as Intercept from "../../Intercept.ts"
 import type * as Page from "../../Page.ts"
 import * as InternalEncoding from "../encoding.ts"
 import type * as InternalIntercept from "../intercept.ts"
+import * as InternalLifecycle from "../lifecycle.ts"
 import * as BidiErrors from "./errors.ts"
 
 /** @internal */
@@ -128,7 +129,7 @@ export const makeBidiInterceptDriver = (options: {
     const toRemove = activeIntercepts.splice(0, activeIntercepts.length)
     return Effect.forEach(
       toRemove,
-      (intercept) => bidi.send(Network.removeIntercept, { intercept }).pipe(Effect.ignore),
+      (intercept) => InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeIntercept, { intercept })),
       { concurrency: "unbounded", discard: true }
     )
   })
@@ -153,7 +154,9 @@ export const makeBidiInterceptDriver = (options: {
               Effect.uninterruptible(
                 Effect.suspend(() => {
                   if (abandoned) {
-                    return bidi.send(Network.removeIntercept, { intercept: added.intercept }).pipe(Effect.ignore)
+                    return InternalLifecycle.bestEffortCleanup(
+                      bidi.send(Network.removeIntercept, { intercept: added.intercept })
+                    )
                   }
                   addedIntercept = added.intercept
                   return Effect.void
@@ -168,7 +171,7 @@ export const makeBidiInterceptDriver = (options: {
             if (addedIntercept !== undefined) {
               const orphan = addedIntercept
               addedIntercept = undefined
-              yield* bidi.send(Network.removeIntercept, { intercept: orphan }).pipe(Effect.ignore)
+              yield* InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeIntercept, { intercept: orphan }))
             }
             return yield* Effect.failCause(exit.cause)
           }
@@ -178,7 +181,7 @@ export const makeBidiInterceptDriver = (options: {
           if (stale.length > 0) {
             yield* Effect.forEach(
               stale,
-              (intercept) => bidi.send(Network.removeIntercept, { intercept }).pipe(Effect.ignore),
+              (intercept) => InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeIntercept, { intercept })),
               { concurrency: "unbounded", discard: true }
             )
           }

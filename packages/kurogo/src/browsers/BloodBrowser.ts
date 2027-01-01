@@ -62,6 +62,8 @@ export interface LaunchOptions {
   readonly cwd?: string | undefined
   readonly cdpTimeout?: Duration.Input | undefined
   readonly defaultTimeout?: Duration.Input | undefined
+  /** Grace period after sending `SIGTERM` before escalating to `SIGKILL` when closing the Blood Browser process. Defaults to `"2 seconds"`; pass `Duration.infinity` to disable `SIGKILL` escalation. */
+  readonly forceKillAfter?: Duration.Input | undefined
   readonly maxMessageBytes?: number | undefined
 }
 
@@ -477,6 +479,7 @@ const launchBloodBrowserProcess = Effect.fnUntraced(function*(options?: LaunchOp
     cwd: options?.cwd,
     env: buildChildEnv(options?.env),
     cdpTimeout: options?.cdpTimeout,
+    forceKillAfter: options?.forceKillAfter,
     maxMessageBytes: options?.maxMessageBytes
   })
 })

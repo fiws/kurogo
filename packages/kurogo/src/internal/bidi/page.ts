@@ -30,6 +30,7 @@ import * as InternalFiles from "../files.ts"
 import * as InternalInitScripts from "../initScripts.ts"
 import * as InternalIntercept from "../intercept.ts"
 import * as InternalJs from "../js.ts"
+import * as InternalLifecycle from "../lifecycle.ts"
 import * as InternalProtos from "../protos.ts"
 import * as BidiErrors from "./errors.ts"
 import * as BidiFrame from "./frame.ts"
@@ -236,7 +237,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     const collector = responseDataCollector
     if (collector === undefined) return Effect.void
     responseDataCollector = undefined
-    return bidi.send(Network.removeDataCollector, { collector }).pipe(Effect.ignore)
+    return InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeDataCollector, { collector }))
   })
 
   let removePreloadsBestEffort: Effect.Effect<void> = Effect.void
@@ -267,7 +268,8 @@ export const makePage = Effect.fnUntraced(function*(options: {
       Effect.andThen(removePreloads),
       Effect.andThen(removeCollectorBestEffort),
       Effect.andThen(
-        options.closeContext ?? bidi.send(BrowsingContext.close, { context: contextId }).pipe(Effect.ignore)
+        options.closeContext ??
+          InternalLifecycle.bestEffortCleanup(bidi.send(BrowsingContext.close, { context: contextId }))
       )
     )
   })
@@ -661,7 +663,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
         BidiErrors.mapBidiError,
         Effect.map((res) => res.script)
       ),
-    removeId: (script) => bidi.send(Script.removePreloadScript, { script }).pipe(Effect.ignore)
+    removeId: (script) => InternalLifecycle.bestEffortCleanup(bidi.send(Script.removePreloadScript, { script }))
   })
 
   const addInitScript = initScriptManager.addInitScript

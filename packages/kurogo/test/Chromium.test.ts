@@ -1,9 +1,11 @@
+import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import {
   ByteSize,
   Cause,
   ConfigProvider,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -25,6 +27,9 @@ import { Browser, Dialog, Intercept, Locator } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 import { CdpError } from "kurogo/cdp"
 import * as CdpPage from "kurogo/cdp-protocol/Page"
+import * as NodeFs from "node:fs"
+import * as NodeOs from "node:os"
+import * as NodePath from "node:path"
 import {
   expectBrowserReason,
   makeCdpFrameTree,
@@ -313,6 +318,152 @@ describe("Chromium launcher", () => {
       assert.strictEqual(dedupedArgs.filter((a) => a === "--no-sandbox").length, 1)
       assert.include(dedupedArgs, "--disable-gpu")
     }))
+
+  it.effect("configures killSignal and forceKillAfter defaults, custom durations, and Duration.infinity opt-out", () =>
+    Effect.gen(function*() {
+      const captureKillOptions = Effect.fnUntraced(function*(options: Chromium.LaunchOptions) {
+        let killSignal: unknown = undefined
+        let forceKillAfter: unknown = undefined
+        const fd4Queue = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+        const encoder = new TextEncoder()
+        const decoder = new TextDecoder()
+
+        const fd3Sink = Sink.forEach<Uint8Array, void, never, never>((chunk) =>
+          Effect.sync(() => {
+            const text = decoder.decode(chunk).replace(/\0+$/, "")
+            if (text.length === 0) return
+            const cmd = JSON.parse(text) as { id: number }
+            Queue.offerUnsafe(fd4Queue, encoder.encode(`${JSON.stringify({ id: cmd.id, result: {} })}\0`))
+          })
+        )
+
+        const mockHandle = makeMockChildProcessHandle({
+          pid: 4245,
+          getInputFd: (fd) => (fd === 3 ? fd3Sink : Sink.drain),
+          getOutputFd: (fd) => (fd === 4 ? Stream.fromQueue(fd4Queue) : Stream.empty)
+        })
+
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (command._tag === "StandardCommand") {
+            killSignal = command.options.killSignal
+            forceKillAfter = command.options.forceKillAfter
+          }
+          return Effect.succeed(mockHandle)
+        })
+
+        const fs = makeMockExecutableFs((path) => path === "/usr/bin/chromium", {
+          makeTempDirectoryScoped: () => Effect.succeed("/tmp/kurogo-kill-test")
+        })
+
+        yield* Effect.scoped(
+          Chromium.launch({ executablePath: "/usr/bin/chromium", ...options })
+        ).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(FileSystem.FileSystem, fs)
+        )
+
+        return { killSignal, forceKillAfter }
+      })
+
+      const defaults = yield* captureKillOptions({})
+      assert.strictEqual(defaults.killSignal, "SIGTERM")
+      assert.strictEqual(defaults.forceKillAfter, "2 seconds")
+
+      const custom = yield* captureKillOptions({ forceKillAfter: "5 seconds" })
+      assert.strictEqual(custom.killSignal, "SIGTERM")
+      assert.isTrue(Duration.isDuration(custom.forceKillAfter))
+      assert.strictEqual(Duration.toMillis(custom.forceKillAfter as Duration.Duration), 5000)
+
+      const disabled = yield* captureKillOptions({ forceKillAfter: Duration.infinity })
+      assert.strictEqual(disabled.killSignal, "SIGTERM")
+      assert.isUndefined(disabled.forceKillAfter)
+    }))
+
+  it.live("closes a launched Chromium pipe process even after SIGSTOP freezes it", () =>
+    Effect.gen(function*() {
+      if (process.platform === "win32") return
+
+      const tmpDir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "kurogo-sigstop-"))
+      const pidFile = NodePath.join(tmpDir, "child.pid")
+      const fakeBrowserPath = NodePath.join(tmpDir, "fake-chromium.mjs")
+      const script = [
+        `#!${process.execPath}`,
+        `import * as fs from "node:fs"`,
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))`,
+        `const input = fs.createReadStream(null, { fd: 3 })`,
+        `const output = fs.createWriteStream(null, { fd: 4 })`,
+        `let buf = ""`,
+        `const respond = (id, result) => output.write(JSON.stringify({ id, result }) + "\\0")`,
+        `input.setEncoding("utf8")`,
+        `input.on("data", (chunk) => {`,
+        `  buf += chunk`,
+        `  const parts = buf.split("\\0")`,
+        `  buf = parts.pop() ?? ""`,
+        `  for (const part of parts) {`,
+        `    if (!part) continue`,
+        `    const msg = JSON.parse(part)`,
+        `    switch (msg.method) {`,
+        `      case "Target.createBrowserContext":`,
+        `        respond(msg.id, { browserContextId: "ctx-1" })`,
+        `        break`,
+        `      case "Target.createTarget":`,
+        `        respond(msg.id, { targetId: "target-1" })`,
+        `        break`,
+        `      case "Target.attachToTarget":`,
+        `        respond(msg.id, { sessionId: "session-1" })`,
+        `        break`,
+        `      case "Page.getFrameTree":`,
+        `        respond(msg.id, { frameTree: { frame: { id: "target-1", loaderId: "l1", url: "about:blank", securityOrigin: "://", mimeType: "text/html" } } })`,
+        `        break`,
+        `      default:`,
+        `        respond(msg.id, {})`,
+        `        break`,
+        `    }`,
+        `  }`,
+        `})`,
+        `setInterval(() => {}, 60_000)`
+      ].join("\n")
+      NodeFs.writeFileSync(fakeBrowserPath, script, { mode: 0o755 })
+
+      let childPid: number | undefined = undefined
+      try {
+        const result = yield* Effect.scoped(
+          Effect.gen(function*() {
+            const browser = yield* Chromium.launch({
+              executablePath: fakeBrowserPath,
+              forceKillAfter: "200 millis"
+            })
+            yield* browser.newPage()
+            childPid = Number(NodeFs.readFileSync(pidFile, "utf8").trim())
+            process.kill(childPid, "SIGSTOP")
+            return "closed"
+          })
+        ).pipe(
+          Effect.provide(NodeServices.layer),
+          Effect.timeoutOption("10 seconds")
+        )
+
+        assert.strictEqual(Option.getOrUndefined(result), "closed")
+        assert.isDefined(childPid)
+
+        let alive = true
+        try {
+          process.kill(childPid!, 0)
+        } catch {
+          alive = false
+        }
+        assert.isFalse(alive)
+      } finally {
+        if (childPid !== undefined) {
+          try {
+            process.kill(childPid, "SIGKILL")
+          } catch {
+            // already terminated
+          }
+        }
+        NodeFs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+    }), { timeout: 15_000 })
 
   it.effect("enriches Chromium.launchCdp early exits and classifies shared library vs plain stderr", () =>
     Effect.gen(function*() {

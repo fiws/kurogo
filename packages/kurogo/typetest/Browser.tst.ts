@@ -1192,14 +1192,28 @@ describe("kurogo types", () => {
         Scope.Scope | HttpClient.HttpClient | Socket.WebSocketConstructor
       >
     >()
-    expect(Chromium.launch({ env: { SECRET: Redacted.make("s") } })).type.toBe<
+    expect(Chromium.launch({ env: { SECRET: Redacted.make("s") }, forceKillAfter: "5 seconds" })).type.toBe<
       Effect.Effect<
         Browser.Browser,
         BrowserError.BrowserError,
         Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
       >
     >()
-    expect(Firefox.launch({ env: { SECRET: Redacted.make("s") } })).type.toBe<
+    expect(Firefox.launch({ env: { SECRET: Redacted.make("s") }, forceKillAfter: "5 seconds" })).type.toBe<
+      Effect.Effect<
+        Browser.Browser,
+        BrowserError.BrowserError,
+        Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Socket.WebSocketConstructor
+      >
+    >()
+    expect(BloodBrowser.launch({ forceKillAfter: "5 seconds" })).type.toBe<
+      Effect.Effect<
+        Browser.Browser,
+        BrowserError.BrowserError,
+        Scope.Scope | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+      >
+    >()
+    expect(TinyBrowser.launch({ forceKillAfter: "5 seconds" })).type.toBe<
       Effect.Effect<
         Browser.Browser,
         BrowserError.BrowserError,

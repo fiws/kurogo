@@ -68,6 +68,8 @@ export interface LaunchOptions {
   readonly openTimeout?: Duration.Input | undefined
   readonly bidiTimeout?: Duration.Input | undefined
   readonly defaultTimeout?: Duration.Input | undefined
+  /** Grace period after sending `SIGTERM` before escalating to `SIGKILL` when closing the TinyBrowser process. Defaults to `"2 seconds"`; pass `Duration.infinity` to disable `SIGKILL` escalation. */
+  readonly forceKillAfter?: Duration.Input | undefined
 }
 
 /**
@@ -421,7 +423,9 @@ export const launch: (
     extendEnv: true,
     stdin: "ignore",
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    killSignal: "SIGTERM",
+    forceKillAfter: InternalLauncher.resolveForceKillAfter(options?.forceKillAfter)
   }).pipe(
     Effect.mapError((cause) =>
       InternalErrors.fromReason(

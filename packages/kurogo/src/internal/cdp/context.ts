@@ -174,7 +174,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
       Effect.andThen(
         browserContextId === undefined
           ? Effect.void
-          : rootCdp.send(Target.disposeBrowserContext, { browserContextId }).pipe(Effect.ignore)
+          : InternalLifecycle.bestEffortCleanup(rootCdp.send(Target.disposeBrowserContext, { browserContextId }))
       )
     )
   })
@@ -242,7 +242,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         Effect.suspend(() => {
           if (targetClosed) return Effect.void
           targetClosed = true
-          return rootCdp.send(Cdp.Target.closeTarget, { targetId }).pipe(Effect.ignore)
+          return InternalLifecycle.bestEffortCleanup(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
         })
       const { targetId } = yield* InternalLifecycle.acquireRemote({
         ownerScope: scope,
@@ -295,7 +295,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         const closePopupTarget = Effect.suspend(() =>
           options.isTargetDestroyed?.(targetId) === true
             ? Effect.void
-            : rootCdp.send(Cdp.Target.closeTarget, { targetId }).pipe(Effect.ignore)
+            : InternalLifecycle.bestEffortCleanup(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
         )
         const exit = yield* restore(
           registerPage(targetId, closePopupTarget).pipe(Scope.provide(popupScope))

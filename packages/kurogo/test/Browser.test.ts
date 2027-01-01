@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Deferred, Effect, Fiber, Layer, Redacted, Schema } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect"
 import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as Socket from "effect/socket/Socket"
@@ -15,6 +15,7 @@ import {
   type HeldCdpReply,
   makeCdpFrameTree,
   makeCdpNavigationHandler,
+  makeControllableBidiBrowser,
   makeControllableCdpBrowser,
   makeMockBrowser,
   makeMockWebSocketLayer
@@ -1542,5 +1543,123 @@ describe("Browser & BrowserContext", () => {
       assert.strictEqual(err.reason._tag, "NavigationError")
       const afterDisposes = (yield* mock.sentCommands).filter((c) => c.method === "Target.disposeBrowserContext").length
       assert.strictEqual(afterDisposes, beforeDisposes + 1)
+    }))
+
+  it.effect("CDP: bounds best-effort teardown RPCs when the browser stops responding and honors shorter cdpTimeout", () =>
+    Effect.gen(function*() {
+      const heldMethods = new Set([
+        "Target.closeTarget",
+        "Target.disposeBrowserContext",
+        "Fetch.disable",
+        "Page.removeScriptToEvaluateOnNewDocument"
+      ])
+      const mock = yield* makeControllableCdpBrowser((cmd, { hold }) => {
+        if (heldMethods.has(cmd.method)) {
+          hold()
+          return true
+        }
+        return false
+      })
+
+      // Without cdpTimeout, each unresponsive teardown command is capped at 2 seconds
+      const fiber = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          yield* page.addInitScript(() => {})
+          yield* page.addRoute(Intercept.route("https://example.com/**", () => Effect.succeed(Intercept.proceed())))
+        })
+      ).pipe(
+        Effect.provide(mock.layer),
+        Effect.forkChild
+      )
+
+      // Advance TestClock across the sequential finalizers (removeInitScript, Fetch.disable, closeTarget, disposeBrowserContext)
+      for (let i = 0; i < 6; i++) {
+        yield* TestClock.adjust("2 seconds")
+        const exit = fiber.pollUnsafe()
+        if (exit !== undefined) {
+          assert.isTrue(Exit.isSuccess(exit))
+          break
+        }
+      }
+      const defaultExit = fiber.pollUnsafe()
+      assert.isDefined(defaultExit)
+      assert.isTrue(Exit.isSuccess(defaultExit))
+
+      // When a shorter cdpTimeout is configured, it takes precedence over the 2s cleanup cap
+      const shortMock = yield* makeControllableCdpBrowser((cmd, { hold }) => {
+        if (cmd.method === "Target.closeTarget" || cmd.method === "Target.disposeBrowserContext") {
+          hold()
+          return true
+        }
+        return false
+      })
+      const shortLayer = Chromium.layerFromCdp().pipe(
+        Layer.provide(
+          CdpClient.layer({ timeout: "500 millis" }).pipe(
+            Layer.provide(Layer.succeed(CdpTransport.CdpTransport, shortMock.transport))
+          )
+        )
+      )
+
+      const shortFiber = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          yield* browser.newPage()
+        })
+      ).pipe(
+        Effect.provide(shortLayer),
+        Effect.forkChild
+      )
+
+      // 2 sequential RPCs (closeTarget + disposeBrowserContext) × 500ms = 1s (< 2s cleanup cap)
+      yield* TestClock.adjust("500 millis")
+      yield* TestClock.adjust("500 millis")
+      const shortExit = shortFiber.pollUnsafe()
+      assert.isDefined(shortExit)
+      assert.isTrue(Exit.isSuccess(shortExit))
+    }))
+
+  it.effect("BiDi: bounds best-effort teardown RPCs when the remote end stops responding", () =>
+    Effect.gen(function*() {
+      const heldMethods = new Set([
+        "browsingContext.close",
+        "browser.removeUserContext",
+        "session.end",
+        "script.removePreloadScript",
+        "network.removeIntercept"
+      ])
+      const mock = yield* makeControllableBidiBrowser((cmd, { hold }) => {
+        if (heldMethods.has(cmd.method)) {
+          hold()
+          return true
+        }
+        return false
+      })
+
+      const fiber = yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const page = yield* browser.newPage()
+          yield* page.addInitScript(() => {})
+          yield* page.addRoute(Intercept.route("https://example.com/**", () => Effect.succeed(Intercept.proceed())))
+        })
+      ).pipe(
+        Effect.provide(mock.layer),
+        Effect.forkChild
+      )
+
+      for (let i = 0; i < 8; i++) {
+        yield* TestClock.adjust("2 seconds")
+        const exit = fiber.pollUnsafe()
+        if (exit !== undefined) {
+          assert.isTrue(Exit.isSuccess(exit))
+          break
+        }
+      }
+      const exit = fiber.pollUnsafe()
+      assert.isDefined(exit)
+      assert.isTrue(Exit.isSuccess(exit))
     }))
 })
