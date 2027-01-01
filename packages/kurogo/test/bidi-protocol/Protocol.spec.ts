@@ -1,5 +1,5 @@
-import { assert, describe, it } from "@effect/vitest"
 import { type Cause, Effect, Fiber, Queue, Stream } from "effect"
+import * as Assert from "effect/testing/Assert"
 import { BidiClient, BidiTransport } from "kurogo/bidi"
 import type { BidiError } from "kurogo/bidi"
 import * as Protocol from "kurogo/bidi-protocol"
@@ -7,24 +7,25 @@ import * as BrowsingContext from "kurogo/bidi-protocol/BrowsingContext"
 import * as Permissions from "kurogo/bidi-protocol/Permissions"
 import * as Script from "kurogo/bidi-protocol/Script"
 import * as Session from "kurogo/bidi-protocol/Session"
+import { Spec } from "kurogo/testing"
 
-describe("kurogo/bidi-protocol", () => {
-  it("exports all W3C WebDriver BiDi and Permissions modules from the barrel", () => {
-    assert.strictEqual(Protocol.Session.status.method, "session.status")
-    assert.strictEqual(Protocol.Session.new$.method, "session.new")
-    assert.strictEqual(Protocol.Browser.createUserContext.method, "browser.createUserContext")
-    assert.strictEqual(Protocol.BrowsingContext.navigate.method, "browsingContext.navigate")
-    assert.strictEqual(Protocol.Emulation.setGeolocationOverride.method, "emulation.setGeolocationOverride")
-    assert.strictEqual(Protocol.Input.performActions.method, "input.performActions")
-    assert.strictEqual(Protocol.Log.entryAdded.method, "log.entryAdded")
-    assert.strictEqual(Protocol.Network.addIntercept.method, "network.addIntercept")
-    assert.strictEqual(Protocol.Permissions.setPermission.method, "permissions.setPermission")
-    assert.strictEqual(Protocol.Script.evaluate.method, "script.evaluate")
-    assert.strictEqual(Protocol.Storage.getCookies.method, "storage.getCookies")
-    assert.strictEqual(Protocol.WebExtension.install.method, "webExtension.install")
-  })
+export default Spec.suite("kurogo/bidi-protocol", [
+  Spec.testSync("exports all W3C WebDriver BiDi and Permissions modules from the barrel", () => {
+    Assert.strictEquals(Protocol.Session.status.method, "session.status")
+    Assert.strictEquals(Protocol.Session.new$.method, "session.new")
+    Assert.strictEquals(Protocol.Browser.createUserContext.method, "browser.createUserContext")
+    Assert.strictEquals(Protocol.BrowsingContext.navigate.method, "browsingContext.navigate")
+    Assert.strictEquals(Protocol.Emulation.setGeolocationOverride.method, "emulation.setGeolocationOverride")
+    Assert.strictEquals(Protocol.Input.performActions.method, "input.performActions")
+    Assert.strictEquals(Protocol.Log.entryAdded.method, "log.entryAdded")
+    Assert.strictEquals(Protocol.Network.addIntercept.method, "network.addIntercept")
+    Assert.strictEquals(Protocol.Permissions.setPermission.method, "permissions.setPermission")
+    Assert.strictEquals(Protocol.Script.evaluate.method, "script.evaluate")
+    Assert.strictEquals(Protocol.Storage.getCookies.method, "storage.getCookies")
+    Assert.strictEquals(Protocol.WebExtension.install.method, "webExtension.install")
+  }),
 
-  it.effect("drives BidiClient with generated Session, BrowsingContext, Script, and Permissions modules", () =>
+  Spec.test("drives BidiClient with generated Session, BrowsingContext, Script, and Permissions modules", () =>
     Effect.gen(function*() {
       const incoming = yield* Queue.unbounded<string, Cause.Done | BidiError.BidiError>()
       const sent = yield* Queue.unbounded<{
@@ -45,7 +46,7 @@ describe("kurogo/bidi-protocol", () => {
         client.send(Session.new$, { capabilities: { alwaysMatch: { browserName: "firefox" } } })
       )
       const newReq = yield* Queue.take(sent)
-      assert.strictEqual(newReq.method, "session.new")
+      Assert.strictEquals(newReq.method, "session.new")
       yield* Queue.offer(
         incoming,
         JSON.stringify({
@@ -65,8 +66,8 @@ describe("kurogo/bidi-protocol", () => {
         })
       )
       const sessionInfo = yield* Fiber.join(newFiber)
-      assert.strictEqual(sessionInfo.sessionId, "S1")
-      assert.strictEqual(sessionInfo.capabilities.browserName, "firefox")
+      Assert.strictEquals(sessionInfo.sessionId, "S1")
+      Assert.strictEquals(sessionInfo.capabilities.browserName, "firefox")
 
       // BrowsingContext.load event + BrowsingContext.navigate
       const loads = yield* client.subscribe(BrowsingContext.load)
@@ -78,7 +79,7 @@ describe("kurogo/bidi-protocol", () => {
         })
       )
       const navReq = yield* Queue.take(sent)
-      assert.strictEqual(navReq.method, "browsingContext.navigate")
+      Assert.strictEquals(navReq.method, "browsingContext.navigate")
       yield* Queue.offer(
         incoming,
         JSON.stringify({
@@ -104,9 +105,9 @@ describe("kurogo/bidi-protocol", () => {
         })
       )
       const navResult = yield* Fiber.join(navFiber)
-      assert.strictEqual(navResult.navigation, "nav-1")
+      Assert.strictEquals(navResult.navigation, "nav-1")
       const loadEvents = yield* Stream.runCollect(Stream.take(loads, 1))
-      assert.strictEqual(loadEvents[0].url, "https://effect.website")
+      Assert.strictEquals(loadEvents[0].url, "https://effect.website")
 
       // Script.evaluate
       const evalFiber = yield* Effect.forkChild(
@@ -117,7 +118,7 @@ describe("kurogo/bidi-protocol", () => {
         })
       )
       const evalReq = yield* Queue.take(sent)
-      assert.strictEqual(evalReq.method, "script.evaluate")
+      Assert.strictEquals(evalReq.method, "script.evaluate")
       yield* Queue.offer(
         incoming,
         JSON.stringify({
@@ -131,11 +132,11 @@ describe("kurogo/bidi-protocol", () => {
         })
       )
       const evalResult = yield* Fiber.join(evalFiber)
-      assert.strictEqual(evalResult.type, "success")
-      if (evalResult.type !== "success") return assert.fail("expected success evalResult")
-      assert.strictEqual(evalResult.result.type, "number")
-      if (evalResult.result.type !== "number") return assert.fail("expected number remote value")
-      assert.strictEqual(evalResult.result.value, 2)
+      Assert.strictEquals(evalResult.type, "success")
+      if (evalResult.type !== "success") return Assert.fail("expected success evalResult")
+      Assert.strictEquals(evalResult.result.type, "number")
+      if (evalResult.result.type !== "number") return Assert.fail("expected number remote value")
+      Assert.strictEquals(evalResult.result.value, 2)
 
       // Permissions.setPermission (void result)
       const permFiber = yield* Effect.forkChild(
@@ -146,8 +147,8 @@ describe("kurogo/bidi-protocol", () => {
         })
       )
       const permReq = yield* Queue.take(sent)
-      assert.strictEqual(permReq.method, "permissions.setPermission")
+      Assert.strictEquals(permReq.method, "permissions.setPermission")
       yield* Queue.offer(incoming, JSON.stringify({ type: "success", id: permReq.id, result: {} }))
       yield* Fiber.join(permFiber)
     }))
-})
+])

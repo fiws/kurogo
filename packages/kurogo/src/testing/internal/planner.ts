@@ -3,6 +3,7 @@ import type * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
 import type * as Scope from "effect/Scope"
+import type * as SocketServer from "effect/socket/SocketServer"
 import type * as PlayFixture from "../PlayFixture.ts"
 import type * as Reporter from "../Reporter.ts"
 import type * as Runner from "../Runner.ts"
@@ -47,6 +48,18 @@ export interface SpawnedWorkerHandle {
 }
 
 /** @internal */
+export interface PrestartedWorkerPool {
+  readonly workerCount: number
+  readonly port: number
+  readonly server: SocketServer.SocketServer["Service"]
+  readonly serverScope: Scope.Closeable
+  readonly workersProcScope: Scope.Closeable
+  readonly authToken: string
+  readonly handles: ReadonlyArray<SpawnedWorkerHandle>
+  claimed: boolean
+}
+
+/** @internal */
 export type CustomWorkerSpawner = (
   env: Protocol.WorkerEnvConfig,
   transport: Protocol.WorkerTransport
@@ -71,6 +84,8 @@ export interface RunOptionsInternal {
   readonly _workerTransport?: Protocol.WorkerTransport | undefined
   /** Internal test hook: custom spawner (e.g. in-process fibers) for multi-worker protocol testing. */
   readonly _workerSpawner?: CustomWorkerSpawner | undefined
+  /** Internal CLI hook: Effect-managed worker pool pre-started in parallel with config loading. */
+  readonly _prestartedWorkers?: PrestartedWorkerPool | undefined
 }
 
 /** @internal */

@@ -1,13 +1,14 @@
-import { assert, describe, it } from "@effect/vitest"
 import { Cause, Effect, Fiber, Queue, Sink, Stream } from "effect"
 import { Socket } from "effect/socket"
+import * as Assert from "effect/testing/Assert"
 import { Cdp, CdpClient, CdpTransport } from "kurogo/cdp"
+import { Spec } from "kurogo/testing"
 import { expectReason, wsServer } from "./fixtures.ts"
 
 const encoder = new TextEncoder()
 
-describe("CdpTransport", () => {
-  it.effect("makePipe frames NUL-delimited UTF-8 messages across arbitrary chunk boundaries", () =>
+export default Spec.suite("CdpTransport", [
+  Spec.test("makePipe frames NUL-delimited UTF-8 messages across arbitrary chunk boundaries", () =>
     Effect.gen(function*() {
       const written = yield* Queue.unbounded<Uint8Array>()
       const input = Sink.forEach((chunk: Uint8Array) => Queue.offer(written, chunk).pipe(Effect.asVoid))
@@ -27,7 +28,7 @@ describe("CdpTransport", () => {
       })
 
       const frames = yield* Stream.runCollect(transport.messages)
-      assert.deepStrictEqual(frames, [
+      Assert.equals(frames, [
         "{\"id\":1,\"text\":\"🚀\"}",
         "{\"id\":2}",
         "{\"id\":3}"
@@ -35,14 +36,14 @@ describe("CdpTransport", () => {
 
       yield* transport.send("{\"id\":1,\"method\":\"Browser.getVersion\"}")
       const sentBytes = yield* Queue.take(written)
-      assert.strictEqual(sentBytes[sentBytes.byteLength - 1], 0)
-      assert.strictEqual(
+      Assert.strictEquals(sentBytes[sentBytes.byteLength - 1], 0)
+      Assert.strictEquals(
         new TextDecoder().decode(sentBytes.subarray(0, sentBytes.byteLength - 1)),
         "{\"id\":1,\"method\":\"Browser.getVersion\"}"
       )
-    }))
+    })),
 
-  it.effect("makePipe rejects frames exceeding maxMessageBytes with ProtocolError", () =>
+  Spec.test("makePipe rejects frames exceeding maxMessageBytes with ProtocolError", () =>
     Effect.gen(function*() {
       const transport = yield* CdpTransport.makePipe({
         input: Sink.drain,
@@ -51,9 +52,9 @@ describe("CdpTransport", () => {
       })
 
       yield* expectReason("ProtocolError")(Stream.runCollect(transport.messages))
-    }))
+    })),
 
-  it.effect("makePipe fails with TransportError on incomplete trailing frame at EOF", () =>
+  Spec.test("makePipe fails with TransportError on incomplete trailing frame at EOF", () =>
     Effect.gen(function*() {
       const transport = yield* CdpTransport.makePipe({
         input: Sink.drain,
@@ -61,9 +62,9 @@ describe("CdpTransport", () => {
       })
 
       yield* expectReason("TransportError")(Stream.runCollect(transport.messages))
-    }))
+    })),
 
-  it.effect("CdpClient works end-to-end over makePipe", () =>
+  Spec.test("CdpClient works end-to-end over makePipe", () =>
     Effect.gen(function*() {
       const browserInbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
       const browserOutbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
@@ -79,19 +80,19 @@ describe("CdpTransport", () => {
       const fiber = yield* Effect.forkChild(client.send(GetVersion))
 
       const rawReq = yield* Queue.take(browserInbound)
-      assert.strictEqual(rawReq[rawReq.byteLength - 1], 0)
+      Assert.strictEquals(rawReq[rawReq.byteLength - 1], 0)
       const req = JSON.parse(new TextDecoder().decode(rawReq.subarray(0, rawReq.byteLength - 1)))
-      assert.strictEqual(req.method, "Browser.getVersion")
+      Assert.strictEquals(req.method, "Browser.getVersion")
 
       yield* Queue.offer(
         browserOutbound,
         encoder.encode(JSON.stringify({ id: req.id, result: { product: "Chrome/130.0" } }) + "\0")
       )
 
-      assert.deepStrictEqual(yield* Fiber.join(fiber), { product: "Chrome/130.0" })
-    }))
+      Assert.equals(yield* Fiber.join(fiber), { product: "Chrome/130.0" })
+    })),
 
-  it.effect("makeSocket wraps Socket messages and maps SocketCloseError with closeCode", () =>
+  Spec.test("makeSocket wraps Socket messages and maps SocketCloseError with closeCode", () =>
     Effect.gen(function*() {
       const inbound = yield* Queue.unbounded<string, Socket.SocketError>()
       const outbound = yield* Queue.unbounded<string>()
@@ -113,7 +114,7 @@ describe("CdpTransport", () => {
 
       const transport = yield* CdpTransport.makeSocket(socket)
       yield* transport.send("{\"id\":1,\"method\":\"Page.enable\"}")
-      assert.strictEqual(yield* Queue.take(outbound), "{\"id\":1,\"method\":\"Page.enable\"}")
+      Assert.strictEquals(yield* Queue.take(outbound), "{\"id\":1,\"method\":\"Page.enable\"}")
 
       yield* Queue.offer(inbound, "{\"id\":1,\"result\":{}}")
       yield* Queue.failCause(
@@ -130,11 +131,11 @@ describe("CdpTransport", () => {
         Stream.runForEach(transport.messages, (frame) =>
           Queue.offer(received, frame).pipe(Effect.asVoid))
       )
-      assert.strictEqual(yield* Queue.take(received), "{\"id\":1,\"result\":{}}")
-      assert.strictEqual(reason.closeCode, 1006)
-    }))
+      Assert.strictEquals(yield* Queue.take(received), "{\"id\":1,\"result\":{}}")
+      Assert.strictEquals(reason.closeCode, 1006)
+    })),
 
-  it.effect("CdpClient.layerWebSocket exchanges commands over WebSocketConstructor and surfaces closeCode", () =>
+  Spec.test("CdpClient.layerWebSocket exchanges commands over WebSocketConstructor and surfaces closeCode", () =>
     Effect.gen(function*() {
       const server = yield* wsServer
       const GetVersion = Cdp.command<void, { readonly product: string }>()("Browser.getVersion")
@@ -142,20 +143,20 @@ describe("CdpTransport", () => {
       const program = Effect.gen(function*() {
         const client = yield* CdpClient.CdpClient
         const connection = yield* Queue.take(server.connections)
-        assert.strictEqual(connection.url, "ws://127.0.0.1:9222/devtools/browser/abc")
+        Assert.strictEquals(connection.url, "ws://127.0.0.1:9222/devtools/browser/abc")
 
         const versionFiber = yield* Effect.forkChild(client.send(GetVersion))
         const req = yield* Queue.take(connection.received)
-        assert.strictEqual(req.method, "Browser.getVersion")
+        Assert.strictEquals(req.method, "Browser.getVersion")
         yield* connection.send({ id: req.id, result: { product: "Chrome/130.0" } })
-        assert.deepStrictEqual(yield* Fiber.join(versionFiber), { product: "Chrome/130.0" })
+        Assert.equals(yield* Fiber.join(versionFiber), { product: "Chrome/130.0" })
 
         // Remote WebSocket close fails in-flight command with TransportError carrying closeCode.
         const pending = yield* Effect.forkChild(expectReason("TransportError")(client.send(GetVersion)))
         yield* Queue.take(connection.received)
         yield* connection.close(1011, "Server crashed")
         const reason = yield* Fiber.join(pending)
-        assert.strictEqual(reason.closeCode, 1011)
+        Assert.strictEquals(reason.closeCode, 1011)
       })
 
       yield* program.pipe(
@@ -163,4 +164,4 @@ describe("CdpTransport", () => {
         Effect.provide(server.layer)
       )
     }))
-})
+])

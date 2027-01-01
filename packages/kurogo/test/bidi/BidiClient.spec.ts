@@ -1,7 +1,8 @@
-import { assert, describe, it } from "@effect/vitest"
 import { type Cause, Effect, Exit, Fiber, Layer, Queue, Schema, Scope, Stream } from "effect"
+import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import { Bidi, BidiClient, BidiError, BidiTransport } from "kurogo/bidi"
+import { Fixture, Spec } from "kurogo/testing"
 import { makeMockWebSocketLayer } from "../fixtures.ts"
 
 const makeMockTransport = Effect.fnUntraced(function*(
@@ -34,8 +35,8 @@ const makeMockTransport = Effect.fnUntraced(function*(
   return { transport, sent, push, incoming }
 })
 
-describe("BidiClient & Bidi", () => {
-  it.effect("sends commands with required params object, correlates success/error responses, and streams events", () =>
+export default Spec.suite("BidiClient & Bidi", [
+  Spec.test("sends commands with required params object, correlates success/error responses, and streams events", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockTransport((cmd, push) => {
         if (cmd.method === "session.status") {
@@ -71,26 +72,26 @@ describe("BidiClient & Bidi", () => {
       yield* Effect.scoped(
         Effect.gen(function*() {
           const client = yield* BidiClient.BidiClient
-          assert.isTrue(BidiClient.isBidiClient(client))
-          assert.isTrue(Bidi.isCommand(navigate))
-          assert.isTrue(Bidi.isEvent(loadEvent))
+          Assert.isTrue(BidiClient.isBidiClient(client))
+          Assert.isTrue(Bidi.isCommand(navigate))
+          Assert.isTrue(Bidi.isEvent(loadEvent))
 
           const status = yield* client.send(Bidi.Session.status)
-          assert.deepStrictEqual(status, { ready: true, message: "ready" })
+          Assert.equals(status, { ready: true, message: "ready" })
           // BiDi requires params object even for void commands
-          assert.deepStrictEqual(mock.sent[0].params, {})
+          Assert.equals(mock.sent[0].params, {})
 
           const navRes = yield* client.send(navigate, { context: "ctx-1", url: "https://example.com" })
-          assert.strictEqual(navRes.navigation, "nav-1")
+          Assert.strictEquals(navRes.navigation, "nav-1")
 
           const err = yield* client.send(navigate, { context: "missing", url: "https://fail.test" }).pipe(Effect.flip)
-          assert.isTrue(BidiError.isBidiError(err))
-          assert.isTrue(BidiError.isBidiErrorReason(err.reason))
-          assert.strictEqual(err.reason._tag, "ProtocolError")
+          Assert.isTrue(BidiError.isBidiError(err))
+          Assert.isTrue(BidiError.isBidiErrorReason(err.reason))
+          Assert.strictEquals(err.reason._tag, "ProtocolError")
           if (err.reason._tag === "ProtocolError") {
-            assert.strictEqual(err.reason.method, "browsingContext.navigate")
-            assert.strictEqual(err.reason.error, "no such frame")
-            assert.strictEqual(err.reason.stacktrace, "at frame")
+            Assert.strictEquals(err.reason.method, "browsingContext.navigate")
+            Assert.strictEquals(err.reason.error, "no such frame")
+            Assert.strictEquals(err.reason.stacktrace, "at frame")
           }
 
           const stream = yield* client.subscribe(loadEvent)
@@ -113,13 +114,13 @@ describe("BidiClient & Bidi", () => {
           // Sequential partial reads on a scoped subscription must not drop buffered events
           const first = yield* Stream.runCollect(Stream.take(stream, 1))
           const second = yield* Stream.runCollect(Stream.take(stream, 1))
-          assert.deepStrictEqual(first, [{ context: "ctx-1", url: "https://example.com/1" }])
-          assert.deepStrictEqual(second, [{ context: "ctx-1", url: "https://example.com/2" }])
+          Assert.equals(first, [{ context: "ctx-1", url: "https://example.com/1" }])
+          Assert.equals(second, [{ context: "ctx-1", url: "https://example.com/2" }])
         })
       ).pipe(Effect.provide(clientLayer))
-    }))
+    })),
 
-  it.effect("correlates out-of-order concurrent commands, isolates id:null errors, and cleans up interrupted calls", () =>
+  Spec.test("correlates out-of-order concurrent commands, isolates id:null errors, and cleans up interrupted calls", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockTransport()
       const echo = Bidi.command<{ readonly n: number }, { readonly n: number }>()("custom.echo")
@@ -135,7 +136,7 @@ describe("BidiClient & Bidi", () => {
           const f3 = yield* Effect.forkChild(client.send(echo, { n: 3 }))
           yield* Effect.yieldNow
 
-          assert.strictEqual(mock.sent.length, 3)
+          Assert.strictEquals(mock.sent.length, 3)
 
           // Unattributed error (`id: null`) must not poison unrelated in-flight commands
           mock.push({ type: "error", id: null, error: "invalid argument", message: "bad frame" })
@@ -146,13 +147,13 @@ describe("BidiClient & Bidi", () => {
           mock.push({ type: "success", id: mock.sent[1].id, result: { n: 2 } })
           mock.push({ type: "success", id: mock.sent[0].id, result: { n: 1 } })
 
-          assert.deepStrictEqual(yield* Fiber.join(f3), { n: 3 })
-          assert.deepStrictEqual(yield* Fiber.join(f1), { n: 1 })
+          Assert.equals(yield* Fiber.join(f3), { n: 3 })
+          Assert.equals(yield* Fiber.join(f1), { n: 1 })
         })
       )
-    }))
+    })),
 
-  it.effect("handles malformed frames and transport EOF cleanly", () =>
+  Spec.test("handles malformed frames and transport EOF cleanly", () =>
     Effect.gen(function*() {
       const hang = Bidi.command("custom.hang")
 
@@ -167,8 +168,8 @@ describe("BidiClient & Bidi", () => {
           yield* Effect.yieldNow
           badMock.push({ type: "success", result: {} })
           const err = yield* Fiber.join(pending)
-          assert.strictEqual(err.reason._tag, "ProtocolError")
-          assert.include(err.reason.message, "numeric id")
+          Assert.strictEquals(err.reason._tag, "ProtocolError")
+          Assert.includes(err.reason.message, "numeric id")
         })
       )
 
@@ -184,14 +185,14 @@ describe("BidiClient & Bidi", () => {
           yield* Effect.yieldNow
           Queue.endUnsafe(eofMock.incoming)
           const err = yield* Fiber.join(pending)
-          assert.strictEqual(err.reason._tag, "ClosedError")
+          Assert.strictEquals(err.reason._tag, "ClosedError")
           const remaining = yield* Stream.runCollect(events)
-          assert.deepStrictEqual(remaining, [])
+          Assert.equals(remaining, [])
         })
       )
-    }))
+    })),
 
-  it.effect("supports commandSchema, eventSchema, timeouts, and scope close cleanup", () =>
+  Spec.test("supports commandSchema, eventSchema, timeouts, and scope close cleanup", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockTransport((cmd, push) => {
         if (cmd.method === "custom.echo") {
@@ -216,17 +217,17 @@ describe("BidiClient & Bidi", () => {
           const client = yield* BidiClient.BidiClient
 
           const res = yield* client.send(echo, { text: "hi" })
-          assert.deepStrictEqual(res, { echoed: "hi" })
+          Assert.equals(res, { echoed: "hi" })
 
           const timeoutFiber = yield* client.send(hang).pipe(Effect.flip, Effect.forkChild)
           yield* TestClock.adjust("50 millis")
           const timeoutErr = yield* Fiber.join(timeoutFiber)
-          assert.strictEqual(timeoutErr.reason._tag, "TimeoutError")
+          Assert.strictEquals(timeoutErr.reason._tag, "TimeoutError")
 
           const evStream = yield* client.subscribe(customEv)
           mock.push({ type: "event", method: "custom.ev", params: { count: "bad" } })
           const decodeErr = yield* Stream.runHead(evStream).pipe(Effect.flip)
-          assert.strictEqual(decodeErr.reason._tag, "ValidationError")
+          Assert.strictEquals(decodeErr.reason._tag, "ValidationError")
         })
       ).pipe(Effect.provide(clientLayer))
 
@@ -241,10 +242,10 @@ describe("BidiClient & Bidi", () => {
       yield* Effect.yieldNow
       yield* Scope.close(scope, Exit.void)
       const closedErr = yield* Fiber.join(pendingFiber)
-      assert.strictEqual(closedErr.reason._tag, "ClosedError")
-    }))
+      Assert.strictEquals(closedErr.reason._tag, "ClosedError")
+    })).pipe(Spec.provide(Fixture.testClock())),
 
-  it.effect("connects over WebSocket via BidiClient.layerWebSocket", () =>
+  Spec.test("connects over WebSocket via BidiClient.layerWebSocket", () =>
     Effect.gen(function*() {
       const wsLayer = makeMockWebSocketLayer((data, { sendMessage }) => {
         const cmd = JSON.parse(data) as { id: number; method: string }
@@ -254,10 +255,10 @@ describe("BidiClient & Bidi", () => {
       const status = yield* Effect.flatMap(BidiClient.BidiClient, (c) => c.send(Bidi.Session.status)).pipe(
         Effect.provide(BidiClient.layerWebSocket("ws://127.0.0.1:9222/session").pipe(Layer.provide(wsLayer)))
       )
-      assert.deepStrictEqual(status, { ready: true, message: "ws-ok" })
-    }))
+      Assert.equals(status, { ready: true, message: "ws-ok" })
+    })),
 
-  it("formats BidiError reason messages", () => {
+  Spec.testSync("formats BidiError reason messages", () => {
     const proto = new BidiError.BidiError({
       reason: new BidiError.ProtocolError({
         method: "browsingContext.navigate",
@@ -265,17 +266,17 @@ describe("BidiClient & Bidi", () => {
         description: "Frame missing"
       })
     })
-    assert.include(proto.message, "browsingContext.navigate")
-    assert.include(proto.message, "no such frame")
+    Assert.includes(proto.message, "browsingContext.navigate")
+    Assert.includes(proto.message, "no such frame")
 
     const timeout = new BidiError.BidiError({
       reason: new BidiError.TimeoutError({ method: "session.status" })
     })
-    assert.include(timeout.message, "session.status")
+    Assert.includes(timeout.message, "session.status")
 
     const transport = new BidiError.BidiError({
       reason: new BidiError.TransportError({ closeCode: 1006, description: "Socket dropped" })
     })
-    assert.include(transport.message, "Socket dropped")
+    Assert.includes(transport.message, "Socket dropped")
   })
-})
+])

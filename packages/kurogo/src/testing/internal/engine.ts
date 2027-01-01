@@ -15,7 +15,6 @@ import type * as Reporter from "../Reporter.ts"
 import type * as Ast from "./ast.ts"
 import * as Attempt from "./attempt.ts"
 import * as Classify from "./classify.ts"
-import * as Coordinator from "./coordinator.ts"
 import * as Planner from "./planner.ts"
 import * as Scheduler from "./scheduler.ts"
 import * as Stores from "./stores.ts"
@@ -99,6 +98,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       !hasClockConflictBail &&
       schedule.maxParallelUnits > 1
     ) {
+      const Coordinator = yield* Effect.promise(() => import("./coordinator.ts"))
       return yield* Coordinator.executePlanMultiWorker<RPlatform>(
         plan,
         options,

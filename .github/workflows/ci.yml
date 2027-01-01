@@ -69,6 +69,9 @@ jobs:
       - name: Test
         run: pnpm test --run
 
+      - name: Test (kurogo runner)
+        run: node packages/kurogo/src/bin.ts test --config packages/kurogo/test/kurogo.config.ts --workers 4 --forbid-only
+
       - name: Dogfood kurogo test
         run: node packages/kurogo/src/bin.ts test --config packages/kurogo/test/pilot/kurogo.config.ts --forbid-only --html kurogo-report.html
 

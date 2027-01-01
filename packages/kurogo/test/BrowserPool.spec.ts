@@ -1,12 +1,13 @@
-import { assert, describe, it } from "@effect/vitest"
 import { type Cause, Context, Deferred, Effect, Fiber, FileSystem, Layer, Queue, Ref, Sink, Stream } from "effect"
 import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Socket from "effect/socket/Socket"
+import * as Assert from "effect/testing/Assert"
 import { BrowserContext, BrowserPool, Dialog, Frame, Intercept, Page } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 import { CdpClient, CdpError, CdpTransport } from "kurogo/cdp"
+import { Spec } from "kurogo/testing"
 import {
   expectBrowserReason,
   makeCdpFrameTree,
@@ -34,8 +35,8 @@ const makeNavigationHandler = (options?: {
     }
   })
 
-describe("BrowserPool", () => {
-  it.effect("provides Page (with mainFrame) with URL navigation, merged defaultContext, and LIFO cleanup", () =>
+export default Spec.suite("BrowserPool", [
+  Spec.test("provides Page (with mainFrame) with URL navigation, merged defaultContext, and LIFO cleanup", () =>
     Effect.gen(function*() {
       const navigated: Array<{ readonly url: string; readonly referer?: unknown }> = []
       const mock = yield* makeMockBrowser(
@@ -55,8 +56,8 @@ describe("BrowserPool", () => {
 
       yield* Effect.gen(function*() {
         const pool = yield* BrowserPool.BrowserPool
-        assert.isTrue(BrowserPool.isBrowserPool(pool))
-        assert.deepStrictEqual(pool.toJSON(), { _id: "kurogo/BrowserPool" })
+        Assert.isTrue(BrowserPool.isBrowserPool(pool))
+        Assert.equals(pool.toJSON(), { _id: "kurogo/BrowserPool" })
 
         const ctxId1 = yield* Effect.scoped(
           Effect.gen(function*() {
@@ -65,9 +66,9 @@ describe("BrowserPool", () => {
               referer: "https://referrer.test"
             })
             const frame = page.mainFrame
-            assert.isTrue(Page.isPage(page))
-            assert.isTrue(Frame.isFrame(frame))
-            assert.strictEqual(page.id, frame.id)
+            Assert.isTrue(Page.isPage(page))
+            Assert.isTrue(Frame.isFrame(frame))
+            Assert.strictEquals(page.id, frame.id)
             return page.context.id
           })
         )
@@ -75,34 +76,34 @@ describe("BrowserPool", () => {
         const ctxId2 = yield* Effect.scoped(
           Effect.gen(function*() {
             const page = yield* pool.newPage()
-            assert.strictEqual(page.id, page.mainFrame.id)
+            Assert.strictEquals(page.id, page.mainFrame.id)
             return page.context.id
           })
         )
 
-        assert.notStrictEqual(ctxId1, ctxId2)
+        Assert.notStrictEquals(ctxId1, ctxId2)
       }).pipe(Effect.provide(poolLayer))
 
-      assert.deepStrictEqual(navigated, [
+      Assert.equals([...navigated], [
         { url: "https://example.com", referer: "https://referrer.test" }
       ])
 
       const cmds = yield* mock.sentCommands
       const uaCommands = cmds.filter((c) => c.method === "Emulation.setUserAgentOverride")
-      assert.deepStrictEqual(
+      Assert.equals(
         uaCommands.map((c) => c.params?.userAgent),
         ["OverrideAgent/2.0", "PoolAgent/1.0"]
       )
       const viewportCommands = cmds.filter((c) => c.method === "Emulation.setDeviceMetricsOverride")
-      assert.strictEqual(viewportCommands.length, 2)
-      assert.strictEqual(viewportCommands[0]?.params?.width, 1280)
+      Assert.strictEquals(viewportCommands.length, 2)
+      Assert.strictEquals(viewportCommands[0]?.params?.width, 1280)
 
       // Both pages closed and both incognito contexts disposed
-      assert.strictEqual(cmds.filter((c) => c.method === "Target.closeTarget").length, 2)
-      assert.strictEqual(cmds.filter((c) => c.method === "Target.disposeBrowserContext").length, 2)
-    }))
+      Assert.strictEquals(cmds.filter((c) => c.method === "Target.closeTarget").length, 2)
+      Assert.strictEquals(cmds.filter((c) => c.method === "Target.disposeBrowserContext").length, 2)
+    })),
 
-  it.effect("bounds concurrent checkouts, reports pool.stats, and preserves outer Scope", () =>
+  Spec.test("bounds concurrent checkouts, reports pool.stats, and preserves outer Scope", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser(makeNavigationHandler())
       const poolLayer = BrowserPool.layerFromBrowser({ maxPages: 2 }).pipe(Layer.provide(mock.layer))
@@ -125,8 +126,8 @@ describe("BrowserPool", () => {
       yield* Effect.gen(function*() {
         const pool = yield* BrowserPool.BrowserPool
         const initialStats = yield* pool.stats
-        assert.strictEqual(initialStats.min, 1)
-        assert.strictEqual(initialStats.max, 1)
+        Assert.strictEquals(initialStats.min, 1)
+        Assert.strictEquals(initialStats.max, 1)
 
         const f1 = yield* Effect.scoped(
           Effect.gen(function*() {
@@ -151,7 +152,7 @@ describe("BrowserPool", () => {
         yield* Deferred.await(firstTwoStarted)
 
         const busyStats = yield* pool.stats
-        assert.isAtLeast(busyStats.used, 1)
+        Assert.greaterThanOrEqualTo(busyStats.used, 1)
 
         const thirdStarted = yield* Ref.make(false)
         const f3 = yield* Effect.scoped(
@@ -167,20 +168,20 @@ describe("BrowserPool", () => {
         // Yield control so f3 would run if concurrency were unbounded
         yield* Effect.yieldNow
         yield* Effect.yieldNow
-        assert.isFalse(yield* Ref.get(thirdStarted))
+        Assert.isFalse(yield* Ref.get(thirdStarted))
 
         yield* Deferred.succeed(releaseFirstTwo, undefined)
         const results = yield* Effect.all([Fiber.join(f1), Fiber.join(f2), Fiber.join(f3)])
-        assert.deepStrictEqual(results, [1, 2, 3])
-        assert.strictEqual(yield* Ref.get(peak), 2)
+        Assert.equals(results, [1, 2, 3])
+        Assert.strictEquals(yield* Ref.get(peak), 2)
 
         // Exercise pool.newContext and BrowserPool.layerPage / layerContext
         yield* Effect.scoped(
           Effect.gen(function*() {
             const ctx = yield* pool.newContext()
-            assert.isTrue(BrowserContext.isBrowserContext(ctx))
+            Assert.isTrue(BrowserContext.isBrowserContext(ctx))
             const p1 = yield* ctx.newPage
-            assert.strictEqual(p1.context, ctx)
+            Assert.strictEquals(p1.context, ctx)
           })
         )
 
@@ -188,13 +189,13 @@ describe("BrowserPool", () => {
           const page = yield* Page.Page
           return [page.id, page.mainFrame.id] as const
         }).pipe(Effect.provide(BrowserPool.layerPage("https://example.com/layer")))
-        assert.isString(layerPageId)
-        assert.strictEqual(layerPageId, layerFrameId)
+        Assert.isString(layerPageId)
+        Assert.strictEquals(layerPageId, layerFrameId)
 
         const layerCtxId = yield* Effect.map(BrowserContext.BrowserContext, (c) => c.id).pipe(
           Effect.provide(BrowserPool.layerContext())
         )
-        assert.isString(layerCtxId)
+        Assert.isString(layerCtxId)
 
         // pool.newPage and pool.newContext attach cleanup to the caller's outer Scope in LIFO order
         const outerFinalizers: Array<string> = []
@@ -212,14 +213,14 @@ describe("BrowserPool", () => {
                 outerFinalizers.push("pool-ctx")
               })
             )
-            assert.deepStrictEqual(outerFinalizers, [])
+            Assert.equals([...outerFinalizers], [])
           })
         )
-        assert.deepStrictEqual(outerFinalizers, ["pool-ctx", "pool-page"])
+        Assert.equals([...outerFinalizers], ["pool-ctx", "pool-page"])
       }).pipe(Effect.provide(poolLayer))
-    }))
+    })),
 
-  it.effect("enforces strict acquisition order with withDefaultContext, withContextSetup, and withPageSetup (setup before goto)", () =>
+  Spec.test("enforces strict acquisition order with withDefaultContext, withContextSetup, and withPageSetup (setup before goto)", () =>
     Effect.gen(function*() {
       const trace: Array<string> = []
       const navHandler = makeNavigationHandler({
@@ -254,7 +255,7 @@ describe("BrowserPool", () => {
         BrowserPool.withPageSetup((page) => page.onDialog(Dialog.autoAccept())),
         BrowserPool.withPageSetup((page) =>
           Effect.sync(() => {
-            assert.strictEqual(page.id, page.mainFrame.id)
+            Assert.strictEquals(page.id, page.mainFrame.id)
             trace.push(`pageSetup:${page.id}`)
           })
         ),
@@ -269,7 +270,7 @@ describe("BrowserPool", () => {
         })
       ).pipe(Effect.provide(configuredPool))
 
-      assert.deepStrictEqual(trace, [
+      Assert.equals([...trace], [
         "createContext",
         "contextSetup:ctx-1:injected",
         "createBlankPage",
@@ -280,13 +281,13 @@ describe("BrowserPool", () => {
 
       const cmds = yield* mock.sentCommands
       const uaCmd = cmds.find((c) => c.method === "Emulation.setUserAgentOverride")
-      assert.strictEqual(uaCmd?.params?.userAgent, "PoolDefault/1.0")
+      Assert.strictEquals(uaCmd?.params?.userAgent, "PoolDefault/1.0")
       const viewportCmd = cmds.find((c) => c.method === "Emulation.setDeviceMetricsOverride")
-      assert.strictEqual(viewportCmd?.params?.width, 1366)
-      assert.isDefined(cmds.find((c) => c.method === "Fetch.enable"))
-    }))
+      Assert.strictEquals(viewportCmd?.params?.width, 1366)
+      Assert.defined(cmds.find((c) => c.method === "Fetch.enable"))
+    })),
 
-  it.effect("releases page, context, and pool slot immediately when goto fails inside an outer scope", () =>
+  Spec.test("releases page, context, and pool slot immediately when goto fails inside an outer scope", () =>
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser(makeNavigationHandler())
       const poolLayer = BrowserPool.layerFromBrowser({ maxPages: 1 }).pipe(Layer.provide(mock.layer))
@@ -297,21 +298,21 @@ describe("BrowserPool", () => {
           const reason = yield* pool.newPage("https://dns-fail.test").pipe(
             expectBrowserReason("NavigationError")
           )
-          assert.strictEqual(reason.url, "https://dns-fail.test")
+          Assert.strictEquals(reason.url, "https://dns-fail.test")
 
           // Target & context must already be closed immediately on failure (even while outer scope is still open)
           const cmdsAfterFail = yield* mock.sentCommands
-          assert.strictEqual(cmdsAfterFail.filter((c) => c.method === "Target.closeTarget").length, 1)
-          assert.strictEqual(cmdsAfterFail.filter((c) => c.method === "Target.disposeBrowserContext").length, 1)
+          Assert.strictEquals(cmdsAfterFail.filter((c) => c.method === "Target.closeTarget").length, 1)
+          Assert.strictEquals(cmdsAfterFail.filter((c) => c.method === "Target.disposeBrowserContext").length, 1)
 
           // Because maxPages is 1, acquiring a second page proves the permit was released
           const okPage = yield* pool.newPage("https://ok.test")
-          assert.isString(okPage.id)
+          Assert.isString(okPage.id)
         })
       ).pipe(Effect.provide(poolLayer))
-    }))
+    })),
 
-  it.effect("invalidates unhealthy pooled browser and retries acquisition transparently", () =>
+  Spec.test("invalidates unhealthy pooled browser and retries acquisition transparently", () =>
     Effect.gen(function*() {
       let launchCount = 0
 
@@ -354,11 +355,11 @@ describe("BrowserPool", () => {
         })
       ).pipe(Effect.provide(poolLayer))
 
-      assert.strictEqual(launchCount, 2)
-      assert.strictEqual(pageId, "target-1")
-    }))
+      Assert.strictEquals(launchCount, 2)
+      Assert.strictEquals(pageId, "target-1")
+    })),
 
-  it.effect("invalidates unhealthy pooled browser on goto TransportError without retrying navigation", () =>
+  Spec.test("invalidates unhealthy pooled browser on goto TransportError without retrying navigation", () =>
     Effect.gen(function*() {
       let launchCount = 0
       let crashedNavigateCalls = 0
@@ -411,20 +412,20 @@ describe("BrowserPool", () => {
         yield* Effect.scoped(pool.newPage("https://example.com")).pipe(
           expectBrowserReason("TransportError")
         )
-        assert.strictEqual(crashedNavigateCalls, 1)
-        assert.strictEqual(healthyNavigateCalls, 0)
+        Assert.strictEquals(crashedNavigateCalls, 1)
+        Assert.strictEquals(healthyNavigateCalls, 0)
 
         // Next checkout uses the replacement browser
         const pageId = yield* Effect.scoped(
           Effect.map(pool.newPage("https://example.com"), (page) => page.id)
         )
-        assert.strictEqual(launchCount, 2)
-        assert.strictEqual(healthyNavigateCalls, 1)
-        assert.strictEqual(pageId, "target-1")
+        Assert.strictEquals(launchCount, 2)
+        Assert.strictEquals(healthyNavigateCalls, 1)
+        Assert.strictEquals(pageId, "target-1")
       }).pipe(Effect.provide(poolLayer))
-    }))
+    })),
 
-  it.effect("does not retry when initial browser acquire fails with HTTP/transport error", () =>
+  Spec.test("does not retry when initial browser acquire fails with HTTP/transport error", () =>
     Effect.gen(function*() {
       let discoveryCalls = 0
       const http401Client = HttpClient.make((req) => {
@@ -451,10 +452,10 @@ describe("BrowserPool", () => {
         expectBrowserReason("TransportError")
       )
 
-      assert.strictEqual(discoveryCalls, 1)
-    }))
+      Assert.strictEquals(discoveryCalls, 1)
+    })),
 
-  it.effect("supports Chromium.connect inside BrowserPool.layer and Chromium.layerPool", () =>
+  Spec.test("supports Chromium.connect inside BrowserPool.layer and Chromium.layerPool", () =>
     Effect.gen(function*() {
       let discoveryCalls = 0
       const httpClient = HttpClient.make((req) => {
@@ -504,8 +505,8 @@ describe("BrowserPool", () => {
           return page.id
         })
       ).pipe(Effect.provide(remotePoolLayer))
-      assert.strictEqual(discoveryCalls, 1)
-      assert.strictEqual(wsPageId, "frame-ws-1")
+      Assert.strictEquals(discoveryCalls, 1)
+      Assert.strictEquals(wsPageId, "frame-ws-1")
 
       // Verify Chromium.layerPool spawns via ChildProcessSpawner
       let spawns = 0
@@ -569,11 +570,11 @@ describe("BrowserPool", () => {
         )
       )
 
-      assert.strictEqual(spawns, 1)
-      assert.strictEqual(pipePageId, "frame-pipe-1")
-    }))
+      Assert.strictEquals(spawns, 1)
+      Assert.strictEquals(pipePageId, "frame-pipe-1")
+    })),
 
-  it.effect("resolves relative URLs in pool.newPage against defaultContext baseUrl", () =>
+  Spec.test("resolves relative URLs in pool.newPage against defaultContext baseUrl", () =>
     Effect.gen(function*() {
       const navigated: Array<string> = []
       const mock = yield* makeMockBrowser(
@@ -595,13 +596,13 @@ describe("BrowserPool", () => {
         yield* Effect.scoped(pool.newPage("/settings", { baseUrl: "https://staging.example.com" }))
       }).pipe(Effect.provide(poolLayer))
 
-      assert.deepStrictEqual(navigated, [
+      Assert.equals([...navigated], [
         "http://localhost:3000/alerts/create",
         "https://staging.example.com/settings"
       ])
-    }))
+    })),
 
-  it.effect("auto-invalidates post-checkout crashed browsers, drains multiple dead entries, clamps NaN sizing, and supports fromBrowser", () =>
+  Spec.test("auto-invalidates post-checkout crashed browsers, drains multiple dead entries, clamps NaN sizing, and supports fromBrowser", () =>
     Effect.gen(function*() {
       let launchCount = 0
       let lastPageBrowserId = 0
@@ -634,13 +635,13 @@ describe("BrowserPool", () => {
         ],
         { concurrency: 2 }
       )
-      assert.strictEqual(launchCount, 2)
+      Assert.strictEquals(launchCount, 2)
 
       // Kill both warm browsers while idle -> checkout must drain both and acquire #3
       deadBrowsers.add(1)
       deadBrowsers.add(2)
       yield* Effect.scoped(pool.newPage())
-      assert.isAtLeast(launchCount, 3)
+      Assert.greaterThanOrEqualTo(launchCount, 3)
 
       // Crash the checked-out browser mid-body -> auto-invalidated so next checkout launches fresh browser
       let crashedId = 0
@@ -653,12 +654,12 @@ describe("BrowserPool", () => {
           return yield* page.evaluate(() => 1)
         })
       ).pipe(expectBrowserReason("TransportError"))
-      assert.include(crashErr.description ?? "", `browser-${crashedId} crashed`)
+      Assert.includes(crashErr.description ?? "", `browser-${crashedId} crashed`)
 
       // Next checkout must never hand back the crashed browser (and triggers replacement launch)
       yield* Effect.scoped(pool.newPage())
-      assert.notStrictEqual(lastPageBrowserId, crashedId)
-      assert.isAtLeast(launchCount, beforeCrashLaunchCount + 1)
+      Assert.notStrictEquals(lastPageBrowserId, crashedId)
+      Assert.greaterThanOrEqualTo(launchCount, beforeCrashLaunchCount + 1)
 
       // 2. BrowserPool.fromBrowser wraps an existing Browser with NaN maxPages clamped safely
       const singleMock = yield* makeMockBrowser()
@@ -668,6 +669,6 @@ describe("BrowserPool", () => {
       const singleBrowser = yield* Chromium.fromCdp(singleCdp)
       const wrapped = yield* BrowserPool.fromBrowser(singleBrowser, { maxPages: Number.NaN })
       const pageCount = yield* Effect.scoped(Effect.as(wrapped.newPage(), 42))
-      assert.strictEqual(pageCount, 42)
+      Assert.strictEquals(pageCount, 42)
     }))
-})
+])

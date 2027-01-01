@@ -11,16 +11,13 @@ import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Schema from "effect/Schema"
+import type * as Scope from "effect/Scope"
 import * as Fixture from "../../testing/Fixture.ts"
-import * as GithubActionsReporter from "../../testing/GithubActionsReporter.ts"
-import * as HtmlReporter from "../../testing/HtmlReporter.ts"
 import * as Engine from "../../testing/internal/engine.ts"
 import * as Planner from "../../testing/internal/planner.ts"
 import * as Protocol from "../../testing/internal/protocol.ts"
-import * as WorkerRuntime from "../../testing/internal/worker.ts"
 import * as Reporter from "../../testing/Reporter.ts"
 import * as Runner from "../../testing/Runner.ts"
-import * as TernReporter from "../../testing/TernReporter.ts"
 import * as Manifest from "./manifest.ts"
 import * as CliRuntime from "./runtime.ts"
 
@@ -147,6 +144,7 @@ interface LoadedConfig {
   readonly configDir: string
   readonly config: Runner.RunnerConfig<unknown, unknown, unknown>
   readonly recoveredManifests: ReadonlyMap<string, string>
+  readonly freshLoad: boolean
 }
 
 const encodeListReportJson = Schema.encodeSync(Schema.fromJsonString(Runner.ListReport, { space: 2 }))
@@ -243,6 +241,7 @@ const formatConfigImportError = (configPath: string, error: RawImportFailure): s
 }
 
 let configLoadCounter = 0
+const loadedConfigPaths = new Set<string>()
 
 const restoreRecoveredManifests = Effect.fnUntraced(function*(
   recovered: ReadonlyMap<string, string>
@@ -261,10 +260,12 @@ const loadConfig = Effect.fnUntraced(function*(
   const fs = yield* FileSystem.FileSystem
   const pathSvc = yield* Path.Path
   const recoveredManifests = new Map<string, string>()
+  const isFirstLoadInProcess = !loadedConfigPaths.has(configPath)
+  loadedConfigPaths.add(configPath)
 
   const attemptImport = Effect.fnUntraced(function*(attempt: number) {
     let url: string
-    if (stableImportUrl && attempt === 0) {
+    if ((stableImportUrl || isFirstLoadInProcess) && attempt === 0) {
       url = CliRuntime.pathToFileUrl(configPath)
     } else {
       const statOpt = yield* fs.stat(configPath).pipe(Effect.option)
@@ -320,8 +321,9 @@ const loadConfig = Effect.fnUntraced(function*(
   const exported = loadedMod.default
   const configDir = pathSvc.dirname(configPath)
 
+  const freshLoad = isFirstLoadInProcess && recoveredManifests.size === 0
   if (Runner.isRunnerConfig(exported)) {
-    return { configPath, configDir, config: exported, recoveredManifests }
+    return { configPath, configDir, config: exported, recoveredManifests, freshLoad }
   }
   if (Runner.isRunPlan(exported)) {
     return {
@@ -330,7 +332,8 @@ const loadConfig = Effect.fnUntraced(function*(
       config: Runner.defineConfig({
         plan: exported as Runner.RunPlan<Runner.DefaultCliPlatformServices>
       }) as Runner.RunnerConfig<unknown, unknown, unknown>,
-      recoveredManifests
+      recoveredManifests,
+      freshLoad
     }
   }
 
@@ -446,7 +449,7 @@ const formatDisplayCommand = (flags: {
   return parts.join(" ")
 }
 
-const resolveReporterLayer = (
+const resolveReporterLayer = Effect.fnUntraced(function*(
   reporterOpt: Option.Option<CliReporterChoice>,
   json: boolean,
   htmlOpt: Option.Option<string>,
@@ -455,12 +458,7 @@ const resolveReporterLayer = (
   command: string,
   env: Readonly<Record<string, string | undefined>>,
   configReporter: Layer.Layer<Reporter.TestReporter, unknown, any> | undefined
-): Layer.Layer<Reporter.TestReporter, unknown, any> => {
-  const githubLayer = GithubActionsReporter.layer({
-    cwd,
-    env,
-    ...(Option.isSome(reportUrlOpt) ? { reportUrl: reportUrlOpt.value } : {})
-  })
+): Effect.fn.Return<Layer.Layer<Reporter.TestReporter, unknown, any>> {
   const layers: Array<Layer.Layer<Reporter.TestReporter, unknown, any>> = []
 
   const isHtmlOnly = Option.isSome(reporterOpt) && reporterOpt.value === "html"
@@ -468,7 +466,12 @@ const resolveReporterLayer = (
   const isQuietOutput = json ||
     (Option.isSome(reporterOpt) && (reporterOpt.value === "json" || reporterOpt.value === "silent"))
 
+  const loadHtml = () => Effect.promise(() => import("../../testing/HtmlReporter.ts"))
+  const loadGithub = () => Effect.promise(() => import("../../testing/GithubActionsReporter.ts"))
+  const loadTern = () => Effect.promise(() => import("../../testing/TernReporter.ts"))
+
   if (isHtmlOnly) {
+    const HtmlReporter = yield* loadHtml()
     layers.push(
       HtmlReporter.layer({
         outputPath: Option.getOrUndefined(htmlOpt),
@@ -477,8 +480,16 @@ const resolveReporterLayer = (
       })
     )
   } else if (isGithubOnly) {
-    layers.push(githubLayer)
+    const GithubActionsReporter = yield* loadGithub()
+    layers.push(
+      GithubActionsReporter.layer({
+        cwd,
+        env,
+        ...(Option.isSome(reportUrlOpt) ? { reportUrl: reportUrlOpt.value } : {})
+      })
+    )
     if (Option.isSome(htmlOpt)) {
+      const HtmlReporter = yield* loadHtml()
       layers.push(
         HtmlReporter.layer({
           outputPath: htmlOpt.value,
@@ -488,34 +499,52 @@ const resolveReporterLayer = (
       )
     }
   } else {
-    const base: Layer.Layer<Reporter.TestReporter, unknown, any> = Option.isSome(reporterOpt)
-      ? reporterOpt.value === "auto"
-        ? TernReporter.auto()
-        : reporterOpt.value === "tern"
-        ? TernReporter.layer()
-        : reporterOpt.value === "terminal"
-        ? Reporter.terminal
-        : reporterOpt.value === "json"
-        ? Reporter.json
-        : Reporter.silent
-      : json
-      ? Reporter.json
-      : configReporter !== undefined
-      ? configReporter
-      : TernReporter.auto()
+    let base: Layer.Layer<Reporter.TestReporter, unknown, any>
+    if (Option.isSome(reporterOpt)) {
+      if (reporterOpt.value === "auto") {
+        const TernReporter = yield* loadTern()
+        base = TernReporter.auto()
+      } else if (reporterOpt.value === "tern") {
+        const TernReporter = yield* loadTern()
+        base = TernReporter.layer()
+      } else if (reporterOpt.value === "terminal") {
+        base = Reporter.terminal
+      } else if (reporterOpt.value === "json") {
+        base = Reporter.json
+      } else {
+        base = Reporter.silent
+      }
+    } else if (json) {
+      base = Reporter.json
+    } else if (configReporter !== undefined) {
+      base = configReporter
+    } else {
+      const TernReporter = yield* loadTern()
+      base = TernReporter.auto()
+    }
 
     layers.push(base)
 
     const shouldAutoGithub = !isQuietOutput &&
       (Option.isNone(reporterOpt) || reporterOpt.value === "auto") &&
       configReporter === undefined &&
-      GithubActionsReporter.isGithubActions(env) &&
+      env.GITHUB_ACTIONS === "true" &&
       env.KUROGO_GITHUB_ANNOTATIONS !== "0"
     if (shouldAutoGithub) {
-      layers.push(githubLayer)
+      const GithubActionsReporter = yield* loadGithub()
+      if (GithubActionsReporter.isGithubActions(env)) {
+        layers.push(
+          GithubActionsReporter.layer({
+            cwd,
+            env,
+            ...(Option.isSome(reportUrlOpt) ? { reportUrl: reportUrlOpt.value } : {})
+          })
+        )
+      }
     }
 
     if (Option.isSome(htmlOpt)) {
+      const HtmlReporter = yield* loadHtml()
       layers.push(
         HtmlReporter.layer({
           outputPath: htmlOpt.value,
@@ -528,7 +557,7 @@ const resolveReporterLayer = (
   }
 
   return layers.length === 1 ? layers[0]! : Reporter.composite(...layers)
-}
+})
 
 const collectUnimportedErrors = (
   unimported: ReadonlyArray<string>,
@@ -573,6 +602,7 @@ export const testCommand = Command.make("test", {
     const workerEnv = Protocol.readWorkerEnv(runtime.env)
     if (workerEnv !== undefined) {
       const workerLoaded = yield* loadConfig(configPath, false, true)
+      const WorkerRuntime = yield* Effect.promise(() => import("../../testing/internal/worker.ts"))
       const workerPlanInternal = Planner.getPlanInternal(workerLoaded.config.plan)
       const workerEffect = WorkerRuntime.runWorker<unknown>(workerPlanInternal, { env: workerEnv })
       const providedWorker = (
@@ -599,134 +629,6 @@ export const testCommand = Command.make("test", {
 
     const shouldSync = Option.getOrElse(flags.sync, () => !CliRuntime.isCiEnv(runtime.env))
     const allowRecovery = !flags.check && (flags.syncOnly || shouldSync)
-    const loaded = yield* loadConfig(configPath, allowRecovery)
-    const { config, configDir, recoveredManifests } = loaded
-    const manifests = config.manifests ?? []
-    const manifestOuts = manifests.map((m) => m.out)
-
-    const evaluations: Array<Manifest.ManifestEvaluation> = []
-    for (const manifest of manifests) {
-      evaluations.push(yield* Manifest.evaluateManifest(configDir, manifest))
-    }
-
-    const invalidEvals = evaluations.filter((ev) => ev.status === "invalid")
-
-    // --check: never writes files; verifies manifests + checkFiles and exits
-    if (flags.check) {
-      const unimported = config.checkFiles !== undefined
-        ? yield* Manifest.checkUnimportedFiles(configDir, config.checkFiles, config.plan, manifestOuts)
-        : []
-      const errors = [
-        ...formatStaleManifestErrors(evaluations),
-        ...collectUnimportedErrors(unimported, configPath)
-      ]
-      const ok = errors.length === 0
-      const report: Manifest.CheckReport = {
-        ok,
-        manifests: evaluations.map(Manifest.toCheckSummary),
-        unimportedFiles: [...unimported],
-        errors
-      }
-      if (flags.json) {
-        yield* Console.log(encodeCheckReportJson(report))
-        if (!ok) {
-          return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
-        }
-        return
-      }
-      if (!ok) {
-        return yield* new CliRuntime.KurogoCliError({ message: errors.join("\n") })
-      }
-      const summary = evaluations.length === 0
-        ? "All checks passed."
-        : `All checks passed (${evaluations.length} ${evaluations.length === 1 ? "manifest" : "manifests"} up to date).`
-      yield* Console.log(summary)
-      return
-    }
-
-    // Fail fast on any invalid default exports before writing or running
-    if (invalidEvals.length > 0) {
-      yield* restoreRecoveredManifests(recoveredManifests)
-      const messages = formatStaleManifestErrors(invalidEvals)
-      return yield* new CliRuntime.KurogoCliError({ message: messages.join("\n") })
-    }
-
-    const staleEvals = evaluations.filter((ev) =>
-      ev.status === "missing" || ev.status === "stale" || recoveredManifests.has(ev.outAbs)
-    )
-
-    // --sync-only: write stale manifests and exit without running tests
-    if (flags.syncOnly) {
-      for (const ev of staleEvals) {
-        yield* Manifest.writeManifest(ev)
-        const action = ev.status === "missing" ? "created" : "updated"
-        yield* Console.log(`${action} ${ev.outRel}${formatManifestDiffSummary(ev)}`)
-      }
-      if (staleEvals.length === 0) {
-        yield* Console.log(
-          `Manifests already up to date (${evaluations.length} ${evaluations.length === 1 ? "manifest" : "manifests"}).`
-        )
-      }
-      return
-    }
-
-    if (staleEvals.length > 0) {
-      if (!shouldSync) {
-        return yield* new CliRuntime.KurogoCliError({
-          message: formatStaleManifestErrors(staleEvals).join("\n")
-        })
-      }
-
-      for (const ev of staleEvals) {
-        yield* Manifest.writeManifest(ev)
-        if (!flags.json) {
-          const action = ev.status === "missing" ? "created" : "updated"
-          yield* Console.error(`${action} ${ev.outRel}${formatManifestDiffSummary(ev)}`)
-        }
-      }
-
-      if (runtime.binPath === undefined) {
-        return yield* new CliRuntime.KurogoCliError({
-          message:
-            `Updated manifests on disk, but could not determine CLI binary path to re-exec. Re-run \`kurogo test\`.`
-        })
-      }
-
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-      const reexecArgs = buildReexecArgs(configPath, flags)
-      const exitCode = yield* spawner.exitCode(
-        ChildProcess.make(runtime.execPath, [...runtime.execArgv, runtime.binPath, ...reexecArgs], {
-          cwd: runtime.cwd,
-          stdin: "inherit",
-          stdout: "inherit",
-          stderr: "inherit"
-        })
-      ).pipe(
-        Effect.mapError((error) =>
-          new CliRuntime.KurogoCliError({
-            message: `Failed to re-exec kurogo test after updating manifests: ${error.message}`
-          })
-        )
-      )
-
-      if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-        return yield* new CliRuntime.KurogoCliError({
-          message: "",
-          exitCode: Number(exitCode),
-          silent: true
-        })
-      }
-      return
-    }
-
-    const unimported = config.checkFiles !== undefined
-      ? yield* Manifest.checkUnimportedFiles(configDir, config.checkFiles, config.plan, manifestOuts)
-      : []
-    const preRunErrors = collectUnimportedErrors(unimported, configPath)
-
-    const filter = collapseList(flags.filter)
-    const tag = collapseList(flags.tag)
-    const files = collapseList(flags.files)
 
     const workerEntry: Runner.WorkerEntry | undefined = runtime.binPath !== undefined
       ? {
@@ -738,101 +640,270 @@ export const testCommand = Command.make("test", {
       }
       : undefined
 
-    const runOpts: Planner.RunOptionsInternal = {
-      cwd: runtime.cwd,
-      ...(filter !== undefined ? { filter } : {}),
-      ...(tag !== undefined ? { tag } : {}),
-      ...(files !== undefined ? { files } : {}),
-      ...(Option.isSome(flags.seed) ? { seed: flags.seed.value } : {}),
-      ...(Option.isSome(flags.replay) ? { replay: flags.replay.value } : {}),
-      ...(flags.forbidOnly ? { forbidOnly: true } : {}),
-      ...(flags.bail ? { bail: true } : {}),
-      ...(Option.isSome(flags.artifactsDir) ? { artifactsDir: flags.artifactsDir.value } : {}),
-      ...(Option.isSome(flags.workers) ? { workers: flags.workers.value } : {}),
-      ...(Option.isSome(flags.concurrency) ? { concurrency: flags.concurrency.value } : {}),
-      ...(workerEntry !== undefined ? { workerEntry } : {}),
-      ...(preRunErrors.length > 0 ? { preRunErrors } : {})
-    }
+    const shouldPrestartWorkers = Option.isSome(flags.workers) &&
+      flags.workers.value > 1 &&
+      !flags.list &&
+      !flags.check &&
+      !flags.syncOnly &&
+      workerEntry !== undefined
 
-    const planInternal = Planner.getPlanInternal(config.plan)
+    yield* Effect.scoped(
+      Effect.gen(function*() {
+        const prestartWorkerCount = shouldPrestartWorkers && workerEntry !== undefined && Option.isSome(flags.workers)
+          ? flags.workers.value
+          : undefined
+        const prestartEffect: Effect.Effect<
+          Planner.PrestartedWorkerPool | undefined,
+          never,
+          ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
+        > = prestartWorkerCount !== undefined && workerEntry !== undefined
+          ? Effect.flatMap(
+            Effect.promise(() => import("../../testing/internal/coordinator.ts")),
+            (Coordinator) =>
+              Coordinator.prestartWorkerPool({
+                workerEntry,
+                cwd: runtime.cwd,
+                workerCount: prestartWorkerCount
+              })
+          )
+          : Effect.succeed(undefined)
 
-    if (flags.list) {
-      const planned = Planner.planTests(planInternal, runOpts)
-      const listed: Runner.ListReport = planned.preRunFailures.length > 0
-        ? {
-          total: 0,
-          skipped: 0,
-          preRunFailures: planned.preRunFailures,
-          tests: []
+        // Spawn worker OS processes BEFORE loadConfig synchronously strips/evaluates spec TS files
+        // so worker boot truly overlaps with coordinator config loading across CPU cores.
+        const prestartedWorkers = yield* prestartEffect
+        const loaded = yield* loadConfig(configPath, allowRecovery)
+        const { config, configDir, freshLoad, recoveredManifests } = loaded
+        const manifests = config.manifests ?? []
+        const manifestOuts = manifests.map((m) => m.out)
+
+        const evaluations: Array<Manifest.ManifestEvaluation> = []
+        for (const manifest of manifests) {
+          evaluations.push(
+            yield* Manifest.evaluateManifest(configDir, manifest, { reuseLoadedModules: freshLoad })
+          )
         }
-        : {
-          total: planned.tests.length,
-          skipped: planned.tests.filter((t) => t.skipped).length,
-          preRunFailures: [],
-          tests: planned.tests
+
+        const invalidEvals = evaluations.filter((ev) => ev.status === "invalid")
+
+        // --check: never writes files; verifies manifests + checkFiles and exits
+        if (flags.check) {
+          const unimported = config.checkFiles !== undefined
+            ? yield* Manifest.checkUnimportedFiles(configDir, config.checkFiles, config.plan, manifestOuts)
+            : []
+          const errors = [
+            ...formatStaleManifestErrors(evaluations),
+            ...collectUnimportedErrors(unimported, configPath)
+          ]
+          const ok = errors.length === 0
+          const report: Manifest.CheckReport = {
+            ok,
+            manifests: evaluations.map(Manifest.toCheckSummary),
+            unimportedFiles: [...unimported],
+            errors
+          }
+          if (flags.json) {
+            yield* Console.log(encodeCheckReportJson(report))
+            if (!ok) {
+              return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
+            }
+            return
+          }
+          if (!ok) {
+            return yield* new CliRuntime.KurogoCliError({ message: errors.join("\n") })
+          }
+          const summary = evaluations.length === 0
+            ? "All checks passed."
+            : `All checks passed (${evaluations.length} ${
+              evaluations.length === 1 ? "manifest" : "manifests"
+            } up to date).`
+          yield* Console.log(summary)
+          return
         }
 
-      if (flags.json) {
-        yield* Console.log(encodeListReportJson(listed))
-      } else if (listed.preRunFailures.length > 0) {
-        yield* Console.error(
-          listed.preRunFailures.map((pre) => `PRE-RUN ERROR [${pre._tag}]: ${pre.message}`).join("\n")
+        // Fail fast on any invalid default exports before writing or running
+        if (invalidEvals.length > 0) {
+          yield* restoreRecoveredManifests(recoveredManifests)
+          const messages = formatStaleManifestErrors(invalidEvals)
+          return yield* new CliRuntime.KurogoCliError({ message: messages.join("\n") })
+        }
+
+        const staleEvals = evaluations.filter((ev) =>
+          ev.status === "missing" || ev.status === "stale" || recoveredManifests.has(ev.outAbs)
         )
-      } else {
-        yield* Console.log(formatListTerminal(listed))
-      }
 
-      if (listed.preRunFailures.length > 0) {
-        return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
-      }
-      return
-    }
+        // --sync-only: write stale manifests and exit without running tests
+        if (flags.syncOnly) {
+          for (const ev of staleEvals) {
+            yield* Manifest.writeManifest(ev)
+            const action = ev.status === "missing" ? "created" : "updated"
+            yield* Console.log(`${action} ${ev.outRel}${formatManifestDiffSummary(ev)}`)
+          }
+          if (staleEvals.length === 0) {
+            yield* Console.log(
+              `Manifests already up to date (${evaluations.length} ${
+                evaluations.length === 1 ? "manifest" : "manifests"
+              }).`
+            )
+          }
+          return
+        }
 
-    const command = formatDisplayCommand(flags)
-    const reporterLayer = resolveReporterLayer(
-      flags.reporter,
-      flags.json,
-      flags.html,
-      flags.reportUrl,
-      runtime.cwd,
-      command,
-      runtime.env,
-      config.reporter
+        if (staleEvals.length > 0) {
+          if (!shouldSync) {
+            return yield* new CliRuntime.KurogoCliError({
+              message: formatStaleManifestErrors(staleEvals).join("\n")
+            })
+          }
+
+          for (const ev of staleEvals) {
+            yield* Manifest.writeManifest(ev)
+            if (!flags.json) {
+              const action = ev.status === "missing" ? "created" : "updated"
+              yield* Console.error(`${action} ${ev.outRel}${formatManifestDiffSummary(ev)}`)
+            }
+          }
+
+          if (runtime.binPath === undefined) {
+            return yield* new CliRuntime.KurogoCliError({
+              message:
+                `Updated manifests on disk, but could not determine CLI binary path to re-exec. Re-run \`kurogo test\`.`
+            })
+          }
+
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          const reexecArgs = buildReexecArgs(configPath, flags)
+          const exitCode = yield* spawner.exitCode(
+            ChildProcess.make(runtime.execPath, [...runtime.execArgv, runtime.binPath, ...reexecArgs], {
+              cwd: runtime.cwd,
+              stdin: "inherit",
+              stdout: "inherit",
+              stderr: "inherit"
+            })
+          ).pipe(
+            Effect.mapError((error) =>
+              new CliRuntime.KurogoCliError({
+                message: `Failed to re-exec kurogo test after updating manifests: ${error.message}`
+              })
+            )
+          )
+
+          if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
+            return yield* new CliRuntime.KurogoCliError({
+              message: "",
+              exitCode: Number(exitCode),
+              silent: true
+            })
+          }
+          return
+        }
+
+        const unimported = config.checkFiles !== undefined
+          ? yield* Manifest.checkUnimportedFiles(configDir, config.checkFiles, config.plan, manifestOuts)
+          : []
+        const preRunErrors = collectUnimportedErrors(unimported, configPath)
+
+        const filter = collapseList(flags.filter)
+        const tag = collapseList(flags.tag)
+        const files = collapseList(flags.files)
+
+        const runOpts: Planner.RunOptionsInternal = {
+          cwd: runtime.cwd,
+          ...(filter !== undefined ? { filter } : {}),
+          ...(tag !== undefined ? { tag } : {}),
+          ...(files !== undefined ? { files } : {}),
+          ...(Option.isSome(flags.seed) ? { seed: flags.seed.value } : {}),
+          ...(Option.isSome(flags.replay) ? { replay: flags.replay.value } : {}),
+          ...(flags.forbidOnly ? { forbidOnly: true } : {}),
+          ...(flags.bail ? { bail: true } : {}),
+          ...(Option.isSome(flags.artifactsDir) ? { artifactsDir: flags.artifactsDir.value } : {}),
+          ...(Option.isSome(flags.workers) ? { workers: flags.workers.value } : {}),
+          ...(Option.isSome(flags.concurrency) ? { concurrency: flags.concurrency.value } : {}),
+          ...(workerEntry !== undefined ? { workerEntry } : {}),
+          ...(prestartedWorkers !== undefined ? { _prestartedWorkers: prestartedWorkers } : {}),
+          ...(preRunErrors.length > 0 ? { preRunErrors } : {})
+        }
+
+        const planInternal = Planner.getPlanInternal(config.plan)
+
+        if (flags.list) {
+          const planned = Planner.planTests(planInternal, runOpts)
+          const listed: Runner.ListReport = planned.preRunFailures.length > 0
+            ? {
+              total: 0,
+              skipped: 0,
+              preRunFailures: planned.preRunFailures,
+              tests: []
+            }
+            : {
+              total: planned.tests.length,
+              skipped: planned.tests.filter((t) => t.skipped).length,
+              preRunFailures: [],
+              tests: planned.tests
+            }
+
+          if (flags.json) {
+            yield* Console.log(encodeListReportJson(listed))
+          } else if (listed.preRunFailures.length > 0) {
+            yield* Console.error(
+              listed.preRunFailures.map((pre) => `PRE-RUN ERROR [${pre._tag}]: ${pre.message}`).join("\n")
+            )
+          } else {
+            yield* Console.log(formatListTerminal(listed))
+          }
+
+          if (listed.preRunFailures.length > 0) {
+            return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
+          }
+          return
+        }
+
+        const command = formatDisplayCommand(flags)
+        const reporterLayer = yield* resolveReporterLayer(
+          flags.reporter,
+          flags.json,
+          flags.html,
+          flags.reportUrl,
+          runtime.cwd,
+          command,
+          runtime.env,
+          config.reporter
+        )
+
+        const executeEffect = Effect.flatMap(Reporter.TestReporter, (reporter) =>
+          Engine.executePlan<unknown>(
+            planInternal,
+            runOpts,
+            (event) => reporter.onEvent(event),
+            reporter.onArtifact
+          )).pipe(Effect.provide(reporterLayer))
+
+        const providedEffect = config.layer !== undefined
+          ? executeEffect.pipe(Effect.provide(config.layer))
+          : executeEffect
+
+        const report = yield* (providedEffect as Effect.Effect<
+          Reporter.RunReport,
+          unknown,
+          Runner.DefaultCliPlatformServices
+        >).pipe(
+          Effect.mapError((error) =>
+            new CliRuntime.KurogoCliError({
+              message: `Failed to build config layer or reporter: ${
+                error instanceof Error && error.message.length > 0 ? error.message : String(error)
+              }`
+            })
+          )
+        )
+
+        const hasFailure = report.failed > 0 ||
+          report.blocked > 0 ||
+          report.preRunFailures.length > 0 ||
+          report.teardownFailures.length > 0
+
+        if (hasFailure) {
+          return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
+        }
+      })
     )
-
-    const executeEffect = Effect.flatMap(Reporter.TestReporter, (reporter) =>
-      Engine.executePlan<unknown>(
-        planInternal,
-        runOpts,
-        (event) => reporter.onEvent(event),
-        reporter.onArtifact
-      )).pipe(Effect.provide(reporterLayer))
-
-    const providedEffect = config.layer !== undefined
-      ? executeEffect.pipe(Effect.provide(config.layer))
-      : executeEffect
-
-    const report = yield* (providedEffect as Effect.Effect<
-      Reporter.RunReport,
-      unknown,
-      Runner.DefaultCliPlatformServices
-    >).pipe(
-      Effect.mapError((error) =>
-        new CliRuntime.KurogoCliError({
-          message: `Failed to build config layer or reporter: ${
-            error instanceof Error && error.message.length > 0 ? error.message : String(error)
-          }`
-        })
-      )
-    )
-
-    const hasFailure = report.failed > 0 ||
-      report.blocked > 0 ||
-      report.preRunFailures.length > 0 ||
-      report.teardownFailures.length > 0
-
-    if (hasFailure) {
-      return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
-    }
   }))
 )

@@ -295,14 +295,23 @@ export const CoordinatorToWorker = Schema.Union([
 /** @internal */
 export type CoordinatorToWorker = typeof CoordinatorToWorker.Type
 
+const parseTaggedIpcMessage = <T extends { readonly _tag: string }>(line: string): T => {
+  const parsed: unknown = JSON.parse(line)
+  if (!Predicate.isObject(parsed) || !Predicate.isString(parsed._tag)) {
+    throw new TypeError("Malformed worker IPC message: expected object with string _tag")
+  }
+  return parsed as unknown as T
+}
+
 /** @internal */
-export const encodeWorkerMsg = Schema.encodeSync(Schema.fromJsonString(WorkerToCoordinator))
+export const encodeWorkerMsg = (msg: WorkerToCoordinator): string => JSON.stringify(msg)
 /** @internal */
-export const decodeWorkerMsg = Schema.decodeUnknownSync(Schema.fromJsonString(WorkerToCoordinator))
+export const decodeWorkerMsg = (line: string): WorkerToCoordinator => parseTaggedIpcMessage<WorkerToCoordinator>(line)
 /** @internal */
-export const encodeCoordinatorMsg = Schema.encodeSync(Schema.fromJsonString(CoordinatorToWorker))
+export const encodeCoordinatorMsg = (msg: CoordinatorToWorker): string => JSON.stringify(msg)
 /** @internal */
-export const decodeCoordinatorMsg = Schema.decodeUnknownSync(Schema.fromJsonString(CoordinatorToWorker))
+export const decodeCoordinatorMsg = (line: string): CoordinatorToWorker =>
+  parseTaggedIpcMessage<CoordinatorToWorker>(line)
 
 /** @internal */
 export interface LineConnection<Send, Receive> {
@@ -422,7 +431,11 @@ export interface WorkerTransport {
 }
 
 interface NodeSocketServerModule {
-  readonly make: (options: { readonly host: string; readonly port: number }) => Effect.Effect<
+  readonly make: (options: {
+    readonly host: string
+    readonly port: number
+    readonly noDelay?: boolean | undefined
+  }) => Effect.Effect<
     SocketServer.SocketServer["Service"],
     SocketServer.SocketServerError,
     Scope.Scope
@@ -433,6 +446,7 @@ interface NodeSocketModule {
   readonly makeNet: (options: {
     readonly host: string
     readonly port: number
+    readonly noDelay?: boolean | undefined
     readonly openTimeout?: string | undefined
   }) => Effect.Effect<Socket.Socket>
 }
@@ -465,7 +479,7 @@ export const loadNodeSocketTransport = (): WorkerTransport => {
   return {
     listen: Effect.gen(function*() {
       const { serverMod } = yield* loadModules
-      const server = yield* serverMod.make({ host: "127.0.0.1", port: 0 }).pipe(
+      const server = yield* serverMod.make({ host: "127.0.0.1", port: 0, noDelay: true }).pipe(
         Effect.mapError((err) =>
           new WorkerTransportError({
             message: `Failed to start coordinator TCP socket server: ${err.message}`,
@@ -482,7 +496,7 @@ export const loadNodeSocketTransport = (): WorkerTransport => {
     }),
     connect: Effect.fnUntraced(function*(port: number) {
       const { socketMod } = yield* loadModules
-      return yield* socketMod.makeNet({ host: "127.0.0.1", port, openTimeout: "10 seconds" })
+      return yield* socketMod.makeNet({ host: "127.0.0.1", port, noDelay: true, openTimeout: "10 seconds" })
     })
   }
 }
