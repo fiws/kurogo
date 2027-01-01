@@ -5,6 +5,7 @@ import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Base64 from "effect/encoding/Base64"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import * as FileSystem from "effect/FileSystem"
@@ -885,7 +886,21 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
                           teardownMs: attemptTeardownMs,
                           onSecondaryTeardownFailure: (td) => {
                             unitTeardownFailures.push(td)
-                          }
+                          },
+                          ...(init.captureArtifacts === true
+                            ? {
+                              onArtifact: (captured: Reporter.CapturedArtifact) =>
+                                sendSafe({
+                                  _tag: "Artifact",
+                                  testId: captured.testId,
+                                  attempt: captured.attempt,
+                                  artifact: captured.artifact,
+                                  ...(captured.artifact.path === undefined
+                                    ? { dataBase64: Base64.encode(captured.data) }
+                                    : {})
+                                }).pipe(Effect.asVoid)
+                            }
+                            : {})
                         })
                         return {
                           outcome: attemptOutcome,

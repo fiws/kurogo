@@ -1,4 +1,6 @@
 import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Schema from "effect/Schema"
 import * as Command from "effect/ui/Command"
 import * as Component from "effect/ui/Component"
@@ -10,28 +12,42 @@ const ThemeMessage = UiSchema.TaggedEnum({
   ClickedToggle: {}
 })
 
+const layerBrowserStorage: Layer.Layer<KeyValueStore.KeyValueStore> = Layer.unwrap(
+  Effect.sync(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const storage = window.localStorage
+        if (typeof storage?.getItem === "function") {
+          return KeyValueStore.layerStorage(() => storage)
+        }
+      } catch {
+        // Storage may be unavailable in private browsing contexts.
+      }
+    }
+    return KeyValueStore.layerMemory
+  })
+)
+
 class ToggleThemeCommand extends Command.Service<ToggleThemeCommand>()("docs/ToggleTheme", {
   args: {},
   success: Schema.Void
 }) {
   static readonly layer = this.toLayer(
-    Effect.succeed(
-      Effect.fnUntraced(function*() {
-        yield* Effect.sync(() => {
+    Effect.gen(function*() {
+      const store = yield* KeyValueStore.KeyValueStore
+      return Effect.fnUntraced(function*() {
+        const next = yield* Effect.sync(() => {
           const root = document.documentElement
           const current = root.dataset.theme === "dark" ? "dark" : "light"
-          const next = current === "dark" ? "light" : "dark"
-          root.dataset.theme = next
-          root.style.colorScheme = next
-          try {
-            localStorage.setItem("kurogo-docs-theme", next)
-          } catch {
-            // Storage may be unavailable in private browsing contexts.
-          }
+          const toggled = current === "dark" ? "light" : "dark"
+          root.dataset.theme = toggled
+          root.style.colorScheme = toggled
+          return toggled
         })
+        yield* store.set("kurogo-docs-theme", next).pipe(Effect.ignore)
       })
-    )
-  )
+    })
+  ).pipe(Layer.provide(layerBrowserStorage))
 }
 
 export const ThemeToggle = Html.component({

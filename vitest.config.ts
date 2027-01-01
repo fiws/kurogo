@@ -41,6 +41,7 @@ export default defineConfig({
     projects: [
       project("kurogo", "packages/kurogo"),
       project("@kurogo/docs-site", "packages/docs-site"),
+      project("@kurogo/report-ui", "packages/report-ui"),
       project("@kurogo/bidi-generator", "packages/tools/bidi-generator"),
       project("@kurogo/cdp-generator", "packages/tools/cdp-generator"),
       project("@kurogo/oxc", "packages/tools/oxc"),

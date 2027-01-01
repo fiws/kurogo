@@ -65,6 +65,7 @@ export interface ExecuteAttemptParams {
   readonly cliReplay: string | undefined
   readonly teardownMs: number
   readonly onSecondaryTeardownFailure: (failure: Reporter.TestFailure) => void
+  readonly onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
 }
 
 const makeWriteArtifact = (
@@ -72,7 +73,8 @@ const makeWriteArtifact = (
   artifactsRoot: string | undefined,
   planned: Planner.PlannedTest,
   attemptNumber: number,
-  artifacts: Array<Reporter.ArtifactRef>
+  artifacts: Array<Reporter.ArtifactRef>,
+  onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
 ) =>
   Effect.fnUntraced(function*(
     name: string,
@@ -108,12 +110,28 @@ const makeWriteArtifact = (
         }
       }
     }
-    artifacts.push({
+    const ref: Reporter.ArtifactRef = {
       name,
       mediaType,
       ...(writtenPath !== undefined ? { path: writtenPath } : {}),
       bytes: bytes.byteLength
-    })
+    }
+    artifacts.push(ref)
+    if (onArtifact !== undefined) {
+      yield* Effect.suspend(() =>
+        onArtifact({
+          testId: planned.id,
+          attempt: attemptNumber,
+          artifact: ref,
+          data: bytes
+        })
+      ).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => Effect.logWarning(`Reporter onArtifact hook failed for "${name}"`, cause)
+        )
+      )
+    }
   })
 
 const collectServerLogs = Effect.fnUntraced(function*(
@@ -272,6 +290,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     cliSeed,
     fsOption,
     getOuterScopes,
+    onArtifact,
     onSecondaryTeardownFailure,
     planned,
     stores,
@@ -319,7 +338,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       })
   }
 
-  const writeArtifact = makeWriteArtifact(fsOption, artifactsRoot, planned, attemptNumber, artifacts)
+  const writeArtifact = makeWriteArtifact(fsOption, artifactsRoot, planned, attemptNumber, artifacts, onArtifact)
   const probeBudgetMs = Math.min(DIAGNOSTIC_PROBE_MAX_MS, Math.max(250, Math.floor(teardownMs / 3)))
   let diagnosticsCaptured = false
   let abortedActiveSteps: ReadonlyArray<string> | undefined = undefined

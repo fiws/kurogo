@@ -32,6 +32,12 @@ export * as Fixture from "./Fixture.ts"
 
 /**
  * @stability experimental
+ * @since 0.4.2
+ */
+export * as HtmlReporter from "./HtmlReporter.ts"
+
+/**
+ * @stability experimental
  * @since 0.1.0
  */
 export * as Network from "./Network.ts"

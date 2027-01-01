@@ -421,6 +421,8 @@ export const RunnerEvent = Schema.Union([
   Schema.Struct({
     _tag: Schema.tag("FixtureFailed"),
     fixtureId: Schema.String,
+    tier: Schema.optional(FixtureTier),
+    durationMs: Schema.optional(Schema.Number),
     failure: TestFailure,
     branch: Schema.optional(Schema.String),
     workerId: Schema.optional(Schema.Int)
@@ -454,7 +456,24 @@ export const RunnerEvent = Schema.Union([
 export type RunnerEvent = typeof RunnerEvent.Type
 
 /**
- * Pluggable reporter service receiving live {@link RunnerEvent}s.
+ * Raw artifact payload captured during a test attempt and delivered to
+ * reporters that implement {@link TestReporter}'s optional `onArtifact` hook
+ * (such as `HtmlReporter`).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.2
+ */
+export interface CapturedArtifact {
+  readonly testId: string
+  readonly attempt: number
+  readonly artifact: ArtifactRef
+  readonly data: Uint8Array
+}
+
+/**
+ * Pluggable reporter service receiving live {@link RunnerEvent}s and
+ * optionally raw {@link CapturedArtifact} payloads.
  *
  * @stability experimental
  * @category services
@@ -463,6 +482,13 @@ export type RunnerEvent = typeof RunnerEvent.Type
 export class TestReporter extends Context.Service<TestReporter, {
   /** Handles a live {@link RunnerEvent} emitted during a test run. */
   readonly onEvent: (event: RunnerEvent) => Effect.Effect<void>
+  /**
+   * Optional hook invoked whenever an attempt captures an artifact payload.
+   * Only called when defined on the active reporter, avoiding unnecessary
+   * copies or cross-worker IPC serialization for reporters that do not
+   * consume raw artifact bytes.
+   */
+  readonly onArtifact?: ((artifact: CapturedArtifact) => Effect.Effect<void>) | undefined
 }>()("kurogo/testing/TestReporter") {}
 
 const ESC = "\u001b"
@@ -889,8 +915,15 @@ export const composite = <
         const ctx = yield* Layer.build(layer)
         built.push(Context.get(ctx, TestReporter))
       }
+      const artifactHandlers = built.flatMap((r) => r.onArtifact !== undefined ? [r.onArtifact] : [])
       return TestReporter.of({
-        onEvent: (event) => Effect.forEach(built, (r) => r.onEvent(event), { discard: true })
+        onEvent: (event) => Effect.forEach(built, (r) => r.onEvent(event), { discard: true }),
+        ...(artifactHandlers.length > 0
+          ? {
+            onArtifact: (artifact) =>
+              Effect.forEach(artifactHandlers, (handler) => handler(artifact), { discard: true })
+          }
+          : {})
       })
     })
   ) as Layer.Layer<

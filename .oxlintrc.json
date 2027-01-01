@@ -25,7 +25,40 @@
     "rules": {
       "effect/no-bigint-literals": "off",
       "eslint/no-console": "off",
-      "effect/no-import-from-barrel-package": "off"
+      "effect/no-import-from-barrel-package": "off",
+      "eslint/no-restricted-globals": "off"
+    }
+  }, {
+    // DOM instanceof checks fail across windows/iframes; match Effect UI convention.
+    "files": ["packages/{report-ui,docs-site}/src/**"],
+    "rules": {
+      "unicorn/no-instanceof-builtins": ["error", {
+        "include": [
+          "Node",
+          "Element",
+          "HTMLElement",
+          "HTMLInputElement",
+          "HTMLTextAreaElement",
+          "SVGElement",
+          "Document",
+          "ShadowRoot",
+          "Text",
+          "Event",
+          "MouseEvent",
+          "PointerEvent",
+          "KeyboardEvent",
+          "FocusEvent"
+        ]
+      }]
+    }
+  }, {
+    // Browser-injected page-eval scripts execute inside remote Chromium pages where Effect is unavailable.
+    "files": [
+      "packages/kurogo/browser-scripts/**",
+      "packages/kurogo/src/internal/storage.ts"
+    ],
+    "rules": {
+      "eslint/no-restricted-globals": "off"
     }
   }]
 }

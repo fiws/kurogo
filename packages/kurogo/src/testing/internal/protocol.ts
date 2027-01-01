@@ -66,6 +66,7 @@ export const generateAuthToken = (): string => {
     cryptoObj.getRandomValues(bytes)
   } else {
     for (let i = 0; i < bytes.length; i++) {
+      // @effect-diagnostics-next-line globalRandom:off
       bytes[i] = Math.floor(Math.random() * 256)
     }
   }
@@ -204,6 +205,13 @@ export const WorkerToCoordinator = Schema.Union([
     event: Reporter.RunnerEvent
   }),
   Schema.Struct({
+    _tag: Schema.tag("Artifact"),
+    testId: Schema.String,
+    attempt: Schema.Int,
+    artifact: Reporter.ArtifactRef,
+    dataBase64: Schema.optional(Schema.String)
+  }),
+  Schema.Struct({
     _tag: Schema.tag("UnitDone"),
     unitId: Schema.Int,
     teardownFailures: Schema.Array(Reporter.TestFailure)
@@ -242,7 +250,8 @@ export const CoordinatorToWorker = Schema.Union([
     options: SerializedRunOptions,
     planFingerprint: Schema.String,
     totalTests: Schema.Int,
-    crossWorkerPermitKeys: Schema.Array(Schema.String)
+    crossWorkerPermitKeys: Schema.Array(Schema.String),
+    captureArtifacts: Schema.optional(Schema.Boolean)
   }),
   Schema.Struct({
     _tag: Schema.tag("AssignUnit"),

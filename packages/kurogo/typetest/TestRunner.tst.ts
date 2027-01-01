@@ -8,7 +8,17 @@ import type * as TestClock from "effect/testing/TestClock"
 import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
 import { BrowserPool } from "kurogo"
-import { AppServer, Fixture, Play, PlayFixture, type Reporter, Runner, Spec, type Workbench } from "kurogo/testing"
+import {
+  AppServer,
+  Fixture,
+  HtmlReporter,
+  Play,
+  PlayFixture,
+  Reporter,
+  Runner,
+  Spec,
+  type Workbench
+} from "kurogo/testing"
 import { describe, expect, it } from "tstyche"
 
 class Db extends Context.Service<Db, { readonly query: () => Effect.Effect<string> }>()("typetest/Db") {}
@@ -927,5 +937,18 @@ describe("kurogo/testing compile-time guarantees", () => {
     const dbReporter = Layer.empty as unknown as Layer.Layer<Reporter.TestReporter, never, Db>
     expect(Runner.defineConfig).type.not.toBeCallableWith({ plan: closedPlan, reporter: badReporter })
     expect(Runner.defineConfig).type.toBeCallableWith({ plan: needsDbPlan, layer: dbLayer, reporter: dbReporter })
+
+    // HtmlReporter and Reporter.composite with HtmlReporter are satisfied by DefaultCliPlatformServices
+    const htmlCfg = Runner.defineConfig({
+      plan: closedPlan,
+      reporter: HtmlReporter.layer({ outputPath: "kurogo-report.html" })
+    })
+    expect(htmlCfg).type.toBe<Runner.RunnerConfig<never, never, HtmlReporter.HtmlReportError>>()
+
+    const compositeHtmlCfg = Runner.defineConfig({
+      plan: closedPlan,
+      reporter: Reporter.composite(Reporter.terminal, HtmlReporter.layer({ outputPath: "kurogo-report.html" }))
+    })
+    expect(compositeHtmlCfg).type.toBe<Runner.RunnerConfig<never, never, HtmlReporter.HtmlReportError>>()
   })
 })

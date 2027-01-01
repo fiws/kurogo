@@ -12,6 +12,7 @@ import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Schema from "effect/Schema"
 import * as Fixture from "../../testing/Fixture.ts"
+import * as HtmlReporter from "../../testing/HtmlReporter.ts"
 import * as Engine from "../../testing/internal/engine.ts"
 import * as Planner from "../../testing/internal/planner.ts"
 import * as Protocol from "../../testing/internal/protocol.ts"
@@ -79,7 +80,12 @@ const artifactsDirFlag = Flag.String("artifacts-dir").pipe(
   Flag.optional
 )
 
-const reporterFlag = Flag.Literals("reporter", ["auto", "tern", "terminal", "json", "silent"]).pipe(
+const htmlFlag = Flag.String("html").pipe(
+  Flag.withDescription("Write a self-contained HTML test report to this file or directory"),
+  Flag.optional
+)
+
+const reporterFlag = Flag.Literals("reporter", ["auto", "tern", "terminal", "html", "json", "silent"]).pipe(
   Flag.withDescription("Reporter override"),
   Flag.optional
 )
@@ -360,7 +366,8 @@ const buildReexecArgs = (
     readonly seed: Option.Option<number>
     readonly replay: Option.Option<string>
     readonly artifactsDir: Option.Option<string>
-    readonly reporter: Option.Option<"auto" | "tern" | "terminal" | "json" | "silent">
+    readonly html: Option.Option<string>
+    readonly reporter: Option.Option<"auto" | "tern" | "terminal" | "html" | "json" | "silent">
     readonly forbidOnly: boolean
     readonly bail: boolean
     readonly list: boolean
@@ -375,6 +382,7 @@ const buildReexecArgs = (
   if (Option.isSome(flags.seed)) args.push("--seed", String(flags.seed.value))
   if (Option.isSome(flags.replay)) args.push("--replay", flags.replay.value)
   if (Option.isSome(flags.artifactsDir)) args.push("--artifacts-dir", flags.artifactsDir.value)
+  if (Option.isSome(flags.html)) args.push("--html", flags.html.value)
   if (Option.isSome(flags.reporter)) args.push("--reporter", flags.reporter.value)
   if (flags.forbidOnly) args.push("--forbid-only")
   if (flags.bail) args.push("--bail")
@@ -384,28 +392,88 @@ const buildReexecArgs = (
   return args
 }
 
+const quoteCliArg = (value: string): string => /^[\w./:@=+-]+$/.test(value) ? value : JSON.stringify(value)
+
+const formatDisplayCommand = (flags: {
+  readonly files: ReadonlyArray<string>
+  readonly filter: ReadonlyArray<string>
+  readonly tag: ReadonlyArray<string>
+  readonly workers: Option.Option<number>
+  readonly concurrency: Option.Option<number>
+  readonly seed: Option.Option<number>
+  readonly replay: Option.Option<string>
+  readonly artifactsDir: Option.Option<string>
+  readonly html: Option.Option<string>
+  readonly reporter: Option.Option<"auto" | "tern" | "terminal" | "html" | "json" | "silent">
+  readonly forbidOnly: boolean
+  readonly bail: boolean
+  readonly json: boolean
+}): string => {
+  const parts: Array<string> = ["kurogo", "test"]
+  for (const f of flags.filter) parts.push("--filter", quoteCliArg(f))
+  for (const t of flags.tag) parts.push("--tag", quoteCliArg(t))
+  if (Option.isSome(flags.workers)) parts.push("--workers", String(flags.workers.value))
+  if (Option.isSome(flags.concurrency)) parts.push("--concurrency", String(flags.concurrency.value))
+  if (Option.isSome(flags.seed)) parts.push("--seed", String(flags.seed.value))
+  if (Option.isSome(flags.replay)) parts.push("--replay", quoteCliArg(flags.replay.value))
+  if (Option.isSome(flags.artifactsDir)) parts.push("--artifacts-dir", quoteCliArg(flags.artifactsDir.value))
+  if (Option.isSome(flags.html)) parts.push("--html", quoteCliArg(flags.html.value))
+  if (Option.isSome(flags.reporter)) parts.push("--reporter", flags.reporter.value)
+  if (flags.forbidOnly) parts.push("--forbid-only")
+  if (flags.bail) parts.push("--bail")
+  if (flags.json) parts.push("--json")
+  for (const file of flags.files) parts.push(quoteCliArg(file))
+  return parts.join(" ")
+}
+
 const resolveReporterLayer = (
-  reporterOpt: Option.Option<"auto" | "tern" | "terminal" | "json" | "silent">,
+  reporterOpt: Option.Option<"auto" | "tern" | "terminal" | "html" | "json" | "silent">,
   json: boolean,
+  htmlOpt: Option.Option<string>,
+  cwd: string,
+  command: string,
   configReporter: Layer.Layer<Reporter.TestReporter, unknown, any> | undefined
 ): Layer.Layer<Reporter.TestReporter, unknown, any> => {
-  if (Option.isSome(reporterOpt)) {
-    switch (reporterOpt.value) {
-      case "auto":
-        return TernReporter.auto()
-      case "tern":
-        return TernReporter.layer()
-      case "terminal":
-        return Reporter.terminal
-      case "json":
-        return Reporter.json
-      case "silent":
-        return Reporter.silent
-    }
+  const isHtmlOnly = Option.isSome(reporterOpt) && reporterOpt.value === "html"
+  if (isHtmlOnly) {
+    return HtmlReporter.layer({
+      outputPath: Option.getOrUndefined(htmlOpt),
+      cwd,
+      command
+    })
   }
-  if (json) return Reporter.json
-  if (configReporter !== undefined) return configReporter
-  return TernReporter.auto()
+
+  const base: Layer.Layer<Reporter.TestReporter, unknown, any> = Option.isSome(reporterOpt)
+    ? reporterOpt.value === "auto"
+      ? TernReporter.auto()
+      : reporterOpt.value === "tern"
+      ? TernReporter.layer()
+      : reporterOpt.value === "terminal"
+      ? Reporter.terminal
+      : reporterOpt.value === "json"
+      ? Reporter.json
+      : Reporter.silent
+    : json
+    ? Reporter.json
+    : configReporter !== undefined
+    ? configReporter
+    : TernReporter.auto()
+
+  if (Option.isSome(htmlOpt)) {
+    const isQuietOutput = json ||
+      (Option.isSome(reporterOpt) && (reporterOpt.value === "json" || reporterOpt.value === "silent"))
+    return Reporter.composite(
+      base,
+      HtmlReporter.layer({
+        outputPath: htmlOpt.value,
+        cwd,
+        command,
+        quiet: isQuietOutput
+      })
+    )
+  }
+
+  return base
 }
 
 const collectUnimportedErrors = (
@@ -431,6 +499,7 @@ export const testCommand = Command.make("test", {
   seed: seedFlag,
   replay: replayFlag,
   artifactsDir: artifactsDirFlag,
+  html: htmlFlag,
   reporter: reporterFlag,
   forbidOnly: forbidOnlyFlag,
   bail: bailFlag,
@@ -664,13 +733,22 @@ export const testCommand = Command.make("test", {
       return
     }
 
-    const reporterLayer = resolveReporterLayer(flags.reporter, flags.json, config.reporter)
+    const command = formatDisplayCommand(flags)
+    const reporterLayer = resolveReporterLayer(
+      flags.reporter,
+      flags.json,
+      flags.html,
+      runtime.cwd,
+      command,
+      config.reporter
+    )
 
     const executeEffect = Effect.flatMap(Reporter.TestReporter, (reporter) =>
       Engine.executePlan<unknown>(
         planInternal,
         runOpts,
-        (event) => reporter.onEvent(event)
+        (event) => reporter.onEvent(event),
+        reporter.onArtifact
       )).pipe(Effect.provide(reporterLayer))
 
     const providedEffect = config.layer !== undefined
@@ -684,7 +762,9 @@ export const testCommand = Command.make("test", {
     >).pipe(
       Effect.mapError((error) =>
         new CliRuntime.KurogoCliError({
-          message: `Failed to build config layer or reporter: ${error instanceof Error ? error.message : String(error)}`
+          message: `Failed to build config layer or reporter: ${
+            error instanceof Error && error.message.length > 0 ? error.message : String(error)
+          }`
         })
       )
     )

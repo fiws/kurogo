@@ -44,6 +44,14 @@
     "eslint/no-unneeded-ternary": "error",
     "eslint/no-useless-concat": "error",
     "oxc/misrefactored-assign-op": "error",
+    // Prefer Effect-native KeyValueStore over raw Web Storage (not covered by @effect/tsgo)
+    "eslint/no-restricted-globals": ["error", {
+      "name": "localStorage",
+      "message": "Use effect/persistence/KeyValueStore (with KeyValueStore.layerStorage) instead of global localStorage."
+    }, {
+      "name": "sessionStorage",
+      "message": "Use effect/persistence/KeyValueStore (with KeyValueStore.layerStorage) instead of global sessionStorage."
+    }],
     // Unicorn
     "unicorn/prefer-array-flat-map": "error",
     "unicorn/no-accessor-recursion": "error",
