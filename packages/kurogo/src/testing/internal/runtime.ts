@@ -67,21 +67,14 @@ export const formatCallSite = (site: Error): string => {
   return line.startsWith("at ") ? line.slice(3).trim() : line
 }
 
-const CALL_SITE_PAREN_RE = /^(?:.*?)\s*\((.+?):(\d+)(?::(\d+))?\)$/
+const CALL_SITE_PAREN_RE = /^(.*?)\s*\((.+?):(\d+)(?::(\d+))?\)$/
 const CALL_SITE_BARE_RE = /^(.+?):(\d+)(?::(\d+))?$/
 
 /** @internal */
 export const normalizeSlashPath = (filePath: string): string => filePath.replace(/\\/g, "/")
 
-/** @internal */
-export const extractCallSiteFile = (raw: string | undefined): string | undefined => {
-  if (raw === undefined) return undefined
-  const cleaned = raw.trim().replace(/^at\s+/, "")
-  if (cleaned.length === 0 || cleaned === "<unknown>") return undefined
-  const paren = CALL_SITE_PAREN_RE.exec(cleaned)
-  let filePath = paren !== null ? paren[1]!.trim() : CALL_SITE_BARE_RE.exec(cleaned)?.[1]?.trim()
-  if (filePath === undefined || filePath.length === 0) return undefined
-  if (filePath.startsWith("node:") || filePath === "<anonymous>") return undefined
+const normalizeRawFilePath = (rawPath: string): string => {
+  let filePath = rawPath
   if (filePath.startsWith("file://")) {
     try {
       const url = new URL(filePath)
@@ -92,9 +85,67 @@ export const extractCallSiteFile = (raw: string | undefined): string | undefined
       filePath = pathname
     } catch {
       filePath = filePath.slice("file://".length)
+      if (/^\/[A-Za-z]:\//.test(filePath)) {
+        filePath = filePath.slice(1)
+      }
     }
   }
   return normalizeSlashPath(filePath)
+}
+
+const stripCwdPrefix = (filePath: string, cwd: string | undefined): string => {
+  let result = filePath
+  if (cwd !== undefined && cwd.length > 0) {
+    const normCwd = normalizeSlashPath(cwd)
+    const prefix = normCwd.endsWith("/") ? normCwd : `${normCwd}/`
+    if (result.startsWith(prefix)) {
+      result = result.slice(prefix.length)
+    }
+  }
+  if (result.startsWith("./")) {
+    result = result.slice(2)
+  }
+  return result
+}
+
+/** @internal */
+export const extractCallSiteFile = (raw: string | undefined): string | undefined => {
+  if (raw === undefined) return undefined
+  const cleaned = raw.trim().replace(/^at\s+/, "")
+  if (cleaned.length === 0 || cleaned === "<unknown>") return undefined
+  const paren = CALL_SITE_PAREN_RE.exec(cleaned)
+  const filePath = paren !== null ? paren[2]!.trim() : CALL_SITE_BARE_RE.exec(cleaned)?.[1]?.trim()
+  if (filePath === undefined || filePath.length === 0) return undefined
+  if (filePath.startsWith("node:") || filePath === "<anonymous>") return undefined
+  return normalizeRawFilePath(filePath)
+}
+
+/** @internal */
+export const relativizeCallSite = (raw: string, cwd: string | undefined): string => {
+  const cleaned = raw.trim().replace(/^at\s+/, "")
+  if (cleaned.length === 0 || cleaned === "<unknown>") return raw
+  const paren = CALL_SITE_PAREN_RE.exec(cleaned)
+  if (paren !== null) {
+    const fn = paren[1]!.trim()
+    const rawPath = paren[2]!.trim()
+    const line = paren[3]!
+    const col = paren[4]
+    if (rawPath.startsWith("node:") || rawPath === "<anonymous>") return cleaned
+    const displayPath = stripCwdPrefix(normalizeRawFilePath(rawPath), cwd)
+    const loc = col !== undefined ? `${displayPath}:${line}:${col}` : `${displayPath}:${line}`
+    return fn.length > 0 ? `${fn} (${loc})` : loc
+  }
+  const bare = CALL_SITE_BARE_RE.exec(cleaned)
+  if (bare !== null) {
+    const rawPath = bare[1]!.trim()
+    const line = bare[2]!
+    const col = bare[3]
+    if (rawPath.startsWith("node:") || rawPath === "<anonymous>") return cleaned
+    const displayPath = stripCwdPrefix(normalizeRawFilePath(rawPath), cwd)
+    return col !== undefined ? `${displayPath}:${line}:${col}` : `${displayPath}:${line}`
+  }
+  if (cleaned.startsWith("node:") || cleaned === "<anonymous>") return cleaned
+  return stripCwdPrefix(normalizeRawFilePath(cleaned), cwd)
 }
 
 /** @internal */
