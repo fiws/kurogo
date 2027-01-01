@@ -8,20 +8,17 @@ const hasEmbeddedPayload = (): boolean =>
   typeof document !== "undefined" &&
   (document.getElementById("kurogo-report")?.textContent?.trim().length ?? 0) > 0
 
-export const Main = Layer.suspend(() => {
-  const embedded = hasEmbeddedPayload()
-  const dataLayer = embedded
-    ? ReportDataSource.layerEmbedded("kurogo-report")
-    : ReportDataSource.layerMock("mixed")
-
-  return BrowserHost.mount(
-    ReportApp,
-    {
-      initialScenario: "mixed",
-      showMockControls: !embedded
-    },
-    document.getElementById("app")!
-  ).pipe(Layer.provide(dataLayer))
-})
+export const Main = Layer.unwrap(
+  Effect.gen(function*() {
+    const appEl = document.getElementById("app")!
+    if (!hasEmbeddedPayload() && import.meta.env.DEV) {
+      const { DevMockApp } = yield* Effect.promise(() => import("./components/DevMockApp.ts"))
+      return BrowserHost.mount(DevMockApp, {}, appEl)
+    }
+    return BrowserHost.mount(ReportApp, {}, appEl).pipe(
+      Layer.provide(ReportDataSource.layerEmbedded("kurogo-report"))
+    )
+  })
+)
 
 Layer.launch(Main).pipe(Effect.runFork)

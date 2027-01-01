@@ -19,7 +19,7 @@ import {
   formatDuration,
   pickDefaultTestKey
 } from "../src/domain/ReportTree.ts"
-import { getMockReportBundle } from "../src/services/MockReportData.ts"
+import { getMockReportBundle, layerMock } from "../src/services/MockReportData.ts"
 import { ReportDataSource } from "../src/services/ReportDataSource.ts"
 
 describe("ReportModels & MockReportData", () => {
@@ -115,15 +115,12 @@ describe("ReportTree helpers", () => {
   })
 })
 
-layer(ReportDataSource.layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer())), {
+layer(layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer())), {
   buildPerTest: true
-})("ReportApp with mock layer", (it) => {
-  it.effect("renders Option 1 sidebar controls, pinned Infrastructure failures, steps, and artifacts", () =>
+})("ReportApp with mock layer (mixed)", (it) => {
+  it.effect("renders Option 1 sidebar controls, pinned Setup & Teardown failures, steps, and artifacts", () =>
     Effect.gen(function*() {
-      const play = yield* HtmlPlay.make(ReportApp, {
-        initialScenario: "mixed",
-        showMockControls: true
-      })
+      const play = yield* HtmlPlay.make(ReportApp, {})
 
       yield* play.expect(HtmlLocator.role("heading", { level: 1 })).toHaveText(
         "submits an order and confirms receipt"
@@ -182,16 +179,63 @@ layer(ReportDataSource.layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer
       yield* play.expect(Locator.text("app/BillingSandbox")).toExist()
       yield* play.expect(Locator.text("Teardown failures")).toExist()
     }))
+})
 
-  it.effect("renders pre-run failure scenario via pinned Infrastructure detail view", () =>
+layer(layerMock("pre-run-failure").pipe(Layer.provideMerge(TestHost.layer())), {
+  buildPerTest: true
+})("ReportApp with mock layer (pre-run-failure)", (it) => {
+  it.effect("renders pre-run failure scenario via pinned Setup & Teardown detail view", () =>
     Effect.gen(function*() {
-      const play = yield* HtmlPlay.make(ReportApp, {
-        initialScenario: "pre-run-failure",
-        showMockControls: true
-      })
+      const play = yield* HtmlPlay.make(ReportApp, {})
 
       yield* play.expect(Locator.text("Setup & Teardown")).toExist()
       yield* play.expect(Locator.text("PreRunViolation")).toExist()
       yield* play.expect(Locator.text(/--forbid-only/)).toExist()
+    }))
+})
+
+describe("ReportDataSource.layerEmbedded", () => {
+  it.effect("decodes the embedded payload once and reuses it across report and artifact reads", () =>
+    Effect.gen(function*() {
+      const bundle = getMockReportBundle("mixed")
+      const json = Schema.encodeSync(Schema.fromJsonString(ReportBundle))(bundle)
+      let readCount = 0
+      const fakeDocument = {
+        getElementById: (id: string) =>
+          id === "test-embedded-report"
+            ? {
+              get textContent() {
+                readCount += 1
+                return json
+              }
+            }
+            : null
+      }
+      const prevDocument = globalThis.document
+      Object.defineProperty(globalThis, "document", {
+        value: fakeDocument,
+        configurable: true,
+        writable: true
+      })
+      try {
+        yield* Effect.gen(function*() {
+          const source = yield* ReportDataSource
+          const first = yield* source.loadReport()
+          const second = yield* source.loadReport()
+          assert.strictEqual(first.meta.title, bundle.meta.title)
+          assert.strictEqual(second.meta.title, bundle.meta.title)
+
+          const firstArtifactKey = Object.keys(bundle.artifacts ?? {})[0]!
+          const artifact = yield* source.loadArtifact(firstArtifactKey, "image/svg+xml")
+          assert.strictEqual(artifact._tag, "Image")
+          assert.strictEqual(readCount, 1)
+        }).pipe(Effect.provide(ReportDataSource.layerEmbedded("test-embedded-report")))
+      } finally {
+        Object.defineProperty(globalThis, "document", {
+          value: prevDocument,
+          configurable: true,
+          writable: true
+        })
+      }
     }))
 })

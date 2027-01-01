@@ -1,10 +1,13 @@
+import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
 import * as AsyncResult from "effect/reactivity/AsyncResult"
 import * as Schema from "effect/Schema"
+import * as Command from "effect/ui/Command"
 import * as Component from "effect/ui/Component"
 import * as Html from "effect/ui/html/Html"
-import { Tabs } from "effect/ui/kit"
+import { Tabs } from "effect/ui/kit/Tabs"
 import * as UiSchema from "effect/ui/UiSchema"
-import { type ArtifactContent, MockScenarioId } from "../domain/ReportModels.ts"
+import { ArtifactContent } from "../domain/ReportModels.ts"
 import { formatBytes } from "../domain/ReportTree.ts"
 import { GetArtifact } from "../queries/ReportQueries.ts"
 import { CopyButton } from "./CopyButton.ts"
@@ -23,27 +26,58 @@ export type ArtifactEntry = typeof ArtifactEntry.Type
 const ArtifactViewerMessage = UiSchema.TaggedEnum({
   SelectedArtifact: { index: Schema.Int },
   ToggledHtmlSource: {},
-  ToggledImageZoom: {}
+  ToggledImageZoom: {},
+  ClickedDownload: { filename: Schema.String, content: ArtifactContent }
 })
+
+class DownloadArtifactCommand extends Command.Service<DownloadArtifactCommand>()(
+  "report-ui/DownloadArtifact",
+  {
+    args: {
+      filename: Schema.String,
+      content: ArtifactContent
+    },
+    success: Schema.Void
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(
+      Effect.fnUntraced(function*({ content, filename }: {
+        readonly filename: string
+        readonly content: ArtifactContent
+      }) {
+        yield* Effect.sync(() => {
+          if (typeof document === "undefined" || content._tag === "Unavailable") return
+          let href: string
+          let objectUrl: string | null = null
+          if (content._tag === "Image") {
+            href = content.src
+          } else {
+            const text = content._tag === "Html" ? content.html : content.text
+            const blob = new Blob([text], { type: content.mediaType })
+            objectUrl = URL.createObjectURL(blob)
+            href = objectUrl
+          }
+          const link = document.createElement("a")
+          link.href = href
+          link.download = filename
+          link.rel = "noopener"
+          document.body.appendChild(link)
+          link.click()
+          link.remove()
+          if (objectUrl !== null) {
+            setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+          }
+        })
+      })
+    )
+  )
+}
 
 const iconForMediaType = <M>(h: Html.H<M>, mediaType: string) => {
   if (mediaType.startsWith("image/")) return ImageIcon(h, 13)
   if (mediaType.includes("html") || mediaType.includes("json")) return FileCodeIcon(h, 13)
   return TerminalIcon(h, 13)
-}
-
-const downloadHrefFor = (content: ArtifactContent): string | null => {
-  switch (content._tag) {
-    case "Image":
-      return content.src
-    case "Html":
-      return `data:${content.mediaType};charset=utf-8,${encodeURIComponent(content.html)}`
-    case "Json":
-    case "Text":
-      return `data:${content.mediaType};charset=utf-8,${encodeURIComponent(content.text)}`
-    case "Unavailable":
-      return null
-  }
 }
 
 const classifyLogLine = (line: string): "is-error" | "is-warn" | "" => {
@@ -71,8 +105,7 @@ const renderLogLines = <M>(h: Html.H<M>, text: string) =>
 export const ArtifactViewerNoDeps = Html.component({
   name: "ArtifactViewer",
   props: Schema.Struct({
-    artifacts: Schema.Array(ArtifactEntry),
-    scenario: MockScenarioId
+    artifacts: Schema.Array(ArtifactEntry)
   }),
   model: Schema.Struct({
     selectedIndex: Schema.Int,
@@ -89,7 +122,7 @@ export const ArtifactViewerNoDeps = Html.component({
         return {
           artifactKey: active.key,
           mediaType: active.mediaType,
-          scenario: props.scenario
+          ...(active.path !== undefined ? { path: active.path } : {})
         }
       }
     }
@@ -103,7 +136,9 @@ export const ArtifactViewerNoDeps = Html.component({
   update: {
     SelectedArtifact: ($, { index }) => $.evolve({ selectedIndex: index, showHtmlSource: false, zoomed: false }),
     ToggledHtmlSource: ($) => $.evolve({ showHtmlSource: (prev) => !prev }),
-    ToggledImageZoom: ($) => $.evolve({ zoomed: (prev) => !prev })
+    ToggledImageZoom: ($) => $.evolve({ zoomed: (prev) => !prev }),
+    ClickedDownload: ($, { content, filename }) =>
+      $.run(DownloadArtifactCommand.make({ filename, content }).pipe(Command.asNoop))
   },
   view: (h, model) => {
     const artifacts = h.props.artifacts
@@ -150,99 +185,99 @@ export const ArtifactViewerNoDeps = Html.component({
             element: h.div.class("artifact-body"),
             value: active.key
           })?.children(
-        h.div.class("artifact-meta-bar").children(
-          h.div.class("artifact-meta-left").children(
-            h.span.class("mono-pill").children(active.mediaType),
-            active.path !== undefined
-              ? h.span.class("artifact-path").attr("title", active.path).children(active.path)
-              : null
-          ),
-          AsyncResult.match(h.queries.content, {
-            onInitial: () => null,
-            onFailure: () => null,
-            onSuccess: ({ value }) => {
-              const downloadHref = downloadHrefFor(value)
-              const downloadLink = downloadHref !== null
-                ? h.a
-                  .class("mini-btn mini-link-btn")
-                  .attrs({
-                    href: downloadHref,
-                    download: active.name,
-                    title: `Download ${active.name}`
-                  })
-                  .children(DownloadIcon(h, 12), h.span.children("Download"))
-                : null
-
-              if (value._tag === "Html") {
-                return h.div.class("artifact-meta-actions").children(
-                  h.button
-                    .class("mini-btn")
-                    .attr("type", "button")
-                    .on("click", ArtifactViewerMessage.ToggledHtmlSource())
-                    .children(model.showHtmlSource ? "Preview DOM" : "View HTML source"),
-                  downloadLink,
-                  CopyButton(h, {
-                    key: `copy-html-${active.key}`,
-                    props: { text: value.html, label: "Copy HTML snapshot" }
-                  })
-                )
-              }
-              if (value._tag === "Json" || value._tag === "Text") {
-                return h.div.class("artifact-meta-actions").children(
-                  downloadLink,
-                  CopyButton(h, {
-                    key: `copy-text-${active.key}`,
-                    props: { text: value.text, label: `Copy ${active.name}` }
-                  })
-                )
-              }
-              if (value._tag === "Image") {
-                return h.div.class("artifact-meta-actions").children(downloadLink)
-              }
-              return null
-            }
-          })
-        ),
-        AsyncResult.match(h.queries.content, {
-          onInitial: () => h.div.class("artifact-loading").children("Loading artifact preview…"),
-          onFailure: () => h.div.class("artifact-unavailable").children("Unable to load artifact preview."),
-          onSuccess: ({ value }) => {
-            switch (value._tag) {
-              case "Image":
-                return h.div.class(model.zoomed ? "artifact-image-frame is-zoomed" : "artifact-image-frame").children(
-                  h.img
-                    .class("artifact-image")
-                    .attrs({
-                      src: value.src,
-                      alt: active.name
-                    })
-                    .on("click", ArtifactViewerMessage.ToggledImageZoom())
-                )
-              case "Html":
-                return model.showHtmlSource
-                  ? h.pre.class("code-pre artifact-code").children(
-                    h.code.class("code-content").children(value.html)
-                  )
-                  : h.div.class("artifact-dom-frame").children(
-                    h.iframe
-                      .class("artifact-dom-iframe")
+            h.div.class("artifact-meta-bar").children(
+              h.div.class("artifact-meta-left").children(
+                h.span.class("mono-pill").children(active.mediaType),
+                active.path !== undefined
+                  ? h.span.class("artifact-path").attr("title", active.path).children(active.path)
+                  : null
+              ),
+              AsyncResult.match(h.queries.content, {
+                onInitial: () => null,
+                onFailure: () => null,
+                onSuccess: ({ value }) => {
+                  const downloadButton = value._tag !== "Unavailable"
+                    ? h.button
+                      .class("mini-btn")
                       .attrs({
-                        title: `DOM snapshot: ${active.name}`,
-                        sandbox: "",
-                        srcdoc: value.html
+                        type: "button",
+                        title: `Download ${active.name}`
                       })
-                  )
-              case "Json":
-                return h.pre.class("code-pre artifact-code").children(
-                  h.code.class("code-content").children(value.text)
-                )
-              case "Text":
-                return renderLogLines(h, value.text)
-              case "Unavailable":
-                return h.div.class("artifact-unavailable").children(value.reason)
-            }
-          }
-        })
+                      .on("click", ArtifactViewerMessage.ClickedDownload({ filename: active.name, content: value }))
+                      .children(DownloadIcon(h, 12), h.span.children("Download"))
+                    : null
+
+                  if (value._tag === "Html") {
+                    return h.div.class("artifact-meta-actions").children(
+                      h.button
+                        .class("mini-btn")
+                        .attr("type", "button")
+                        .on("click", ArtifactViewerMessage.ToggledHtmlSource())
+                        .children(model.showHtmlSource ? "Preview DOM" : "View HTML source"),
+                      downloadButton,
+                      CopyButton(h, {
+                        key: `copy-html-${active.key}`,
+                        props: { text: value.html, label: "Copy HTML snapshot" }
+                      })
+                    )
+                  }
+                  if (value._tag === "Json" || value._tag === "Text") {
+                    return h.div.class("artifact-meta-actions").children(
+                      downloadButton,
+                      CopyButton(h, {
+                        key: `copy-text-${active.key}`,
+                        props: { text: value.text, label: `Copy ${active.name}` }
+                      })
+                    )
+                  }
+                  if (value._tag === "Image") {
+                    return h.div.class("artifact-meta-actions").children(downloadButton)
+                  }
+                  return null
+                }
+              })
+            ),
+            AsyncResult.match(h.queries.content, {
+              onInitial: () => h.div.class("artifact-loading").children("Loading artifact preview…"),
+              onFailure: () => h.div.class("artifact-unavailable").children("Unable to load artifact preview."),
+              onSuccess: ({ value }) => {
+                switch (value._tag) {
+                  case "Image":
+                    return h.div.class(model.zoomed ? "artifact-image-frame is-zoomed" : "artifact-image-frame")
+                      .children(
+                        h.img
+                          .class("artifact-image")
+                          .attrs({
+                            src: value.src,
+                            alt: active.name
+                          })
+                          .on("click", ArtifactViewerMessage.ToggledImageZoom())
+                      )
+                  case "Html":
+                    return model.showHtmlSource
+                      ? h.pre.class("code-pre artifact-code").children(
+                        h.code.class("code-content").children(value.html)
+                      )
+                      : h.div.class("artifact-dom-frame").children(
+                        h.iframe
+                          .class("artifact-dom-iframe")
+                          .attrs({
+                            title: `DOM snapshot: ${active.name}`,
+                            sandbox: "",
+                            srcdoc: value.html
+                          })
+                      )
+                  case "Json":
+                    return h.pre.class("code-pre artifact-code").children(
+                      h.code.class("code-content").children(value.text)
+                    )
+                  case "Text":
+                    return renderLogLines(h, value.text)
+                  case "Unavailable":
+                    return h.div.class("artifact-unavailable").children(value.reason)
+                }
+              }
+            })
           )
         )
     })
@@ -250,5 +285,5 @@ export const ArtifactViewerNoDeps = Html.component({
 })
 
 export const ArtifactViewer = ArtifactViewerNoDeps.pipe(
-  Component.provide(GetArtifact.layer)
+  Component.provide(Layer.mergeAll(GetArtifact.layer, DownloadArtifactCommand.layer))
 )

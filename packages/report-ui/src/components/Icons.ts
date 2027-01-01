@@ -167,15 +167,6 @@ export const DownloadIcon = <M>(h: Html.H<M>, size = 13) =>
     h.path.attr("d", "M12 15V3")
   )
 
-export const TagIcon = <M>(h: Html.H<M>, size = 13) =>
-  h.svg.class("icon").attrs(svgAttrs(size)).children(
-    h.path.attr(
-      "d",
-      "M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"
-    ),
-    h.circle.attrs({ cx: "7.5", cy: "7.5", r: "1", fill: "currentColor" })
-  )
-
 export const SlidersIcon = <M>(h: Html.H<M>, size = 14) =>
   h.svg.class("icon").attrs(svgAttrs(size)).children(
     h.path.attr("d", "M4 6h16M7 12h10M10 18h4")

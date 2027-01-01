@@ -83,10 +83,6 @@ export const ActivePane = Schema.Literals(["test", "infra", "overview"])
 
 export type ActivePane = typeof ActivePane.Type
 
-export const MockScenarioId = Schema.Literals(["mixed", "all-passed", "pre-run-failure"])
-
-export type MockScenarioId = typeof MockScenarioId.Type
-
 export class ReportLoadError extends Schema.TaggedError<ReportLoadError>()("ReportLoadError", {
   reason: Schema.String
 }) {}

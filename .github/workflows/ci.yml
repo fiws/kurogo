@@ -42,6 +42,9 @@ jobs:
       - name: Check docs site
         run: pnpm docs:check
 
+      - name: Check report UI
+        run: pnpm report-ui:check
+
       - name: Build
         run: pnpm build
 
@@ -59,6 +62,9 @@ jobs:
 
       - name: Build docs site
         run: pnpm docs:build
+
+      - name: Build report UI
+        run: pnpm report-ui:build
 
       - name: Test
         run: pnpm test --run

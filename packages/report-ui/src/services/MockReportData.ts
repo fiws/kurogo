@@ -1,4 +1,11 @@
-import type { ArtifactContent, MockScenarioId, ReportBundle } from "../domain/ReportModels.ts"
+import type * as Layer from "effect/Layer"
+import * as Schema from "effect/Schema"
+import type { ArtifactContent, ReportBundle } from "../domain/ReportModels.ts"
+import { ReportDataSource } from "./ReportDataSource.ts"
+
+export const MockScenarioId = Schema.Literals(["mixed", "all-passed", "pre-run-failure"])
+
+export type MockScenarioId = typeof MockScenarioId.Type
 
 const makeSvgScreenshotDataUrl = (options: {
   readonly url: string
@@ -912,3 +919,6 @@ export const getMockReportBundle = (scenario: MockScenarioId = "mixed"): ReportB
       return preRunFailureBundle
   }
 }
+
+export const layerMock = (scenario: MockScenarioId = "mixed"): Layer.Layer<ReportDataSource> =>
+  ReportDataSource.layerBundle(getMockReportBundle(scenario))

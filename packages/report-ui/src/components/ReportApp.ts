@@ -6,10 +6,13 @@ import * as Command from "effect/ui/Command"
 import * as Component from "effect/ui/Component"
 import * as Html from "effect/ui/html/Html"
 import * as HtmlSubscription from "effect/ui/html/HtmlSubscription"
-import { Popover, ScrollArea, Toggle, ToggleGroup } from "effect/ui/kit"
+import { Popover } from "effect/ui/kit/Popover"
+import { ScrollArea } from "effect/ui/kit/ScrollArea"
+import { Toggle } from "effect/ui/kit/Toggle"
+import { ToggleGroup } from "effect/ui/kit/ToggleGroup"
 import * as UiSchema from "effect/ui/UiSchema"
 import type * as Reporter from "kurogo/testing/Reporter"
-import { ActivePane, MockScenarioId, type ReportBundle, StatusFilter, ViewMode } from "../domain/ReportModels.ts"
+import { ActivePane, type ReportBundle, StatusFilter, ViewMode } from "../domain/ReportModels.ts"
 import {
   collectInfrastructureIssues,
   collectTagCounts,
@@ -66,7 +69,6 @@ export const ReportAppMessage = UiSchema.TaggedEnum({
   OpenedAttemptSelect: {},
   ClosedAttemptSelect: {},
   ToggledSuite: { suiteKey: Schema.String },
-  ChangedScenario: { scenario: MockScenarioId },
   SteppedSelection: { delta: Schema.Int }
 })
 
@@ -161,12 +163,8 @@ const renderStatusBar = <M>(
 
 export const ReportAppNoDeps = Html.component({
   name: "ReportApp",
-  props: Schema.Struct({
-    initialScenario: MockScenarioId,
-    showMockControls: Schema.Boolean
-  }),
+  props: Schema.Struct({}),
   model: Schema.Struct({
-    scenario: MockScenarioId,
     statusFilter: StatusFilter,
     tagFilter: Schema.NullOr(Schema.String),
     filterMenuOpen: Schema.Boolean,
@@ -183,12 +181,11 @@ export const ReportAppNoDeps = Html.component({
   queries: {
     bundle: {
       query: GetReport,
-      args: ({ model }) => ({ scenario: model.scenario })
+      args: () => ({})
     }
   }
 }).make({
-  init: ($) => ({
-    scenario: $.props.initialScenario,
+  init: () => ({
     statusFilter: "all" as const,
     tagFilter: null,
     filterMenuOpen: false,
@@ -247,7 +244,8 @@ export const ReportAppNoDeps = Html.component({
     ToggledOverview: ($) =>
       $.evolve({
         activePane: $.model.activePane === "overview" ? "test" : "overview",
-        filterMenuOpen: false
+        filterMenuOpen: false,
+        attemptSelectOpen: false
       }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop)),
     SelectedAttempt: ($, { index }) => $.evolve({ selectedAttemptIndex: index, attemptSelectOpen: false }),
     OpenedAttemptSelect: ($) => $.model.attemptSelectOpen ? $.model : $.evolve({ attemptSelectOpen: true }),
@@ -255,20 +253,6 @@ export const ReportAppNoDeps = Html.component({
     ToggledSuite: ($, { suiteKey }) =>
       $.evolve({
         collapsedSuites: (prev) => prev.includes(suiteKey) ? prev.filter((k) => k !== suiteKey) : [...prev, suiteKey]
-      }),
-    ChangedScenario: ($, { scenario }) =>
-      $.evolve({
-        scenario,
-        statusFilter: "all",
-        tagFilter: null,
-        filterMenuOpen: false,
-        searchQuery: "",
-        activePane: "test",
-        selectedTestKey: null,
-        selectedInfraId: null,
-        selectedAttemptIndex: null,
-        attemptSelectOpen: false,
-        collapsedSuites: []
       }),
     SteppedSelection: ($, { delta }) => {
       const result = $.queries.bundle
@@ -293,15 +277,13 @@ export const ReportAppNoDeps = Html.component({
     HtmlSubscription.shortcuts([
       { key: "j", message: ReportAppMessage.SteppedSelection({ delta: 1 }) },
       { key: "k", message: ReportAppMessage.SteppedSelection({ delta: -1 }) },
-      {
-        key: "Escape",
-        whileTyping: true,
-        message: model.filterMenuOpen
-          ? ReportAppMessage.ClosedFilterMenu()
-          : model.attemptSelectOpen
-          ? ReportAppMessage.ClosedAttemptSelect()
-          : ReportAppMessage.UpdatedSearchQuery({ query: "" })
-      }
+      ...(!model.filterMenuOpen && !model.attemptSelectOpen && model.searchQuery.length > 0
+        ? [{
+          key: "Escape",
+          whileTyping: true,
+          message: ReportAppMessage.UpdatedSearchQuery({ query: "" })
+        }]
+        : [])
     ])
   ],
   view: (h, model) =>
@@ -402,26 +384,6 @@ export const ReportAppNoDeps = Html.component({
                     LayersIcon(h, 14),
                     h.span.children("Overview")
                   ),
-                h.props.showMockControls
-                  ? h.div.class("mock-switcher").children(
-                    h.span.class("mock-badge").children("MOCK"),
-                    h.select
-                      .class("mock-select")
-                      .attr("aria-label", "Mock report scenario")
-                      .value(model.scenario)
-                      .on("change", ({ value }) => {
-                        const scenario: MockScenarioId = value === "all-passed" || value === "pre-run-failure"
-                          ? value
-                          : "mixed"
-                        return ReportAppMessage.ChangedScenario({ scenario })
-                      })
-                      .children(
-                        h.option.attr("value", "mixed").children("Mixed suite (15)"),
-                        h.option.attr("value", "all-passed").children("All passed (4)"),
-                        h.option.attr("value", "pre-run-failure").children("Pre-run failure")
-                      )
-                  )
-                  : null,
                 ThemeToggle(h, { key: "theme-toggle" })
               )
             )
@@ -719,7 +681,6 @@ export const ReportAppNoDeps = Html.component({
                   infrastructureIssues,
                   selectedAttemptIndex: model.selectedAttemptIndex,
                   attemptSelectOpen: model.attemptSelectOpen,
-                  scenario: model.scenario,
                   onSelectAttempt: (index) => ReportAppMessage.SelectedAttempt({ index }),
                   onOpenAttemptSelect: () => ReportAppMessage.OpenedAttemptSelect(),
                   onCloseAttemptSelect: () => ReportAppMessage.ClosedAttemptSelect(),

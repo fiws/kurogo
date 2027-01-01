@@ -464,15 +464,24 @@ select {
   color: var(--accent);
 }
 
+.dev-mock-root {
+  height: 100%;
+}
+
 .mock-switcher {
+  position: fixed;
+  right: 16px;
+  bottom: 12px;
+  z-index: 80;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 32px;
   padding: 0 4px 0 8px;
   border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--bg-subtle);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popup);
 }
 
 .mock-badge {

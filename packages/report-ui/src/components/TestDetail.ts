@@ -1,11 +1,11 @@
 import type * as Html from "effect/ui/html/Html"
-import { Select } from "effect/ui/kit"
+import { Select } from "effect/ui/kit/Select"
 import type * as Reporter from "kurogo/testing/Reporter"
-import type { FixtureRecord, MockScenarioId } from "../domain/ReportModels.ts"
+import type { FixtureRecord } from "../domain/ReportModels.ts"
 import {
   artifactLookupKey,
-  effectiveStatus,
   type EffectiveStatus,
+  effectiveStatus,
   formatDuration,
   type InfrastructureIssue,
   testSelectionKey
@@ -93,7 +93,6 @@ export const renderTestDetail = <M>(
     readonly infrastructureIssues: ReadonlyArray<InfrastructureIssue>
     readonly selectedAttemptIndex: number | null
     readonly attemptSelectOpen: boolean
-    readonly scenario: MockScenarioId
     readonly onSelectAttempt: (index: number) => M
     readonly onOpenAttemptSelect: () => M
     readonly onCloseAttemptSelect: () => M
@@ -284,10 +283,9 @@ export const renderTestDetail = <M>(
           h.span.class("mono-pill").children(String(artifactEntries.length))
         ),
         ArtifactViewer(h, {
-          key: `artifacts-${key}-a${activeAttempt.attemptNumber}-${options.scenario}`,
+          key: `artifacts-${key}-a${activeAttempt.attemptNumber}`,
           props: {
-            artifacts: artifactEntries,
-            scenario: options.scenario
+            artifacts: artifactEntries
           }
         })
       )
