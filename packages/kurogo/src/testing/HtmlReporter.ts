@@ -114,7 +114,9 @@ export const ReportMeta = Schema.Struct({
   kurogoVersion: Schema.optional(Schema.String),
   command: Schema.optional(Schema.String),
   branch: Schema.optional(Schema.String),
-  commit: Schema.optional(Schema.String)
+  commit: Schema.optional(Schema.String),
+  runUrl: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String)
 })
 
 /**
@@ -235,6 +237,10 @@ export interface HtmlReporterOptions {
   readonly branch?: string | undefined
   /** Optional short git commit SHA displayed in the overview header (auto-detected when omitted). */
   readonly commit?: string | undefined
+  /** Optional CI run URL linked from the overview header (auto-detected in GitHub Actions when omitted). */
+  readonly runUrl?: string | undefined
+  /** Optional CI job name displayed in the overview header (auto-detected in GitHub Actions when omitted). */
+  readonly job?: string | undefined
   /** Optional kurogo version displayed in the overview header (auto-detected when omitted). */
   readonly kurogoVersion?: string | undefined
   /**
@@ -660,6 +666,15 @@ export const layer = (
         : yield* readGitMetadata(cwd)
       const branch = options?.branch ?? detectedGit.branch
       const commit = options?.commit ?? detectedGit.commit
+      const serverUrl = yield* readConfigString("GITHUB_SERVER_URL")
+      const repository = yield* readConfigString("GITHUB_REPOSITORY")
+      const runId = yield* readConfigString("GITHUB_RUN_ID")
+      const detectedRunUrl = serverUrl !== undefined && repository !== undefined && runId !== undefined
+        ? `${serverUrl.replace(/\/+$/, "")}/${repository}/actions/runs/${runId}`
+        : undefined
+      const rawRunUrl = options?.runUrl ?? detectedRunUrl
+      const runUrl = rawRunUrl !== undefined && /^https?:\/\//i.test(rawRunUrl) ? rawRunUrl : undefined
+      const job = options?.job ?? (yield* readConfigString("GITHUB_JOB"))
 
       const stateRef = yield* Ref.make<HtmlReporterState>({
         fixtures: [],
@@ -824,7 +839,9 @@ export const layer = (
               ...(detectedVersion !== undefined ? { kurogoVersion: detectedVersion } : {}),
               ...(options?.command !== undefined ? { command: options.command } : {}),
               ...(branch !== undefined ? { branch } : {}),
-              ...(commit !== undefined ? { commit } : {})
+              ...(commit !== undefined ? { commit } : {}),
+              ...(runUrl !== undefined ? { runUrl } : {}),
+              ...(job !== undefined ? { job } : {})
             }
 
             const bundle: ReportBundle = {

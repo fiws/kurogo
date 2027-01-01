@@ -24,7 +24,9 @@ import {
   filterResults,
   formatBytes,
   formatDuration,
+  formatReportHash,
   formatTimestamp,
+  parseReportHash,
   pickDefaultTestKey
 } from "../src/domain/ReportTree.ts"
 import { getMockReportBundle, layerMock } from "../src/services/MockReportData.ts"
@@ -222,6 +224,48 @@ layer(testAppLayer("pre-run-failure"), {
       yield* play.expect(Locator.text("PreRunViolation")).toExist()
       yield* play.expect(Locator.text(/--forbid-only/)).toExist()
     }))
+})
+
+describe("ReportTree URL hash routing", () => {
+  it("parses and formats #test, #infra, and #overview deep links safely", () => {
+    assert.deepStrictEqual(parseReportHash("#overview"), { kind: "overview" })
+    assert.deepStrictEqual(parseReportHash(formatReportHash({ kind: "overview" })), { kind: "overview" })
+
+    const testHash = formatReportHash({ kind: "test", key: "t#1/with space" })
+    assert.strictEqual(testHash, "#test=t%231%2Fwith%20space")
+    assert.deepStrictEqual(parseReportHash(testHash), { kind: "test", key: "t#1/with space" })
+
+    const infraHash = formatReportHash({ kind: "infra", id: "fixture-1-auth/oauth" })
+    assert.strictEqual(infraHash, "#infra=fixture-1-auth%2Foauth")
+    assert.deepStrictEqual(parseReportHash(infraHash), { kind: "infra", id: "fixture-1-auth/oauth" })
+
+    assert.isNull(parseReportHash("#report-detail"))
+    assert.isNull(parseReportHash("#test=%E0%A4%A"))
+    assert.isNull(parseReportHash("#test="))
+    assert.isNull(parseReportHash(""))
+  })
+
+  it.effect("renders CI runUrl/job pill in OverviewPanel when provided", () =>
+    Effect.gen(function*() {
+      const play = yield* HtmlPlay.make(ReportApp, {})
+      yield* play.click(HtmlLocator.role("button", { name: "Overview" }))
+      yield* play.expect(Locator.text("CI · e2e-chromium ↗")).toExist()
+    }).pipe(
+      Effect.provide(
+        ReportDataSource.layerBundle({
+          ...getMockReportBundle("mixed"),
+          meta: {
+            ...getMockReportBundle("mixed").meta,
+            runUrl: "https://github.com/fiws/kurogo/actions/runs/987654",
+            job: "e2e-chromium"
+          }
+        }).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(FetchHttpClient.layer, KeyValueStore.layerMemory, TestHost.layer())
+          )
+        )
+      )
+    ))
 })
 
 describe("ReportDataSource.layerEmbedded", () => {

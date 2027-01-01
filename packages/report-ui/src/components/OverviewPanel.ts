@@ -34,6 +34,18 @@ export const renderOverviewPanel = <M>(
           : null,
         report.seed !== undefined
           ? h.span.class("mono-pill").children(`seed=${report.seed}`)
+          : null,
+        meta.runUrl !== undefined && /^https?:\/\//i.test(meta.runUrl)
+          ? h.a
+            .class("mono-pill meta-link")
+            .attrs({
+              href: meta.runUrl,
+              target: "_blank",
+              rel: "noopener noreferrer"
+            })
+            .children(meta.job !== undefined ? `CI · ${meta.job} ↗` : "CI run ↗")
+          : meta.job !== undefined
+          ? h.span.class("mono-pill").children(`job: ${meta.job}`)
           : null
       ),
       meta.command !== undefined

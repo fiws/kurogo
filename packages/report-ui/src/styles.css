@@ -1493,6 +1493,17 @@ html[data-theme="dark"] .sb-tab.is-all.is-active {
   border: 1px dashed var(--status-blocked-border);
 }
 
+.mono-pill.meta-link {
+  text-decoration: none;
+  color: var(--accent);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mono-pill.meta-link:hover {
+  background: var(--bg-active);
+  color: var(--accent-hover);
+}
+
 .callout-box {
   display: flex;
   align-items: baseline;

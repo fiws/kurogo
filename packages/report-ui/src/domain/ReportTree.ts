@@ -46,6 +46,44 @@ export const effectiveStatus = (result: Reporter.TestResult): EffectiveStatus =>
 
 export const testSelectionKey = (result: Reporter.TestResult): string => result.id
 
+export type ReportHashRoute =
+  | { readonly kind: "test"; readonly key: string }
+  | { readonly kind: "infra"; readonly id: string }
+  | { readonly kind: "overview" }
+
+export const parseReportHash = (rawHash: string): ReportHashRoute | null => {
+  const hash = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash
+  if (hash === "overview") return { kind: "overview" }
+  if (hash.startsWith("test=")) {
+    try {
+      const key = decodeURIComponent(hash.slice("test=".length))
+      return key.length > 0 ? { kind: "test", key } : null
+    } catch {
+      return null
+    }
+  }
+  if (hash.startsWith("infra=")) {
+    try {
+      const id = decodeURIComponent(hash.slice("infra=".length))
+      return id.length > 0 ? { kind: "infra", id } : null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+export const formatReportHash = (route: ReportHashRoute): string => {
+  switch (route.kind) {
+    case "overview":
+      return "#overview"
+    case "test":
+      return `#test=${encodeURIComponent(route.key)}`
+    case "infra":
+      return `#infra=${encodeURIComponent(route.id)}`
+  }
+}
+
 export const artifactLookupKey = (
   result: Reporter.TestResult,
   attemptNumber: number,

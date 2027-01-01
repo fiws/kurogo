@@ -75,6 +75,8 @@ const runBin = Effect.fnUntraced(function*(
   const env: Record<string, string | undefined> = {
     ...process.env,
     CI: undefined,
+    GITHUB_ACTIONS: undefined,
+    GITHUB_STEP_SUMMARY: undefined,
     TERN_TSP: "0",
     ...envOverrides
   }
@@ -539,6 +541,58 @@ describe("kurogo init & kurogo test", () => {
         const badTemplateRun = yield* runBin(projectDir, ["test", "--config", "bad-html.config.ts"])
         assert.strictEqual(badTemplateRun.exitCode, 1)
         assert.include(badTemplateRun.stderr, "missing-template.html")
+
+        // --reporter github and auto-composition under GITHUB_ACTIONS=true emit annotations + Step Summary
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "fail-gh.config.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Runner, Spec } from "kurogo/testing"`,
+            `export default Runner.plan({ specs: Spec.testSync("gh fail", () => Assert.strictEquals("a", "b")) })`,
+            ""
+          ].join("\n")
+        )
+        const ghSummary = pathSvc.join(projectDir, "gh-summary.md")
+        const ghReporterRun = yield* runBin(
+          projectDir,
+          [
+            "test",
+            "--config",
+            "fail-gh.config.ts",
+            "--reporter",
+            "github",
+            "--report-url",
+            "https://reports.example.com/pr-9/index.html"
+          ],
+          { GITHUB_STEP_SUMMARY: ghSummary }
+        )
+        assert.strictEqual(ghReporterRun.exitCode, 1)
+        assert.include(ghReporterRun.stdout, "::error ")
+        assert.include(ghReporterRun.stdout, "title=gh fail")
+        const ghSummaryText = yield* fs.readFileString(ghSummary)
+        assert.include(ghSummaryText, "https://reports.example.com/pr-9/index.html#overview")
+        assert.include(ghSummaryText, "gh fail")
+
+        // Auto-composition under GITHUB_ACTIONS=true (and opt-out via KUROGO_GITHUB_ANNOTATIONS=0)
+        const autoSummary = pathSvc.join(projectDir, "auto-summary.md")
+        const autoGhRun = yield* runBin(
+          projectDir,
+          ["test", "--config", "fail-gh.config.ts"],
+          { GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: autoSummary }
+        )
+        assert.strictEqual(autoGhRun.exitCode, 1)
+        assert.include(autoGhRun.stdout, "::error ")
+        assert.isTrue(yield* fs.exists(autoSummary))
+
+        const optOutSummary = pathSvc.join(projectDir, "optout-summary.md")
+        const optOutRun = yield* runBin(
+          projectDir,
+          ["test", "--config", "fail-gh.config.ts"],
+          { GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: optOutSummary, KUROGO_GITHUB_ANNOTATIONS: "0" }
+        )
+        assert.strictEqual(optOutRun.exitCode, 1)
+        assert.notInclude(optOutRun.stdout, "::error ")
+        assert.isFalse(yield* fs.exists(optOutSummary))
 
         // 6. Unknown CLI flag exits with code 2
         const badFlag = yield* runBin(projectDir, ["test", "--not-a-real-flag"])

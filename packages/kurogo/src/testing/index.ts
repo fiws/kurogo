@@ -34,6 +34,12 @@ export * as Fixture from "./Fixture.ts"
  * @stability experimental
  * @since 0.4.2
  */
+export * as GithubActionsReporter from "./GithubActionsReporter.ts"
+
+/**
+ * @stability experimental
+ * @since 0.4.2
+ */
 export * as HtmlReporter from "./HtmlReporter.ts"
 
 /**

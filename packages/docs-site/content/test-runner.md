@@ -444,26 +444,28 @@ export const withFakePayments = Spec.override(
 
 Use `kurogo init` and `kurogo test` with `kurogo.config.ts`. Passing positional file or directory paths runs only tests from those files through your full typed plan. Repeating `--filter` or `--tag` matches **any** of the given values (OR), while combining different flags narrows results (AND).
 
-| Flag / Argument         | Short | Purpose                                                                 |
-| ----------------------- | ----- | ----------------------------------------------------------------------- |
-| `[files...]`            |       | Run only tests from matching spec file path(s) or directory prefix(es)  |
-| `--config <path>`       |       | Path to `kurogo.config.ts` (auto-discovered when omitted)               |
-| `--filter <pattern>`    | `-f`  | Case-insensitive substring match on `"Suite > Test"`                    |
-| `--tag <tag>`           | `-t`  | Run only tests with `<tag>` (e.g. `-t browser:chromium`)                |
-| `--workers <n>`         | `-w`  | Number of worker processes (positive integer, default `1`)              |
-| `--concurrency <n>`     | `-c`  | Override maximum concurrent tests per worker                            |
-| `--bail`                | `-x`  | Stop after the first failing or blocked test                            |
-| `--forbid-only`         |       | Fail immediately if any `Spec.only` was left in the code (use in CI)    |
-| `--artifacts-dir <dir>` |       | Directory where screenshots, DOM snapshots, and server logs are written |
-| `--reporter <name>`     |       | Override reporter (`auto`, `tern`, `terminal`, `json`, or `silent`)     |
-| `--list`                |       | List matched tests without starting servers or browsers                 |
-| `--json`                |       | Output a structured JSON report to stdout (great for CI and agents)     |
-| `--sync` / `--no-sync`  |       | Sync manifests before running (defaults to sync locally, check in CI)   |
-| `--check`               |       | Verify manifests and `checkFiles` coverage without running tests        |
-| `--sync-only`           |       | Regenerate configured manifests and exit without running tests          |
-| `--seed <number>`       |       | Fixed seed for `Spec.prop` property tests                               |
-| `--replay <token>`      |       | Replay token printed by a failing `Spec.prop` test                      |
-| `--help`                | `-h`  | Print CLI flags and exit                                                |
+| Flag / Argument         | Short | Purpose                                                                               |
+| ----------------------- | ----- | ------------------------------------------------------------------------------------- |
+| `[files...]`            |       | Run only tests from matching spec file path(s) or directory prefix(es)                |
+| `--config <path>`       |       | Path to `kurogo.config.ts` (auto-discovered when omitted)                             |
+| `--filter <pattern>`    | `-f`  | Case-insensitive substring match on `"Suite > Test"`                                  |
+| `--tag <tag>`           | `-t`  | Run only tests with `<tag>` (e.g. `-t browser:chromium`)                              |
+| `--workers <n>`         | `-w`  | Number of worker processes (positive integer, default `1`)                            |
+| `--concurrency <n>`     | `-c`  | Override maximum concurrent tests per worker                                          |
+| `--bail`                | `-x`  | Stop after the first failing or blocked test                                          |
+| `--forbid-only`         |       | Fail immediately if any `Spec.only` was left in the code (use in CI)                  |
+| `--artifacts-dir <dir>` |       | Directory where screenshots, DOM snapshots, and server logs are written               |
+| `--html <path>`         |       | Write a self-contained HTML report to this file or directory (composable)             |
+| `--report-url <url>`    |       | Hosted HTML report URL for deep links in GitHub Actions Step Summaries                |
+| `--reporter <name>`     |       | Override reporter (`auto`, `tern`, `terminal`, `github`, `html`, `json`, or `silent`) |
+| `--list`                |       | List matched tests without starting servers or browsers                               |
+| `--json`                |       | Output a structured JSON report to stdout (great for CI and agents)                   |
+| `--sync` / `--no-sync`  |       | Sync manifests before running (defaults to sync locally, check in CI)                 |
+| `--check`               |       | Verify manifests and `checkFiles` coverage without running tests                      |
+| `--sync-only`           |       | Regenerate configured manifests and exit without running tests                        |
+| `--seed <number>`       |       | Fixed seed for `Spec.prop` property tests                                             |
+| `--replay <token>`      |       | Replay token printed by a failing `Spec.prop` test                                    |
+| `--help`                | `-h`  | Print CLI flags and exit                                                              |
 
 ```sh
 # Bootstrap a new project (use --browser firefox or --browser none for unit-only)
@@ -512,6 +514,68 @@ Beyond regular assertion failures and timeouts, the runner catches several easy-
 - **Opt-in zero-assertion enforcement** — pass `{ allowZeroAssertions: false }` on a browser suite or test to fail any test that runs zero browser assertions, and opt specific smoke tests out with `Spec.allowZeroAssertions("reason")`.
 - **No cascading timeouts on startup failures** — if your app server, browser, or `Spec.beforeAll` / `Spec.provideShared` setup fails to start, every test that depends on it is immediately marked **blocked** with the underlying startup error instead of timing out one by one.
 
+## HTML reports and GitHub Actions
+
+### Self-contained HTML reports
+
+Pass `--html <path>` to `kurogo test` (or `Runner.runCli`) to generate a standalone single-file HTML report alongside your normal terminal, `tern`, or `json` output:
+
+```sh
+# Emit a single offline HTML file (opens directly over file://)
+pnpm exec kurogo test --html kurogo-report.html
+
+# Or pass a directory to write <dir>/index.html (ready for Pages or static hosting)
+pnpm exec kurogo test --html ./report-out
+```
+
+By default (`inlineArtifacts: true`), screenshots, DOM snapshots, app server logs, diagnostics JSON, git branch/commit, and CI run metadata are embedded directly in the HTML file so it opens offline with zero external requests. Individual views are deep-linkable via URL hashes (`#overview`, `#test=<id>`, `#infra=<id>`).
+
+### GitHub Actions annotations and Step Summary
+
+Under `GITHUB_ACTIONS=true`, `kurogo test` automatically composes `GithubActionsReporter` alongside terminal output (unless you explicitly choose `--reporter` or set `KUROGO_GITHUB_ANNOTATIONS=0`):
+
+- **PR diff annotations**: Emits escaped, repo-relative `::error` annotations for failed tests, fixture build failures, and pre-run/teardown failures (capped at 10 per run), plus `::warning` annotations for flaky tests.
+- **Job Step Summary**: Appends a GitHub-Flavored Markdown summary with pass/flaky/fail/blocked/skip counts, failing tests, and infrastructure failures to `GITHUB_STEP_SUMMARY`.
+- **Deep links to hosted reports**: Pass `--report-url <url>` (or set `KUROGO_REPORT_URL`) when publishing the HTML report to GitHub Pages or a preview host so every failed test and fixture failure in the Step Summary links directly to `#test=…`, `#infra=…`, or `#overview`.
+
+### GitHub Actions workflow
+
+GitHub's `ubuntu-latest` runners preinstall Google Chrome and Firefox. Pass `sandbox: !process.env.CI` to `PlayFixture.chromium(...)` / `PlayFixture.tinyBrowser(...)` and upload the HTML report with `if: ${{ !cancelled() }}` so failed runs still attach the report for inspection:
+
+```yaml
+name: Browser Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+
+      - run: pnpm ci
+
+      - name: Run browser tests
+        run: pnpm exec kurogo test --forbid-only --html kurogo-report.html
+
+      - name: Upload HTML test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: kurogo-report
+          path: kurogo-report.html
+```
+
+See the [CI & Troubleshooting guide](/troubleshooting#linux-container-sandbox-flags) for Docker shared libraries, sandbox flags, and browser launch diagnostics.
+
 ## Programmatic and Vitest usage
 
 ### Standalone scripts and reporters
@@ -545,7 +609,7 @@ NodeRuntime.runMain(
 )
 ```
 
-To invoke the runner programmatically from TypeScript, use `Runner.run(plan, options?)` (returns the final report) or `Runner.stream(plan, options?)` (streams live events). Built-in reporters include `TernReporter.auto()`, `Reporter.terminal`, `Reporter.json`, `Reporter.silent`, and `Reporter.composite(...reporters)`.
+To invoke the runner programmatically from TypeScript, use `Runner.run(plan, options?)` (returns the final report) or `Runner.stream(plan, options?)` (streams live events). Built-in reporters include `TernReporter.auto()`, `Reporter.terminal`, `HtmlReporter.layer(...)`, `GithubActionsReporter.layer(...)`, `Reporter.json`, `Reporter.silent`, and `Reporter.composite(...reporters)`.
 
 ### Running inside Vitest
 

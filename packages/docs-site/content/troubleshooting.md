@@ -56,15 +56,15 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: lts/*
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm ci
 
       - name: Run browser tests
         env:
@@ -103,16 +103,7 @@ layer(poolLayer, {
 
 ### `kurogo/testing` configuration for CI
 
-When running a `kurogo/testing` manifest in CI:
-
-- Pass `sandbox: !process.env.CI` to `PlayFixture.chromium({ sandbox: !process.env.CI })` or `PlayFixture.tinyBrowser({ sandbox: !process.env.CI })`.
-- Pass `--forbid-only` so accidental `Spec.only` calls fail fast before any browser launches, `--json` for machine-readable `RunReport` output, and `--artifacts-dir` to persist failure screenshots, DOM snapshots, transcripts, and server logs.
-
-```sh
-CI=true node test/runner.ts --forbid-only --artifacts-dir .test-artifacts --json
-```
-
-See the [Test Runner guide](/test-runner) for full setup, `Spec.matrix`, and CLI details.
+When running a `kurogo/testing` suite in GitHub Actions, pass `sandbox: !process.env.CI` to `PlayFixture.chromium(...)` or `PlayFixture.tinyBrowser(...)` and `--forbid-only` on the CLI. For HTML report uploads, automatic PR diff annotations, and `GITHUB_STEP_SUMMARY` integration, see [HTML reports and GitHub Actions](/test-runner#html-reports-and-github-actions).
 
 ## Docker and Linux shared libraries
 

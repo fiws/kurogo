@@ -392,6 +392,40 @@ describe("HtmlReporter", () => {
         assert.strictEqual(missingErr._tag, "HtmlReportError")
         assert.strictEqual(missingErr.message, missingErr.reason)
         assert.include(missingErr.message, "does-not-exist.html")
+
+        // Verify explicit runUrl/job metadata and rejection of non-http(s) runUrl
+        const ciMetaOut = pathSvc.join(tmpDir, "ci-meta.html")
+        const okPlan = Runner.plan({ specs: Spec.testSync("ok", () => Assert.isTrue(true)) })
+        yield* Runner.run(okPlan).pipe(
+          Effect.provide(
+            HtmlReporter.layer({
+              outputPath: ciMetaOut,
+              cwd: tmpDir,
+              runUrl: "https://github.com/fiws/kurogo/actions/runs/12345",
+              job: "verify",
+              templateHtml: minimalTemplate,
+              quiet: true
+            })
+          )
+        )
+        const ciMetaBundle = extractEmbeddedBundle(yield* fs.readFileString(ciMetaOut))
+        assert.strictEqual(ciMetaBundle.meta.runUrl, "https://github.com/fiws/kurogo/actions/runs/12345")
+        assert.strictEqual(ciMetaBundle.meta.job, "verify")
+
+        const unsafeMetaOut = pathSvc.join(tmpDir, "unsafe-meta.html")
+        yield* Runner.run(okPlan).pipe(
+          Effect.provide(
+            HtmlReporter.layer({
+              outputPath: unsafeMetaOut,
+              cwd: tmpDir,
+              runUrl: "javascript:alert(1)",
+              templateHtml: minimalTemplate,
+              quiet: true
+            })
+          )
+        )
+        const unsafeMetaBundle = extractEmbeddedBundle(yield* fs.readFileString(unsafeMetaOut))
+        assert.isUndefined(unsafeMetaBundle.meta.runUrl)
       }).pipe(Effect.provide(NodeServices.layer))
   )
 

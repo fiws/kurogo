@@ -276,6 +276,8 @@ const runBin = Effect.fnUntraced(function*(
   const env: Record<string, string | undefined> = {
     ...process.env,
     CI: undefined,
+    GITHUB_ACTIONS: undefined,
+    GITHUB_STEP_SUMMARY: undefined,
     TERN_TSP: "0",
     ...envOverrides
   }

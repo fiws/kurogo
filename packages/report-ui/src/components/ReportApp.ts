@@ -1,7 +1,9 @@
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import * as Queue from "effect/Queue"
 import * as AsyncResult from "effect/reactivity/AsyncResult"
 import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import * as Command from "effect/ui/Command"
 import * as Component from "effect/ui/Component"
 import * as Html from "effect/ui/html/Html"
@@ -10,6 +12,7 @@ import { Popover } from "effect/ui/kit/Popover"
 import { ScrollArea } from "effect/ui/kit/ScrollArea"
 import { Toggle } from "effect/ui/kit/Toggle"
 import { ToggleGroup } from "effect/ui/kit/ToggleGroup"
+import * as Subscription from "effect/ui/Subscription"
 import * as UiSchema from "effect/ui/UiSchema"
 import type * as Reporter from "kurogo/testing/Reporter"
 import { ActivePane, type ReportBundle, StatusFilter, ViewMode } from "../domain/ReportModels.ts"
@@ -18,6 +21,8 @@ import {
   collectTagCounts,
   filterResults,
   formatDuration,
+  formatReportHash,
+  parseReportHash,
   pickDefaultTestKey,
   sortResultsByAttention,
   testSelectionKey
@@ -54,6 +59,46 @@ class ScrollDetailTopCommand extends Command.Service<ScrollDetailTopCommand>()("
   )
 }
 
+class SyncHashCommand extends Command.Service<SyncHashCommand>()("report-ui/SyncHash", {
+  args: { hash: Schema.String },
+  success: Schema.Void
+}) {
+  static readonly layer = this.toLayer(
+    Effect.succeed(
+      Effect.fnUntraced(function*({ hash }: { readonly hash: string }) {
+        yield* Effect.sync(() => {
+          if (typeof window === "undefined") return
+          if (window.location.hash === hash) return
+          try {
+            window.history.replaceState(null, "", hash)
+          } catch {
+            // Ignore restricted history APIs (e.g. sandboxed iframes)
+          }
+        })
+      })
+    )
+  )
+}
+
+const hashChangeStream = Stream.callback<string>(
+  Effect.fnUntraced(function*(queue) {
+    if (typeof window === "undefined") return
+    const listener = () => {
+      Queue.offerUnsafe(queue, window.location.hash)
+    }
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        window.addEventListener("hashchange", listener)
+      }),
+      () =>
+        Effect.sync(() => {
+          window.removeEventListener("hashchange", listener)
+        })
+    )
+    return yield* Effect.never
+  })
+)
+
 export const ReportAppMessage = UiSchema.TaggedEnum({
   ChangedStatusFilter: { status: StatusFilter },
   ChangedTagFilter: { tag: Schema.NullOr(Schema.String) },
@@ -65,6 +110,7 @@ export const ReportAppMessage = UiSchema.TaggedEnum({
   SelectedTest: { key: Schema.String },
   SelectedInfra: { id: Schema.String },
   ToggledOverview: {},
+  HashChanged: { hash: Schema.String },
   SelectedAttempt: { index: Schema.Int },
   OpenedAttemptSelect: {},
   ClosedAttemptSelect: {},
@@ -185,19 +231,26 @@ export const ReportAppNoDeps = Html.component({
     }
   }
 }).make({
-  init: () => ({
-    statusFilter: "all" as const,
-    tagFilter: null,
-    filterMenuOpen: false,
-    searchQuery: "",
-    viewMode: "tree" as const,
-    activePane: "test" as const,
-    selectedTestKey: null,
-    selectedInfraId: null,
-    selectedAttemptIndex: null,
-    attemptSelectOpen: false,
-    collapsedSuites: []
-  }),
+  init: () => {
+    const initialRoute = typeof window !== "undefined" ? parseReportHash(window.location.hash) : null
+    return {
+      statusFilter: "all" as const,
+      tagFilter: null,
+      filterMenuOpen: false,
+      searchQuery: "",
+      viewMode: "tree" as const,
+      activePane: initialRoute?.kind === "overview"
+        ? ("overview" as const)
+        : initialRoute?.kind === "infra"
+        ? ("infra" as const)
+        : ("test" as const),
+      selectedTestKey: initialRoute?.kind === "test" ? initialRoute.key : null,
+      selectedInfraId: initialRoute?.kind === "infra" ? initialRoute.id : null,
+      selectedAttemptIndex: null,
+      attemptSelectOpen: false,
+      collapsedSuites: []
+    }
+  },
   update: {
     ChangedStatusFilter: ($, { status }) =>
       $.evolve({
@@ -233,20 +286,65 @@ export const ReportAppNoDeps = Html.component({
         filterMenuOpen: false,
         selectedAttemptIndex: null,
         attemptSelectOpen: false
-      }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop)),
+      }).run(
+        ScrollDetailTopCommand.make({}).pipe(Command.asNoop),
+        SyncHashCommand.make({ hash: formatReportHash({ kind: "test", key }) }).pipe(Command.asNoop)
+      ),
     SelectedInfra: ($, { id }) =>
       $.evolve({
         selectedInfraId: id,
         activePane: "infra",
         filterMenuOpen: false,
         attemptSelectOpen: false
-      }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop)),
-    ToggledOverview: ($) =>
-      $.evolve({
-        activePane: $.model.activePane === "overview" ? "test" : "overview",
+      }).run(
+        ScrollDetailTopCommand.make({}).pipe(Command.asNoop),
+        SyncHashCommand.make({ hash: formatReportHash({ kind: "infra", id }) }).pipe(Command.asNoop)
+      ),
+    ToggledOverview: ($) => {
+      const nextPane = $.model.activePane === "overview" ? "test" : "overview"
+      const nextHash = nextPane === "overview"
+        ? formatReportHash({ kind: "overview" })
+        : $.model.selectedTestKey !== null
+        ? formatReportHash({ kind: "test", key: $.model.selectedTestKey })
+        : ""
+      return $.evolve({
+        activePane: nextPane,
         filterMenuOpen: false,
         attemptSelectOpen: false
-      }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop)),
+      }).run(
+        ScrollDetailTopCommand.make({}).pipe(Command.asNoop),
+        ...(nextHash.length > 0 ? [SyncHashCommand.make({ hash: nextHash }).pipe(Command.asNoop)] : [])
+      )
+    },
+    HashChanged: ($, { hash }) => {
+      const route = parseReportHash(hash)
+      if (route === null) return $.model
+      if (route.kind === "overview") {
+        return $.evolve({
+          activePane: "overview",
+          filterMenuOpen: false,
+          attemptSelectOpen: false
+        }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop))
+      }
+      if (route.kind === "infra") {
+        return $.evolve({
+          selectedInfraId: route.id,
+          activePane: "infra",
+          filterMenuOpen: false,
+          attemptSelectOpen: false
+        }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop))
+      }
+      return $.evolve({
+        selectedTestKey: route.key,
+        activePane: "test",
+        statusFilter: "all",
+        tagFilter: null,
+        searchQuery: "",
+        filterMenuOpen: false,
+        selectedAttemptIndex: null,
+        attemptSelectOpen: false
+      }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop))
+    },
     SelectedAttempt: ($, { index }) => $.evolve({ selectedAttemptIndex: index, attemptSelectOpen: false }),
     OpenedAttemptSelect: ($) => $.model.attemptSelectOpen ? $.model : $.evolve({ attemptSelectOpen: true }),
     ClosedAttemptSelect: ($) => $.model.attemptSelectOpen ? $.evolve({ attemptSelectOpen: false }) : $.model,
@@ -266,14 +364,22 @@ export const ReportAppNoDeps = Html.component({
         : Math.max(0, Math.min(visible.length - 1, currentIdx + delta))
       const next = visible[nextIdx]
       if (next === undefined) return $.model
+      const nextKey = testSelectionKey(next)
       return $.evolve({
-        selectedTestKey: testSelectionKey(next),
+        selectedTestKey: nextKey,
         activePane: "test",
         selectedAttemptIndex: null
-      }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop))
+      }).run(
+        ScrollDetailTopCommand.make({}).pipe(Command.asNoop),
+        SyncHashCommand.make({ hash: formatReportHash({ kind: "test", key: nextKey }) }).pipe(Command.asNoop)
+      )
     }
   },
   subscriptions: ({ model }) => [
+    Subscription.make(
+      "report-ui/hashchange",
+      hashChangeStream.pipe(Stream.map((hash) => ReportAppMessage.HashChanged({ hash })))
+    ),
     HtmlSubscription.shortcuts([
       { key: "j", message: ReportAppMessage.SteppedSelection({ delta: 1 }) },
       { key: "k", message: ReportAppMessage.SteppedSelection({ delta: -1 }) },
@@ -705,5 +811,7 @@ export const ReportAppNoDeps = Html.component({
 })
 
 export const ReportApp = ReportAppNoDeps.pipe(
-  Component.provide(Layer.mergeAll(GetReport.layer, GetArtifact.layer, ScrollDetailTopCommand.layer))
+  Component.provide(
+    Layer.mergeAll(GetReport.layer, GetArtifact.layer, ScrollDetailTopCommand.layer, SyncHashCommand.layer)
+  )
 )
