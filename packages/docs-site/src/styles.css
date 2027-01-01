@@ -266,13 +266,48 @@ input {
   top: 0;
   z-index: 40;
   height: var(--header-height);
+}
+
+.topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -40px 0;
+  z-index: 0;
+  pointer-events: none;
   background: var(--bg-topbar);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border);
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    rgba(0, 0, 0, 0.96) 22%,
+    rgba(0, 0, 0, 0.85) 38%,
+    rgba(0, 0, 0, 0.68) 52%,
+    rgba(0, 0, 0, 0.48) 64%,
+    rgba(0, 0, 0, 0.30) 74%,
+    rgba(0, 0, 0, 0.16) 83%,
+    rgba(0, 0, 0, 0.07) 91%,
+    rgba(0, 0, 0, 0.02) 96%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    rgba(0, 0, 0, 0.96) 22%,
+    rgba(0, 0, 0, 0.85) 38%,
+    rgba(0, 0, 0, 0.68) 52%,
+    rgba(0, 0, 0, 0.48) 64%,
+    rgba(0, 0, 0, 0.30) 74%,
+    rgba(0, 0, 0, 0.16) 83%,
+    rgba(0, 0, 0, 0.07) 91%,
+    rgba(0, 0, 0, 0.02) 96%,
+    transparent 100%
+  );
 }
 
 .topbar-inner {
+  position: relative;
+  z-index: 1;
   max-width: 1440px;
   height: 100%;
   margin: 0 auto;
