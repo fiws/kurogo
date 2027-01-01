@@ -1017,44 +1017,53 @@ const resolve = (root, spec) => {
       case "Text": {
         const m = compileMatcher(s.matcher);
         const nodes = queryAll(r, "*");
-        const out = [];
-        const matchedVisible = new Set();
+        const matches = [];
+        const visibleFlags = [];
+        const hasVisibleDesc = new Set();
+        const hasAnyDesc = new Set();
         for (let i = 0; i < nodes.length; i++) {
           const el = nodes[i];
           if (isNonTextElement(el)) continue;
           if (!couldMatchText(el, m) || !m.testNorm(getElementText(el))) continue;
           const elVisible = isVisible(el);
-          if (!elVisible && matchedVisible.size > 0) {
-            let underVisible = false;
-            let anc = el.assignedSlot || el.parentNode || el.host || null;
-            while (anc) {
-              if (matchedVisible.has(anc)) { underVisible = true; break; }
-              anc = anc.assignedSlot || anc.parentNode || anc.host || null;
+          matches.push(el);
+          visibleFlags.push(elVisible);
+          let anc = el.assignedSlot || el.parentNode || el.host || null;
+          while (anc && anc !== r) {
+            if (elVisible) {
+              if (hasVisibleDesc.has(anc)) break;
+              hasVisibleDesc.add(anc);
+              hasAnyDesc.add(anc);
+            } else {
+              if (hasAnyDesc.has(anc)) break;
+              hasAnyDesc.add(anc);
             }
-            if (underVisible) continue;
+            anc = anc.assignedSlot || anc.parentNode || anc.host || null;
           }
-          const kids = el.children;
-          let childMatches = false;
-          if (kids) {
-            for (let j = 0; j < kids.length; j++) {
-              const kid = kids[j];
-              if (isNonTextElement(kid)) continue;
-              if (elVisible && !isVisible(kid)) continue;
-              if (couldMatchText(kid, m) && m.testNorm(getElementText(kid))) { childMatches = true; break; }
+        }
+        const matchedVisible = new Set();
+        for (let i = 0; i < matches.length; i++) {
+          if (visibleFlags[i] && !hasVisibleDesc.has(matches[i])) {
+            matchedVisible.add(matches[i]);
+          }
+        }
+        const out = [];
+        for (let i = 0; i < matches.length; i++) {
+          const el = matches[i];
+          if (visibleFlags[i]) {
+            if (matchedVisible.has(el)) out.push(el);
+          } else {
+            if (hasAnyDesc.has(el)) continue;
+            if (matchedVisible.size > 0) {
+              let underVisible = false;
+              let anc = el.assignedSlot || el.parentNode || el.host || null;
+              while (anc && anc !== r) {
+                if (matchedVisible.has(anc)) { underVisible = true; break; }
+                anc = anc.assignedSlot || anc.parentNode || anc.host || null;
+              }
+              if (underVisible) continue;
             }
-          }
-          if (!childMatches && el.shadowRoot && el.shadowRoot.children) {
-            const sKids = el.shadowRoot.children;
-            for (let j = 0; j < sKids.length; j++) {
-              const kid = sKids[j];
-              if (isNonTextElement(kid)) continue;
-              if (elVisible && !isVisible(kid)) continue;
-              if (couldMatchText(kid, m) && m.testNorm(getElementText(kid))) { childMatches = true; break; }
-            }
-          }
-          if (!childMatches) {
             out.push(el);
-            if (elVisible) matchedVisible.add(el);
           }
         }
         return out;
