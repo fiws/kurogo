@@ -77,17 +77,15 @@ export interface FrameState {
   readonly defaultTimeout?: Duration.Duration | undefined
 }
 
-/** @internal */
-export const prepareFrameLifecycleWait = Effect.fnUntraced(function*(options: {
+const prepareFrameLifecycleDeferred = Effect.fnUntraced(function*(options: {
   readonly cdp: CdpClient.CdpSession
   readonly frameId: CdpPage.FrameId
-  readonly waitUntil: Frame.WaitUntil
+  readonly waitUntil: Exclude<Frame.WaitUntil, "commit">
   readonly useLegacyLoadEvents?: boolean | undefined
   readonly completeOnSameDocument?: boolean | undefined
   readonly ensureOpen?: Effect.Effect<void, BrowserError.BrowserError> | undefined
-}): Effect.fn.Return<Effect.Effect<void, BrowserError.BrowserError>, BrowserError.BrowserError, Scope.Scope> {
+}): Effect.fn.Return<Deferred.Deferred<void, BrowserError.BrowserError>, BrowserError.BrowserError, Scope.Scope> {
   const waitUntil = options.waitUntil
-  if (waitUntil === "commit") return Effect.void
   const completeOnSameDocument = options.completeOnSameDocument === true
 
   const useLegacy = options.useLegacyLoadEvents === true
@@ -141,6 +139,23 @@ export const prepareFrameLifecycleWait = Effect.fnUntraced(function*(options: {
     )
   }
 
+  return done
+})
+
+/** @internal */
+export const prepareFrameLifecycleWait = Effect.fnUntraced(function*(options: {
+  readonly cdp: CdpClient.CdpSession
+  readonly frameId: CdpPage.FrameId
+  readonly waitUntil: Frame.WaitUntil
+  readonly useLegacyLoadEvents?: boolean | undefined
+  readonly completeOnSameDocument?: boolean | undefined
+  readonly ensureOpen?: Effect.Effect<void, BrowserError.BrowserError> | undefined
+}): Effect.fn.Return<Effect.Effect<void, BrowserError.BrowserError>, BrowserError.BrowserError, Scope.Scope> {
+  if (options.waitUntil === "commit") return Effect.void
+  const done = yield* prepareFrameLifecycleDeferred({
+    ...options,
+    waitUntil: options.waitUntil
+  })
   return Deferred.await(done)
 })
 
@@ -384,29 +399,6 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
     ).pipe(InternalErrors.withDefaultTimeout("goto", resolvedUrl, state.defaultTimeout))
   }
 
-  const setContent = (
-    html: string,
-    options?: { readonly waitUntil?: Frame.WaitUntil | undefined }
-  ): Effect.Effect<void, BrowserError.BrowserError> =>
-    Effect.scoped(
-      Effect.gen(function*() {
-        yield* state.ensureOpen
-        const waitUntil = options?.waitUntil ?? "load"
-        const awaitLifecycle = yield* prepareFrameLifecycleWait({
-          cdp: state.cdp,
-          frameId: state.id,
-          waitUntil,
-          useLegacyLoadEvents: state.useLegacyLoadEvents,
-          ensureOpen: state.ensureOpen
-        })
-        yield* state.cdp.send(CdpPage.setDocumentContent, {
-          frameId: state.id,
-          html
-        }).pipe(CdpErrors.mapCdpError)
-        yield* awaitLifecycle
-      })
-    ).pipe(InternalErrors.withDefaultTimeout("setContent", undefined, state.defaultTimeout))
-
   const probeReadyState: Effect.Effect<string, BrowserError.BrowserError> = Effect.suspend(() => {
     if (isSharedChildFrame) {
       const execContextId = state.getExecutionContextId()
@@ -430,6 +422,52 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
         : Effect.succeed("loading")
     )
   )
+
+  const setContent = (
+    html: string,
+    options?: { readonly waitUntil?: Frame.WaitUntil | undefined }
+  ): Effect.Effect<void, BrowserError.BrowserError> =>
+    Effect.scoped(
+      Effect.gen(function*() {
+        yield* state.ensureOpen
+        const waitUntil = options?.waitUntil ?? "load"
+        if (waitUntil === "commit") {
+          yield* state.cdp.send(CdpPage.setDocumentContent, {
+            frameId: state.id,
+            html
+          }).pipe(CdpErrors.mapCdpError)
+          return
+        }
+        const lifecycleDone = yield* prepareFrameLifecycleDeferred({
+          cdp: state.cdp,
+          frameId: state.id,
+          waitUntil,
+          useLegacyLoadEvents: state.useLegacyLoadEvents,
+          ensureOpen: state.ensureOpen
+        })
+        yield* state.cdp.send(CdpPage.setDocumentContent, {
+          frameId: state.id,
+          html
+        }).pipe(CdpErrors.mapCdpError)
+        // Allow lifecycle events queued alongside the setDocumentContent response to resolve first.
+        yield* Effect.yieldNow
+        if (yield* Deferred.isDone(lifecycleDone)) {
+          return yield* Deferred.await(lifecycleDone)
+        }
+        // Some CDP implementations (such as TinyBrowser) apply Page.setDocumentContent
+        // synchronously without emitting Page.lifecycleEvent or Page.loadEventFired.
+        if (waitUntil === "load" || waitUntil === "domcontentloaded") {
+          const readyState = yield* probeReadyState
+          if (
+            readyState === "complete" ||
+            (waitUntil === "domcontentloaded" && readyState === "interactive")
+          ) {
+            return
+          }
+        }
+        yield* Deferred.await(lifecycleDone)
+      })
+    ).pipe(InternalErrors.withDefaultTimeout("setContent", undefined, state.defaultTimeout))
 
   const waitForLoadState = (waitUntil: Frame.WaitUntil = "load"): Effect.Effect<void, BrowserError.BrowserError> =>
     Effect.scoped(

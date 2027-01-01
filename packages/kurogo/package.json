@@ -93,9 +93,9 @@
     }
   },
   "devDependencies": {
-    "@context-dot-dev/blood-browser": "^0.1.1",
+    "@context-dot-dev/blood-browser": "^0.1.14",
     "@effect/platform-node": "catalog:",
     "effect": "catalog:",
-    "tinybrowser": "^0.0.17"
+    "tinybrowser": "^0.0.31"
   }
 }

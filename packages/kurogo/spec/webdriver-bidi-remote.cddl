@@ -1,5 +1,5 @@
-; Extracted from https://raw.githubusercontent.com/w3c/webdriver-bidi/486647fd48cd5544aa62553814913d41443a572a/index.bs
-; Source SHA-256: 5f4347960217b6dc4a725d109a1ef6231ba1549b9b232ddccceca3b0225b684b
+; Extracted from https://raw.githubusercontent.com/w3c/webdriver-bidi/b2b7aa1f61fcee2349bb90ebc3e2dbc8fdca1ac1/index.bs
+; Source SHA-256: 58be8c0a99d186b727561e1ba9e9e0e0c0d094fdca03e34fef658c8c1001e9ee
 
 Command = {
   id: js-uint,
