@@ -410,6 +410,14 @@ describe("TernReporter", () => {
         { _tag: "FixtureBuilt", fixtureId: "app/server", tier: "global", durationMs: 42 },
         { _tag: "FixtureBuilt", fixtureId: "db/postgres", tier: "worker", durationMs: 85, workerId: 1 },
         {
+          _tag: "FixtureBuilt",
+          fixtureId: "provideShared",
+          tier: "suite",
+          durationMs: 12,
+          workerId: 2,
+          services: ["app/Db", "app/Cache"]
+        },
+        {
           _tag: "FixtureFailed",
           fixtureId: "cache/redis",
           failure: {
@@ -475,6 +483,7 @@ describe("TernReporter", () => {
       assert.isTrue(allJson.includes("POST /api/orders"))
       assert.isTrue(allJson.includes("ReferenceError: foo is not defined"))
       assert.isTrue(allJson.includes("404 Not Found"))
+      assert.isTrue(allJson.includes(" (app/Db, app/Cache)"))
       assert.isTrue(allJson.includes("app/server"))
       assert.isTrue(allJson.includes("db/postgres"))
       assert.isTrue(allJson.includes("worker · w1"))

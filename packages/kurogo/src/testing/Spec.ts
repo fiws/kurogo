@@ -621,7 +621,10 @@ const wrapInlineLayer = (
       ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
       ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
     },
-    { explicitId: false }
+    {
+      explicitId: false,
+      ...(options?.label === undefined ? { unlabeled: true } : {})
+    }
   )
   return Ast.makeSpecObject(self.name, {
     _tag: "Provide",

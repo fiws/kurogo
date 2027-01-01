@@ -1656,6 +1656,9 @@ export const layer = (
             const labelSpans: Array<TspSpan> = event.branch !== undefined
               ? [{ t: `${event.branch} › `, s: "muted" }, { t: event.fixtureId }]
               : [{ t: event.fixtureId }]
+            if (event.services !== undefined && event.services.length > 0) {
+              labelSpans.push({ t: ` (${event.services.join(", ")})`, s: "muted" })
+            }
 
             const row: TspNode = {
               id: info.id,
