@@ -84,6 +84,7 @@ export interface FixtureUpstreamEdge {
 export interface FixtureInternal {
   readonly id: string
   readonly explicitId: boolean
+  readonly unlabeled?: boolean | undefined
   readonly tier: Fixture.Tier
   readonly clock: Fixture.ClockMode
   readonly capacity: Fixture.ResourceCapacity
@@ -121,6 +122,7 @@ export type TransformKind =
   | { readonly _tag: "Artifacts"; readonly policy: PlayFixture.ArtifactPolicy }
   | { readonly _tag: "AllowZeroAssertions"; readonly reason: string }
   | { readonly _tag: "DetectLeakedFibers"; readonly enabled: boolean }
+  | { readonly _tag: "Priority"; readonly weight: number }
 
 /** @internal */
 export type MatrixEntryInternal =
@@ -400,6 +402,7 @@ export const makeTierFixtureInternal = <
   options?: Fixture.FixtureOptions<C> | undefined,
   extra?: {
     readonly explicitId?: boolean | undefined
+    readonly unlabeled?: boolean | undefined
     readonly isTestClock?: boolean | undefined
     readonly buildTimeoutGraceMs?: number | undefined
     readonly upstreams?: ReadonlyArray<FixtureUpstreamEdge> | undefined
@@ -409,6 +412,7 @@ export const makeTierFixtureInternal = <
 ): FixtureInternal => ({
   id,
   explicitId: extra?.explicitId ?? true,
+  ...(extra?.unlabeled === true ? { unlabeled: true } : {}),
   tier,
   clock: (options?.clock ?? "any") as C,
   capacity: options?.capacity ?? { _tag: "Unbounded" },

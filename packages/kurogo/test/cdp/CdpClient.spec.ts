@@ -1,7 +1,8 @@
-import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
+import * as Assert from "effect/testing/Assert"
 import { Cdp, CdpClient, CdpTransport } from "kurogo/cdp"
+import { Fixture, Spec } from "kurogo/testing"
 import { performance } from "node:perf_hooks"
 import { expectReason, makeTransportHarness } from "./fixtures.ts"
 
@@ -13,8 +14,8 @@ const PageNavigate = Cdp.command<
 >()("Page.navigate")
 const PageLoadEventFired = Cdp.event<{ readonly timestamp: number }>()("Page.loadEventFired")
 
-describe("CdpClient", () => {
-  it.effect("correlates concurrent out-of-order command responses by id", () =>
+export default Spec.suite("CdpClient", [
+  Spec.test("correlates concurrent out-of-order command responses by id", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -27,24 +28,24 @@ describe("CdpClient", () => {
       const m2 = yield* harness.nextSent
       const m3 = yield* harness.nextSent
 
-      assert.strictEqual(m1.method, "Page.navigate")
-      assert.deepStrictEqual(m1.params, { url: "https://one.test" })
-      assert.strictEqual(m2.method, "Page.enable")
-      assert.strictEqual(m2.params, undefined)
-      assert.strictEqual(m3.method, "Page.reload")
-      assert.strictEqual(m3.params, undefined)
+      Assert.strictEquals(m1.method, "Page.navigate")
+      Assert.equals(m1.params, { url: "https://one.test" })
+      Assert.strictEquals(m2.method, "Page.enable")
+      Assert.strictEquals(m2.params, undefined)
+      Assert.strictEquals(m3.method, "Page.reload")
+      Assert.strictEquals(m3.params, undefined)
 
       // Reply out of order: 3, then 1, then 2.
       yield* harness.push({ id: m3.id, result: {} })
       yield* harness.push({ id: m1.id, result: { frameId: "F1" } })
       yield* harness.push({ id: m2.id, result: {} })
 
-      assert.deepStrictEqual(yield* Fiber.join(f1), { frameId: "F1" })
+      Assert.equals(yield* Fiber.join(f1), { frameId: "F1" })
       yield* Fiber.join(f2)
       yield* Fiber.join(f3)
-    }))
+    })),
 
-  it.effect("maps protocol error responses to CdpError(ProtocolError)", () =>
+  Spec.test("maps protocol error responses to CdpError(ProtocolError)", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -59,13 +60,13 @@ describe("CdpClient", () => {
       })
 
       const reason = yield* Fiber.join(fiber)
-      assert.strictEqual(reason.method, "Page.navigate")
-      assert.strictEqual(reason.code, -32602)
-      assert.deepStrictEqual(reason.data, { field: "url" })
-      assert.strictEqual(reason.message, "Page.navigate: Invalid parameters (code -32602)")
-    }))
+      Assert.strictEquals(reason.method, "Page.navigate")
+      Assert.strictEquals(reason.code, -32602)
+      Assert.equals(reason.data, { field: "url" })
+      Assert.strictEquals(reason.message, "Page.navigate: Invalid parameters (code -32602)")
+    })),
 
-  it.effect("validates commandSchema and eventSchema payloads and supports lenient enumLiterals", () =>
+  Spec.test("validates commandSchema and eventSchema payloads and supports lenient enumLiterals", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -86,7 +87,7 @@ describe("CdpClient", () => {
       // All-optional schema command can omit params cleanly.
       const reloadFiber = yield* Effect.forkChild(client.send(OptionalReload))
       const reloadReq = yield* harness.nextSent
-      assert.deepStrictEqual(reloadReq.params, {})
+      Assert.equals(reloadReq.params, {})
       yield* harness.push({ id: reloadReq.id, result: {} })
       yield* Fiber.join(reloadFiber)
 
@@ -94,7 +95,7 @@ describe("CdpClient", () => {
       const getFiber = yield* Effect.forkChild(client.send(GetResource, { requestId: "r1" }))
       const getReq = yield* harness.nextSent
       yield* harness.push({ id: getReq.id, result: { type: "WebTransport", size: 42 } })
-      assert.deepStrictEqual(yield* Fiber.join(getFiber), { type: "WebTransport", size: 42 })
+      Assert.equals(yield* Fiber.join(getFiber), { type: "WebTransport", size: 42 })
 
       // Invalid response fails with ValidationError.
       const badResultFiber = yield* Effect.forkChild(
@@ -111,12 +112,12 @@ describe("CdpClient", () => {
       yield* harness.push({ method: "Network.resourceLoaded", params: { type: 123 } })
 
       const collected = yield* Stream.runCollect(Stream.take(sub, 1))
-      assert.deepStrictEqual(collected, [{ type: "FutureType" }])
+      Assert.equals(collected, [{ type: "FutureType" }])
 
       yield* expectReason("ValidationError")(Stream.runCollect(Stream.take(sub, 1)))
-    }))
+    })),
 
-  it.effect("subscribes eagerly without racing a command that triggers an event", () =>
+  Spec.test("subscribes eagerly without racing a command that triggers an event", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -131,10 +132,10 @@ describe("CdpClient", () => {
 
       yield* Fiber.join(navFiber)
       const received = yield* Stream.runCollect(Stream.take(loads, 1))
-      assert.deepStrictEqual(received, [{ timestamp: 123.45 }])
-    }))
+      Assert.equals(received, [{ timestamp: 123.45 }])
+    })),
 
-  it.effect("multiplexes flattened sessions, isolates events, and detaches on scope exit", () =>
+  Spec.test("multiplexes flattened sessions, isolates events, and detaches on scope exit", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -147,25 +148,25 @@ describe("CdpClient", () => {
         client.attach("TARGET-1").pipe(Scope.provide(sessionScope))
       )
       const attachReq = yield* harness.nextSent
-      assert.strictEqual(attachReq.method, "Target.attachToTarget")
-      assert.deepStrictEqual(attachReq.params, { targetId: "TARGET-1", flatten: true })
-      assert.strictEqual(attachReq.sessionId, undefined)
+      Assert.strictEquals(attachReq.method, "Target.attachToTarget")
+      Assert.equals(attachReq.params, { targetId: "TARGET-1", flatten: true })
+      Assert.strictEquals(attachReq.sessionId, undefined)
       yield* harness.push({ id: attachReq.id, result: { sessionId: "SESSION-1" } })
 
       const session = yield* Fiber.join(attachFiber)
-      assert.isTrue(CdpClient.isCdpSession(session))
-      assert.strictEqual(session.sessionId, "SESSION-1")
-      assert.strictEqual(session.targetId, "TARGET-1")
+      Assert.isTrue(CdpClient.isCdpSession(session))
+      Assert.strictEquals(session.sessionId, "SESSION-1")
+      Assert.strictEquals(session.targetId, "TARGET-1")
 
       const sessionLoads = yield* session.subscribe(PageLoadEventFired).pipe(Scope.provide(sessionScope))
 
       // Outgoing session command carries sessionId.
       const navFiber = yield* Effect.forkChild(session.send(PageNavigate, { url: "https://tab.test" }))
       const navReq = yield* harness.nextSent
-      assert.strictEqual(navReq.sessionId, "SESSION-1")
-      assert.strictEqual(navReq.method, "Page.navigate")
+      Assert.strictEquals(navReq.sessionId, "SESSION-1")
+      Assert.strictEquals(navReq.method, "Page.navigate")
       yield* harness.push({ id: navReq.id, sessionId: "SESSION-1", result: { frameId: "TAB-F1" } })
-      assert.deepStrictEqual(yield* Fiber.join(navFiber), { frameId: "TAB-F1" })
+      Assert.equals(yield* Fiber.join(navFiber), { frameId: "TAB-F1" })
 
       // Events from another session or root do not leak into SESSION-1.
       yield* harness.push({ method: "Page.loadEventFired", sessionId: "SESSION-OTHER", params: { timestamp: 1 } })
@@ -175,30 +176,30 @@ describe("CdpClient", () => {
       // Start an in-flight command on SESSION-1, then close the session scope.
       const pendingFiber = yield* Effect.forkChild(expectReason("ClosedError")(session.send(PageEnable)))
       const pendingReq = yield* harness.nextSent
-      assert.strictEqual(pendingReq.sessionId, "SESSION-1")
+      Assert.strictEquals(pendingReq.sessionId, "SESSION-1")
 
       yield* Scope.close(sessionScope, Exit.void)
 
       // In-flight command fails immediately with ClosedError.
       const closed = yield* Fiber.join(pendingFiber)
-      assert.strictEqual(closed.sessionId, "SESSION-1")
+      Assert.strictEquals(closed.sessionId, "SESSION-1")
 
       // Scope exit sends Target.detachFromTarget without hanging on a reply.
       const detachReq = yield* harness.nextSent
-      assert.strictEqual(detachReq.method, "Target.detachFromTarget")
-      assert.deepStrictEqual(detachReq.params, { sessionId: "SESSION-1" })
+      Assert.strictEquals(detachReq.method, "Target.detachFromTarget")
+      Assert.equals(detachReq.params, { sessionId: "SESSION-1" })
 
       // Session event stream ended with only SESSION-1's event.
-      assert.deepStrictEqual(yield* Stream.runCollect(sessionLoads), [{ timestamp: 3 }])
+      Assert.equals(yield* Stream.runCollect(sessionLoads), [{ timestamp: 3 }])
 
       // Root stream only saw root-level event; allSessions saw all 3.
-      assert.deepStrictEqual(yield* Stream.runCollect(Stream.take(rootEvents, 1)), [
+      Assert.equals(yield* Stream.runCollect(Stream.take(rootEvents, 1)), [
         { method: "Page.loadEventFired", params: { timestamp: 2 } }
       ])
-      assert.strictEqual((yield* Stream.runCollect(Stream.take(allEvents, 3))).length, 3)
-    }))
+      Assert.strictEquals((yield* Stream.runCollect(Stream.take(allEvents, 3))).length, 3)
+    })),
 
-  it.effect("fails in-flight session commands and ends session streams on Target.detachedFromTarget", () =>
+  Spec.test("fails in-flight session commands and ends session streams on Target.detachedFromTarget", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -225,28 +226,28 @@ describe("CdpClient", () => {
       })
 
       // Root subscribers receive the detachedFromTarget event.
-      assert.deepStrictEqual(yield* Stream.runCollect(Stream.take(rootDetached, 1)), [
+      Assert.equals(yield* Stream.runCollect(Stream.take(rootDetached, 1)), [
         { sessionId: "SESSION-2", targetId: "TARGET-2" }
       ])
 
       // In-flight command fails with ClosedError.
       const closed = yield* Fiber.join(inFlight)
-      assert.strictEqual(closed.sessionId, "SESSION-2")
+      Assert.strictEquals(closed.sessionId, "SESSION-2")
 
       // Session event stream terminates cleanly.
-      assert.deepStrictEqual(yield* Stream.runCollect(sessionEvents), [])
+      Assert.equals(yield* Stream.runCollect(sessionEvents), [])
 
       // Subsequent commands on detached session fail immediately without sending.
       const sentBefore = (yield* harness.sentFrames).length
       yield* expectReason("ClosedError")(session.send(PageEnable))
-      assert.strictEqual((yield* harness.sentFrames).length, sentBefore)
+      Assert.strictEquals((yield* harness.sentFrames).length, sentBefore)
 
       // Closing sessionScope does not send a redundant Target.detachFromTarget.
       yield* Scope.close(sessionScope, Exit.void)
-      assert.strictEqual((yield* harness.sentFrames).length, sentBefore)
-    }))
+      Assert.strictEquals((yield* harness.sentFrames).length, sentBefore)
+    })),
 
-  it.effect("enforces default and per-call command timeouts and ignores late responses", () =>
+  Spec.test("enforces default and per-call command timeouts and ignores late responses", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make({ timeout: "5 seconds" }).pipe(
@@ -260,7 +261,7 @@ describe("CdpClient", () => {
       yield* TestClock.adjust("1 second")
 
       const reason = yield* Fiber.join(timedOut)
-      assert.strictEqual(reason.method, "Page.navigate")
+      Assert.strictEquals(reason.method, "Page.navigate")
 
       // Late response for timed-out id does not crash the client; later commands still succeed.
       yield* harness.push({ id: req.id, result: { frameId: "LATE" } })
@@ -268,9 +269,9 @@ describe("CdpClient", () => {
       const okReq = yield* harness.nextSent
       yield* harness.push({ id: okReq.id, result: {} })
       yield* Fiber.join(okFiber)
-    }))
+    })).pipe(Spec.provide(Fixture.testClock())),
 
-  it.effect("fails pending commands and event streams when transport emits invalid JSON", () =>
+  Spec.test("fails pending commands and event streams when transport emits invalid JSON", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -287,9 +288,9 @@ describe("CdpClient", () => {
       // Subsequent subscriptions also observe the terminal protocol error.
       const lateSub = yield* client.subscribe(PageLoadEventFired)
       yield* expectReason("ProtocolError")(Stream.runCollect(lateSub))
-    }))
+    })),
 
-  it.effect("fails pending commands and closes event streams cleanly on normal transport EOF", () =>
+  Spec.test("fails pending commands and closes event streams cleanly on normal transport EOF", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -302,10 +303,10 @@ describe("CdpClient", () => {
       yield* harness.close()
 
       yield* Fiber.join(inFlight)
-      assert.deepStrictEqual(yield* Stream.runCollect(sub), [{ timestamp: 9 }])
-    }))
+      Assert.equals(yield* Stream.runCollect(sub), [{ timestamp: 9 }])
+    })),
 
-  it.effect("supports client.session(sessionId) for auto-attached sessions without calling attach/detach", () =>
+  Spec.test("supports client.session(sessionId) for auto-attached sessions without calling attach/detach", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -313,13 +314,13 @@ describe("CdpClient", () => {
       const autoSession = client.session("AUTO-1", "T-AUTO")
       const fiber = yield* Effect.forkChild(autoSession.sendRaw("Runtime.enable"))
       const req = yield* harness.nextSent
-      assert.strictEqual(req.method, "Runtime.enable")
-      assert.strictEqual(req.sessionId, "AUTO-1")
+      Assert.strictEquals(req.method, "Runtime.enable")
+      Assert.strictEquals(req.sessionId, "AUTO-1")
       yield* harness.push({ id: req.id, sessionId: "AUTO-1", result: {} })
-      assert.deepStrictEqual(yield* Fiber.join(fiber), {})
-    }))
+      Assert.equals(yield* Fiber.join(fiber), {})
+    })),
 
-  it.effect("cleans up pending entry when a command fiber is interrupted", () =>
+  Spec.test("cleans up pending entry when a command fiber is interrupted", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -336,12 +337,12 @@ describe("CdpClient", () => {
       yield* harness.push({ id: req.id, result: {} })
       const next = yield* Effect.forkChild(client.send(PageNavigate, { url: "https://after.test" }))
       const req2 = yield* harness.nextSent
-      assert.notStrictEqual(req2.id, req.id)
+      Assert.notStrictEquals(req2.id, req.id)
       yield* harness.push({ id: req2.id, result: { frameId: "F2" } })
-      assert.deepStrictEqual(yield* Fiber.join(next), { frameId: "F2" })
-    }))
+      Assert.equals(yield* Fiber.join(next), { frameId: "F2" })
+    })),
 
-  it.effect("evicts oldest detached session IDs past the 4096-entry bound while keeping open attach() scopes detached", () =>
+  Spec.test("evicts oldest detached session IDs past the 4096-entry bound while keeping open attach() scopes detached", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -367,23 +368,23 @@ describe("CdpClient", () => {
       const sentBefore = (yield* harness.sentFrames).length
       yield* expectReason("ClosedError")(attachedSession.send(PageEnable))
       const lateEvents = yield* attachedSession.subscribe(PageLoadEventFired)
-      assert.deepStrictEqual(yield* Stream.runCollect(lateEvents), [])
+      Assert.equals(yield* Stream.runCollect(lateEvents), [])
       yield* Scope.close(attachedScope, Exit.void)
-      assert.strictEqual((yield* harness.sentFrames).length, sentBefore)
+      Assert.strictEquals((yield* harness.sentFrames).length, sentBefore)
 
       // Boundary check: S-1 and S-4096 are still retained, while S-0 was evicted
       yield* expectReason("ClosedError")(client.session("S-1").send(PageEnable))
       yield* expectReason("ClosedError")(client.session("S-4096").send(PageEnable))
-      assert.strictEqual((yield* harness.sentFrames).length, sentBefore)
+      Assert.strictEquals((yield* harness.sentFrames).length, sentBefore)
 
       const evictedFiber = yield* Effect.forkChild(client.session("S-0").send(PageEnable))
       const evictedReq = yield* harness.nextSent
-      assert.strictEqual(evictedReq.sessionId, "S-0")
+      Assert.strictEquals(evictedReq.sessionId, "S-0")
       yield* harness.push({ id: evictedReq.id, sessionId: "S-0", result: {} })
       yield* Fiber.join(evictedFiber)
-    }))
+    })),
 
-  it.effect("routes events across root, session, allSessions, specific method, and wildcard buckets and cleans up on unsubscribe", () =>
+  Spec.test("routes events across root, session, allSessions, specific method, and wildcard buckets and cleans up on unsubscribe", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -423,14 +424,14 @@ describe("CdpClient", () => {
           Effect.map((events) => events.map((e) => e.params.n))
         )
 
-      assert.deepStrictEqual(yield* takeNs(rootMethod, 1), [1])
-      assert.deepStrictEqual(yield* takeNs(rootWildcard, 2), [1, 2])
-      assert.deepStrictEqual(yield* takeNs(allMethod, 3), [1, 3, 5])
-      assert.deepStrictEqual(yield* takeNs(allWildcard, 6), [1, 2, 3, 4, 5, 6])
-      assert.deepStrictEqual(yield* takeNs(s1Method, 1), [3])
-      assert.deepStrictEqual(yield* takeNs(s1Wildcard, 2), [3, 4])
-      assert.deepStrictEqual(yield* takeNs(s2Method, 1), [5])
-      assert.deepStrictEqual(yield* takeNs(s2Wildcard, 2), [5, 6])
+      Assert.equals(yield* takeNs(rootMethod, 1), [1])
+      Assert.equals(yield* takeNs(rootWildcard, 2), [1, 2])
+      Assert.equals(yield* takeNs(allMethod, 3), [1, 3, 5])
+      Assert.equals(yield* takeNs(allWildcard, 6), [1, 2, 3, 4, 5, 6])
+      Assert.equals(yield* takeNs(s1Method, 1), [3])
+      Assert.equals(yield* takeNs(s1Wildcard, 2), [3, 4])
+      Assert.equals(yield* takeNs(s2Method, 1), [5])
+      Assert.equals(yield* takeNs(s2Wildcard, 2), [5, 6])
 
       // Unsubscribe S1 completely (empties session bucket), root method "A", and allSessions method "A".
       yield* Scope.close(s1MethodScope, Exit.void)
@@ -442,27 +443,27 @@ describe("CdpClient", () => {
       yield* harness.push({ method: "A", sessionId: "S1", params: { n: 8 } })
       yield* harness.push({ method: "A", sessionId: "S2", params: { n: 9 } })
 
-      assert.deepStrictEqual(yield* Stream.runCollect(s1Method), [])
-      assert.deepStrictEqual(yield* Stream.runCollect(s1Wildcard), [])
-      assert.deepStrictEqual(yield* Stream.runCollect(rootMethod), [])
-      assert.deepStrictEqual(yield* Stream.runCollect(allMethod), [])
-      assert.deepStrictEqual(yield* takeNs(rootWildcard, 1), [7])
-      assert.deepStrictEqual(yield* takeNs(allWildcard, 3), [7, 8, 9])
-      assert.deepStrictEqual(yield* takeNs(s2Method, 1), [9])
-      assert.deepStrictEqual(yield* takeNs(s2Wildcard, 1), [9])
+      Assert.equals(yield* Stream.runCollect(s1Method), [])
+      Assert.equals(yield* Stream.runCollect(s1Wildcard), [])
+      Assert.equals(yield* Stream.runCollect(rootMethod), [])
+      Assert.equals(yield* Stream.runCollect(allMethod), [])
+      Assert.equals(yield* takeNs(rootWildcard, 1), [7])
+      Assert.equals(yield* takeNs(allWildcard, 3), [7, 8, 9])
+      Assert.equals(yield* takeNs(s2Method, 1), [9])
+      Assert.equals(yield* takeNs(s2Wildcard, 1), [9])
 
       // Re-subscribing to S1 after its bucket was cleaned up delivers new events normally.
       const s1Resub = yield* s1.subscribeRaw("A")
       yield* harness.push({ method: "A", sessionId: "S1", params: { n: 10 } })
-      assert.deepStrictEqual(yield* takeNs(s1Resub, 1), [10])
+      Assert.equals(yield* takeNs(s1Resub, 1), [10])
 
       yield* Scope.close(rootWildcardScope, Exit.void)
       yield* Scope.close(allWildcardScope, Exit.void)
       yield* Scope.close(s2MethodScope, Exit.void)
       yield* Scope.close(s2WildcardScope, Exit.void)
-    }))
+    })),
 
-  it.effect("isolates session detach pending failures and subscriber endings to only the detached session", () =>
+  Spec.test("isolates session detach pending failures and subscriber endings to only the detached session", () =>
     Effect.gen(function*() {
       const harness = yield* makeTransportHarness
       const client = yield* CdpClient.make().pipe(Effect.provideService(CdpTransport.CdpTransport, harness.transport))
@@ -498,26 +499,26 @@ describe("CdpClient", () => {
       yield* harness.push({ method: "Target.detachedFromTarget", params: { sessionId: "S1" } })
 
       // Only S1's pending commands fail and only S1's subscribers end.
-      assert.strictEqual((yield* Fiber.join(s1PendingA)).sessionId, "S1")
-      assert.strictEqual((yield* Fiber.join(s1PendingB)).sessionId, "S1")
-      assert.deepStrictEqual(yield* Stream.runCollect(s1MethodSub), [])
-      assert.deepStrictEqual(yield* Stream.runCollect(s1WildcardSub), [])
+      Assert.strictEquals((yield* Fiber.join(s1PendingA)).sessionId, "S1")
+      Assert.strictEquals((yield* Fiber.join(s1PendingB)).sessionId, "S1")
+      Assert.equals(yield* Stream.runCollect(s1MethodSub), [])
+      Assert.equals(yield* Stream.runCollect(s1WildcardSub), [])
 
       // Root and S2 pending commands resolve cleanly.
       yield* harness.push({ id: rootReq.id, result: {} })
       yield* harness.push({ id: s2Req.id, sessionId: "S2", result: { frameId: "F-S2" } })
       yield* Fiber.join(rootPending)
-      assert.deepStrictEqual(yield* Fiber.join(s2Pending), { frameId: "F-S2" })
+      Assert.equals(yield* Fiber.join(s2Pending), { frameId: "F-S2" })
 
       // Root, allSessions, and S2 subscribers continue receiving events.
       yield* harness.push({ method: "Page.loadEventFired", params: { timestamp: 1 } })
       yield* harness.push({ method: "Page.loadEventFired", sessionId: "S2", params: { timestamp: 2 } })
 
-      assert.strictEqual((yield* Stream.runCollect(Stream.take(rootSub, 1)))[0].params.timestamp, 1)
-      assert.strictEqual((yield* Stream.runCollect(Stream.take(s2MethodSub, 1)))[0].params.timestamp, 2)
-      assert.strictEqual((yield* Stream.runCollect(Stream.take(s2WildcardSub, 1)))[0].params.timestamp, 2)
+      Assert.strictEquals((yield* Stream.runCollect(Stream.take(rootSub, 1)))[0].params.timestamp, 1)
+      Assert.strictEquals((yield* Stream.runCollect(Stream.take(s2MethodSub, 1)))[0].params.timestamp, 2)
+      Assert.strictEquals((yield* Stream.runCollect(Stream.take(s2WildcardSub, 1)))[0].params.timestamp, 2)
       // allSub received Target.detachedFromTarget + root event + S2 event.
-      assert.strictEqual((yield* Stream.runCollect(Stream.take(allSub, 3))).length, 3)
+      Assert.strictEquals((yield* Stream.runCollect(Stream.take(allSub, 3))).length, 3)
 
       // Transport protocol error fails remaining subscribers across all three routing groups.
       yield* harness.push("{invalid")
@@ -525,9 +526,9 @@ describe("CdpClient", () => {
       yield* expectReason("ProtocolError")(Stream.runCollect(allSub))
       yield* expectReason("ProtocolError")(Stream.runCollect(s2MethodSub))
       yield* expectReason("ProtocolError")(Stream.runCollect(s2WildcardSub))
-    }))
+    })),
 
-  it.effect("dispatches events without linear scaling across 500 unrelated session subscribers", () =>
+  Spec.test("dispatches events without linear scaling across 500 unrelated session subscribers", () =>
     Effect.gen(function*() {
       const eventCount = 5_000
       const frames = Array.from(
@@ -574,7 +575,7 @@ describe("CdpClient", () => {
       samples500.sort((a, b) => a - b)
 
       const ratio = samples500[1] / samples10[1]
-      assert.isBelow(
+      Assert.lessThan(
         ratio,
         2.0,
         `Expected O(1) CDP event dispatch at 500 vs 10 subscribers, got ${ratio.toFixed(2)}x (${
@@ -582,4 +583,4 @@ describe("CdpClient", () => {
         }ms vs ${samples10[1].toFixed(1)}ms)`
       )
     }))
-})
+])

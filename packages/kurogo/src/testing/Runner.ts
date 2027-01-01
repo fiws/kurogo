@@ -68,12 +68,10 @@ import type * as Stdio from "effect/Stdio"
 import * as Stream from "effect/Stream"
 import type * as Terminal from "effect/Terminal"
 import type * as Types from "effect/Types"
-import * as HtmlReporter from "./HtmlReporter.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
 import * as Planner from "./internal/planner.ts"
 import * as Protocol from "./internal/protocol.ts"
-import * as WorkerRuntime from "./internal/worker.ts"
 import type * as PlayFixture from "./PlayFixture.ts"
 import * as Reporter from "./Reporter.ts"
 import type * as Spec from "./Spec.ts"
@@ -871,6 +869,7 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
     // Clear worker env vars before running so any subsequent Runner.runCli call
     // in the same process does not try to reconnect to a finished coordinator.
     clearWorkerEnv()
+    const WorkerRuntime = yield* Effect.promise(() => import("./internal/worker.ts"))
     yield* WorkerRuntime.runWorker<RPlatform>(Planner.getPlanInternal(runPlan), { env: workerEnv })
     return {
       passed: 0,
@@ -954,6 +953,7 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
         `Flag "--html" requires FileSystem and Path services (provide NodeServices.layer).`
       )
     } else {
+      const HtmlReporter = yield* Effect.promise(() => import("./HtmlReporter.ts"))
       const templateCheck = yield* HtmlReporter.loadTemplateHtml().pipe(
         Effect.provideService(FileSystem.FileSystem, fsOpt.value),
         Effect.provideService(Path.Path, pathOpt.value),

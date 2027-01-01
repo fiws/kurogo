@@ -1,7 +1,8 @@
-import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
+import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import { Browser, Locator, Page } from "kurogo"
+import { Fixture, Spec } from "kurogo/testing"
 import {
   expectBrowserReason,
   getLocatorOp,
@@ -16,11 +17,11 @@ import {
 const interruptAndAssert = Effect.fnUntraced(function*<A, E>(fiber: Fiber.Fiber<A, E>) {
   yield* Fiber.interrupt(fiber)
   const exit = yield* Fiber.await(fiber)
-  assert.isTrue(Exit.hasInterrupts(exit))
+  Assert.isTrue(Exit.hasInterrupts(exit))
 })
 
-describe("Mid-flight fiber interruption", () => {
-  it.effect("CDP: cleans up context and target when interrupted mid-flight during creation RPCs", () =>
+export default Spec.suite("Mid-flight fiber interruption", [
+  Spec.test("CDP: cleans up context and target when interrupted mid-flight during creation RPCs", () =>
     Effect.gen(function*() {
       const createCtxSent = yield* Deferred.make<HeldCdpReply>()
       const createTargetSent = yield* Deferred.make<HeldCdpReply>()
@@ -58,7 +59,7 @@ describe("Mid-flight fiber interruption", () => {
 
         // Browser replies after interruption -> context must still be disposed
         heldCtx.respond({ browserContextId: "ctx-leaked" })
-        assert.strictEqual(yield* Deferred.await(disposeCtxSent), "ctx-leaked")
+        Assert.strictEquals(yield* Deferred.await(disposeCtxSent), "ctx-leaked")
 
         // 2. Interrupt ctx.newPage while Target.createTarget is in-flight
         yield* Effect.scoped(
@@ -70,13 +71,13 @@ describe("Mid-flight fiber interruption", () => {
 
             // Browser replies after interruption -> target must still be closed
             heldTarget.respond({ targetId: "target-leaked" })
-            assert.strictEqual(yield* Deferred.await(closeTargetSent), "target-leaked")
+            Assert.strictEquals(yield* Deferred.await(closeTargetSent), "target-leaked")
           })
         )
       }).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("CDP: cleans up target and context immediately when browser.newPage is interrupted during page setup", () =>
+  Spec.test("CDP: cleans up target and context immediately when browser.newPage is interrupted during page setup", () =>
     Effect.gen(function*() {
       const uaSent = yield* Deferred.make<HeldCdpReply>()
 
@@ -97,19 +98,19 @@ describe("Mid-flight fiber interruption", () => {
         const cmdsBeforeScopeExit = yield* mock.sentCommands
         const closes = cmdsBeforeScopeExit.filter((c) => c.method === "Target.closeTarget")
         const disposes = cmdsBeforeScopeExit.filter((c) => c.method === "Target.disposeBrowserContext")
-        assert.strictEqual(closes.length, 1)
-        assert.strictEqual(disposes.length, 1)
+        Assert.strictEquals(closes.length, 1)
+        Assert.strictEquals(disposes.length, 1)
       }).pipe(Effect.provide(mock.layer))
 
       // Outer scope close must not double-close target-1
       const allCmds = yield* mock.sentCommands
-      assert.strictEqual(
+      Assert.strictEquals(
         allCmds.filter((c) => c.method === "Target.closeTarget" && c.params?.targetId === "target-1").length,
         1
       )
-    }))
+    })),
 
-  it.effect("BiDi: cleans up userContext and browsingContext when interrupted mid-flight during creation and setup", () =>
+  Spec.test("BiDi: cleans up userContext and browsingContext when interrupted mid-flight during creation and setup", () =>
     Effect.gen(function*() {
       const createUcSent = yield* Deferred.make<HeldBidiReply>()
       const createTabSent = yield* Deferred.make<HeldBidiReply>()
@@ -151,7 +152,7 @@ describe("Mid-flight fiber interruption", () => {
         yield* interruptAndAssert(ucFiber)
 
         heldUc.respond({ userContext: "uc-leaked" })
-        assert.strictEqual(yield* Deferred.await(removeUcSent), "uc-leaked")
+        Assert.strictEquals(yield* Deferred.await(removeUcSent), "uc-leaked")
 
         // 2. Interrupt ctx.newPage while browsingContext.create is in-flight
         yield* Effect.scoped(
@@ -163,7 +164,7 @@ describe("Mid-flight fiber interruption", () => {
             yield* interruptAndAssert(tabFiber)
 
             heldTab.respond({ context: "ctx-leaked", userContext: ctxId })
-            assert.strictEqual(yield* Deferred.await(closeTabSent), "ctx-leaked")
+            Assert.strictEquals(yield* Deferred.await(closeTabSent), "ctx-leaked")
           })
         )
 
@@ -175,12 +176,12 @@ describe("Mid-flight fiber interruption", () => {
         yield* interruptAndAssert(pageFiber)
 
         const cmdsBeforeExit = yield* mock.sentCommands
-        assert.isAtLeast(cmdsBeforeExit.filter((c) => c.method === "browsingContext.close").length, 2)
-        assert.isAtLeast(cmdsBeforeExit.filter((c) => c.method === "browser.removeUserContext").length, 2)
+        Assert.greaterThanOrEqualTo(cmdsBeforeExit.filter((c) => c.method === "browsingContext.close").length, 2)
+        Assert.greaterThanOrEqualTo(cmdsBeforeExit.filter((c) => c.method === "browser.removeUserContext").length, 2)
       }).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("CDP: sends Page.stopLoading when main-frame goto, reload, goBack, or timed-out goto is interrupted, but not for child frames", () =>
+  Spec.test("CDP: sends Page.stopLoading when main-frame goto, reload, goBack, or timed-out goto is interrupted, but not for child frames", () =>
     Effect.gen(function*() {
       const navSent = yield* Deferred.make<HeldCdpReply>()
       const reloadSent = yield* Deferred.make<HeldCdpReply>()
@@ -253,7 +254,7 @@ describe("Mid-flight fiber interruption", () => {
         const gotoFiber = yield* page.goto("https://slow.test").pipe(Effect.forkChild)
         yield* Deferred.await(navSent)
         yield* interruptAndAssert(gotoFiber)
-        assert.strictEqual(yield* stopLoadingCount(), 1)
+        Assert.strictEquals(yield* stopLoadingCount(), 1)
 
         // 2. Main-frame goto timed out while waiting for load lifecycle event
         const timeoutFiber = yield* page.goto("https://timeout.test").pipe(
@@ -263,30 +264,30 @@ describe("Mid-flight fiber interruption", () => {
         )
         yield* TestClock.adjust("100 millis")
         yield* Fiber.join(timeoutFiber)
-        assert.strictEqual(yield* stopLoadingCount(), 2)
+        Assert.strictEquals(yield* stopLoadingCount(), 2)
 
         // 3. reload interrupted mid-flight
         const reloadFiber = yield* page.reload().pipe(Effect.forkChild)
         yield* Deferred.await(reloadSent)
         yield* interruptAndAssert(reloadFiber)
-        assert.strictEqual(yield* stopLoadingCount(), 3)
+        Assert.strictEquals(yield* stopLoadingCount(), 3)
 
         // 4. goBack interrupted mid-flight
         const backFiber = yield* page.goBack().pipe(Effect.forkChild)
         yield* Deferred.await(historySent)
         yield* interruptAndAssert(backFiber)
-        assert.strictEqual(yield* stopLoadingCount(), 4)
+        Assert.strictEquals(yield* stopLoadingCount(), 4)
 
         // 5. Child-frame goto interrupted must NOT call page-wide Page.stopLoading
         const child = yield* page.childFrame(0)
         const childFiber = yield* child.goto("https://child.test").pipe(Effect.forkChild)
         yield* Deferred.await(childNavSent)
         yield* interruptAndAssert(childFiber)
-        assert.strictEqual(yield* stopLoadingCount(), 4)
+        Assert.strictEquals(yield* stopLoadingCount(), 4)
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    }))
+    })).pipe(Spec.provide(Fixture.testClock())),
 
-  it.effect("CDP: interrupts locator polling and releases remote handles on mid-flight evaluate interruption", () =>
+  Spec.test("CDP: interrupts locator polling and releases remote handles on mid-flight evaluate interruption", () =>
     Effect.gen(function*() {
       const pollEvalStarted = yield* Deferred.make<void>()
       const pollFilesStarted = yield* Deferred.make<void>()
@@ -365,12 +366,12 @@ describe("Mid-flight fiber interruption", () => {
         const releasedIds = cmds
           .filter((c) => c.method === "Runtime.releaseObject")
           .map((c) => c.params?.objectId)
-        assert.include(releasedIds, "el-handle-1")
-        assert.include(releasedIds, "global-1")
+        Assert.contains(releasedIds, "el-handle-1")
+        Assert.contains(releasedIds, "global-1")
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("BiDi: interrupts locator polling and disowns remote element handles on mid-flight evaluate interruption", () =>
+  Spec.test("BiDi: interrupts locator polling and disowns remote element handles on mid-flight evaluate interruption", () =>
     Effect.gen(function*() {
       const pollStarted = yield* Deferred.make<void>()
       const elEvalSent = yield* Deferred.make<HeldBidiReply>()
@@ -426,12 +427,12 @@ describe("Mid-flight fiber interruption", () => {
 
         const cmds = yield* mock.sentCommands
         const disown = cmds.find((c) => c.method === "script.disown")
-        assert.isDefined(disown)
-        assert.deepStrictEqual(disown?.params.handles, ["bidi-el-1"])
+        Assert.defined(disown)
+        Assert.equals(disown?.params.handles, ["bidi-el-1"])
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("CDP: releases pressed keys, mouse buttons, and screenshot background override when interrupted mid-flight", () =>
+  Spec.test("CDP: releases pressed keys, mouse buttons, and screenshot background override when interrupted mid-flight", () =>
     Effect.gen(function*() {
       const keyDownSent = yield* Deferred.make<void>()
       const mouseDownSent = yield* Deferred.make<void>()
@@ -485,24 +486,24 @@ describe("Mid-flight fiber interruption", () => {
 
         // Subsequent screenshot succeeds immediately (proves semaphore permit was released)
         const png = yield* page.screenshot()
-        assert.isAbove(png.byteLength, 0)
+        Assert.greaterThan(png.byteLength, 0)
 
         const cmds = yield* mock.sentCommands
-        assert.strictEqual(
+        Assert.strictEquals(
           cmds.filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyUp").length,
           1
         )
-        assert.strictEqual(
+        Assert.strictEquals(
           cmds.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params?.type === "mouseReleased").length,
           2
         )
         const bgOverrides = cmds.filter((c) => c.method === "Emulation.setDefaultBackgroundColorOverride")
-        assert.strictEqual(bgOverrides.length, 2)
-        assert.deepStrictEqual(bgOverrides[1].params, {})
+        Assert.strictEquals(bgOverrides.length, 2)
+        Assert.equals(bgOverrides[1].params, {})
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("CDP: releases keyboard.withHeld, keyboard.shortcut modifiers, and mouse.withButtonDown on interrupt", () =>
+  Spec.test("CDP: releases keyboard.withHeld, keyboard.shortcut modifiers, and mouse.withButtonDown on interrupt", () =>
     Effect.gen(function*() {
       const shiftDownSent = yield* Deferred.make<void>()
       const rightMouseDownSent = yield* Deferred.make<void>()
@@ -562,8 +563,8 @@ describe("Mid-flight fiber interruption", () => {
         const keyUps = cmds
           .filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type === "keyUp")
           .map((c) => c.params?.key)
-        assert.deepStrictEqual(keyUps, ["Shift", "A", "Shift", "Control"])
-        assert.strictEqual(
+        Assert.equals(keyUps, ["Shift", "A", "Shift", "Control"])
+        Assert.strictEquals(
           cmds.filter(
             (c) =>
               c.method === "Input.dispatchMouseEvent" && c.params?.type === "mouseReleased" &&
@@ -572,9 +573,9 @@ describe("Mid-flight fiber interruption", () => {
           1
         )
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("CDP: page.withPopup cleans up late-arriving popup on trigger interrupt and closes popup on handler interrupt", () =>
+  Spec.test("CDP: page.withPopup cleans up late-arriving popup on trigger interrupt and closes popup on handler interrupt", () =>
     Effect.gen(function*() {
       const popupClosed = yield* Deferred.make<string>()
       const handlerStarted = yield* Deferred.make<void>()
@@ -617,13 +618,13 @@ describe("Mid-flight fiber interruption", () => {
               }
             })
             const observed = yield* Stream.runHead(observer)
-            assert.isTrue(Option.isSome(observed))
+            Assert.isTrue(Option.isSome(observed))
           })
         )
         yield* interruptAndAssert(lateFiber)
 
         // The popup acquired during the interrupted trigger must be closed without leaking an open target
-        assert.strictEqual(yield* Deferred.await(popupClosed), "popup-late")
+        Assert.strictEquals(yield* Deferred.await(popupClosed), "popup-late")
 
         // 2. Interrupt page.withPopup while handler is running -> popup must close immediately
         const handlerFiber = yield* page.withPopup(
@@ -646,11 +647,11 @@ describe("Mid-flight fiber interruption", () => {
 
         yield* Deferred.await(handlerStarted)
         yield* interruptAndAssert(handlerFiber)
-        assert.strictEqual(yield* Deferred.await(secondPopupClosed), "popup-handler")
+        Assert.strictEquals(yield* Deferred.await(secondPopupClosed), "popup-handler")
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("CDP: page.expectEvent cancels cleanly on trigger failure and on fiber interruption", () =>
+  Spec.test("CDP: page.expectEvent cancels cleanly on trigger failure and on fiber interruption", () =>
     Effect.gen(function*() {
       const mock = yield* makeControllableCdpBrowser()
 
@@ -663,7 +664,7 @@ describe("Mid-flight fiber interruption", () => {
         const err = yield* page.expectEvent(Effect.fail("trigger-failed"), "console").pipe(
           Effect.flip
         )
-        assert.strictEqual(err, "trigger-failed")
+        Assert.strictEquals(err, "trigger-failed")
 
         // 2. Interrupting page.expectEvent while awaiting a matching event exits cleanly without hanging
         const triggerRan = yield* Deferred.make<void>()
@@ -685,9 +686,9 @@ describe("Mid-flight fiber interruption", () => {
         yield* Deferred.await(predicateObserved)
         yield* interruptAndAssert(waitFiber)
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("BiDi: stops delayed typing and releases keys, pointer buttons, and modifiers when interrupted mid-flight", () =>
+  Spec.test("BiDi: stops delayed typing and releases keys, pointer buttons, and modifiers when interrupted mid-flight", () =>
     Effect.gen(function*() {
       const typeKeyDownSent = yield* Deferred.make<void>()
       const clickDownSent = yield* Deferred.make<void>()
@@ -758,12 +759,12 @@ describe("Mid-flight fiber interruption", () => {
           )
 
         // "a" was pressed and released; "b" was never typed
-        assert.isDefined(inputSteps.find((s) => s.type === "keyUp" && s.value === "a"))
-        assert.isUndefined(inputSteps.find((s) => s.type === "keyDown" && s.value === "b"))
+        Assert.defined(inputSteps.find((s) => s.type === "keyUp" && s.value === "a"))
+        Assert.isUndefined(inputSteps.find((s) => s.type === "keyDown" && s.value === "b"))
 
         // Pointer button and Shift modifier (\uE008) were both released
-        assert.isDefined(inputSteps.find((s) => s.type === "pointerUp"))
-        assert.isDefined(inputSteps.find((s) => s.type === "keyUp" && s.value === "\uE008"))
+        Assert.defined(inputSteps.find((s) => s.type === "pointerUp"))
+        Assert.defined(inputSteps.find((s) => s.type === "keyUp" && s.value === "\uE008"))
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
-})
+])

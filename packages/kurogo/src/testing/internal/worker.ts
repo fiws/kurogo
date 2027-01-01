@@ -12,11 +12,9 @@ import * as FileSystem from "effect/FileSystem"
 import * as Predicate from "effect/Predicate"
 import * as Pull from "effect/Pull"
 import * as Queue from "effect/Queue"
-import * as RpcClient from "effect/rpc/RpcClient"
-import * as RpcClientError from "effect/rpc/RpcClientError"
 import type * as RpcGroup from "effect/rpc/RpcGroup"
 import type * as RpcMessage from "effect/rpc/RpcMessage"
-import * as RpcSerialization from "effect/rpc/RpcSerialization"
+import type * as RpcSerialization from "effect/rpc/RpcSerialization"
 import * as Schedule from "effect/Schedule"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
@@ -74,6 +72,12 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
 ): Effect.fn.Return<void, never, RPlatform> {
   const workerEnv = options?.env ?? Protocol.readWorkerEnv()
   if (workerEnv === undefined) return
+
+  // Clear worker env vars in real OS worker processes so nested Runner.runCli calls
+  // or child kurogo invocations inside tests do not reconnect to this worker's coordinator.
+  if (options?.transport === undefined) {
+    Protocol.clearWorkerEnv()
+  }
 
   const basePlatformContext = yield* Effect.context<RPlatform>()
   const liveClock = yield* Clock.Clock
@@ -291,12 +295,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         return
       }
 
-      const readySent = yield* sendSafe({ _tag: "Ready", ok: true })
-      if (!readySent) {
-        yield* Fiber.interrupt(readerFiber)
-        return
-      }
-
       const indexed = Scheduler.indexPlanFixtures(plannedRun.plannedTests)
       const inlineIds = indexed.inlineIds
       let inlineCounter = indexed.inlineCount
@@ -338,7 +336,10 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
       const artifactsRoot = init.options.artifactsDir ?? plan.artifactsDir
       const defaultTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultTeardownTimeout))
       const effectiveConcurrency = init.options.concurrency ?? plan.defaultConcurrency
-      const workerConcurrencySemaphore = Semaphore.makeUnsafe(Math.max(1, effectiveConcurrency))
+      const finiteConcurrency = Number.isFinite(effectiveConcurrency)
+        ? Math.max(1, Math.floor(effectiveConcurrency))
+        : Number.MAX_SAFE_INTEGER
+      const workerConcurrencySemaphore = Semaphore.makeUnsafe(finiteConcurrency)
       const crossWorkerPermitSet = new Set(init.crossWorkerPermitKeys)
 
       const testById = new Map<string, Planner.PlannedTest>()
@@ -592,6 +593,14 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
           scope: Scope.Scope,
           effectiveServices: Context.Context<unknown>
         ) {
+          // Lazy-load effect/rpc modules only when Fixture.globalRpc is used.
+          const [RpcClient, RpcClientError, RpcSerialization] = yield* Effect.promise(() =>
+            Promise.all([
+              import("effect/rpc/RpcClient"),
+              import("effect/rpc/RpcClientError"),
+              import("effect/rpc/RpcSerialization")
+            ])
+          )
           const channelId = ++nextRpcChannelId
           const serialization = RpcSerialization.ndjson
           const sendParser = serialization.makeUnsafe()
@@ -1107,24 +1116,63 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         }
       })
 
-      // Main pull-based work loop
-      while (true) {
-        if (shuttingDown || disconnected) break
-        const requested = yield* sendSafe({ _tag: "RequestWork" })
-        if (!requested) break
-        const next = yield* Queue.take(workQueue)
-        if (next._tag === "Shutdown") break
+      // Main pull-based work loop: cap unit prefetch depth at 2 so I/O-bound single-test
+      // units stay pipelined without draining the coordinator queue upfront (multi-test
+      // suites still run inner tests concurrently up to workerConcurrencySemaphore).
+      const maxInFlight = Math.min(2, finiteConcurrency)
 
-        const unitTeardownBudgetMs = computeUnitTeardownBudgetMs(next)
-        const unitFiber = yield* Effect.forkDetach(executeWorkUnit(next))
-        const unitRace = yield* Effect.raceFirst(
-          Effect.as(Fiber.join(unitFiber), "Done" as const),
-          Effect.as(Deferred.await(shutdownDeferred), "Shutdown" as const)
-        )
-        if (unitRace === "Shutdown") {
-          yield* Stores.interruptWithLiveTimeout(unitFiber, liveClock, unitTeardownBudgetMs)
-          break
+      // Send initial RequestWork permits BEFORE Ready so that when the coordinator observes
+      // all workers Ready, every worker is already registered in readyWorkers and receives
+      // top-priority work fairly without starving the last-ready worker.
+      for (let i = 0; i < maxInFlight; i++) {
+        const requested = yield* sendSafe({ _tag: "RequestWork" })
+        if (!requested) {
+          yield* Fiber.interrupt(readerFiber)
+          return
         }
+      }
+      const readySent = yield* sendSafe({ _tag: "Ready", ok: true })
+      if (!readySent) {
+        yield* Fiber.interrupt(readerFiber)
+        return
+      }
+
+      const pullSlotLoop = Effect.gen(function*() {
+        let needRequest = false
+        while (true) {
+          if (shuttingDown || disconnected) break
+          if (needRequest) {
+            const requested = yield* sendSafe({ _tag: "RequestWork" })
+            if (!requested) break
+          }
+          needRequest = true
+          const next = yield* Effect.raceFirst(
+            Queue.take(workQueue),
+            Effect.as(Deferred.await(shutdownDeferred), { _tag: "Shutdown" as const })
+          )
+          if (next._tag === "Shutdown") break
+
+          const unitTeardownBudgetMs = computeUnitTeardownBudgetMs(next)
+          const unitFiber = yield* Effect.forkDetach(executeWorkUnit(next))
+          const unitRace = yield* Effect.raceFirst(
+            Effect.as(Fiber.join(unitFiber), "Done" as const),
+            Effect.as(Deferred.await(shutdownDeferred), "Shutdown" as const)
+          )
+          if (unitRace === "Shutdown") {
+            yield* Stores.interruptWithLiveTimeout(unitFiber, liveClock, unitTeardownBudgetMs)
+            break
+          }
+        }
+      })
+
+      if (maxInFlight === 1) {
+        yield* pullSlotLoop
+      } else {
+        yield* Effect.forEach(
+          Array.from({ length: maxInFlight }, (_, idx) => idx),
+          () => pullSlotLoop,
+          { concurrency: "unbounded", discard: true }
+        )
       }
 
       // Strict LIFO shutdown of all remaining worker stores BEFORE acknowledging Shutdown

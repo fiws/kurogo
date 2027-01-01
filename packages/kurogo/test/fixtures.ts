@@ -1,7 +1,7 @@
-import { assert } from "@effect/vitest"
 import { ByteSize, Cause, type Duration, Effect, FileSystem, Layer, Option, Queue, Ref, Sink, Stream } from "effect"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Socket from "effect/socket/Socket"
+import * as Assert from "effect/testing/Assert"
 import { BrowserError } from "kurogo"
 import { BidiClient, type BidiError, BidiTransport } from "kurogo/bidi"
 import { Chromium, Firefox } from "kurogo/browsers"
@@ -499,10 +499,10 @@ export const makeMockChildProcessHandle = (options?: {
 export const expectBrowserReason =
   <Tag extends BrowserError.BrowserErrorReason["_tag"]>(tag: Tag) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.map(Effect.flip(effect), (error) => {
-      assert.instanceOf(error, BrowserError.BrowserError)
-      assert.isTrue(BrowserError.isBrowserError(error))
-      assert.isTrue(BrowserError.isBrowserErrorReason(error.reason))
-      assert.strictEqual(error.reason._tag, tag)
+      Assert.instanceOf(error, BrowserError.BrowserError)
+      Assert.isTrue(BrowserError.isBrowserError(error))
+      Assert.isTrue(BrowserError.isBrowserErrorReason(error.reason))
+      Assert.strictEquals(error.reason._tag, tag)
       return error.reason as Extract<BrowserError.BrowserErrorReason, { _tag: Tag }>
     })
 
@@ -540,7 +540,7 @@ export const getLocatorOpArgs = (params: Record<string, unknown> | undefined): R
 
 export const expectAssertionError = (u: unknown): Expect.AssertionError => {
   if (!Expect.isAssertionError(u)) {
-    return assert.fail(`expected Expect.AssertionError, received: ${String(u)}`)
+    return Assert.fail(`expected Expect.AssertionError, received: ${String(u)}`)
   }
   return u
 }

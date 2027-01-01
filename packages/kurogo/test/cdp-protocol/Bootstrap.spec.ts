@@ -5,16 +5,17 @@
  * bumping `devtools-protocol`.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it } from "@effect/vitest"
 import * as Generator from "@kurogo/cdp-generator/Generator"
 import * as Protocol from "@kurogo/cdp-generator/Protocol"
 import { Effect, FileSystem, Path, Result } from "effect"
+import * as Assert from "effect/testing/Assert"
+import { Spec } from "kurogo/testing"
 import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
 
-describe("CDP protocol bootstrap", () => {
-  it.effect("checked-in protocol modules match cdpgen output for pinned devtools-protocol", () =>
+export default Spec.suite("CDP protocol bootstrap", [
+  Spec.test("checked-in protocol modules match cdpgen output for pinned devtools-protocol", () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -36,15 +37,15 @@ describe("CDP protocol bootstrap", () => {
 
       const actualEntries = (yield* fs.readDirectory(srcDir)).filter((name) => name.endsWith(".ts")).sort()
       const expectedEntries = generated.map((file) => file.name).sort()
-      assert.deepStrictEqual(actualEntries, expectedEntries)
+      Assert.equals(actualEntries, expectedEntries)
 
       for (const file of generated) {
         const current = yield* fs.readFileString(path.join(srcDir, file.name))
-        assert.strictEqual(
+        Assert.strictEquals(
           current,
           file.content,
           `${file.name} is out of date; run pnpm codegen:cdp`
         )
       }
     }).pipe(Effect.provide(NodeServices.layer)))
-})
+])
