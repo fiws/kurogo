@@ -67,7 +67,7 @@ export type DemoEvent =
   | { readonly _tag: "ConsoleLogged"; readonly text: string }
   | { readonly _tag: "WaitingForStep"; readonly nextLabel: string; readonly line: number | null }
 
-export const DEMO_VIEWPORT = { width: 540, height: 380 } as const
+export const DEMO_VIEWPORT = { width: 520, height: 350 } as const
 
 const WASM_FILES = ["tinybrowser.core.wasm", "tinybrowser.core2.wasm", "tinybrowser.core3.wasm"] as const
 const TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgAAAAAgAB4iG8MwAAAABJRU5ErkJggg=="

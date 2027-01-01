@@ -170,7 +170,9 @@ input {
 .drawer-body::-webkit-scrollbar,
 .table-wrap::-webkit-scrollbar,
 .link-preview-scroll::-webkit-scrollbar,
-.link-preview-sig-pre::-webkit-scrollbar {
+.link-preview-sig-pre::-webkit-scrollbar,
+.demo-code-scroll::-webkit-scrollbar,
+.demo-inspector-body::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
@@ -182,7 +184,9 @@ input {
 .drawer-body::-webkit-scrollbar-track,
 .table-wrap::-webkit-scrollbar-track,
 .link-preview-scroll::-webkit-scrollbar-track,
-.link-preview-sig-pre::-webkit-scrollbar-track {
+.link-preview-sig-pre::-webkit-scrollbar-track,
+.demo-code-scroll::-webkit-scrollbar-track,
+.demo-inspector-body::-webkit-scrollbar-track {
   background: transparent;
 }
 
@@ -193,7 +197,9 @@ input {
 .drawer-body::-webkit-scrollbar-thumb,
 .table-wrap::-webkit-scrollbar-thumb,
 .link-preview-scroll::-webkit-scrollbar-thumb,
-.link-preview-sig-pre::-webkit-scrollbar-thumb {
+.link-preview-sig-pre::-webkit-scrollbar-thumb,
+.demo-code-scroll::-webkit-scrollbar-thumb,
+.demo-inspector-body::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
 }
@@ -205,7 +211,9 @@ input {
 .drawer-body::-webkit-scrollbar-thumb:hover,
 .table-wrap::-webkit-scrollbar-thumb:hover,
 .link-preview-scroll::-webkit-scrollbar-thumb:hover,
-.link-preview-sig-pre::-webkit-scrollbar-thumb:hover {
+.link-preview-sig-pre::-webkit-scrollbar-thumb:hover,
+.demo-code-scroll::-webkit-scrollbar-thumb:hover,
+.demo-inspector-body::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
 }
 
@@ -216,7 +224,9 @@ input {
 .drawer-body::-webkit-scrollbar-button,
 .table-wrap::-webkit-scrollbar-button,
 .link-preview-scroll::-webkit-scrollbar-button,
-.link-preview-sig-pre::-webkit-scrollbar-button {
+.link-preview-sig-pre::-webkit-scrollbar-button,
+.demo-code-scroll::-webkit-scrollbar-button,
+.demo-inspector-body::-webkit-scrollbar-button {
   display: none;
   width: 0;
   height: 0;
@@ -227,7 +237,9 @@ input {
 .code-pre::-webkit-scrollbar-corner,
 .search-results-wrap::-webkit-scrollbar-corner,
 .link-preview-scroll::-webkit-scrollbar-corner,
-.link-preview-sig-pre::-webkit-scrollbar-corner {
+.link-preview-sig-pre::-webkit-scrollbar-corner,
+.demo-code-scroll::-webkit-scrollbar-corner,
+.demo-inspector-body::-webkit-scrollbar-corner {
   background: transparent;
 }
 
@@ -239,7 +251,9 @@ input {
   .drawer-body,
   .table-wrap,
   .link-preview-scroll,
-  .link-preview-sig-pre {
+  .link-preview-sig-pre,
+  .demo-code-scroll,
+  .demo-inspector-body {
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
@@ -1939,12 +1953,24 @@ html[data-theme="dark"] .demo-btn-danger {
   color: var(--text);
 }
 
+.demo-btn-outline {
+  background: var(--bg);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.demo-btn-outline:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
 .demo-btn-icon {
   width: 30px;
   padding: 0;
 }
 
-/* Split layout: side-by-side on desktop */
+/* Split layout: side-by-side on playground, stacked on landing page */
 .demo-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1955,7 +1981,7 @@ html[data-theme="dark"] .demo-btn-danger {
 }
 
 .demo-card.is-embedded .demo-split {
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .demo-pane {
@@ -1964,9 +1990,12 @@ html[data-theme="dark"] .demo-btn-danger {
   flex-direction: column;
 }
 
-.demo-card.is-full .demo-code-pane,
-.demo-card.is-embedded .demo-code-pane {
+.demo-card.is-full .demo-code-pane {
   border-right: 1px solid var(--border-subtle);
+}
+
+.demo-card.is-embedded .demo-code-pane {
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .demo-pane-header {
@@ -2035,7 +2064,7 @@ html[data-theme="dark"] .demo-btn-danger {
 }
 
 .demo-card.is-embedded .demo-code-scroll {
-  height: 312px;
+  height: 324px;
 }
 
 .demo-card.is-full .demo-code-scroll {
@@ -2216,6 +2245,26 @@ html[data-theme="dark"] .tok-fn {
 }
 
 /* Browser Preview Chrome */
+.demo-preview-canvas {
+  padding: 14px 16px;
+  background: var(--bg-subtle);
+}
+
+.demo-preview-frame {
+  width: 100%;
+  max-width: 522px;
+  margin: 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  overflow: hidden;
+  box-shadow: 0 2px 10px rgba(9, 9, 11, 0.04);
+}
+
+html[data-theme="dark"] .demo-preview-frame {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+
 .demo-browser-chrome {
   display: flex;
   align-items: center;
@@ -2223,6 +2272,13 @@ html[data-theme="dark"] .tok-fn {
   height: 36px;
   padding: 6px 12px 0;
   background: var(--bg);
+}
+
+.demo-card.is-embedded .demo-browser-chrome {
+  height: 32px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
 }
 
 .demo-browser-dots {
@@ -2253,6 +2309,12 @@ html[data-theme="dark"] .tok-fn {
   white-space: nowrap;
 }
 
+.demo-card.is-embedded .demo-url-bar {
+  height: 20px;
+  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+}
+
 .demo-url-scheme {
   color: var(--text-faint);
 }
@@ -2268,16 +2330,12 @@ html[data-theme="dark"] .tok-fn {
 
 .demo-viewport-wrap {
   position: relative;
-  height: 332px;
+  width: 100%;
   background: var(--bg);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.demo-card.is-embedded .demo-viewport-wrap {
-  height: 312px;
 }
 
 .demo-embedded-error {
@@ -2296,11 +2354,13 @@ html[data-theme="dark"] .tok-fn {
   overflow-wrap: anywhere;
 }
 
-.demo-wasm-stage {
+.demo-wasm-stage,
+.demo-iframe-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 540 / 380;
+  aspect-ratio: 520 / 350;
   max-height: 100%;
+  overflow: hidden;
   background: var(--bg);
 }
 
@@ -2334,11 +2394,16 @@ html[data-theme="dark"] .tok-fn {
 }
 
 .demo-iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: block;
-  width: 100%;
-  height: 100%;
+  width: 520px;
+  height: 350px;
   border: 0;
   background: var(--bg);
+  transform-origin: top left;
+  transform: scale(var(--demo-scale, 1));
 }
 
 /* BiDi Wire Inspector Log */
@@ -3344,21 +3409,12 @@ body:not(:has(.link-preview-popup[data-open]))
 }
 
 @media (max-width: 720px) {
-  .demo-card.is-embedded .demo-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .demo-card.is-embedded .demo-code-pane {
-    border-right: 0;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
   .demo-card.is-embedded .demo-code-scroll {
     height: 240px;
   }
 
-  .demo-card.is-embedded .demo-viewport-wrap {
-    height: 300px;
+  .demo-preview-canvas {
+    padding: 10px;
   }
 }
 

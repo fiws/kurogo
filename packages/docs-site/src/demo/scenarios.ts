@@ -25,12 +25,6 @@ const visibleCards = Locator.testId("product-card").pipe(
   Locator.and(Locator.css(":not([hidden])"))
 )
 
-const Product = Schema.Struct({
-  name: Schema.String,
-  price: Schema.Int
-})
-const Catalog = Schema.Array(Product)
-
 const program = Effect.gen(function*() {
   const page = yield* Page.Page
 
@@ -51,14 +45,28 @@ const program = Effect.gen(function*() {
   const cart = yield* page.innerText(cartCount)
   const status = yield* page.innerText(statusBanner)
 
-  const products = yield* page.evaluateAll(visibleCards, Catalog, (cards) =>
-    cards.map((card) => ({
-      name: card.getAttribute("data-name") ?? "",
-      price: Number((card.textContent ?? "").match(/\\$(\\d+)/)?.[1] ?? 0)
-    }))
+  const Product = Schema.Struct({
+    name: Schema.String,
+    price: Schema.Int
+  })
+  const Catalog = Schema.Array(Product)
+  const products = yield* page.evaluateAll(
+    visibleCards,
+    Catalog,
+    (cards) =>
+      cards.map((card) => ({
+        name: card.getAttribute("data-name") ?? "",
+        price: Number((card.textContent ?? "").match(/\\$(\\d+)/)?.[1] ?? 0)
+      }))
   )
 
-  yield* Console.log({ title, visibleCards: cardCount, cartCount: cart, status, products })
+  yield* Console.log({
+    title,
+    visibleCards: cardCount,
+    cartCount: cart,
+    status,
+    products
+  })
 })`
   },
   {
@@ -68,6 +76,7 @@ const program = Effect.gen(function*() {
     appId: "shop",
     code: `const syncButton = Locator.role("button", { name: "Sync catalog" })
 const syncedItems = Locator.testId("synced-items")
+const bannerStatus = Locator.css("#banner-status")
 const placeOrder = Locator.role("button", { name: "Place order" })
 const statusBanner = Locator.role("status")
 
@@ -88,11 +97,14 @@ const program = Effect.scoped(
 
     yield* page.click(syncButton)
     yield* Expect.text(page, syncedItems, /alpha/)
-    yield* Expect.text(page, Locator.css("#banner-status"), "banner.png: blocked")
+    yield* Expect.text(page, bannerStatus, "banner.png: blocked")
 
     yield* page.click(placeOrder)
     yield* Expect.text(page, statusBanner, "Order ord_mock_99 confirmed")
-    yield* Console.log({ synced: ["alpha", "beta", "gamma"], orderId: "ord_mock_99" })
+    yield* Console.log({
+      synced: ["alpha", "beta", "gamma"],
+      orderId: "ord_mock_99"
+    })
   })
 )`
   },
@@ -106,6 +118,7 @@ const program = Effect.scoped(
   Locator.find(Locator.role("button", { name: "Add to cart" }))
 )
 const submitButton = Locator.role("button", { name: "Place order" })
+const placingButton = Locator.role("button", { name: "Placing order..." })
 const statusBanner = Locator.role("status")
 
 const CreateOrder = Network.define("CreateOrder", {
@@ -125,7 +138,7 @@ const program = Effect.scoped(
 
     yield* play.click(addKurogo)
     yield* play.click(submitButton)
-    yield* play.expect(Locator.role("button", { name: "Placing order..." })).toBeDisabled()
+    yield* play.expect(placingButton).toBeDisabled()
 
     const req = yield* play.network.expectExact(CreateOrder)
     yield* Console.log({ heldMethod: req.method, heldUrl: req.url })
@@ -191,28 +204,39 @@ const program = Effect.gen(function*() {
   })
 
   // 2. Locate product cards natively via BiDi locateNodes
-  const { nodes } = yield* TinyBrowser.send(page, Bidi.BrowsingContext.locateNodes, {
-    context,
-    locator: { type: "css", value: '[data-testid="product-card"]' }
-  })
+  const { nodes } = yield* TinyBrowser.send(
+    page,
+    Bidi.BrowsingContext.locateNodes,
+    {
+      context,
+      locator: { type: "css", value: '[data-testid="product-card"]' }
+    }
+  )
 
-  // 3. Highlight the first card and click its button via its BiDi sharedId
+  // 3. Highlight the first card and click its button via sharedId
   const firstCard = nodes[0]
-  const clicked = yield* TinyBrowser.send(page, Bidi.Script.callFunction, {
-    target: { context },
-    functionDeclaration: \`(card) => {
-      card.style.borderColor = "#3b5bdb"
-      card.style.boxShadow = "0 0 0 2px rgba(59, 91, 219, 0.25)"
-      card.querySelector("button").click()
-      return document.querySelector('[data-testid="cart-count"]').textContent
-    }\`,
-    arguments: [{ sharedId: firstCard.sharedId }],
-    awaitPromise: false
-  })
+  const clicked = yield* TinyBrowser.send(
+    page,
+    Bidi.Script.callFunction,
+    {
+      target: { context },
+      functionDeclaration: \`(card) => {
+        card.style.borderColor = "#3b5bdb"
+        card.style.boxShadow = "0 0 0 2px rgba(59, 91, 219, 0.25)"
+        card.querySelector("button").click()
+        const el = document.querySelector('[data-testid="cart-count"]')
+        return el.textContent
+      }\`,
+      arguments: [{ sharedId: firstCard.sharedId }],
+      awaitPromise: false
+    }
+  )
 
-  const { cookies } = yield* TinyBrowser.send(page, Bidi.Storage.getCookies, {
-    partition: { type: "context", context }
-  })
+  const { cookies } = yield* TinyBrowser.send(
+    page,
+    Bidi.Storage.getCookies,
+    { partition: { type: "context", context } }
+  )
   yield* Console.log({
     locatedCards: nodes.length,
     cartCount: clicked.type === "success" ? clicked.result.value : null,

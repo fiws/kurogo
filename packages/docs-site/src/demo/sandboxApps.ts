@@ -52,10 +52,11 @@ const SHARED_STYLES = `
 
   body {
     margin: 0;
-    padding: 14px;
+    padding: 12px 14px;
+    overflow: hidden;
     font-family: sans-serif;
     font-size: 13px;
-    line-height: 1.45;
+    line-height: 1.4;
     background: var(--bg);
     color: var(--text);
   }
@@ -68,7 +69,7 @@ const SHARED_STYLES = `
   .app-shell {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .app-header {
@@ -76,7 +77,6 @@ const SHARED_STYLES = `
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding-bottom: 2px;
   }
 
   .app-title {
@@ -129,13 +129,35 @@ const SHARED_STYLES = `
     justify-content: center;
     height: 28px;
     padding: 0 10px;
-    border: 0;
+    border: 1px solid transparent;
     border-radius: 6px;
     background: var(--muted);
     color: var(--text);
     font-size: 12px;
     font-weight: 600;
     white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .btn-outline {
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-2);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .btn-subtle {
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--text-2);
+    font-size: 11px;
+    font-weight: 500;
   }
 
   .btn-primary {
@@ -148,7 +170,13 @@ const SHARED_STYLES = `
   }
 
   .btn-danger {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    background: transparent;
     color: var(--red);
+    font-size: 11.5px;
+    font-weight: 500;
   }
 
   .btn:disabled {
@@ -156,12 +184,14 @@ const SHARED_STYLES = `
   }
 
   .status-banner {
-    padding: 7px 10px;
+    padding: 6px 10px;
     border-radius: 6px;
     background: var(--muted);
     font-size: 12px;
     color: var(--text-2);
-    min-height: 32px;
+    min-height: 30px;
+    display: flex;
+    align-items: center;
   }
 
   .status-banner.is-success {
@@ -187,14 +217,14 @@ const SHOP_HTML = `<!doctype html>
       .product-list {
         display: flex;
         flex-direction: column;
-        gap: 7px;
+        gap: 6px;
       }
       .product-card {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 8px 10px;
+        padding: 7px 10px;
         border: 1px solid transparent;
         border-radius: 7px;
         background: var(--surface);
@@ -203,7 +233,7 @@ const SHOP_HTML = `<!doctype html>
         display: none;
       }
       .product-name {
-        font-weight: 700;
+        font-weight: 650;
         font-size: 12.5px;
         color: var(--text);
       }
@@ -216,18 +246,23 @@ const SHOP_HTML = `<!doctype html>
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding: 6px 10px;
+        padding: 5px 9px;
         border-radius: 6px;
         background: var(--muted);
         font-size: 11px;
         color: var(--text-2);
+      }
+      .banner-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
       }
       .checkout-bar {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding-top: 2px;
       }
       .feed-tag {
         display: inline-block;
@@ -262,10 +297,7 @@ const SHOP_HTML = `<!doctype html>
           <h1 class="app-title">Kurogo Store</h1>
           <span class="promo-badge" id="promo-badge" data-testid="promo-badge" hidden></span>
         </div>
-        <div class="row">
-          <button type="button" class="btn" id="sync-btn">Sync catalog</button>
-          <span class="badge">Cart <strong data-testid="cart-count">0</strong></span>
-        </div>
+        <span class="badge">Cart <strong data-testid="cart-count">0</strong></span>
       </header>
 
       <div class="row">
@@ -281,7 +313,10 @@ const SHOP_HTML = `<!doctype html>
 
       <div class="banner-strip" data-testid="catalog-feed">
         <span id="feed-label">Catalog: local seed (3 items)</span>
-        <span id="banner-status" class="app-subtitle">banner.png: idle</span>
+        <div class="banner-actions">
+          <span id="banner-status" class="app-subtitle">banner.png: idle</span>
+          <button type="button" class="btn btn-subtle" id="sync-btn">Sync catalog</button>
+        </div>
       </div>
 
       <div class="product-list" id="product-list">
@@ -290,21 +325,21 @@ const SHOP_HTML = `<!doctype html>
             <div class="product-name">Effect Core Handbook</div>
             <div class="product-meta">Structured concurrency &amp; layers · $28</div>
           </div>
-          <button type="button" class="btn">Add to cart</button>
+          <button type="button" class="btn btn-outline">Add to cart</button>
         </article>
         <article class="product-card" data-testid="product-card" data-name="Kurogo Field Guide">
           <div>
             <div class="product-name">Kurogo Field Guide</div>
             <div class="product-meta">CDP &amp; WebDriver BiDi patterns · $20</div>
           </div>
-          <button type="button" class="btn">Add to cart</button>
+          <button type="button" class="btn btn-outline">Add to cart</button>
         </article>
         <article class="product-card" data-testid="product-card" data-name="Typed Streams Mug">
           <div>
             <div class="product-name">Typed Streams Mug</div>
             <div class="product-meta">Ceramic 12oz matte black · $16</div>
           </div>
-          <button type="button" class="btn">Add to cart</button>
+          <button type="button" class="btn btn-outline">Add to cart</button>
         </article>
       </div>
 

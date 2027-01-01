@@ -273,14 +273,20 @@ const createScrollLineStream = (scrollId: string, line: number): Stream.Stream<D
     })
   )
 
-const createThemeSyncStream = (iframeId: string): Stream.Stream<DemoMsg> =>
+const createPreviewSyncStream = (iframeId: string, stageId: string): Stream.Stream<DemoMsg> =>
   Stream.callback<DemoMsg>(() =>
     Effect.gen(function*() {
       if (typeof document === "undefined") return
-      const sync = () => {
+      const syncTheme = () => {
         const el = document.getElementById(iframeId)
         if (el instanceof HTMLIFrameElement) {
           syncIframeTheme(el)
+        }
+      }
+      const syncScale = () => {
+        const stage = document.getElementById(stageId)
+        if (stage && stage.clientWidth > 0) {
+          stage.style.setProperty("--demo-scale", `${stage.clientWidth / DEMO_VIEWPORT.width}`)
         }
       }
       const onLoad = (event: Event) => {
@@ -288,14 +294,24 @@ const createThemeSyncStream = (iframeId: string): Stream.Stream<DemoMsg> =>
           syncIframeTheme(event.target)
         }
       }
-      sync()
+      syncTheme()
+      syncScale()
       document.addEventListener("load", onLoad, true)
-      const observer = new MutationObserver(sync)
-      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+      const themeObserver = new MutationObserver(syncTheme)
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+      let resizeObserver: ResizeObserver | null = null
+      if (typeof ResizeObserver !== "undefined") {
+        const stage = document.getElementById(stageId)
+        if (stage) {
+          resizeObserver = new ResizeObserver(syncScale)
+          resizeObserver.observe(stage)
+        }
+      }
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           document.removeEventListener("load", onLoad, true)
-          observer.disconnect()
+          themeObserver.disconnect()
+          resizeObserver?.disconnect()
         })
       )
     })
@@ -533,6 +549,7 @@ export const InteractiveDemo = Html.component({
   },
   subscriptions: ({ model, props }) => {
     const iframeId = `${props.instanceId}-iframe`
+    const stageId = `${props.instanceId}-stage`
     const scrollId = `${props.instanceId}-code-scroll`
     const scenario = getScenarioById(model.scenarioId)
     const app = SANDBOX_APPS[scenario.appId]
@@ -540,7 +557,7 @@ export const InteractiveDemo = Html.component({
       Subscription.make(
         "demo-theme",
         [props.instanceId, scenario.appId, model.screenshotUrl === null ? "preview" : "wasm"],
-        () => createThemeSyncStream(iframeId)
+        () => createPreviewSyncStream(iframeId, stageId)
       )
     ]
     if (model.activeLine !== null) {
@@ -574,6 +591,7 @@ export const InteractiveDemo = Html.component({
     const scenario = getScenarioById(model.scenarioId)
     const app = SANDBOX_APPS[scenario.appId]
     const iframeId = `${h.props.instanceId}-iframe`
+    const stageId = `${h.props.instanceId}-stage`
     const scrollId = `${h.props.instanceId}-code-scroll`
     const isModified = model.code !== scenario.code
     const isEmbedded = h.props.variant === "embedded"
@@ -611,7 +629,7 @@ export const InteractiveDemo = Html.component({
               .on("click", DemoMessage.ClickedStop())
               .children(StopIcon(h, 11), "Stop"),
             h.button
-              .class("demo-btn")
+              .class("demo-btn demo-btn-outline")
               .attrs({
                 type: "button",
                 ...(model.status !== "paused" ? { disabled: "" } : {}),
@@ -653,7 +671,7 @@ export const InteractiveDemo = Html.component({
             .on("click", DemoMessage.ClickedRun())
             .children(PlayIcon(h, 11), "Run"),
           h.button
-            .class("demo-btn")
+            .class("demo-btn demo-btn-outline")
             .attrs({
               type: "button",
               title: "Step through one line at a time"
@@ -791,11 +809,10 @@ export const InteractiveDemo = Html.component({
               )
             )
           ),
-          // Right: Live browser viewport (+ Inspector in full mode)
+          // Preview: Live browser viewport (+ Inspector in full mode)
           h.div.class("demo-pane demo-preview-pane").children(
-            isEmbedded
-              ? undefined
-              : h.div.class("demo-browser-chrome").children(
+            (() => {
+              const browserChrome = h.div.class("demo-browser-chrome").children(
                 h.div.class("demo-browser-dots").attr("aria-hidden", "true").children(
                   h.span.class("demo-dot"),
                   h.span.class("demo-dot"),
@@ -806,59 +823,67 @@ export const InteractiveDemo = Html.component({
                   h.span.class("demo-url-host").children("demo.kurogo.dev"),
                   h.span.class("demo-url-path").children(shortUrlPath(app.url))
                 )
-              ),
-            h.div.class("demo-viewport-wrap").children(
-              model.screenshotUrl
-                ? h.div.class("demo-wasm-stage").children(
-                  h.img
-                    .class("demo-wasm-frame")
-                    .attrs({
-                      src: model.screenshotUrl,
-                      alt: `${app.title} live preview`
-                    }),
-                  model.highlight
-                    ? h.div.class("demo-overlay").attr("aria-hidden", "true").children(
-                      ...model.highlight.rects.map((rect, idx) =>
-                        h.div
-                          .class(`demo-hl-box is-${model.highlight!.kind}`)
-                          .style({
-                            left: pct(rect.x, DEMO_VIEWPORT.width),
-                            top: pct(rect.y, DEMO_VIEWPORT.height),
-                            width: pct(rect.width, DEMO_VIEWPORT.width),
-                            height: pct(rect.height, DEMO_VIEWPORT.height)
-                          })
-                          .children(
-                            idx === 0
-                              ? h.span
-                                .class(`demo-hl-label is-${model.highlight!.kind}`)
-                                .children(model.highlight!.label)
-                              : undefined
-                          )
-                      ),
-                      model.highlight.clickPoint
-                        ? h.div
-                          .class("demo-click-pulse")
-                          .style({
-                            left: pct(model.highlight.clickPoint.x, DEMO_VIEWPORT.width),
-                            top: pct(model.highlight.clickPoint.y, DEMO_VIEWPORT.height)
-                          })
-                        : undefined
-                    )
-                    : undefined
+              )
+              const viewport = h.div.class("demo-viewport-wrap").children(
+                model.screenshotUrl
+                  ? h.div.class("demo-wasm-stage").children(
+                    h.img
+                      .class("demo-wasm-frame")
+                      .attrs({
+                        src: model.screenshotUrl,
+                        alt: `${app.title} live preview`
+                      }),
+                    model.highlight
+                      ? h.div.class("demo-overlay").attr("aria-hidden", "true").children(
+                        ...model.highlight.rects.map((rect, idx) =>
+                          h.div
+                            .class(`demo-hl-box is-${model.highlight!.kind}`)
+                            .style({
+                              left: pct(rect.x, DEMO_VIEWPORT.width),
+                              top: pct(rect.y, DEMO_VIEWPORT.height),
+                              width: pct(rect.width, DEMO_VIEWPORT.width),
+                              height: pct(rect.height, DEMO_VIEWPORT.height)
+                            })
+                            .children(
+                              idx === 0
+                                ? h.span
+                                  .class(`demo-hl-label is-${model.highlight!.kind}`)
+                                  .children(model.highlight!.label)
+                                : undefined
+                            )
+                        ),
+                        model.highlight.clickPoint
+                          ? h.div
+                            .class("demo-click-pulse")
+                            .style({
+                              left: pct(model.highlight.clickPoint.x, DEMO_VIEWPORT.width),
+                              top: pct(model.highlight.clickPoint.y, DEMO_VIEWPORT.height)
+                            })
+                          : undefined
+                      )
+                      : undefined
+                  )
+                  : h.div.id(stageId).class("demo-iframe-stage").children(
+                    h.iframe
+                      .id(iframeId)
+                      .class("demo-iframe")
+                      .attrs({
+                        title: `${app.title} initial preview`,
+                        srcdoc: app.html
+                      })
+                  ),
+                model.status === "booting"
+                  ? h.div.class("demo-boot-overlay").children(
+                    h.span.class("demo-boot-pill").children("Loading browser…")
+                  )
+                  : undefined
+              )
+              return isEmbedded
+                ? h.div.class("demo-preview-canvas").children(
+                  h.div.class("demo-preview-frame").children(browserChrome, viewport)
                 )
-                : h.iframe
-                  .id(iframeId)
-                  .class("demo-iframe")
-                  .attrs({
-                    title: `${app.title} initial preview`,
-                    srcdoc: app.html
-                  }),
-              model.status === "booting"
-                ? h.div.class("demo-boot-overlay").children(
-                  h.span.class("demo-boot-pill").children("Loading browser…")
-                )
-                : undefined
-            ),
+                : [browserChrome, viewport]
+            })(),
             isEmbedded
               ? model.errorTitle
                 ? h.div.class("demo-embedded-error").children(
