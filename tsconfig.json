@@ -3,6 +3,7 @@
   "include": [],
   "references": [
     { "path": "tsconfig.packages.json" },
+    { "path": "packages/kurogo/browser-scripts" },
     { "path": "tsconfig.tests.json" }
   ]
 }

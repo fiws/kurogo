@@ -19,6 +19,8 @@ import { Chromium } from "kurogo/browsers"
 import { CdpError } from "kurogo/cdp"
 import {
   expectBrowserReason,
+  getLocatorOp,
+  getLocatorSpec,
   type HeldCdpReply,
   makeCdpFrameInfo,
   makeCdpFrameTree,
@@ -1092,16 +1094,15 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
-          const decl = String(cmd.params?.functionDeclaration ?? "")
-          const spec = (cmd.params?.arguments as Array<{ readonly value?: { readonly selector?: string } }> | undefined)
-            ?.[0]?.value
-          if (decl.includes("getBoundingClientRect")) {
+          const op = getLocatorOp(cmd.params)
+          const spec = getLocatorSpec(cmd.params)
+          if (op === "boundingBox") {
             const box = spec?.selector === "#source"
               ? { x: 10, y: 20, width: 40, height: 20 } // center: (30, 30)
               : { x: 200, y: 100, width: 60, height: 40 } // center: (230, 120)
             return { result: { result: { type: "object", value: { status: "ok", value: box } } } }
           }
-          if (decl.includes("scrollIntoView")) {
+          if (op === "scrollIntoView") {
             return { result: { result: { type: "object", value: { status: "ok", value: undefined } } } }
           }
         }
@@ -1407,10 +1408,10 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         }
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          if (decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          if (getLocatorOp(cmd.params) === "count") {
+            return { result: { result: { type: "number", value: 1 } } }
           }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "iframe-obj-1" } } }
           }
         }
@@ -2236,14 +2237,13 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
       let targetZero = false
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
-          const decl = String(cmd.params?.functionDeclaration ?? "")
-          const sel = (cmd.params?.arguments as Array<{ readonly value?: { readonly selector?: string } }> | undefined)
-            ?.[0]?.value?.selector
-          if (decl.includes("scrollIntoView")) {
+          const op = getLocatorOp(cmd.params)
+          const sel = getLocatorSpec(cmd.params)?.selector
+          if (op === "scrollIntoView") {
             trace.push(`scroll:${sel}`)
             return { result: { result: { type: "object", value: { status: "ok", value: undefined } } } }
           }
-          if (decl.includes("getBoundingClientRect")) {
+          if (op === "boundingBox") {
             trace.push(`box:${sel}`)
             if (sel === "#target" && targetZero) {
               return { result: { result: { type: "object", value: { status: "ok", value: null } } } }

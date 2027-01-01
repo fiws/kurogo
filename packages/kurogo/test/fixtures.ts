@@ -511,8 +511,31 @@ export const okNum = (value: number) => ({ result: { result: { type: "number", v
 export const okStr = (value: string) => ({ result: { result: { type: "string", value } } })
 
 export const probeBody = (decl: string): string => {
-  const idx = decl.lastIndexOf("const els = resolve(document, spec);")
+  const marker = "const els = __h.resolve(document, spec);"
+  const idx = decl.lastIndexOf(marker)
   return idx === -1 ? decl : decl.slice(idx)
+}
+
+export const getLocatorOp = (params: Record<string, unknown> | undefined): string | undefined => {
+  const decl = String(params?.functionDeclaration ?? "")
+  if (!decl.includes("__h.call(op, spec, args)")) return undefined
+  const args = params?.arguments as ReadonlyArray<{ readonly value?: unknown }> | undefined
+  const op = args?.[0]?.value
+  return typeof op === "string" ? op : undefined
+}
+
+export const getLocatorSpec = (params: Record<string, unknown> | undefined): Record<string, any> | undefined => {
+  const args = params?.arguments as ReadonlyArray<{ readonly value?: unknown }> | undefined
+  if (getLocatorOp(params) !== undefined) {
+    return args?.[1]?.value as Record<string, any> | undefined
+  }
+  return args?.[0]?.value as Record<string, any> | undefined
+}
+
+export const getLocatorOpArgs = (params: Record<string, unknown> | undefined): ReadonlyArray<any> => {
+  const args = params?.arguments as ReadonlyArray<{ readonly value?: unknown }> | undefined
+  const opArgs = args?.[2]?.value
+  return Array.isArray(opArgs) ? opArgs : []
 }
 
 export const expectAssertionError = (u: unknown): Expect.AssertionError => {

@@ -38,6 +38,36 @@ import * as BidiInput from "./input.ts"
 import * as BidiIntercept from "./intercept.ts"
 import * as BidiRuntime from "./runtime.ts"
 
+const collectFrameOffsets = (): ReadonlyArray<{
+  readonly win: Window | null
+  readonly x: number
+  readonly y: number
+}> => {
+  const frames: Array<HTMLIFrameElement | HTMLFrameElement> = []
+  const visit = (root: Document | ShadowRoot): void => {
+    const list = root.querySelectorAll("iframe, frame")
+    for (let i = 0; i < list.length; i++) {
+      frames.push(list[i] as HTMLIFrameElement | HTMLFrameElement)
+    }
+    const all = root.querySelectorAll("*")
+    for (let j = 0; j < all.length; j++) {
+      if (all[j].shadowRoot) visit(all[j].shadowRoot!)
+    }
+  }
+  visit(document)
+  return frames.map((f) => {
+    const r = f.getBoundingClientRect()
+    const cs = getComputedStyle(f)
+    return {
+      win: f.contentWindow,
+      x: r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0),
+      y: r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0)
+    }
+  })
+}
+
+const COLLECT_FRAME_OFFSETS_DECL = InternalJs.wrapFunctionDeclaration(collectFrameOffsets, "...args")
+
 const INCHES_TO_CM = 2.54
 const MAX_DETACHED_FRAMES = 512
 const MAX_RECENTLY_DETACHED_FRAMES = 128
@@ -472,27 +502,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
         if (parentId === undefined) break
         const res = yield* bidi.send(Script.callFunction, {
           target: { context: parentId },
-          functionDeclaration: `function() {
-            var frames = [];
-            var visit = function(root) {
-              var list = root.querySelectorAll("iframe, frame");
-              for (var i = 0; i < list.length; i++) frames.push(list[i]);
-              var all = root.querySelectorAll("*");
-              for (var j = 0; j < all.length; j++) {
-                if (all[j].shadowRoot) visit(all[j].shadowRoot);
-              }
-            };
-            visit(document);
-            return frames.map(function(f) {
-              var r = f.getBoundingClientRect();
-              var cs = getComputedStyle(f);
-              return {
-                win: f.contentWindow,
-                x: r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0),
-                y: r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0)
-              };
-            });
-          }`,
+          functionDeclaration: COLLECT_FRAME_OFFSETS_DECL,
           awaitPromise: false,
           serializationOptions: { maxObjectDepth: 3 }
         }).pipe(

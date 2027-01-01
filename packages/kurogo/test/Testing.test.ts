@@ -23,6 +23,8 @@ import { Dialogs, Expect, Network, Play } from "kurogo/testing"
 import {
   decodeBase64Utf8,
   expectAssertionError,
+  getLocatorOp,
+  getLocatorSpec,
   makeCdpDialogMock,
   makeCdpFrameInfo,
   makeCdpFrameTree,
@@ -81,8 +83,8 @@ describe("kurogo/testing", () => {
           if (cmd.method !== "Runtime.callFunctionOn") return undefined
           const decl = String(cmd.params?.functionDeclaration ?? "")
           const body = probeBody(decl)
-          const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-          const selector = args[0]?.value?.selector
+          const op = getLocatorOp(cmd.params)
+          const selector = getLocatorSpec(cmd.params)?.selector
 
           // Atomic visibility probe (Expect.visible / Expect.hidden)
           if (body.includes("anyVisible")) {
@@ -110,7 +112,7 @@ describe("kurogo/testing", () => {
           }
 
           // Locator.count (Expect.attached / Expect.detached / Expect.count)
-          if (decl.includes("return resolve(document, spec).length;")) {
+          if (op === "count") {
             if (selector === ".single") return okNum(1)
             if (selector === ".many") return okNum(3)
             if (selector === ".none") return okNum(0)
@@ -296,9 +298,8 @@ describe("kurogo/testing", () => {
           if (cmd.method !== "Runtime.callFunctionOn") return undefined
           const decl = String(cmd.params?.functionDeclaration ?? "")
           const body = probeBody(decl)
-          const args = (cmd.params?.arguments as Array<{ value?: unknown }>) ?? []
-          const spec = args[0]?.value as { selector?: string } | undefined
-          const selector = spec?.selector
+          const op = getLocatorOp(cmd.params)
+          const selector = getLocatorSpec(cmd.params)?.selector
 
           if (decl.includes("window.location.href")) {
             return okStr(urlValue)
@@ -307,7 +308,7 @@ describe("kurogo/testing", () => {
             return okStr(titleValue)
           }
           // Locator.allInnerTexts MUST be checked before probeInnerText
-          if (decl.includes("map((el) => el.innerText")) {
+          if (op === "allInnerTexts") {
             if (selector === ".items") return okObj(["  Alpha ", "Beta 2"])
             if (selector === ".empty-list") return okObj([])
             return okObj(["OnlyOne"])
@@ -330,6 +331,7 @@ describe("kurogo/testing", () => {
           }
           // probeAttribute
           if (body.includes("getAttribute(attrName)")) {
+            const args = (cmd.params?.arguments as Array<{ value?: unknown }>) ?? []
             const attrName = String(args[1]?.value ?? "")
             if (attrName === "class") {
               if (selector === ".no-class") return okObj({ status: "ok", value: null })
@@ -877,7 +879,7 @@ describe("kurogo/testing", () => {
           if (cmd.method === "Runtime.callFunctionOn") {
             const decl = String(cmd.params?.functionDeclaration ?? "")
             const body = probeBody(decl)
-            if (decl.includes("point: { x, y }")) {
+            if (getLocatorOp(cmd.params) === "actionPoint") {
               return okObj({ status: "ok", point: { x: 10, y: 10 } })
             }
             if (body.includes("__h.isDisabled(els[0])")) {
@@ -1649,12 +1651,12 @@ describe("kurogo/testing", () => {
           }
           if (cmd.method === "Runtime.callFunctionOn") {
             const decl = String(cmd.params?.functionDeclaration ?? "")
-            const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-            const selector = args[0]?.value?.selector
-            if (selector === "div.not-iframe" && decl.includes("return { count:")) {
-              return okObj({ count: 1 })
+            const op = getLocatorOp(cmd.params)
+            const selector = getLocatorSpec(cmd.params)?.selector
+            if (selector === "div.not-iframe" && op === "count") {
+              return okNum(1)
             }
-            if (selector === "div.not-iframe" && decl.includes("els.length === 1 ? els[0] : null")) {
+            if (selector === "div.not-iframe" && decl.includes("__h.resolveSingle(spec)")) {
               return { result: { result: { type: "object", objectId: "not-iframe-obj" } } }
             }
           }
@@ -1845,20 +1847,24 @@ describe("kurogo/testing", () => {
           }
           if (cmd.method === "Runtime.callFunctionOn") {
             const decl = String(cmd.params?.functionDeclaration ?? "")
-            const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-            const selector = args[0]?.value?.selector
-            if (selector === "iframe#outer" && decl.includes("return { count:")) return okObj({ count: 1 })
-            if (selector === "iframe#outer" && decl.includes("els.length === 1 ? els[0] : null")) {
+            const op = getLocatorOp(cmd.params)
+            const selector = getLocatorSpec(cmd.params)?.selector
+            if (selector === "iframe#outer" && op === "count") return okNum(1)
+            if (selector === "iframe#outer" && decl.includes("__h.resolveSingle(spec)")) {
               return { result: { result: { type: "object", objectId: "outer-iframe-obj" } } }
             }
-            if (selector === "iframe#inner" && decl.includes("return { count:")) return okObj({ count: 1 })
-            if (selector === "iframe#inner" && decl.includes("els.length === 1 ? els[0] : null")) {
+            if (selector === "iframe#inner" && op === "count") return okNum(1)
+            if (selector === "iframe#inner" && decl.includes("__h.resolveSingle(spec)")) {
               return { result: { result: { type: "object", objectId: "inner-iframe-obj" } } }
             }
-            if (cmd.params?.executionContextId === 101 && decl.includes("el.innerText ?? \"\"")) {
+            if (
+              cmd.params?.executionContextId === 101 && (op === "innerText" || probeBody(decl).includes("innerText"))
+            ) {
               return okObj({ status: "ok", value: "Outer Frame Text" })
             }
-            if (cmd.params?.executionContextId === 102 && decl.includes("el.innerText ?? \"\"")) {
+            if (
+              cmd.params?.executionContextId === 102 && (op === "innerText" || probeBody(decl).includes("innerText"))
+            ) {
               return okObj({ status: "ok", value: "Inner Frame Text" })
             }
           }
@@ -2028,8 +2034,7 @@ describe("kurogo/testing", () => {
             return { result: {} }
           }
           if (cmd.method === "Runtime.callFunctionOn") {
-            const decl = String(cmd.params?.functionDeclaration ?? "")
-            if (decl.includes("return resolve(document, spec).length;")) {
+            if (getLocatorOp(cmd.params) === "count") {
               return okNum(0)
             }
           }
@@ -2181,8 +2186,8 @@ describe("kurogo/testing", () => {
           if (cmd.method !== "Runtime.callFunctionOn") return undefined
           const decl = String(cmd.params?.functionDeclaration ?? "")
           const args = (cmd.params?.arguments as Array<{ value?: any }>) ?? []
-          if (decl.includes("point: { x, y }")) {
-            clickedSelectors.push(JSON.stringify(args[0]?.value ?? {}))
+          if (getLocatorOp(cmd.params) === "actionPoint") {
+            clickedSelectors.push(JSON.stringify(getLocatorSpec(cmd.params) ?? {}))
             return okObj({ status: "ok", point: { x: 10, y: 10 } })
           }
           if (decl.includes("plain-poll")) {
@@ -2247,7 +2252,7 @@ describe("kurogo/testing", () => {
       Effect.gen(function*() {
         const mock = yield* makeMockBrowser((cmd) =>
           cmd.method === "Runtime.callFunctionOn" &&
-            String(cmd.params?.functionDeclaration ?? "").includes("return resolve(document, spec).length;")
+            getLocatorOp(cmd.params) === "count"
             ? okNum(0)
             : undefined
         )
@@ -2369,7 +2374,7 @@ describe("kurogo/testing", () => {
           }
           if (
             cmd.method === "Runtime.callFunctionOn" &&
-            String(cmd.params?.functionDeclaration ?? "").includes("isContentEditable")
+            getLocatorOp(cmd.params) === "fill"
           ) {
             return okObj({ status: "ok" })
           }
@@ -2494,8 +2499,7 @@ describe("kurogo/testing", () => {
             return { result: { frameId: String(cmd.params?.frameId ?? "target-1"), loaderId: "hang-crash-loader" } }
           }
           if (cmd.method === "Runtime.callFunctionOn") {
-            const decl = String(cmd.params?.functionDeclaration ?? "")
-            if (decl.includes("return resolve(document, spec).length;")) {
+            if (getLocatorOp(cmd.params) === "count") {
               return okNum(0)
             }
           }
@@ -2739,8 +2743,7 @@ describe("kurogo/testing", () => {
       Effect.gen(function*() {
         const mock = yield* makeMockBrowser((cmd) => {
           if (cmd.method === "Runtime.callFunctionOn") {
-            const decl = String(cmd.params?.functionDeclaration ?? "")
-            if (decl.includes("return resolve(document, spec).length;")) {
+            if (getLocatorOp(cmd.params) === "count") {
               return okNum(0)
             }
           }
@@ -3821,11 +3824,11 @@ describe("kurogo/testing", () => {
           if (cmd.method === "Runtime.callFunctionOn") {
             const decl = String(cmd.params?.functionDeclaration ?? "")
             const ctxId = cmd.params?.executionContextId
-            const args = (cmd.params?.arguments as Array<{ value?: any }>) ?? []
-            const sel = String(args[0]?.value?.selector ?? "")
+            const op = getLocatorOp(cmd.params)
+            const sel = String(getLocatorSpec(cmd.params)?.selector ?? "")
             if (decl.includes("document.title")) return okStr("Host Page")
-            if (sel === "iframe.sub" && decl.includes("return { count:")) return okObj({ count: 1 })
-            if (sel === "iframe.sub" && decl.includes("els.length === 1 ? els[0] : null")) {
+            if (sel === "iframe.sub" && op === "count") return okNum(1)
+            if (sel === "iframe.sub" && decl.includes("__h.resolveSingle(spec)")) {
               return { result: { result: { type: "object", objectId: "iframe-node-1" } } }
             }
             if (sel === ".inner-only") {
@@ -3977,7 +3980,7 @@ describe("kurogo/testing", () => {
       Effect.gen(function*() {
         const mock = yield* makeCdpDialogMock((cmd) =>
           cmd.method === "Runtime.callFunctionOn" &&
-            String(cmd.params?.functionDeclaration ?? "").includes("point: { x, y }")
+            getLocatorOp(cmd.params) === "actionPoint"
             ? okObj({ status: "ok", point: { x: 10, y: 10 } })
             : undefined
         )
@@ -4142,7 +4145,9 @@ const mockPageOnlyLayer: Layer.Layer<Page.Page, BrowserError.BrowserError> = Lay
       if (cmd.method === "Runtime.callFunctionOn") {
         const decl = String(cmd.params?.functionDeclaration ?? "")
         if (decl.includes("document.title")) return okStr("Page Layer Play")
-        if (decl.includes("el.innerText ?? \"\"")) return okObj({ status: "ok", value: "Frame OK" })
+        if (getLocatorOp(cmd.params) === "innerText" || probeBody(decl).includes("innerText")) {
+          return okObj({ status: "ok", value: "Frame OK" })
+        }
       }
       return undefined
     }),
@@ -4196,9 +4201,9 @@ describe("Play cursor isolation and fatal-error consumption", () => {
           return { result: {} }
         }
         if (cmd.method === "Runtime.callFunctionOn") {
-          const decl = String(cmd.params?.functionDeclaration ?? "")
-          if (decl.includes("point: { x, y }")) return okObj({ status: "ok", point: { x: 10, y: 10 } })
-          if (decl.includes("el.checked")) return okObj({ status: "ok", value: true })
+          const op = getLocatorOp(cmd.params)
+          if (op === "actionPoint") return okObj({ status: "ok", point: { x: 10, y: 10 } })
+          if (op === "isChecked") return okObj({ status: "ok", value: true })
           return okObj({ status: "ok" })
         }
         return undefined

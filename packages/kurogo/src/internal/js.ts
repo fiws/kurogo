@@ -10,6 +10,7 @@ import type * as Frame from "../Frame.ts"
 import type * as InternalDrivers from "./drivers.ts"
 import * as InternalEncoding from "./encoding.ts"
 import * as InternalErrors from "./errors.ts"
+import * as BrowserScripts from "./generated/browserScripts.ts"
 
 const POLL_DELAYS: ReadonlyArray<Duration.Duration> = [
   Duration.millis(2),
@@ -335,99 +336,10 @@ export const makeWaitForUrl = (options: {
 
 const WAIT_FUNCTION_SLICE_MS = 1000
 
-/**
- * Shared browser-side `MutationObserver` + exponential-backoff polling helper
- * used by both locator auto-waiting (`internal/locator.ts`) and
- * `waitForFunction` (`makeWaitForFunction`).
- *
- * Uses unpatched native timers stored by `BrowserClock` when installed so paused
- * browser clocks never deadlock automation waits.
- *
- * @internal
- */
-export const DOM_WAIT_UNTIL_EXPR = `(checkFn, isReady = (v) => v !== undefined, sliceMs = 500) => {
-  const startWait = () => new Promise((resolvePromise, rejectPromise) => {
-    const __native = globalThis[Symbol.for("kurogo/clock/native")];
-    const _setTimeout = __native ? __native.setTimeout : setTimeout;
-    const _clearTimeout = __native ? __native.clearTimeout : clearTimeout;
-    const _perfNow = typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now.bind(performance)
-      : Date.now.bind(Date);
-    const nowMs = __native ? __native.performanceNow : _perfNow;
-    let done = false, checking = false, queued = false, mutTimer = null, pollTimer = null, obs = null, lastMutAt = 0, delay = 4;
-    const deadline = nowMs() + sliceMs;
-    const cleanup = () => {
-      done = true;
-      if (obs) { try { obs.disconnect(); } catch {} obs = null; }
-      if (mutTimer !== null) { _clearTimeout(mutTimer); mutTimer = null; }
-      if (pollTimer !== null) { _clearTimeout(pollTimer); pollTimer = null; }
-    };
-    const finish = (v) => { if (!done) { cleanup(); resolvePromise(v); } };
-    const fail = (e) => { if (!done) { cleanup(); rejectPromise(e); } };
-    const onMut = () => {
-      if (done || mutTimer !== null) return;
-      const now = nowMs();
-      if (now - lastMutAt >= 4) {
-        lastMutAt = now;
-        run();
-      } else {
-        mutTimer = _setTimeout(() => {
-          mutTimer = null;
-          lastMutAt = nowMs();
-          run();
-        }, 4);
-      }
-    };
-    const handleResult = (res) => {
-      checking = false;
-      if (done) return;
-      if (isReady(res)) { finish(res); return; }
-      if (nowMs() >= deadline) { finish(undefined); return; }
-      if (queued) { queued = false; onMut(); }
-    };
-    const run = () => {
-      if (done) return;
-      if (checking) { queued = true; return; }
-      checking = true;
-      let res;
-      try { res = checkFn(); } catch (e) { fail(e); return; }
-      if (res && typeof res.then === "function") {
-        res.then(handleResult, fail);
-      } else {
-        handleResult(res);
-      }
-    };
-    const schedulePoll = () => {
-      if (done) return;
-      const rem = deadline - nowMs();
-      if (rem <= 0) { finish(undefined); return; }
-      const wait = Math.min(delay, rem);
-      delay = Math.min(delay * 2, 50);
-      pollTimer = _setTimeout(() => {
-        pollTimer = null;
-        run();
-        if (!done) schedulePoll();
-      }, wait);
-    };
-    try {
-      if (typeof document !== "undefined" && typeof MutationObserver === "function") {
-        obs = new MutationObserver(onMut);
-        obs.observe(document, { attributes: true, childList: true, subtree: true, characterData: true });
-      }
-    } catch {}
-    schedulePoll();
-  });
-  const first = checkFn();
-  if (first && typeof first.then === "function") {
-    return first.then((v) => isReady(v) ? v : startWait());
-  }
-  return isReady(first) ? first : startWait();
-}`
-
 const wrapWaitForFunctionDeclaration = (
   fn: (...args: Array<any>) => unknown
 ): string =>
-  `function(...args) { ${BUNDLER_NAME_GUARD} const __fn = (${fn.toString()}); const __waitUntil = ${DOM_WAIT_UNTIL_EXPR}; return __waitUntil(() => __fn(...args), Boolean, ${WAIT_FUNCTION_SLICE_MS}); }`
+  `function(...args) { ${BUNDLER_NAME_GUARD} const __fn = (${fn.toString()}); const __waitUntil = ${BrowserScripts.DOM_WAIT_UNTIL_EXPR}; return __waitUntil(() => __fn(...args), Boolean, ${WAIT_FUNCTION_SLICE_MS}); }`
 
 /** @internal */
 export const makeWaitForFunction = (options: {

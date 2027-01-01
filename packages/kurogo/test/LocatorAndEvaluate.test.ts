@@ -3,7 +3,16 @@ import { Effect, Equal, Fiber, Hash, HashSet, Layer, Option, Redacted, Schema } 
 import * as TestClock from "effect/testing/TestClock"
 import { Browser, Locator, Page } from "kurogo"
 import { Chromium } from "kurogo/browsers"
-import { expectBrowserReason, makeCdpFrameTree, makeMockBrowser, okNum, okObj } from "./fixtures.ts"
+import {
+  expectBrowserReason,
+  getLocatorOp,
+  getLocatorOpArgs,
+  getLocatorSpec,
+  makeCdpFrameTree,
+  makeMockBrowser,
+  okNum,
+  okObj
+} from "./fixtures.ts"
 
 declare const __name: <T>(target: T, name: string) => T
 
@@ -178,10 +187,10 @@ describe("Locator & Evaluate", () => {
               }
             }
           }
-          if (decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          if (getLocatorOp(cmd.params) === "count") {
+            return okNum(1)
           }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "el-card-1" } } }
           }
           if (decl.includes("publishedAt")) {
@@ -342,9 +351,8 @@ describe("Locator & Evaluate", () => {
       let readyCalls = 0
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
-          const decl = String(cmd.params?.functionDeclaration ?? "")
-          const args = (cmd.params?.arguments as Array<{ value?: { _tag?: string; selector?: string } }>) ?? []
-          const spec = args[0]?.value
+          const op = getLocatorOp(cmd.params)
+          const spec = getLocatorSpec(cmd.params)
           if (spec?.selector === "article h1") {
             readyCalls++
             if (readyCalls === 1) {
@@ -364,7 +372,7 @@ describe("Locator & Evaluate", () => {
           if (spec?.selector === ".never-appears") {
             return { result: { result: { type: "object", value: { count: 0, visible: false } } } }
           }
-          if (spec?.selector === "div#readonly" && decl.includes("isContentEditable")) {
+          if (spec?.selector === "div#readonly" && op === "fill") {
             return { result: { result: { type: "object", value: { status: "not-editable" } } } }
           }
         }
@@ -454,34 +462,32 @@ describe("Locator & Evaluate", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const args = (cmd.params?.arguments as Array<{ value?: unknown }>) ?? []
-          if (decl.includes("point: { x, y }")) {
+          const op = getLocatorOp(cmd.params)
+          const spec = getLocatorSpec(cmd.params)
+          if (op === "actionPoint") {
             return { result: { result: { type: "object", value: { status: "ok", point: { x: 40, y: 20 } } } } }
           }
-          if (decl.includes("isContentEditable")) {
-            fillValues.push(args[1]?.value)
+          if (op === "fill") {
+            fillValues.push(getLocatorOpArgs(cmd.params)[0])
             return { result: { result: { type: "object", value: { status: "ok" } } } }
           }
-          if (decl.includes("option-not-found")) {
+          if (op === "selectOption") {
             return {
               result: {
                 result: { type: "object", value: { status: "ok", selected: ["de"] } }
               }
             }
           }
-          if (decl.includes("return resolve(document, spec).length;")) {
-            return { result: { result: { type: "number", value: 2 } } }
+          if (op === "count") {
+            return okNum(spec?.selector === "li" ? 2 : 1)
           }
-          if (decl.includes("el.innerText ?? \"\"")) {
+          if (op === "innerText") {
             return { result: { result: { type: "object", value: { status: "ok", value: "Hello" } } } }
           }
-          if (decl.includes("el.focus && el.focus()")) {
+          if (op === "focus") {
             return { result: { result: { type: "object", value: { status: "ok", value: undefined } } } }
           }
-          if (decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
-          }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "el-obj-1" } } }
           }
           if (decl.includes("not-multiple")) {
@@ -584,8 +590,7 @@ describe("Locator & Evaluate", () => {
       let attempts = 0
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
-          const args = (cmd.params?.arguments as Array<{ value?: { _tag?: string; selector?: string } }>) ?? []
-          const spec = args[0]?.value
+          const spec = getLocatorSpec(cmd.params)
           if (spec?.selector === "input#delayed") {
             attempts++
             if (attempts === 1) return { result: { result: { type: "object", value: { status: "none" } } } }
@@ -623,10 +628,11 @@ describe("Locator & Evaluate", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          if (decl.includes("scrollIntoView")) {
+          const op = getLocatorOp(cmd.params)
+          if (op === "scrollIntoView") {
             return { result: { result: { type: "object", value: { status: "ok", value: undefined } } } }
           }
-          if (decl.includes("r.width === 0 && r.height === 0")) {
+          if (op === "boundingBox") {
             return {
               result: {
                 result: {
@@ -636,10 +642,10 @@ describe("Locator & Evaluate", () => {
               }
             }
           }
-          if (decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          if (op === "count") {
+            return okNum(1)
           }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "el-guard-1" } } }
           }
           evalDecls.push(decl)
@@ -691,8 +697,8 @@ describe("Locator & Evaluate", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const args = (cmd.params?.arguments as Array<{ value?: { _tag?: string; selector?: string } }>) ?? []
-          const spec = args[0]?.value
+          const op = getLocatorOp(cmd.params)
+          const spec = getLocatorSpec(cmd.params)
 
           if (spec?._tag === "InFrame") {
             return {
@@ -705,7 +711,7 @@ describe("Locator & Evaluate", () => {
             }
           }
 
-          if (decl.includes("HTMLInputElement")) {
+          if (op === "fill") {
             fillDecl = decl
             if (spec?.selector === "input#ro") {
               readonlyAttempts++
@@ -718,12 +724,12 @@ describe("Locator & Evaluate", () => {
             }
           }
 
-          if (decl.includes("point: { x, y }")) {
+          if (op === "actionPoint") {
             clickDecl = decl
             return { result: { result: { type: "object", value: { status: "ok", point: { x: 1, y: 1 } } } } }
           }
 
-          if (decl.includes("option-not-found")) {
+          if (op === "selectOption") {
             if (spec?.selector === "select#async") {
               selectAttempts++
               return selectAttempts < 3
@@ -810,10 +816,20 @@ describe("Locator & Evaluate", () => {
           domDoc,
           mockWin,
           realmGlobal
-        ) as (spec: unknown, val: string, force: boolean) => { readonly value: { readonly status: string } }
-        assert.strictEqual(runFill({ _tag: "Css", selector: "input#disabled" }, "x", false).value.status, "disabled")
+        ) as (
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
+        ) => { readonly value: { readonly status: string } }
+        assert.strictEqual(
+          runFill("fill", { _tag: "Css", selector: "input#disabled" }, ["x", false]).value.status,
+          "disabled"
+        )
         assert.isFalse(disabledInput.state.scrolled)
-        assert.strictEqual(runFill({ _tag: "Css", selector: "input#enabled" }, "hello", false).value.status, "ok")
+        assert.strictEqual(
+          runFill("fill", { _tag: "Css", selector: "input#enabled" }, ["hello", false]).value.status,
+          "ok"
+        )
         assert.isTrue(enabledInput.state.scrolled)
         assert.deepStrictEqual(nativeSetterCalls, ["hello"])
 
@@ -822,20 +838,22 @@ describe("Locator & Evaluate", () => {
           mockWin,
           realmGlobal
         ) as (
+          op: string,
           spec: unknown,
-          force: boolean,
-          requireEnabled: boolean,
-          pos: null,
-          toTop: boolean
+          args: ReadonlyArray<unknown>
         ) => {
           readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
         }
         assert.strictEqual(
-          runClick({ _tag: "Css", selector: "button#disabled" }, false, true, null, true).value.status,
+          runClick("actionPoint", { _tag: "Css", selector: "button#disabled" }, [false, true, null, true]).value.status,
           "disabled"
         )
         assert.isFalse(disabledBtn.state.scrolled)
-        const clickOk = runClick({ _tag: "Css", selector: "button#enabled" }, false, true, null, true).value
+        const clickOk = runClick(
+          "actionPoint",
+          { _tag: "Css", selector: "button#enabled" },
+          [false, true, null, true]
+        ).value
         assert.strictEqual(clickOk.status, "ok")
         assert.isTrue(enabledBtn.state.scrolled)
         assert.deepStrictEqual(clickOk.point, { x: 30, y: 30 })
@@ -879,8 +897,7 @@ describe("Locator & Evaluate", () => {
           if (capturedHelperDecl === "") {
             capturedHelperDecl = String(cmd.params?.functionDeclaration ?? "")
           }
-          const args = (cmd.params?.arguments as Array<{ value?: unknown }>) ?? []
-          capturedSpecs.push(args[0]?.value)
+          capturedSpecs.push(getLocatorSpec(cmd.params))
           return { result: { result: { type: "number", value: 1 } } }
         }
         return undefined
@@ -1028,14 +1045,19 @@ describe("Locator & Evaluate", () => {
         nodeType: 9,
         querySelectorAll: (sel: string) => sel.includes("input") ? [makeMockInput("hidden"), makeMockInput("text")] : []
       }
-      const helperKey = Symbol.for("__kurogo_locator_v2")
+      const helperKey = Symbol.for("__kurogo_locator_v3")
       try {
         delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
         const countInDoc = new Function("document", `return (${capturedHelperDecl})`)(mockDoc) as (
-          spec: unknown
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
         ) => number
-        assert.strictEqual(countInDoc({ _tag: "Role", role: "textbox" }), 1)
-        assert.strictEqual(countInDoc({ _tag: "Role", role: "textbox", options: { includeHidden: true } }), 1)
+        assert.strictEqual(countInDoc("count", { _tag: "Role", role: "textbox" }, []), 1)
+        assert.strictEqual(
+          countInDoc("count", { _tag: "Role", role: "textbox", options: { includeHidden: true } }, []),
+          1
+        )
       } finally {
         delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
       }
@@ -1092,13 +1114,13 @@ describe("Locator & Evaluate", () => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
           const execCtx = cmd.params?.executionContextId
-          const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-          const selector = args[0]?.value?.selector
+          const op = getLocatorOp(cmd.params)
+          const selector = getLocatorSpec(cmd.params)?.selector
 
-          if (decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          if (op === "count") {
+            return okNum(1)
           }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             if (selector === "iframe#outer") {
               return { result: { result: { type: "object", objectId: "obj-iframe-outer" } } }
             }
@@ -1106,7 +1128,7 @@ describe("Locator & Evaluate", () => {
               return { result: { result: { type: "object", objectId: "obj-iframe-inner" } } }
             }
           }
-          if (decl.includes("el.innerText ?? \"\"")) {
+          if (op === "innerText") {
             const label = execCtx === 20 ? "inner-text" : execCtx === 10 ? "outer-text" : "main-text"
             return { result: { result: { type: "object", value: { status: "ok", value: label } } } }
           }
@@ -1426,25 +1448,39 @@ describe("Locator & Evaluate", () => {
           querySelectorAll: (sel: string) => sel === ".item" ? [{ innerText: "Hello" }] : []
         }
         const coldRes = (new Function("document", "globalThis", `return (${seenDecls[1]})`)(itemDoc, {}) as (
-          spec: unknown
-        ) => { readonly miss?: boolean })({ _tag: "Css", selector: ".item" })
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
+        ) => { readonly miss?: boolean })("innerText", { _tag: "Css", selector: ".item" }, [])
         assert.isTrue(coldRes.miss)
         const primedGlobal: Record<PropertyKey, unknown> = {}
         const firstRes = (new Function("document", "globalThis", `return (${seenDecls[0]})`)(itemDoc, primedGlobal) as (
-          spec: unknown
-        ) => { readonly ok?: boolean; readonly value?: { readonly status: string; readonly value: string } })({
-          _tag: "Css",
-          selector: ".item"
-        })
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
+        ) => { readonly ok?: boolean; readonly value?: { readonly status: string; readonly value: string } })(
+          "innerText",
+          {
+            _tag: "Css",
+            selector: ".item"
+          },
+          []
+        )
         assert.isTrue(firstRes.ok)
         assert.deepStrictEqual(firstRes.value, { status: "ok", value: "Hello" })
         const cachedRes =
           (new Function("document", "globalThis", `return (${seenDecls[1]})`)(itemDoc, primedGlobal) as (
-            spec: unknown
-          ) => { readonly ok?: boolean; readonly value?: { readonly status: string; readonly value: string } })({
-            _tag: "Css",
-            selector: ".item"
-          })
+            op: string,
+            spec: unknown,
+            args: ReadonlyArray<unknown>
+          ) => { readonly ok?: boolean; readonly value?: { readonly status: string; readonly value: string } })(
+            "innerText",
+            {
+              _tag: "Css",
+              selector: ".item"
+            },
+            []
+          )
         assert.isTrue(cachedRes.ok)
         assert.deepStrictEqual(cachedRes.value, { status: "ok", value: "Hello" })
 
@@ -1624,7 +1660,7 @@ describe("Locator & Evaluate", () => {
           const args = ((cmd.params?.arguments as Array<{ value?: unknown }>) ?? []).map((a) => a.value)
           const realm = execCtx === 20 ? "inner" : execCtx === 10 ? "outer" : "main"
 
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             const spec = args[0] as { readonly selector?: string } | undefined
             if (spec?.selector === "#outer") return { result: { result: { type: "object", objectId: "obj-outer" } } }
             if (spec?.selector === "#inner") return { result: { result: { type: "object", objectId: "obj-inner" } } }
@@ -1778,17 +1814,15 @@ describe("Locator & Evaluate", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
+          const op = getLocatorOp(cmd.params)
           decls.push(decl)
-          if (decl.includes("isContentEditable")) {
+          if (op === "fill") {
             fillDecl = decl
             return { result: { result: { type: "object", value: { status: "ok" } } } }
           }
-          if (decl.includes("option-not-found")) {
+          if (op === "selectOption") {
             selectDecl = decl
-            const args = cmd.params?.arguments as ReadonlyArray<{ readonly value?: unknown }> | undefined
-            if (args !== undefined) {
-              selectArgs.push(args.map((a) => a.value))
-            }
+            selectArgs.push(getLocatorOpArgs(cmd.params)[0])
             return { result: { result: { type: "object", value: { status: "ok", selected: ["de"] } } } }
           }
           return { result: { result: { type: "number", value: 3 } } }
@@ -1835,7 +1869,7 @@ describe("Locator & Evaluate", () => {
           "us"
         ])
         assert.deepStrictEqual(
-          (selectArgs[1] as ReadonlyArray<unknown>)[1],
+          selectArgs[1],
           [{ label: "Germany" }, { index: 0 }, { value: "us" }]
         )
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
@@ -1917,27 +1951,38 @@ describe("Locator & Evaluate", () => {
         }
       }
 
-      const helperKey = Symbol.for("__kurogo_locator_v2")
+      const helperKey = Symbol.for("__kurogo_locator_v3")
       try {
         delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
-        const runCount = new Function("document", `return (${decls[0]})`)(mockDoc) as (spec: unknown) => number
+        const runCount = new Function("document", `return (${decls[0]})`)(mockDoc) as (
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
+        ) => number
         // Case-insensitive explicit role="BUTTON" matches role("button")
         assert.strictEqual(
-          runCount({ _tag: "Role", role: "button", options: { name: { kind: "string", value: "Save" } } }),
+          runCount("count", { _tag: "Role", role: "button", options: { name: { kind: "string", value: "Save" } } }, []),
           1
         )
         // innerText === "" does NOT fall back to textContent ("HiddenOnly")
         assert.strictEqual(
-          runCount({ _tag: "Role", role: "button", options: { name: { kind: "string", value: "HiddenOnly" } } }),
+          runCount(
+            "count",
+            { _tag: "Role", role: "button", options: { name: { kind: "string", value: "HiddenOnly" } } },
+            []
+          ),
           0
         )
 
         const runFill = new Function("document", `return (${fillDecl})`)(mockDoc) as (
+          op: string,
           spec: unknown,
-          val: string,
-          force: boolean
+          args: ReadonlyArray<unknown>
         ) => { readonly value: { readonly status: string } }
-        assert.strictEqual(runFill({ _tag: "Css", selector: "input#name" }, "Ada", false).value.status, "ok")
+        assert.strictEqual(
+          runFill("fill", { _tag: "Css", selector: "input#name" }, ["Ada", false]).value.status,
+          "ok"
+        )
         assert.strictEqual(dispatchedFill.length, 2)
         assert.instanceOf(dispatchedFill[0], ChildRealmEvent)
         assert.strictEqual(dispatchedFill[0]?.type, "input")
@@ -1945,20 +1990,22 @@ describe("Locator & Evaluate", () => {
         assert.strictEqual(dispatchedFill[1]?.type, "change")
 
         const runSelect = new Function("document", `return (${selectDecl})`)(mockDoc) as (
+          op: string,
           spec: unknown,
-          criteria: ReadonlyArray<Record<string, unknown>>
+          args: ReadonlyArray<unknown>
         ) => { readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }
         // Multi-criteria uses && (mismatched label must NOT match)
         assert.strictEqual(
-          runSelect({ _tag: "Css", selector: "select#country" }, [{ value: "de", label: "France" }]).value.status,
+          runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{ value: "de", label: "France" }]])
+            .value.status,
           "option-not-found"
         )
         // Multi-criteria matching all fields succeeds and uses win.Event with composed: true on input
-        const okSel = runSelect({ _tag: "Css", selector: "select#country" }, [{
+        const okSel = runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{
           value: "de",
           label: "Germany",
           index: 0
-        }])
+        }]])
         assert.deepStrictEqual(okSel.value, { status: "ok", selected: ["de"] })
         assert.strictEqual(dispatchedSelect.length, 2)
         assert.instanceOf(dispatchedSelect[0], ChildRealmEvent)
@@ -1984,7 +2031,7 @@ describe("Locator & Evaluate", () => {
         Effect.provide(helperMock.layer)
       )
 
-      const helperKey = Symbol.for("__kurogo_locator_v2")
+      const helperKey = Symbol.for("__kurogo_locator_v3")
       try {
         delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
         const mockWindow = {
@@ -2088,7 +2135,12 @@ describe("Locator & Evaluate", () => {
           }
         }
 
-        const runCount = new Function("document", `return (${decls[0]})`)(mockDoc) as (spec: unknown) => number
+        const runOp = new Function("document", `return (${decls[0]})`)(mockDoc) as (
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
+        ) => number
+        const runCount = (spec: unknown): number => runOp("count", spec, [])
 
         // Only text and email are textbox; file/date/color/password must NOT match textbox
         assert.strictEqual(runCount({ _tag: "Role", role: "textbox" }), 2)
@@ -2166,22 +2218,29 @@ describe("Locator & Evaluate", () => {
     Effect.gen(function*() {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
-          const decl = String(cmd.params?.functionDeclaration ?? "")
-          if (decl.includes("point: { x, y }")) return okObj({ status: "ok", point: { x: 12, y: 18 } })
-          const body = decl.includes("const els =")
-            ? decl.slice(decl.lastIndexOf("const els ="))
-            : decl.includes("return resolve(document, spec)")
-            ? decl.slice(decl.lastIndexOf("return resolve(document, spec)"))
-            : decl
-          if (body.includes("el.blur") || body.includes("scrollIntoView")) return okObj({ status: "ok" })
-          if (body.includes("el.innerHTML")) return okObj({ status: "ok", value: "<b>hi</b>" })
-          if (body.includes("el.value")) return okObj({ status: "ok", value: "typed" })
-          if (body.includes("el.checked")) return okObj({ status: "ok", value: true })
-          if (body.includes("!isDisabled(el)")) return okObj({ status: "ok", value: true })
-          if (body.includes("isDisabled(el)")) return okObj({ status: "ok", value: false })
-          if (body.includes("textContent")) return okObj(["one", "two"])
-          if (body.includes("isVisible(els[0])")) return { result: { result: { type: "boolean", value: true } } }
-          return okNum(1)
+          switch (getLocatorOp(cmd.params)) {
+            case "actionPoint":
+              return okObj({ status: "ok", point: { x: 12, y: 18 } })
+            case "blur":
+            case "scrollIntoView":
+              return okObj({ status: "ok" })
+            case "innerHTML":
+              return okObj({ status: "ok", value: "<b>hi</b>" })
+            case "inputValue":
+              return okObj({ status: "ok", value: "typed" })
+            case "isChecked":
+              return okObj({ status: "ok", value: true })
+            case "isEnabled":
+              return okObj({ status: "ok", value: true })
+            case "isDisabled":
+              return okObj({ status: "ok", value: false })
+            case "allTextContents":
+              return okObj(["one", "two"])
+            case "isVisible":
+              return { result: { result: { type: "boolean", value: true } } }
+            default:
+              return okNum(1)
+          }
         }
         return undefined
       })
@@ -2218,7 +2277,9 @@ describe("Locator & Evaluate", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          if (fullDecl === undefined && decl.includes("__installHelper")) fullDecl = decl
+          if (fullDecl === undefined && getLocatorOp(cmd.params) === "count" && !decl.includes("miss: true")) {
+            fullDecl = decl
+          }
           return okNum(0)
         }
         return undefined
@@ -2232,8 +2293,8 @@ describe("Locator & Evaluate", () => {
       const initFn = new Function("document", "globalThis", `return (${fullDecl})`)(
         { querySelectorAll: () => [] },
         fakeGlobal
-      ) as (spec: unknown) => unknown
-      initFn({ _tag: "Css", selector: "x" })
+      ) as (op: string, spec: unknown, args: ReadonlyArray<unknown>) => unknown
+      initFn("count", { _tag: "Css", selector: "x" }, [])
       const helperSym = Object.getOwnPropertySymbols(fakeGlobal)[0]
       const helper = helperSym !== undefined ? fakeGlobal[helperSym] : undefined
       assert.isDefined(helper)
@@ -2487,8 +2548,9 @@ describe("Locator & Evaluate", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const spec = (cmd.params?.arguments as Array<{ value?: { selector?: string } }> | undefined)?.[0]?.value
-          if (decl.includes("waitForStable") && capturedClickDecl === undefined && decl.includes("__installHelper")) {
+          const op = getLocatorOp(cmd.params)
+          const spec = getLocatorSpec(cmd.params)
+          if (op === "actionPoint" && capturedClickDecl === undefined && !decl.includes("miss: true")) {
             capturedClickDecl = decl
           }
           if (spec?.selector === "#moving") {
@@ -2671,16 +2733,14 @@ describe("Locator & Evaluate", () => {
           [Symbol.for("kurogo/clock/native")]: nativeHandle
         }
 
-        const invoke = new Function("document", "window", "globalThis", `return (${capturedClickDecl})`)(
+        const rawInvoke = new Function("document", "window", "globalThis", `return (${capturedClickDecl})`)(
           targetDoc,
           topWin,
           realmGlobal
         ) as (
+          op: string,
           spec: unknown,
-          force: boolean,
-          requireEnabled: boolean,
-          pos: null,
-          toTop: boolean
+          args: ReadonlyArray<unknown>
         ) =>
           | Promise<
             {
@@ -2698,6 +2758,13 @@ describe("Locator & Evaluate", () => {
               readonly point?: { readonly x: number; readonly y: number }
             }
           }
+        const invoke = (
+          spec: unknown,
+          force: boolean,
+          requireEnabled: boolean,
+          pos: null,
+          toTop: boolean
+        ) => rawInvoke("actionPoint", spec, [force, requireEnabled, pos, toTop])
 
         const flushAll = async () => {
           for (let guard = 0; guard < 100 && (pendingRafs.size > 0 || pendingTimers.size > 0); guard++) {
@@ -2900,7 +2967,9 @@ describe("Locator & Evaluate", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          if (fullDecl === undefined && decl.includes("__installHelper")) fullDecl = decl
+          if (fullDecl === undefined && getLocatorOp(cmd.params) === "count" && !decl.includes("miss: true")) {
+            fullDecl = decl
+          }
           return okNum(0)
         }
         return undefined
@@ -2914,8 +2983,8 @@ describe("Locator & Evaluate", () => {
       const initFn = new Function("document", "globalThis", `return (${fullDecl})`)(
         { querySelectorAll: () => [] },
         fakeGlobal
-      ) as (spec: unknown) => unknown
-      initFn({ _tag: "Css", selector: "x" })
+      ) as (op: string, spec: unknown, args: ReadonlyArray<unknown>) => unknown
+      initFn("count", { _tag: "Css", selector: "x" }, [])
       const helperSym = Object.getOwnPropertySymbols(fakeGlobal)[0]
       const helper = helperSym !== undefined ? fakeGlobal[helperSym] : undefined
       assert.isDefined(helper)

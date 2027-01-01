@@ -6,7 +6,15 @@ import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
 import { Browser, BrowserPool, type Page } from "kurogo"
 import { Dialogs, Play, Workbench } from "kurogo/testing"
-import { expectAssertionError, makeCdpNavigationHandler, makeMockBrowser, okNum, okStr } from "./fixtures.ts"
+import {
+  expectAssertionError,
+  getLocatorOp,
+  getLocatorSpec,
+  makeCdpNavigationHandler,
+  makeMockBrowser,
+  okNum,
+  okStr
+} from "./fixtures.ts"
 
 const TodoMessage = UiSchema.TaggedEnum({
   ClickedSave: {},
@@ -46,10 +54,8 @@ const TodoCases = Case.make(TodoItem, {
 
 const isReadyProbe = (cmd: { readonly method: string; readonly params?: Record<string, unknown> | undefined }) => {
   if (cmd.method !== "Runtime.callFunctionOn") return false
-  const decl = String(cmd.params?.functionDeclaration ?? "")
-  const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-  return decl.includes("return resolve(document, spec).length;") &&
-    args[0]?.value?.selector === "#root[data-workbench-ready]"
+  return getLocatorOp(cmd.params) === "count" &&
+    getLocatorSpec(cmd.params)?.selector === "#root[data-workbench-ready]"
 }
 
 const makeWorkbenchMock = (options?: {
