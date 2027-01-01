@@ -543,7 +543,7 @@ export const isTabs = (u: unknown): u is Tabs => Predicate.hasProperty(u, TabsTy
  *
  * @stability experimental
  * @category utils
- * @since 0.1.0
+ * @since 0.2.0
  */
 export const consoleLogger = (msg: ConsoleMessage): Effect.Effect<void> => {
   switch (msg.type) {

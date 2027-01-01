@@ -396,7 +396,7 @@ const launchInScopedPlay = <R>(
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.2.0
  */
 export const fromPool = (
   pool: BrowserPool.BrowserPool,

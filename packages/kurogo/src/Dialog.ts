@@ -144,7 +144,7 @@ export const dismiss: DialogAction = {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.2.0
  */
 export const autoAccept = (promptText?: string | Redacted.Redacted<string> | undefined): Handler => {
   const action = accept(promptText)
@@ -159,6 +159,6 @@ export const autoAccept = (promptText?: string | Redacted.Redacted<string> | und
  *
  * @stability experimental
  * @category constants
- * @since 0.1.0
+ * @since 0.2.0
  */
 export const autoDismiss: Handler = () => dismiss

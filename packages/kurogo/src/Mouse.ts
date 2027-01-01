@@ -16,7 +16,7 @@ import type * as Page from "./Page.ts"
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.2.0
  */
 export type DragTarget = Locator.Point | Locator.Locator
 
@@ -47,7 +47,7 @@ export type DragTarget = Locator.Point | Locator.Locator
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.2.0
  */
 export interface Mouse {
   /** Moves the pointer to `(x, y)` in CSS pixels. */

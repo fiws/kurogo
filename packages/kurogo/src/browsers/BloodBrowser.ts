@@ -13,7 +13,7 @@
  * pass its endpoint to `Firefox.connect` or `Firefox.layerConnect`.
  *
  * @stability experimental
- * @since 0.1.0
+ * @since 0.4.0
  */
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
@@ -45,7 +45,7 @@ import type * as Page from "../Page.ts"
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface LaunchOptions {
   /** Path to the `blood-browser` executable. Auto-discovered via environment variables, standard install locations, `PATH`, and local `node_modules` when omitted. */
@@ -73,7 +73,7 @@ export interface LaunchOptions {
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.4.0
  */
 export interface ConnectOptions {
   /** Bearer token sent as `Authorization: Bearer <token>` on discovery and WebSocket upgrade requests (for servers started with `--token` or `BLOOD_BROWSER_TOKEN`). Requires a `Socket.WebSocketConstructor` that supports handshake headers (such as `NodeSocket.layerWebSocketConstructor` from `@effect/platform-node`). Ignored when `headers` already specifies an `Authorization` header. */
@@ -233,7 +233,7 @@ const withTokenHeader = (
  *
  * @stability experimental
  * @category discovery
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const resolveExecutable = (options?: {
   readonly executablePath?: string | undefined
@@ -326,7 +326,7 @@ export const resolveExecutable = (options?: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const fromCdp = (
   client: CdpClient.CdpClient,
@@ -350,7 +350,7 @@ export const fromCdp = (
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const layerFromCdp = (options?: {
   readonly defaultTimeout?: Duration.Input | undefined
@@ -371,7 +371,7 @@ export const layerFromCdp = (options?: {
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const makeWebSocket = (
   url: string | Effect.Effect<string>,
@@ -388,7 +388,7 @@ export const makeWebSocket = (
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const layerWebSocket = (
   url: string | Effect.Effect<string>,
@@ -406,7 +406,7 @@ export const layerWebSocket = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const connect = (
   endpoint: string | Effect.Effect<string>,
@@ -450,7 +450,7 @@ export const connect = (
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const layerConnect = (
   endpoint: string | Effect.Effect<string>,
@@ -490,7 +490,7 @@ const launchBloodBrowserProcess = Effect.fnUntraced(function*(options?: LaunchOp
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const launchCdp: (
   options?: LaunchOptions | undefined
@@ -513,7 +513,7 @@ export const launchCdp: (
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const layerLaunchCdp = (
   options?: LaunchOptions | undefined
@@ -529,7 +529,7 @@ export const layerLaunchCdp = (
  *
  * @stability experimental
  * @category constructors
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const launch: (
   options?: LaunchOptions | undefined
@@ -584,7 +584,7 @@ export const launch: (
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const layerLaunch = (
   options?: LaunchOptions | undefined
@@ -608,7 +608,7 @@ export const layerLaunch = (
  *
  * @stability experimental
  * @category layers
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const layerPool = (
   options?: (LaunchOptions & BrowserPool.PoolOptions) | undefined
@@ -632,7 +632,7 @@ export const layerPool = (
  *
  * @stability experimental
  * @category utils
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const cdp: (
   browser: Browser.Browser
@@ -653,7 +653,7 @@ export const cdp: (
  *
  * @stability experimental
  * @category utils
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const cdpSession: (
   target: Page.Page | Frame.Frame
@@ -695,7 +695,7 @@ export const cdpSession: (
  *
  * @stability experimental
  * @category utils
- * @since 0.1.0
+ * @since 0.4.0
  */
 export const send: <Method extends string, Params, Result>(
   target: Page.Page | Frame.Frame,

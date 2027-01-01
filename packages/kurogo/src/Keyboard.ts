@@ -31,7 +31,7 @@ import type * as Page from "./Page.ts"
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.2.0
  */
 export interface Keyboard {
   /** Presses and releases `key`, optionally holding it for `delay`. */
