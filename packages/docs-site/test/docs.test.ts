@@ -104,6 +104,7 @@ describe("InteractiveDemo helpers", () => {
       assert.isDefined(SANDBOX_APPS[scenario.appId])
       assert.strictEqual(getScenarioById(scenario.id).id, scenario.id)
       assert.include(scenario.code, "const program =")
+      assert.include(scenario.embeddedCode, "const program =")
     }
   })
 
@@ -212,6 +213,34 @@ export const program = Effect.void
           assert.include(output, "\"cartCount\": \"1\"")
           assert.include(output, "promo=VIP 20% OFF")
         }
+      }
+      for (const scenario of DEMO_SCENARIOS) {
+        const app = SANDBOX_APPS[scenario.appId]
+        const embeddedLines = scenario.embeddedCode.split("\n").length
+        const gatedLines: Array<number | null> = []
+        const result = await Effect.runPromise(
+          runPlaygroundProgram({
+            code: scenario.embeddedCode,
+            baseUrl: "https://demo.kurogo.dev",
+            initialUrl: app.url,
+            wasmBrowser,
+            captureScreenshots: false,
+            waitForStepGate: (_label, line) =>
+              Effect.sync(() => {
+                gatedLines.push(line)
+              }),
+            onEvent: () => {}
+          })
+        )
+        if (!result.ok) {
+          failures.push(`${scenario.id} (embedded): ${result.errorTitle ?? ""} — ${result.errorDetail ?? ""}`)
+          continue
+        }
+        assert.isTrue(gatedLines.length >= 2, `Embedded scenario "${scenario.id}" captured step lines`)
+        assert.isTrue(
+          gatedLines.every((l) => l !== null && l >= 1 && l <= embeddedLines),
+          `Embedded scenario "${scenario.id}" resolved valid editor line numbers: ${JSON.stringify(gatedLines)}`
+        )
       }
       assert.deepStrictEqual(failures, [])
 
