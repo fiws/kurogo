@@ -1,7 +1,7 @@
 {
   "name": "kurogo",
   "type": "module",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "license": "MIT",
   "description": "High-level Effect-native browser automation",
   "repository": {

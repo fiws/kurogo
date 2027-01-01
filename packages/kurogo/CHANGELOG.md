@@ -1,5 +1,21 @@
 # kurogo
 
+## 0.4.2
+
+### Patch Changes
+
+- Add self-contained HTML test report viewer (`@kurogo/report-ui`), `HtmlReporter` in `kurogo/testing`, CLI `--html <path>` and `--reporter html` flags, `TestReporter.onArtifact` / `CapturedArtifact` with multi-worker IPC artifact forwarding, and `FixtureFailed` `tier`/`durationMs` telemetry. ([#37](https://github.com/fiws/kurogo/pull/37), [#56](https://github.com/fiws/kurogo/pull/56))
+- Add `GithubActionsReporter` in `kurogo/testing` with repo-relative PR annotations, `GITHUB_STEP_SUMMARY` tables, `--reporter github` / `--report-url <url>` flags, automatic `GITHUB_ACTIONS=true` composition (opt-out via `KUROGO_GITHUB_ANNOTATIONS=0`), auto-detected CI metadata in `HtmlReporter`, and deep-linkable `#test=` / `#infra=` / `#overview` report hashes. ([#54](https://github.com/fiws/kurogo/pull/54))
+- Facelift `TernReporter` with column-aligned suites, fixed-width status icons, 4-tile summary stats, clickable spec/test/Play-URL/failed-step links, compact glass hovercards, fixed TSP `kv` wire format, and cleaner `PlayStepFailure` headlines. ([#64](https://github.com/fiws/kurogo/pull/64))
+- Add `Spec.priority(weight)` and `priority` scheduling options on `TestOptions` / `SuiteOptions`, optimize multi-worker CLI startup (fast-path worker boot, overlapped worker prestart, V8 compile cache before imports), and fix a Chromium download close hang. ([#57](https://github.com/fiws/kurogo/pull/57))
+- Emit provided `services` on `FixtureBuilt` events so reporters display service tags for unlabeled inline fixtures. ([#61](https://github.com/fiws/kurogo/pull/61))
+- Index event subscriber and pending command tables in `CdpClient` and `BidiClient` to avoid linear scans on dispatch and session detach. ([#60](https://github.com/fiws/kurogo/pull/60))
+- Short-circuit and cap best-effort browser teardown RPCs to finite `forceKillAfter` budgets across `Chromium`, `BloodBrowser`, `Firefox`, and `TinyBrowser` so frozen browsers do not stack per-page/context timeouts before `SIGKILL`. ([#62](https://github.com/fiws/kurogo/pull/62))
+- Compute suite duration from merged `TestStarted` → `TestFinished` wall-clock intervals instead of summing concurrent test durations in `terminalReporter` and `TernReporter`. ([#63](https://github.com/fiws/kurogo/pull/63))
+- Replace inline browser JS strings (`clock`, `locator`, `waitUntil`) with Rolldown-bundled TypeScript modules. ([#52](https://github.com/fiws/kurogo/pull/52))
+
+**Full Changelog**: https://github.com/fiws/kurogo/compare/v0.4.1...v0.4.2
+
 ## 0.4.1
 
 ### Patch Changes
