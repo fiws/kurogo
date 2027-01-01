@@ -2357,4 +2357,29 @@ describe("Navigation, Capture, Dialogs, Events & Input", () => {
         assert.strictEqual((yield* Fiber.join(popupFiber)).operation, "withPopup")
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     }))
+
+  it.effect("setContent completes via document.readyState when Page.setDocumentContent emits no lifecycle events", () =>
+    Effect.gen(function*() {
+      let readyState = "complete"
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Page.setDocumentContent") {
+          return { result: {} }
+        }
+        if (
+          cmd.method === "Runtime.callFunctionOn" &&
+          String(cmd.params?.functionDeclaration ?? "").includes("readyState")
+        ) {
+          return { result: { result: { type: "string", value: readyState } } }
+        }
+        return undefined
+      })
+
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+        yield* page.setContent("<title>Sync</title><h1>Hi</h1>")
+
+        readyState = "interactive"
+        yield* page.setContent("<title>Interactive</title>", { waitUntil: "domcontentloaded" })
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
+    }))
 })
