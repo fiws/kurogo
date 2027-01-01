@@ -12,6 +12,7 @@ import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Schema from "effect/Schema"
 import * as Fixture from "../../testing/Fixture.ts"
+import * as GithubActionsReporter from "../../testing/GithubActionsReporter.ts"
 import * as HtmlReporter from "../../testing/HtmlReporter.ts"
 import * as Engine from "../../testing/internal/engine.ts"
 import * as Planner from "../../testing/internal/planner.ts"
@@ -85,7 +86,22 @@ const htmlFlag = Flag.String("html").pipe(
   Flag.optional
 )
 
-const reporterFlag = Flag.Literals("reporter", ["auto", "tern", "terminal", "html", "json", "silent"]).pipe(
+const reportUrlFlag = Flag.String("report-url").pipe(
+  Flag.withDescription("Hosted HTML report URL for deep links in GitHub Actions Step Summaries"),
+  Flag.optional
+)
+
+type CliReporterChoice = "auto" | "tern" | "terminal" | "github" | "html" | "json" | "silent"
+
+const reporterFlag = Flag.Literals("reporter", [
+  "auto",
+  "tern",
+  "terminal",
+  "github",
+  "html",
+  "json",
+  "silent"
+]).pipe(
   Flag.withDescription("Reporter override"),
   Flag.optional
 )
@@ -367,7 +383,8 @@ const buildReexecArgs = (
     readonly replay: Option.Option<string>
     readonly artifactsDir: Option.Option<string>
     readonly html: Option.Option<string>
-    readonly reporter: Option.Option<"auto" | "tern" | "terminal" | "html" | "json" | "silent">
+    readonly reportUrl: Option.Option<string>
+    readonly reporter: Option.Option<CliReporterChoice>
     readonly forbidOnly: boolean
     readonly bail: boolean
     readonly list: boolean
@@ -383,6 +400,7 @@ const buildReexecArgs = (
   if (Option.isSome(flags.replay)) args.push("--replay", flags.replay.value)
   if (Option.isSome(flags.artifactsDir)) args.push("--artifacts-dir", flags.artifactsDir.value)
   if (Option.isSome(flags.html)) args.push("--html", flags.html.value)
+  if (Option.isSome(flags.reportUrl)) args.push("--report-url", flags.reportUrl.value)
   if (Option.isSome(flags.reporter)) args.push("--reporter", flags.reporter.value)
   if (flags.forbidOnly) args.push("--forbid-only")
   if (flags.bail) args.push("--bail")
@@ -404,7 +422,8 @@ const formatDisplayCommand = (flags: {
   readonly replay: Option.Option<string>
   readonly artifactsDir: Option.Option<string>
   readonly html: Option.Option<string>
-  readonly reporter: Option.Option<"auto" | "tern" | "terminal" | "html" | "json" | "silent">
+  readonly reportUrl: Option.Option<string>
+  readonly reporter: Option.Option<CliReporterChoice>
   readonly forbidOnly: boolean
   readonly bail: boolean
   readonly json: boolean
@@ -418,6 +437,7 @@ const formatDisplayCommand = (flags: {
   if (Option.isSome(flags.replay)) parts.push("--replay", quoteCliArg(flags.replay.value))
   if (Option.isSome(flags.artifactsDir)) parts.push("--artifacts-dir", quoteCliArg(flags.artifactsDir.value))
   if (Option.isSome(flags.html)) parts.push("--html", quoteCliArg(flags.html.value))
+  if (Option.isSome(flags.reportUrl)) parts.push("--report-url", quoteCliArg(flags.reportUrl.value))
   if (Option.isSome(flags.reporter)) parts.push("--reporter", flags.reporter.value)
   if (flags.forbidOnly) parts.push("--forbid-only")
   if (flags.bail) parts.push("--bail")
@@ -427,53 +447,87 @@ const formatDisplayCommand = (flags: {
 }
 
 const resolveReporterLayer = (
-  reporterOpt: Option.Option<"auto" | "tern" | "terminal" | "html" | "json" | "silent">,
+  reporterOpt: Option.Option<CliReporterChoice>,
   json: boolean,
   htmlOpt: Option.Option<string>,
+  reportUrlOpt: Option.Option<string>,
   cwd: string,
   command: string,
+  env: Readonly<Record<string, string | undefined>>,
   configReporter: Layer.Layer<Reporter.TestReporter, unknown, any> | undefined
 ): Layer.Layer<Reporter.TestReporter, unknown, any> => {
+  const githubLayer = GithubActionsReporter.layer({
+    cwd,
+    env,
+    ...(Option.isSome(reportUrlOpt) ? { reportUrl: reportUrlOpt.value } : {})
+  })
+  const layers: Array<Layer.Layer<Reporter.TestReporter, unknown, any>> = []
+
   const isHtmlOnly = Option.isSome(reporterOpt) && reporterOpt.value === "html"
+  const isGithubOnly = Option.isSome(reporterOpt) && reporterOpt.value === "github"
+  const isQuietOutput = json ||
+    (Option.isSome(reporterOpt) && (reporterOpt.value === "json" || reporterOpt.value === "silent"))
+
   if (isHtmlOnly) {
-    return HtmlReporter.layer({
-      outputPath: Option.getOrUndefined(htmlOpt),
-      cwd,
-      command
-    })
-  }
-
-  const base: Layer.Layer<Reporter.TestReporter, unknown, any> = Option.isSome(reporterOpt)
-    ? reporterOpt.value === "auto"
-      ? TernReporter.auto()
-      : reporterOpt.value === "tern"
-      ? TernReporter.layer()
-      : reporterOpt.value === "terminal"
-      ? Reporter.terminal
-      : reporterOpt.value === "json"
-      ? Reporter.json
-      : Reporter.silent
-    : json
-    ? Reporter.json
-    : configReporter !== undefined
-    ? configReporter
-    : TernReporter.auto()
-
-  if (Option.isSome(htmlOpt)) {
-    const isQuietOutput = json ||
-      (Option.isSome(reporterOpt) && (reporterOpt.value === "json" || reporterOpt.value === "silent"))
-    return Reporter.composite(
-      base,
+    layers.push(
       HtmlReporter.layer({
-        outputPath: htmlOpt.value,
+        outputPath: Option.getOrUndefined(htmlOpt),
         cwd,
-        command,
-        quiet: isQuietOutput
+        command
       })
     )
+  } else if (isGithubOnly) {
+    layers.push(githubLayer)
+    if (Option.isSome(htmlOpt)) {
+      layers.push(
+        HtmlReporter.layer({
+          outputPath: htmlOpt.value,
+          cwd,
+          command
+        })
+      )
+    }
+  } else {
+    const base: Layer.Layer<Reporter.TestReporter, unknown, any> = Option.isSome(reporterOpt)
+      ? reporterOpt.value === "auto"
+        ? TernReporter.auto()
+        : reporterOpt.value === "tern"
+        ? TernReporter.layer()
+        : reporterOpt.value === "terminal"
+        ? Reporter.terminal
+        : reporterOpt.value === "json"
+        ? Reporter.json
+        : Reporter.silent
+      : json
+      ? Reporter.json
+      : configReporter !== undefined
+      ? configReporter
+      : TernReporter.auto()
+
+    layers.push(base)
+
+    const shouldAutoGithub = !isQuietOutput &&
+      (Option.isNone(reporterOpt) || reporterOpt.value === "auto") &&
+      configReporter === undefined &&
+      GithubActionsReporter.isGithubActions(env) &&
+      env.KUROGO_GITHUB_ANNOTATIONS !== "0"
+    if (shouldAutoGithub) {
+      layers.push(githubLayer)
+    }
+
+    if (Option.isSome(htmlOpt)) {
+      layers.push(
+        HtmlReporter.layer({
+          outputPath: htmlOpt.value,
+          cwd,
+          command,
+          quiet: isQuietOutput
+        })
+      )
+    }
   }
 
-  return base
+  return layers.length === 1 ? layers[0]! : Reporter.composite(...layers)
 }
 
 const collectUnimportedErrors = (
@@ -500,6 +554,7 @@ export const testCommand = Command.make("test", {
   replay: replayFlag,
   artifactsDir: artifactsDirFlag,
   html: htmlFlag,
+  reportUrl: reportUrlFlag,
   reporter: reporterFlag,
   forbidOnly: forbidOnlyFlag,
   bail: bailFlag,
@@ -738,8 +793,10 @@ export const testCommand = Command.make("test", {
       flags.reporter,
       flags.json,
       flags.html,
+      flags.reportUrl,
       runtime.cwd,
       command,
+      runtime.env,
       config.reporter
     )
 

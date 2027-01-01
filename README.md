@@ -322,7 +322,7 @@ NodeRuntime.runMain(
 )
 ```
 
-Run the suite directly (`node test/runner.ts --forbid-only`, `--filter`, `--tag`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for `Spec` lifecycles, fixtures, `Spec.matrix`, CLI options, and unit/property testing.
+Run the suite directly (`kurogo test --forbid-only --html kurogo-report.html`, `--filter`, `--tag`, `--json`, `--artifacts-dir`, `--concurrency`) or invoke `Runner.run(plan)` inside an existing Vitest suite. See the [Test Runner guide](https://fiws.github.io/kurogo/test-runner) for `Spec` lifecycles, fixtures, `Spec.matrix`, and [HTML reports & GitHub Actions](https://fiws.github.io/kurogo/test-runner#html-reports-and-github-actions).
 
 ## Browsers and raw protocol access
 
@@ -352,7 +352,7 @@ const tinyBrowserPool = TinyBrowser.layerPool({
 })
 ```
 
-Minimal Linux container images may also lack shared libraries required by Chromium or Firefox (such as `libnss3`, `libgbm1`, `libatk-bridge2.0-0`, `libxkbcommon0`, and `libasound2t64` / `libasound2`). In `@effect/vitest`, pass `excludeTestServices: true` and an increased hook `timeout` (for example `timeout: "30 seconds"`) on `layer(...)` so cold-starting a browser in CI does not hit Vitest's default timeout. See the [CI & Troubleshooting guide](https://fiws.github.io/kurogo/troubleshooting) for GitHub Actions workflows, Dockerfiles, and common launch errors.
+Minimal Linux container images may also lack shared libraries required by Chromium or Firefox (such as `libnss3`, `libgbm1`, `libatk-bridge2.0-0`, `libxkbcommon0`, and `libasound2t64` / `libasound2`). In `@effect/vitest`, pass `excludeTestServices: true` and an increased hook `timeout` (for example `timeout: "30 seconds"`) on `layer(...)` so cold-starting a browser in CI does not hit Vitest's default timeout. See [HTML reports & GitHub Actions](https://fiws.github.io/kurogo/test-runner#html-reports-and-github-actions) for `kurogo test` CI workflows and PR annotations, and the [CI & Troubleshooting guide](https://fiws.github.io/kurogo/troubleshooting) for Dockerfiles and browser launch errors.
 
 When you need a protocol command that isn't wrapped at a high level, drop down to `kurogo/cdp-protocol` or `kurogo/bidi-protocol` directly on a `Page` or `Frame` handle:
 

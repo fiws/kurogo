@@ -904,15 +904,18 @@ describe("buildDocsSiteData", () => {
     assert.include(guideDocJson, "\"url\":\"/modules/BrowserContext#browsercontext-addroute\"")
     assert.include(guideDocJson, "\"url\":\"/modules/BrowserError#strictmodeerror-class\"")
 
+    assert.include(guideDocJson, "\"url\":\"/test-runner#html-reports-and-github-actions\"")
+
     const testRunnerJson = JSON.stringify(data.testRunner.document)
     assert.include(testRunnerJson, "\"url\":\"/modules/testing/Spec#provideshared\"")
     assert.include(testRunnerJson, "\"url\":\"/modules/testing/Runner#runcli\"")
     assert.include(testRunnerJson, "\"url\":\"/modules/testing/PlayFixture#chromium\"")
+    assert.include(testRunnerJson, "\"url\":\"/modules/testing/GithubActionsReporter\"")
 
     const troubleshootingJson = JSON.stringify(data.troubleshooting.document)
     assert.include(troubleshootingJson, "\"url\":\"/modules/browsers/TinyBrowser#layerlaunch\"")
-    assert.include(troubleshootingJson, "\"url\":\"/modules/testing/Spec#matrix\"")
-    assert.include(troubleshootingJson, "\"url\":\"/modules/testing/Reporter#runreport-type-alias\"")
+    assert.include(troubleshootingJson, "\"url\":\"/modules/browsers/Chromium#layerpool\"")
+    assert.include(troubleshootingJson, "\"url\":\"/modules/testing/PlayFixture#chromium\"")
 
     // Generic globals like Effect/Scope/Schema/TestClock must not be auto-linked
     assert.notInclude(guideDocJson, "\"value\":\"Effect\"},\"url\"")

@@ -11,6 +11,7 @@ import { BrowserPool } from "kurogo"
 import {
   AppServer,
   Fixture,
+  GithubActionsReporter,
   HtmlReporter,
   Play,
   PlayFixture,
@@ -950,5 +951,15 @@ describe("kurogo/testing compile-time guarantees", () => {
       reporter: Reporter.composite(Reporter.terminal, HtmlReporter.layer({ outputPath: "kurogo-report.html" }))
     })
     expect(compositeHtmlCfg).type.toBe<Runner.RunnerConfig<never, never, HtmlReporter.HtmlReportError>>()
+
+    const ghCfg = Runner.defineConfig({
+      plan: closedPlan,
+      reporter: Reporter.composite(
+        Reporter.terminal,
+        GithubActionsReporter.layer(),
+        HtmlReporter.layer({ outputPath: "kurogo-report.html" })
+      )
+    })
+    expect(ghCfg).type.toBe<Runner.RunnerConfig<never, never, HtmlReporter.HtmlReportError>>()
   })
 })
