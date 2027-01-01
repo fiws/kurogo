@@ -1641,6 +1641,12 @@ export interface StartScreenRecordingParams {
    * Experimental CDP API.
    */
   readonly captureArea?: "target" | "browserWindow" | undefined
+  /**
+   * The container and the codecs of the recording. Defaults to `mp4`.
+   *
+   * Experimental CDP API.
+   */
+  readonly format?: "mp4" | "webm" | undefined
 }
 
 /** Result for `Page.startScreenRecording`. */
