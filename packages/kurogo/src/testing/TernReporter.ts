@@ -287,6 +287,8 @@ const DEFAULT_SURFACE_CSS = [
   "[data-role='kurogo.row']:hover { background: var(--l1); }",
   "[data-role='kurogo.row'][data-tone='warning'] { padding-left: 8px; box-shadow: inset 2px 0 0 var(--warn); }",
   "[data-role='kurogo.testname'] { color: var(--t2); }",
+  "[data-role='kurogo.row'] .sf-link { color: inherit; }",
+  "[data-role='kurogo.row'] .sf-link:hover { color: var(--t1); }",
   "[data-role='kurogo.file'] { max-width: 24ch; text-align: right; flex-shrink: 0; }",
   "[data-role='kurogo.file'] .sf-link { color: var(--t3); }",
   "[data-role='kurogo.file'] .sf-link:hover { color: var(--accent-ink); }",
@@ -928,7 +930,7 @@ const makeSuiteHovercard = (suite: SuiteState): TspHoverNode => {
   if (suite.file !== undefined) {
     kvItems.push({
       k: "File",
-      v: [{ t: suite.file.displayPath, s: "path", href: suite.file.href }]
+      v: [{ t: suite.file.displayPath, s: "path" }]
     })
   }
   if (suite.assertions > 0) {
@@ -962,11 +964,7 @@ const makeTestHovercard = (
   if (parsedSite.display.length > 0 && parsedSite.display !== "<unknown>") {
     kvItems.push({
       k: "Source",
-      v: [{
-        t: parsedSite.display,
-        s: "path",
-        ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {})
-      }]
+      v: [{ t: parsedSite.display, s: "path" }]
     })
   }
   if (result.assertionCount > 0) {
@@ -2542,7 +2540,9 @@ export const layer = (
                           k: "text",
                           p: {
                             role: "kurogo.testname",
-                            text: leafName,
+                            ...(parsedSite.href !== undefined
+                              ? { spans: [{ t: leafName, href: parsedSite.href }] }
+                              : { text: leafName }),
                             truncate: "end"
                           }
                         }
@@ -2559,7 +2559,9 @@ export const layer = (
               }
             } else if (r.status === "skipped") {
               if (showPassed) {
-                const labelSpans: Array<TspSpan> = [{ t: leafName, s: "muted" }]
+                const labelSpans: Array<TspSpan> = [
+                  { t: leafName, s: "muted", ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}) }
+                ]
                 if (r.skipReason !== undefined && r.skipReason.length > 0) {
                   labelSpans.push({ t: `  — ${r.skipReason}`, s: "dim" })
                 }
@@ -2601,7 +2603,9 @@ export const layer = (
                 : r.failure !== undefined
                 ? firstLineOf(r.failure.message)
                 : ""
-              const labelSpans: Array<TspSpan> = [{ t: leafName }]
+              const labelSpans: Array<TspSpan> = [
+                { t: leafName, ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}) }
+              ]
               if (reason.length > 0) {
                 labelSpans.push({ t: `  — ${reason}`, s: "muted" })
               }

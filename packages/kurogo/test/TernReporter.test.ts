@@ -803,10 +803,16 @@ describe("TernReporter", () => {
       assert.isDefined(testRow?.p?.hovercard)
       const testHoverJson = JSON.stringify(testRow?.p?.hovercard)
       assert.isTrue(testHoverJson.includes("/repo/test/checkout.spec.ts:12"))
+      assert.isFalse(testHoverJson.includes("\"href\""))
       assert.isFalse(testHoverJson.includes("\"k\":\"Status\""))
       assert.isFalse(testHoverJson.includes("\"k\":\"Duration\""))
 
-      // Inline :line links are not emitted on test rows (source link lives in hovercard + row href).
+      // Test name itself is directly clickable to open file:line; no inline :line suffix.
+      const testNameNode = addedNodes.flatMap((n) => collectNodes(n, (x) => x.p?.role === "kurogo.testname"))[0]
+      assert.isDefined(testNameNode)
+      assert.deepStrictEqual(testNameNode?.p?.spans, [
+        { t: "submits order", href: "/repo/test/checkout.spec.ts:12" }
+      ])
       const lineLinkNodes = addedNodes.flatMap((n) => collectNodes(n, (x) => x.p?.role === "kurogo.line"))
       assert.strictEqual(lineLinkNodes.length, 0)
 
