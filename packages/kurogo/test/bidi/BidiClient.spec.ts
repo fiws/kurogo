@@ -3,6 +3,7 @@ import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import { Bidi, BidiClient, BidiError, BidiTransport } from "kurogo/bidi"
 import { Fixture, Spec } from "kurogo/testing"
+import { performance } from "node:perf_hooks"
 import { makeMockWebSocketLayer } from "../fixtures.ts"
 
 const makeMockTransport = Effect.fnUntraced(function*(
@@ -278,5 +279,128 @@ export default Spec.suite("BidiClient & Bidi", [
       reason: new BidiError.TransportError({ closeCode: 1006, description: "Socket dropped" })
     })
     Assert.includes(transport.message, "Socket dropped")
-  })
+  }),
+
+  Spec.test("routes events across method-specific and wildcard subscribers, cleans up on unsubscribe, and handles shutdown", () =>
+    Effect.gen(function*() {
+      const mock = yield* makeMockTransport()
+      const client = yield* BidiClient.make().pipe(
+        Effect.provideService(BidiTransport.BidiTransport, mock.transport)
+      )
+
+      const subA1Scope = yield* Scope.make()
+      const subA2Scope = yield* Scope.make()
+      const subBScope = yield* Scope.make()
+      const subAllScope = yield* Scope.make()
+
+      const subA1 = yield* client.subscribeRaw("custom.a").pipe(Scope.provide(subA1Scope))
+      const subA2 = yield* client.subscribeRaw("custom.a").pipe(Scope.provide(subA2Scope))
+      const subB = yield* client.subscribeRaw("custom.b").pipe(Scope.provide(subBScope))
+      const subAll = yield* client.subscribeRaw().pipe(Scope.provide(subAllScope))
+
+      mock.push({ type: "event", method: "custom.a", params: { n: 1 } })
+      mock.push({ type: "event", method: "custom.b", params: { n: 2 } })
+      mock.push({ type: "event", method: "custom.c", params: { n: 3 } })
+      mock.push({ type: "event", method: "custom.a", params: { n: 4 } })
+
+      const takeNs = (stream: Stream.Stream<BidiClient.RawEvent, unknown>, count: number) =>
+        Stream.runCollect(Stream.take(stream, count)).pipe(
+          Effect.map((events) => events.map((e) => e.params.n))
+        )
+
+      Assert.equals(yield* takeNs(subA1, 2), [1, 4])
+      Assert.equals(yield* takeNs(subA2, 2), [1, 4])
+      Assert.equals(yield* takeNs(subB, 1), [2])
+      Assert.equals(yield* takeNs(subAll, 4), [1, 2, 3, 4])
+
+      // Partial unsubscribe from shared method bucket keeps remaining subscriber active.
+      yield* Scope.close(subA1Scope, Exit.void)
+      mock.push({ type: "event", method: "custom.a", params: { n: 5 } })
+      Assert.equals(yield* Stream.runCollect(subA1), [])
+      Assert.equals(yield* takeNs(subA2, 1), [5])
+      Assert.equals(yield* takeNs(subAll, 1), [5])
+
+      // Emptying method bucket and wildcard set cleans up cleanly while leaving other methods intact.
+      yield* Scope.close(subA2Scope, Exit.void)
+      yield* Scope.close(subAllScope, Exit.void)
+      mock.push({ type: "event", method: "custom.a", params: { n: 6 } })
+      mock.push({ type: "event", method: "custom.b", params: { n: 7 } })
+      Assert.equals(yield* Stream.runCollect(subA2), [])
+      Assert.equals(yield* Stream.runCollect(subAll), [])
+      Assert.equals(yield* takeNs(subB, 1), [7])
+
+      // Re-subscribing after empty-bucket cleanup works normally.
+      const subA3 = yield* client.subscribeRaw("custom.a")
+      const subAll2 = yield* client.subscribeRaw()
+      mock.push({ type: "event", method: "custom.a", params: { n: 8 } })
+      Assert.equals(yield* takeNs(subA3, 1), [8])
+      Assert.equals(yield* takeNs(subAll2, 1), [8])
+
+      // Protocol error fails both method-specific and wildcard subscribers.
+      mock.push("{not valid json")
+      const errA = yield* Stream.runCollect(subA3).pipe(Effect.flip)
+      const errB = yield* Stream.runCollect(subB).pipe(Effect.flip)
+      const errAll = yield* Stream.runCollect(subAll2).pipe(Effect.flip)
+      Assert.strictEquals(errA.reason._tag, "ProtocolError")
+      Assert.strictEquals(errB.reason._tag, "ProtocolError")
+      Assert.strictEquals(errAll.reason._tag, "ProtocolError")
+
+      yield* Scope.close(subBScope, Exit.void)
+    })),
+
+  Spec.test("dispatches events without linear scaling across 500 unrelated method subscribers", () =>
+    Effect.gen(function*() {
+      const eventCount = 5_000
+      const frames = Array.from(
+        { length: eventCount },
+        (_, i) => JSON.stringify({ type: "event", method: "custom.event.0", params: { index: i } })
+      )
+
+      const measure = (subscriberCount: number) =>
+        Effect.scoped(
+          Effect.gen(function*() {
+            const incoming = yield* Queue.unbounded<string, never>()
+            const transport = BidiTransport.make({
+              send: () => Effect.void,
+              messages: Stream.fromQueue(incoming)
+            })
+            const client = yield* BidiClient.make().pipe(
+              Effect.provideService(BidiTransport.BidiTransport, transport)
+            )
+            let targetStream!: Stream.Stream<BidiClient.RawEvent, unknown>
+            for (let i = 0; i < subscriberCount; i++) {
+              const stream = yield* client.subscribeRaw(`custom.event.${i}`)
+              if (i === 0) targetStream = stream
+            }
+
+            const start = performance.now()
+            for (let i = 0; i < eventCount; i++) {
+              Queue.offerUnsafe(incoming, frames[i])
+            }
+            yield* Stream.runDrain(Stream.take(targetStream, eventCount))
+            return performance.now() - start
+          })
+        )
+
+      // Warmup JIT.
+      yield* measure(10)
+
+      const samples10: Array<number> = []
+      const samples500: Array<number> = []
+      for (let r = 0; r < 3; r++) {
+        samples10.push(yield* measure(10))
+        samples500.push(yield* measure(500))
+      }
+      samples10.sort((a, b) => a - b)
+      samples500.sort((a, b) => a - b)
+
+      const ratio = samples500[1] / samples10[1]
+      Assert.lessThan(
+        ratio,
+        2.0,
+        `Expected O(1) BiDi event dispatch at 500 vs 10 subscribers, got ${ratio.toFixed(2)}x (${
+          samples500[1].toFixed(1)
+        }ms vs ${samples10[1].toFixed(1)}ms)`
+      )
+    }))
 ])

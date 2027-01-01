@@ -173,10 +173,7 @@ interface PendingCommand {
   readonly deferred: Deferred.Deferred<Readonly<Record<string, unknown>>, BidiError.BidiError>
 }
 
-interface EventSubscriber {
-  readonly method: string | undefined
-  readonly queue: Queue.Queue<RawEvent, Cause.Done | BidiError.BidiError>
-}
+type EventQueue = Queue.Queue<RawEvent, Cause.Done | BidiError.BidiError>
 
 const closedBidiError = (description: string): BidiError.BidiError =>
   new BidiError.BidiError({
@@ -217,7 +214,23 @@ export const make: (options?: {
     let terminalError: BidiError.BidiError | undefined = undefined
     let terminalFailed = false
     const pending = new Map<number, PendingCommand>()
-    const subscribers = new Set<EventSubscriber>()
+    const subscribers = new Map<string | undefined, Set<EventQueue>>()
+
+    const addSubscriber = (method: string | undefined, queue: EventQueue): void => {
+      let set = subscribers.get(method)
+      if (set === undefined) {
+        set = new Set()
+        subscribers.set(method, set)
+      }
+      set.add(queue)
+    }
+
+    const removeSubscriber = (method: string | undefined, queue: EventQueue): void => {
+      const set = subscribers.get(method)
+      if (set === undefined) return
+      set.delete(queue)
+      if (set.size === 0) subscribers.delete(method)
+    }
 
     const shutdownAll = (error: BidiError.BidiError, failSubscribers: boolean) => {
       if (terminalError === undefined) {
@@ -228,14 +241,16 @@ export const make: (options?: {
         pending.delete(id)
         Deferred.doneUnsafe(entry.deferred, Effect.fail(terminalError))
       }
-      for (const sub of subscribers) {
-        subscribers.delete(sub)
-        if (failSubscribers) {
-          Queue.failCauseUnsafe(sub.queue, Cause.fail(terminalError))
-        } else {
-          Queue.endUnsafe(sub.queue)
+      for (const set of subscribers.values()) {
+        for (const queue of set) {
+          if (failSubscribers) {
+            Queue.failCauseUnsafe(queue, Cause.fail(terminalError))
+          } else {
+            Queue.endUnsafe(queue)
+          }
         }
       }
+      subscribers.clear()
     }
 
     const handleFrame = (frame: string): Effect.Effect<void, BidiError.BidiError> =>
@@ -339,9 +354,13 @@ export const make: (options?: {
           }
           const params = Predicate.isObject(parsed.params) ? parsed.params : {}
           const event: RawEvent = { method: parsed.method, params }
-          for (const sub of subscribers) {
-            if (sub.method !== undefined && sub.method !== event.method) continue
-            Queue.offerUnsafe(sub.queue, event)
+          const matching = subscribers.get(event.method)
+          if (matching !== undefined) {
+            for (const queue of matching) Queue.offerUnsafe(queue, event)
+          }
+          const wildcard = subscribers.get(undefined)
+          if (wildcard !== undefined) {
+            for (const queue of wildcard) Queue.offerUnsafe(queue, event)
           }
           return Effect.void
         }
@@ -465,27 +484,26 @@ export const make: (options?: {
 
     const acquireSubscriberQueue = (
       method: string | undefined
-    ): Effect.Effect<Queue.Queue<RawEvent, Cause.Done | BidiError.BidiError>, BidiError.BidiError, Scope.Scope> =>
+    ): Effect.Effect<EventQueue, BidiError.BidiError, Scope.Scope> =>
       Effect.acquireRelease(
         Effect.map(Queue.unbounded<RawEvent, Cause.Done | BidiError.BidiError>(), (queue) => {
-          const sub: EventSubscriber = { method, queue }
           if (terminalError !== undefined) {
             if (terminalFailed) {
               Queue.failCauseUnsafe(queue, Cause.fail(terminalError))
             } else {
               Queue.endUnsafe(queue)
             }
-            return sub
+            return queue
           }
-          subscribers.add(sub)
-          return sub
+          addSubscriber(method, queue)
+          return queue
         }),
-        (sub) =>
+        (queue) =>
           Effect.sync(() => {
-            subscribers.delete(sub)
-            Queue.endUnsafe(sub.queue)
+            removeSubscriber(method, queue)
+            Queue.endUnsafe(queue)
           })
-      ).pipe(Effect.map((sub) => sub.queue))
+      )
 
     const streamFromQueueSingle = (
       queue: Queue.Dequeue<RawEvent, Cause.Done | BidiError.BidiError>
