@@ -13,25 +13,35 @@ import type {
   WaitForResult
 } from "../../src/internal/browserProtocol.ts"
 import { waitUntil } from "../shared/waitUntil.ts"
-import { isDisabled, isFillableControl, isHitUnobscured, isVisible } from "./dom.ts"
+import {
+  checkHitTarget,
+  formatElementPreview,
+  formatElementPreviews,
+  isDisabled,
+  isFillableControl,
+  isVisible
+} from "./dom.ts"
 import { viewportOffset, waitForStable } from "./geometry.ts"
 import { resolve } from "./resolve.ts"
 
 const strictRead = <T>(spec: LocatorSpec, read: (el: Element) => T): StrictReadResult<T> => {
   const els = resolve(document, spec)
   if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length }
+  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
   return { status: "ok", value: read(els[0]) }
 }
 
 const waitForOp = (spec: LocatorSpec, targetState: LocatorWaitState): WaitForResult | Promise<WaitForResult> => {
+  let lastStatus: WaitForResult | undefined = undefined
   const probe = (): WaitForResult | undefined => {
     const els = resolve(document, spec)
     const count = els.length
     const visible = count === 1 ? isVisible(els[0]) : els.some(isVisible)
     if ((targetState === "attached" || targetState === "visible") && count > 1) {
-      return { count, visible }
+      return { count, visible, matches: formatElementPreviews(els) }
     }
+    const preview = count > 0 ? formatElementPreview(els[0]) : undefined
+    lastStatus = preview !== undefined && preview.length > 0 ? { count, visible, preview } : { count, visible }
     const ok = targetState === "attached"
       ? count === 1
       : targetState === "detached"
@@ -41,10 +51,11 @@ const waitForOp = (spec: LocatorSpec, targetState: LocatorWaitState): WaitForRes
       : (count === 0 || !visible)
     return ok ? { count, visible } : undefined
   }
-  const fallback = (): WaitForResult => ({
-    count: targetState === "detached" || targetState === "hidden" ? 1 : 0,
-    visible: targetState === "hidden"
-  })
+  const fallback = (): WaitForResult =>
+    lastStatus ?? {
+      count: targetState === "detached" || targetState === "hidden" ? 1 : 0,
+      visible: targetState === "hidden"
+    }
   const res = waitUntil(probe)
   if (res && typeof (res as PromiseLike<WaitForResult | undefined>).then === "function") {
     return (res as Promise<WaitForResult | undefined>).then((v) => v ?? fallback())
@@ -61,30 +72,41 @@ const actionPointOp = (
 ): ActionPointResult | Promise<ActionPointResult> => {
   const els = resolve(document, spec)
   if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length }
+  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
   const el = els[0]
-  if (!force && !isVisible(el)) return { status: "not-visible" }
-  if (!force && requireEnabled && isDisabled(el)) return { status: "disabled" }
+  if (!force && !isVisible(el)) return { status: "not-visible", preview: formatElementPreview(el) }
+  if (!force && requireEnabled && isDisabled(el)) return { status: "disabled", preview: formatElementPreview(el) }
   if (typeof el.scrollIntoView === "function") {
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
   }
-  if (!force && !isVisible(el)) return { status: "not-visible" }
+  if (!force && !isVisible(el)) return { status: "not-visible", preview: formatElementPreview(el) }
 
   const finish = (didWait: boolean): ActionPointResult => {
     if (didWait && !force) {
       const curEls = resolve(document, spec)
       if (curEls.length === 0) return { status: "none" }
-      if (curEls.length > 1) return { status: "multiple", count: curEls.length }
+      if (curEls.length > 1) {
+        return { status: "multiple", count: curEls.length, matches: formatElementPreviews(curEls) }
+      }
       if (curEls[0] !== el) return { status: "none" }
-      if (!isVisible(el)) return { status: "not-visible" }
-      if (requireEnabled && isDisabled(el)) return { status: "disabled" }
+      if (!isVisible(el)) return { status: "not-visible", preview: formatElementPreview(el) }
+      if (requireEnabled && isDisabled(el)) return { status: "disabled", preview: formatElementPreview(el) }
     }
     const rect = el.getBoundingClientRect()
-    if (!force && !(rect.width > 0 && rect.height > 0)) return { status: "not-visible" }
+    if (!force && !(rect.width > 0 && rect.height > 0)) {
+      return { status: "not-visible", preview: formatElementPreview(el) }
+    }
     const localX = pos ? rect.left + pos.x : rect.left + rect.width / 2
     const localY = pos ? rect.top + pos.y : rect.top + rect.height / 2
-    if (!force && !isHitUnobscured(el, localX, localY)) {
-      return { status: "obscured" }
+    if (!force) {
+      const hit = checkHitTarget(el, localX, localY)
+      if (!hit.ok) {
+        return {
+          status: "obscured",
+          preview: formatElementPreview(el),
+          ...(hit.blocker !== undefined ? { blocker: hit.blocker } : {})
+        }
+      }
     }
     const off = viewportOffset(el, toTop)
     return {
@@ -101,17 +123,17 @@ const actionPointOp = (
 const fillOp = (spec: LocatorSpec, value: string, force: boolean): FillActionResult => {
   const els = resolve(document, spec)
   if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length }
+  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
   const el = els[0] as HTMLElement & { value?: string; readOnly?: boolean }
-  if (!force && !isVisible(el)) return { status: "not-visible" }
-  if (!force && isDisabled(el)) return { status: "disabled" }
+  if (!force && !isVisible(el)) return { status: "not-visible", preview: formatElementPreview(el) }
+  if (!force && isDisabled(el)) return { status: "disabled", preview: formatElementPreview(el) }
   const tag = (el.tagName || "").toLowerCase()
   const isTextControl = isFillableControl(el)
   if (!isTextControl && !el.isContentEditable) {
     return { status: "not-editable" }
   }
   if (!force && isTextControl && el.readOnly === true) {
-    return { status: "readonly" }
+    return { status: "readonly", preview: formatElementPreview(el) }
   }
   if (typeof el.scrollIntoView === "function") {
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
@@ -143,13 +165,13 @@ const selectOptionOp = (
 ): SelectOptionResult => {
   const els = resolve(document, spec)
   if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length }
+  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
   const el = els[0] as HTMLSelectElement
   if ((el.tagName || "").toLowerCase() !== "select") {
     return { status: "not-select" }
   }
-  if (!isVisible(el)) return { status: "not-visible" }
-  if (isDisabled(el)) return { status: "disabled" }
+  if (!isVisible(el)) return { status: "not-visible", preview: formatElementPreview(el) }
+  if (isDisabled(el)) return { status: "disabled", preview: formatElementPreview(el) }
   const options = Array.from(el.options || [])
   const matched: Array<HTMLOptionElement> = []
   for (const c of criteria) {
@@ -158,7 +180,7 @@ const selectOptionOp = (
       (c.label === undefined || opt.label === c.label || opt.textContent?.trim() === c.label) &&
       (c.index === undefined || i === c.index)
     )
-    if (!match) return { status: "option-not-found" }
+    if (!match) return { status: "option-not-found", preview: formatElementPreview(el) }
     matched.push(match)
     if (!el.multiple) break
   }
@@ -203,6 +225,7 @@ type OpHandlers = {
 
 export const locatorOps: OpHandlers = {
   count: (spec) => resolve(document, spec).length,
+  previews: (spec) => formatElementPreviews(resolve(document, spec)),
   isVisible: (spec) => {
     const els = resolve(document, spec)
     return els.length > 0 && isVisible(els[0])

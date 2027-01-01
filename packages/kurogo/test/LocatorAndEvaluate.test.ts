@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Equal, Fiber, Hash, HashSet, Layer, Option, Redacted, Schema } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, Locator, Page } from "kurogo"
+import { Browser, type BrowserError, Locator, Page } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 import {
   expectBrowserReason,
@@ -1045,7 +1045,7 @@ describe("Locator & Evaluate", () => {
         nodeType: 9,
         querySelectorAll: (sel: string) => sel.includes("input") ? [makeMockInput("hidden"), makeMockInput("text")] : []
       }
-      const helperKey = Symbol.for("__kurogo_locator_v3")
+      const helperKey = Symbol.for("__kurogo_locator_v4")
       try {
         delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
         const countInDoc = new Function("document", `return (${capturedHelperDecl})`)(mockDoc) as (
@@ -1951,7 +1951,7 @@ describe("Locator & Evaluate", () => {
         }
       }
 
-      const helperKey = Symbol.for("__kurogo_locator_v3")
+      const helperKey = Symbol.for("__kurogo_locator_v4")
       try {
         delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
         const runCount = new Function("document", `return (${decls[0]})`)(mockDoc) as (
@@ -2031,7 +2031,7 @@ describe("Locator & Evaluate", () => {
         Effect.provide(helperMock.layer)
       )
 
-      const helperKey = Symbol.for("__kurogo_locator_v3")
+      const helperKey = Symbol.for("__kurogo_locator_v4")
       try {
         delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
         const mockWindow = {
@@ -3267,5 +3267,395 @@ describe("Locator & Evaluate", () => {
         }),
         [dcLeaf]
       )
+    }))
+
+  it.effect("surfaces actionability diagnostics on TimeoutError for missing, hidden, disabled, readonly, missing-option, unstable, and obscured elements", () =>
+    Effect.gen(function*() {
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Runtime.callFunctionOn") {
+          const op = getLocatorOp(cmd.params)
+          const spec = getLocatorSpec(cmd.params) as { selector?: string } | undefined
+          if (op === "actionPoint") {
+            if (spec?.selector === "#missing-btn") {
+              return okObj({ status: "none" })
+            }
+            if (spec?.selector === "#hidden-btn") {
+              return okObj({ status: "not-visible", preview: "<button id=\"hidden-btn\" hidden>Submit</button>" })
+            }
+            if (spec?.selector === "#disabled-btn") {
+              return okObj({ status: "disabled", preview: "<button id=\"disabled-btn\" disabled>Save</button>" })
+            }
+            if (spec?.selector === "#obscured-btn") {
+              return okObj({
+                status: "obscured",
+                preview: "<button id=\"obscured-btn\">Pay now</button>",
+                blocker: "<div class=\"modal-backdrop\">Loading...</div>"
+              })
+            }
+            if (spec?.selector === "#offscreen-btn") {
+              return okObj({
+                status: "obscured",
+                preview: "<button id=\"offscreen-btn\">Offscreen</button>"
+              })
+            }
+            if (spec?.selector === "#moving-btn") {
+              return okObj({
+                status: "unstable",
+                preview: "<button id=\"moving-btn\">Moving</button>"
+              })
+            }
+          }
+          if (op === "fill") {
+            if (spec?.selector === "#readonly-input") {
+              return okObj({
+                status: "readonly",
+                preview: "<input id=\"readonly-input\" type=\"text\" readonly>"
+              })
+            }
+            if (spec?.selector === "#disabled-input") {
+              return okObj({
+                status: "disabled",
+                preview: "<input id=\"disabled-input\" type=\"text\" disabled>"
+              })
+            }
+          }
+          if (op === "selectOption") {
+            if (spec?.selector === "#country-select") {
+              return okObj({
+                status: "option-not-found",
+                preview: "<select id=\"country-select\">United States</select>"
+              })
+            }
+          }
+          if (op === "waitFor") {
+            if (spec?.selector === "#hidden-banner") {
+              return okObj({
+                count: 1,
+                visible: false,
+                preview: "<div id=\"hidden-banner\" hidden>Promo</div>"
+              })
+            }
+            if (spec?.selector === "#missing-banner") {
+              return okObj({ count: 0, visible: false })
+            }
+          }
+          if (op === "textContent") {
+            return okObj({ status: "none" })
+          }
+        }
+        return undefined
+      })
+
+      const runTimedOut = Effect.fnUntraced(function*<A>(effect: Effect.Effect<A, BrowserError.BrowserError>) {
+        const fiber = yield* effect.pipe(
+          Browser.withDefaultTimeout("120 millis"),
+          expectBrowserReason("TimeoutError"),
+          Effect.forkChild
+        )
+        yield* TestClock.adjust("150 millis")
+        return yield* Fiber.join(fiber)
+      })
+
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+
+        // Missing element on click
+        const missingErr = yield* runTimedOut(page.click(Locator.css("#missing-btn")))
+        assert.strictEqual(missingErr.operation, "click")
+        assert.strictEqual(missingErr.selector, "#missing-btn")
+        assert.include(missingErr.message, "no matching element found")
+
+        // Hidden element on click
+        const hiddenErr = yield* runTimedOut(page.click(Locator.css("#hidden-btn")))
+        assert.include(hiddenErr.message, "<button id=\"hidden-btn\" hidden>Submit</button>")
+        assert.include(hiddenErr.message, "is not visible")
+
+        // Disabled element on click with Locator.describe
+        const disabledErr = yield* runTimedOut(
+          page.click(Locator.css("#disabled-btn").pipe(Locator.describe("Save button")))
+        )
+        assert.include(disabledErr.message, "Save button")
+        assert.include(disabledErr.message, "#disabled-btn")
+        assert.include(disabledErr.message, "<button id=\"disabled-btn\" disabled>Save</button>")
+        assert.include(disabledErr.message, "is disabled")
+
+        // Obscured element with intercepting blocker preview
+        const obscuredErr = yield* runTimedOut(page.click(Locator.css("#obscured-btn")))
+        assert.include(obscuredErr.message, "<button id=\"obscured-btn\">Pay now</button>")
+        assert.include(obscuredErr.message, "is obscured by <div class=\"modal-backdrop\">Loading...</div>")
+
+        // Obscured element outside viewport (null hit)
+        const offscreenErr = yield* runTimedOut(page.click(Locator.css("#offscreen-btn")))
+        assert.include(offscreenErr.message, "<button id=\"offscreen-btn\">Offscreen</button>")
+        assert.include(offscreenErr.message, "is obscured or outside the viewport")
+
+        // Unstable element on click
+        const unstableErr = yield* runTimedOut(page.click(Locator.css("#moving-btn")))
+        assert.include(unstableErr.message, "<button id=\"moving-btn\">Moving</button>")
+        assert.include(unstableErr.message, "is not stable")
+
+        // Readonly input on fill & disabled input on clear
+        const readonlyErr = yield* runTimedOut(page.fill(Locator.css("#readonly-input"), "hello"))
+        assert.include(readonlyErr.message, "<input id=\"readonly-input\" type=\"text\" readonly>")
+        assert.include(readonlyErr.message, "is readonly")
+
+        const disabledFillErr = yield* runTimedOut(page.clear(Locator.css("#disabled-input")))
+        assert.include(disabledFillErr.message, "<input id=\"disabled-input\" type=\"text\" disabled>")
+        assert.include(disabledFillErr.message, "is disabled")
+
+        // Missing option on selectOption
+        const missingOptErr = yield* runTimedOut(page.selectOption(Locator.css("#country-select"), "jp"))
+        assert.include(missingOptErr.message, "<select id=\"country-select\">United States</select>")
+        assert.include(missingOptErr.message, "does not have a matching option")
+
+        // waitFor visible when element is attached but hidden vs missing
+        const waitHiddenErr = yield* runTimedOut(page.waitFor(Locator.css("#hidden-banner"), "visible"))
+        assert.include(waitHiddenErr.message, "<div id=\"hidden-banner\" hidden>Promo</div>")
+        assert.include(waitHiddenErr.message, "is not visible")
+
+        const waitMissingErr = yield* runTimedOut(page.waitFor(Locator.css("#missing-banner"), "visible"))
+        assert.include(waitMissingErr.message, "no matching element found")
+
+        // Strict read timeout preserves missing diagnostic
+        const readMissingErr = yield* runTimedOut(page.textContent(Locator.css("#missing-text")))
+        assert.include(readMissingErr.message, "no matching element found")
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
+    }))
+
+  it.effect("attaches bounded element previews to StrictModeError with and without Locator.describe", () =>
+    Effect.gen(function*() {
+      const sevenMatches = [
+        "<button id=\"b1\">One</button>",
+        "<button id=\"b2\">Two</button>",
+        "<button id=\"b3\">Three</button>",
+        "<button id=\"b4\">Four</button>",
+        "<button id=\"b5\">Five</button>",
+        "<button id=\"b6\">Six</button>",
+        "<button id=\"b7\">Seven</button>"
+      ]
+
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Runtime.callFunctionOn") {
+          const op = getLocatorOp(cmd.params)
+          const spec = getLocatorSpec(cmd.params) as { selector?: string } | undefined
+          if (op === "actionPoint" && spec?.selector === "button.dup") {
+            return okObj({
+              status: "multiple",
+              count: 2,
+              matches: ["<button id=\"save\">Save</button>", "<button id=\"save-draft\">Save draft</button>"]
+            })
+          }
+          if (op === "waitFor" && spec?.selector === "button.many") {
+            return okObj({
+              count: 7,
+              visible: true,
+              matches: sevenMatches
+            })
+          }
+          if (op === "count" && spec?.selector === "button.handle-dup") {
+            return okNum(2)
+          }
+          if (op === "previews" && spec?.selector === "button.handle-dup") {
+            return okObj(["<button id=\"h1\">First</button>", "<button id=\"h2\">Second</button>"])
+          }
+        }
+        return undefined
+      })
+
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+
+        // Without Locator.describe
+        const err1 = yield* page.click(Locator.css("button.dup")).pipe(expectBrowserReason("StrictModeError"))
+        assert.strictEqual(err1.count, 2)
+        assert.deepStrictEqual(err1.matches, [
+          "<button id=\"save\">Save</button>",
+          "<button id=\"save-draft\">Save draft</button>"
+        ])
+        assert.include(err1.message, "Strict mode violation: locator \"button.dup\" resolved to 2 elements:")
+        assert.include(err1.message, "1) <button id=\"save\">Save</button>")
+        assert.include(err1.message, "2) <button id=\"save-draft\">Save draft</button>")
+
+        // With Locator.describe and >5 matches (bounded to 5 + "... and 2 more")
+        const described = Locator.css("button.many").pipe(Locator.describe("Action buttons"))
+        const err2 = yield* page.waitFor(described).pipe(expectBrowserReason("StrictModeError"))
+        assert.strictEqual(err2.count, 7)
+        assert.strictEqual(err2.matches?.length, 5)
+        assert.include(err2.message, "Action buttons")
+        assert.include(err2.message, "(button.many)")
+        assert.include(err2.message, "1) <button id=\"b1\">One</button>")
+        assert.include(err2.message, "5) <button id=\"b5\">Five</button>")
+        assert.notInclude(err2.message, "<button id=\"b6\">")
+        assert.include(err2.message, "... and 2 more")
+
+        // withStrictHandle (evaluate) also collects previews when count > 1
+        const err3 = yield* page.evaluate(Locator.css("button.handle-dup"), (el) => el.tagName).pipe(
+          expectBrowserReason("StrictModeError")
+        )
+        assert.strictEqual(err3.count, 2)
+        assert.deepStrictEqual(err3.matches, [
+          "<button id=\"h1\">First</button>",
+          "<button id=\"h2\">Second</button>"
+        ])
+        assert.include(err3.message, "1) <button id=\"h1\">First</button>")
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
+    }))
+
+  it.effect("browser-script formatElementPreview and checkHitTarget handle truncation, shadow DOM blockers, null hits, detached nodes, and InFrame previews", () =>
+    Effect.gen(function*() {
+      let capturedHelperDecl = ""
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Runtime.callFunctionOn") {
+          if (capturedHelperDecl === "") {
+            capturedHelperDecl = String(cmd.params?.functionDeclaration ?? "")
+          }
+          return okNum(0)
+        }
+        return undefined
+      })
+      yield* Effect.flatMap(Page.Page, (page) => page.count(Locator.css(".seed"))).pipe(
+        Effect.provide(Page.layerIsolated()),
+        Effect.provide(mock.layer)
+      )
+
+      const helperKey = Symbol.for("__kurogo_locator_v4")
+      const mockWindow = {
+        getComputedStyle: () => ({ visibility: "visible", display: "block" })
+      }
+      const makeBox = () => ({ left: 10, top: 10, width: 100, height: 30 })
+
+      const targetBtn: any = {
+        tagName: "BUTTON",
+        isConnected: true,
+        textContent: "  Submit   order  ",
+        ownerDocument: null,
+        getBoundingClientRect: makeBox,
+        getAttribute: (name: string) =>
+          name === "id" ? "submit-btn" : name === "data-testid" ? "checkout-submit" : null,
+        hasAttribute: () => false,
+        contains: (other: unknown) => other === targetBtn
+      }
+
+      const shadowInnerOverlay: any = {
+        tagName: "DIV",
+        isConnected: true,
+        textContent: "Please wait",
+        getAttribute: (name: string) => name === "class" ? "spinner-overlay" : null,
+        hasAttribute: () => false
+      }
+      const shadowHost: any = {
+        tagName: "MY-MODAL",
+        isConnected: true,
+        textContent: "",
+        getAttribute: (name: string) => name === "id" ? "modal-host" : null,
+        hasAttribute: () => false,
+        shadowRoot: {
+          elementFromPoint: () => shadowInnerOverlay
+        }
+      }
+
+      let hitMode: "shadow" | "null" = "shadow"
+      const iframeA: any = {
+        tagName: "IFRAME",
+        contentDocument: null,
+        getAttribute: (name: string) => name === "id" ? "frame-a" : null,
+        hasAttribute: () => false
+      }
+      const iframeB: any = {
+        tagName: "IFRAME",
+        contentDocument: null,
+        getAttribute: (name: string) => name === "id" ? "frame-b" : null,
+        hasAttribute: () => false
+      }
+
+      const mockDoc: any = {
+        nodeType: 9,
+        defaultView: mockWindow,
+        elementFromPoint: () => hitMode === "shadow" ? shadowHost : null,
+        querySelectorAll: (sel: string) => {
+          if (sel === "#submit-btn") return [targetBtn]
+          if (sel === "iframe") return [iframeA, iframeB]
+          return []
+        }
+      }
+      targetBtn.ownerDocument = mockDoc
+
+      try {
+        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
+        const callOpInDoc = new Function("document", `return (${capturedHelperDecl})`)(mockDoc) as (
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
+        ) => any
+
+        // Trigger helper install via actionPoint with shadow DOM blocker
+        hitMode = "shadow"
+        const obscuredRes = callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
+          false,
+          true,
+          null,
+          true
+        ])
+        assert.strictEqual(obscuredRes.ok, true)
+        assert.strictEqual(obscuredRes.value.status, "obscured")
+        assert.strictEqual(
+          obscuredRes.value.preview,
+          "<button id=\"submit-btn\" data-testid=\"checkout-submit\">Submit order</button>"
+        )
+        assert.strictEqual(obscuredRes.value.blocker, "<div class=\"spinner-overlay\">Please wait</div>")
+
+        // Null hit (outside viewport) returns obscured without throwing and without blocker
+        hitMode = "null"
+        const nullHitRes = callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
+          false,
+          true,
+          null,
+          true
+        ])
+        assert.strictEqual(nullHitRes.value.status, "obscured")
+        assert.strictEqual(nullHitRes.value.blocker, undefined)
+
+        // InFrame strict mode includes matched iframe previews in envelope
+        const inFrameRes = callOpInDoc(
+          "count",
+          {
+            _tag: "InFrame",
+            frameChain: [{ _tag: "Css", selector: "iframe" }],
+            inner: { _tag: "Css", selector: "button" }
+          },
+          []
+        )
+        assert.strictEqual(inFrameRes.ok, false)
+        assert.strictEqual(inFrameRes.strictModeCount, 2)
+        assert.deepStrictEqual(inFrameRes.strictModeMatches, [
+          "<iframe id=\"frame-a\"></iframe>",
+          "<iframe id=\"frame-b\"></iframe>"
+        ])
+
+        // Direct formatElementPreview edge cases: null, missing getAttribute, detached, and >160 char truncation
+        const helper = (globalThis as Record<PropertyKey, any>)[helperKey]
+        assert.strictEqual(helper.formatElementPreview(null), "")
+        assert.strictEqual(helper.formatElementPreview({ tagName: "SPAN", textContent: "ok" }), "<span>ok</span>")
+        const detached = {
+          tagName: "INPUT",
+          isConnected: false,
+          getAttribute: (name: string) => name === "type" ? "password" : name === "value" ? "super-secret" : null,
+          hasAttribute: (name: string) => name === "readonly"
+        }
+        const detachedPreview = helper.formatElementPreview(detached)
+        assert.strictEqual(detachedPreview, "<input type=\"password\" readonly>")
+        assert.notInclude(detachedPreview, "super-secret")
+
+        const longPreview = helper.formatElementPreview({
+          tagName: "P",
+          textContent: "a".repeat(300),
+          getAttribute: () => null,
+          hasAttribute: () => false
+        })
+        assert.isAtMost(longPreview.length, 160)
+        assert.include(longPreview, "...")
+      } finally {
+        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
+      }
     }))
 })

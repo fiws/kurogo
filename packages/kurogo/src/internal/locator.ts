@@ -729,20 +729,52 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       while: driver.isTransientError
     })
 
-  const makeStrictModeError = (locator: Locator.Locator, count: number): BrowserError.BrowserError => {
+  const formatStrictModeMatches = (
+    count: number,
+    matches?: ReadonlyArray<string> | undefined
+  ): string => {
+    if (matches === undefined || matches.length === 0) return ""
+    const lines = matches.map((match, index) => `  ${index + 1}) ${match}`)
+    if (count > matches.length) {
+      lines.push(`  ... and ${count - matches.length} more`)
+    }
+    return `:\n${lines.join("\n")}`
+  }
+
+  const normalizeStrictModeMatches = (
+    matches: unknown
+  ): ReadonlyArray<string> | undefined => {
+    if (!Array.isArray(matches)) return undefined
+    const filtered = matches.filter((item): item is string => typeof item === "string" && item.length > 0).slice(0, 5)
+    return filtered.length > 0 ? filtered : undefined
+  }
+
+  const makeStrictModeError = (
+    locator: Locator.Locator,
+    count: number,
+    matches?: ReadonlyArray<string> | undefined
+  ): BrowserError.BrowserError => {
     const label = getDescription(locator)
+    const boundedMatches = normalizeStrictModeMatches(matches)
     return InternalErrors.fromReason(
-      new BrowserError.StrictModeError(
-        label !== undefined
+      new BrowserError.StrictModeError({
+        selector: locator.selector,
+        count,
+        ...(boundedMatches !== undefined ? { matches: boundedMatches } : {}),
+        ...(label !== undefined
           ? {
-            selector: locator.selector,
-            count,
-            description: `Strict mode violation: locator "${label}" (${locator.selector}) resolved to ${count} elements`
+            description:
+              `Strict mode violation: locator "${label}" (${locator.selector}) resolved to ${count} elements${
+                formatStrictModeMatches(count, boundedMatches)
+              }`
           }
-          : { selector: locator.selector, count }
-      )
+          : {})
+      })
     )
   }
+
+  const formatElementSubject = (preview?: string | undefined): string =>
+    preview !== undefined && preview.length > 0 ? `element ${preview}` : "element"
 
   const makeActionabilityError = (
     locator: Locator.Locator,
@@ -761,22 +793,30 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
 
   const withLocatorTimeout = (
     locator: Locator.Locator,
-    operation: string
+    operation: string,
+    getDiagnostic?: () => string | undefined
   ) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | BrowserError.BrowserError, R> => {
     const label = getDescription(locator)
     const timed = InternalErrors.withDefaultTimeout(operation, locator.selector, driver.defaultTimeout)(effect)
-    if (label === undefined) return timed
+    if (label === undefined && getDiagnostic === undefined) return timed
     return Effect.mapError(timed, (error) => {
       if (
         BrowserError.isBrowserError(error) &&
         error.reason._tag === "TimeoutError" &&
         error.reason.description === undefined
       ) {
-        const target = `${error.reason.operation}("${label}" [${locator.selector}])`
-        const description = error.reason.duration === undefined
+        const diagnostic = getDiagnostic?.()
+        if (label === undefined && diagnostic === undefined) return error
+        const target = label !== undefined
+          ? `${error.reason.operation}("${label}" [${locator.selector}])`
+          : error.reason.selector === undefined
+          ? error.reason.operation
+          : `${error.reason.operation}("${error.reason.selector}")`
+        const base = error.reason.duration === undefined
           ? `${target} timed out`
           : `${target} timed out after ${error.reason.duration}`
+        const description = diagnostic !== undefined ? `${base}: ${diagnostic}` : base
         return InternalErrors.fromReason(
           new BrowserError.TimeoutError({
             operation: error.reason.operation,
@@ -846,7 +886,13 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
               return invoke(false)
             }
             if ("ok" in envelope && envelope.ok === false) {
-              return Effect.fail(makeStrictModeError(locator, Number(envelope.strictModeCount ?? 2)))
+              return Effect.fail(
+                makeStrictModeError(
+                  locator,
+                  Number(envelope.strictModeCount ?? 2),
+                  normalizeStrictModeMatches(envelope.strictModeMatches)
+                )
+              )
             }
             if ("value" in envelope) {
               return Effect.succeed(envelope.value)
@@ -889,12 +935,16 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
         let acquired: Handle | undefined = undefined
+        let lastDiagnostic: string | undefined = undefined
         return yield* restore(
           InternalJs.pollOption(
             Effect.gen(function*() {
               const matchedCount = yield* retryTransient(callOp(locator, "count", []))
               if (matchedCount > 1) {
-                return yield* makeStrictModeError(locator, matchedCount)
+                const previews = yield* callOp(locator, "previews", []).pipe(
+                  Effect.catch(() => Effect.succeed(undefined))
+                )
+                return yield* makeStrictModeError(locator, matchedCount, normalizeStrictModeMatches(previews))
               }
               if (matchedCount === 1) {
                 const handle = yield* Effect.uninterruptible(
@@ -915,11 +965,14 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
                   )
                 )
                 if (handle !== undefined) return Option.some(handle)
+                lastDiagnostic = "element detached before handle could be resolved"
+              } else {
+                lastDiagnostic = "no matching element found"
               }
               return Option.none<Handle>()
             })
           ).pipe(
-            withLocatorTimeout(locator, operation),
+            withLocatorTimeout(locator, operation, () => lastDiagnostic),
             Effect.flatMap(use)
           )
         ).pipe(
@@ -933,40 +986,63 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     locator: Locator.Locator,
     state: Locator.WaitState = "visible"
   ): Effect.Effect<void, BrowserError.BrowserError> =>
-    InternalJs.pollOption(
-      Effect.gen(function*() {
-        const status = yield* retryTransient(callOp(locator, "waitFor", [state]))
+    Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return InternalJs.pollOption(
+        Effect.gen(function*() {
+          const status = yield* retryTransient(callOp(locator, "waitFor", [state]))
 
-        if ((state === "attached" || state === "visible") && status.count > 1) {
-          return yield* makeStrictModeError(locator, status.count)
-        }
+          if ((state === "attached" || state === "visible") && status.count > 1) {
+            return yield* makeStrictModeError(locator, status.count, status.matches)
+          }
 
-        const satisfied = state === "attached"
-          ? status.count === 1
-          : state === "detached"
-          ? status.count === 0
-          : state === "visible"
-          ? status.count === 1 && status.visible
-          : status.count === 0 || !status.visible
+          const satisfied = state === "attached"
+            ? status.count === 1
+            : state === "detached"
+            ? status.count === 0
+            : state === "visible"
+            ? status.count === 1 && status.visible
+            : status.count === 0 || !status.visible
 
-        return satisfied ? Option.some(undefined) : Option.none<void>()
-      })
-    ).pipe(withLocatorTimeout(locator, "waitFor"))
+          if (satisfied) return Option.some(undefined)
+
+          if (state === "attached") {
+            lastDiagnostic = "no matching element found"
+          } else if (state === "visible") {
+            lastDiagnostic = status.count === 0
+              ? "no matching element found"
+              : `${formatElementSubject(status.preview)} is not visible`
+          } else if (state === "detached") {
+            lastDiagnostic = status.count > 1
+              ? `${status.count} matching elements are still attached`
+              : `${formatElementSubject(status.preview)} is still attached`
+          } else {
+            lastDiagnostic = status.count > 1
+              ? `${status.count} matching elements are still visible`
+              : `${formatElementSubject(status.preview)} is still visible`
+          }
+          return Option.none<void>()
+        })
+      ).pipe(withLocatorTimeout(locator, "waitFor", () => lastDiagnostic))
+    })
 
   const waitForStrictReadUntimed = <K extends StrictReadOpName>(
     locator: Locator.Locator,
     op: K,
-    args: LocatorOpMap[K]["args"]
+    args: LocatorOpMap[K]["args"],
+    onDiagnostic?: (detail: string) => void
   ): Effect.Effect<StrictReadValue<K>, BrowserError.BrowserError> =>
     InternalJs.pollOption(
       Effect.gen(function*() {
         const result = yield* retryTransient(callOp(locator, op, args))
         if (result.status === "multiple") {
-          return yield* makeStrictModeError(locator, result.count ?? 2)
+          return yield* makeStrictModeError(locator, result.count ?? 2, result.matches)
         }
-        return result.status === "ok"
-          ? Option.some(result.value as StrictReadValue<K>)
-          : Option.none<StrictReadValue<K>>()
+        if (result.status === "ok") {
+          return Option.some(result.value as StrictReadValue<K>)
+        }
+        onDiagnostic?.("no matching element found")
+        return Option.none<StrictReadValue<K>>()
       })
     )
 
@@ -976,7 +1052,12 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     op: K,
     args: LocatorOpMap[K]["args"]
   ): Effect.Effect<StrictReadValue<K>, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed(locator, op, args).pipe(withLocatorTimeout(locator, operation))
+    Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return waitForStrictReadUntimed(locator, op, args, (detail) => {
+        lastDiagnostic = detail
+      }).pipe(withLocatorTimeout(locator, operation, () => lastDiagnostic))
+    })
 
   const waitForActionPointUntimed = (
     locator: Locator.Locator,
@@ -984,11 +1065,13 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       readonly position?: Locator.Point | undefined
       readonly force?: boolean | undefined
       readonly requireEnabled?: boolean | undefined
+      readonly onDiagnostic?: ((detail: string) => void) | undefined
     }
   ): Effect.Effect<Locator.Point, BrowserError.BrowserError> => {
     const force = options?.force === true
     const requireEnabled = options?.requireEnabled === true
     const pos = options?.position
+    const onDiagnostic = options?.onDiagnostic
     const toTop = driver.pointerCoordinateSpace !== "frame-viewport"
     return InternalJs.pollOption(
       Effect.gen(function*() {
@@ -996,7 +1079,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
           callOp(locator, "actionPoint", [force, requireEnabled, pos ?? null, toTop])
         )
         if (res.status === "multiple") {
-          return yield* makeStrictModeError(locator, res.count ?? 2)
+          return yield* makeStrictModeError(locator, res.count ?? 2, res.matches)
         }
         if (res.status === "ok" && res.point !== undefined) {
           if (toTop && res.atTop === false && driver.getFrameViewportOffset !== undefined) {
@@ -1010,6 +1093,29 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
             })
           }
           return Option.some(res.point)
+        }
+        if (onDiagnostic !== undefined) {
+          switch (res.status) {
+            case "none":
+              onDiagnostic("no matching element found")
+              break
+            case "not-visible":
+              onDiagnostic(`${formatElementSubject(res.preview)} is not visible`)
+              break
+            case "disabled":
+              onDiagnostic(`${formatElementSubject(res.preview)} is disabled`)
+              break
+            case "obscured":
+              onDiagnostic(
+                res.blocker !== undefined && res.blocker.length > 0
+                  ? `${formatElementSubject(res.preview)} is obscured by ${res.blocker}`
+                  : `${formatElementSubject(res.preview)} is obscured or outside the viewport`
+              )
+              break
+            case "unstable":
+              onDiagnostic(`${formatElementSubject(res.preview)} is not stable`)
+              break
+          }
         }
         return Option.none<Locator.Point>()
       })
@@ -1025,7 +1131,15 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       readonly requireEnabled?: boolean | undefined
     }
   ): Effect.Effect<Locator.Point, BrowserError.BrowserError> =>
-    waitForActionPointUntimed(locator, options).pipe(withLocatorTimeout(locator, action))
+    Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return waitForActionPointUntimed(locator, {
+        ...options,
+        onDiagnostic: (detail) => {
+          lastDiagnostic = detail
+        }
+      }).pipe(withLocatorTimeout(locator, action, () => lastDiagnostic))
+    })
 
   const count = (locator: Locator.Locator): Effect.Effect<number, BrowserError.BrowserError> =>
     retryTransient(callOp(locator, "count", []))
@@ -1045,20 +1159,29 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   const isDisabled = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
     waitForStrictRead(locator, "isDisabled", "isDisabled", [])
 
-  const isCheckedUntimed = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed(locator, "isChecked", [])
+  const isCheckedUntimed = (
+    locator: Locator.Locator,
+    onDiagnostic?: (detail: string) => void
+  ): Effect.Effect<boolean, BrowserError.BrowserError> =>
+    waitForStrictReadUntimed(locator, "isChecked", [], onDiagnostic)
 
   const isChecked = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
-    isCheckedUntimed(locator).pipe(withLocatorTimeout(locator, "isChecked"))
+    Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return isCheckedUntimed(locator, (detail) => {
+        lastDiagnostic = detail
+      }).pipe(withLocatorTimeout(locator, "isChecked", () => lastDiagnostic))
+    })
 
   const readBoundingBoxUntimed = (
-    locator: Locator.Locator
+    locator: Locator.Locator,
+    onDiagnostic?: (detail: string) => void
   ): Effect.Effect<
     Option.Option<{ readonly box: Locator.BoundingBox; readonly scrollOffset?: Locator.Point | undefined }>,
     BrowserError.BrowserError
   > =>
     Effect.flatMap(
-      waitForStrictReadUntimed(locator, "boundingBox", []),
+      waitForStrictReadUntimed(locator, "boundingBox", [], onDiagnostic),
       (
         raw
       ): Effect.Effect<
@@ -1095,10 +1218,15 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   const boundingBox = (
     locator: Locator.Locator
   ): Effect.Effect<Option.Option<Locator.BoundingBox>, BrowserError.BrowserError> =>
-    readBoundingBoxUntimed(locator).pipe(
-      withLocatorTimeout(locator, "boundingBox"),
-      Effect.map(Option.map((entry) => entry.box))
-    )
+    Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return readBoundingBoxUntimed(locator, (detail) => {
+        lastDiagnostic = detail
+      }).pipe(
+        withLocatorTimeout(locator, "boundingBox", () => lastDiagnostic),
+        Effect.map(Option.map((entry) => entry.box))
+      )
+    })
 
   const textContent = (
     locator: Locator.Locator
@@ -1172,11 +1300,19 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     yield* driver.dispatchHover(point, { modifiers: options?.modifiers })
   })
 
-  const focusUntimed = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed(locator, "focus", []).pipe(Effect.asVoid)
+  const focusUntimed = (
+    locator: Locator.Locator,
+    onDiagnostic?: (detail: string) => void
+  ): Effect.Effect<void, BrowserError.BrowserError> =>
+    waitForStrictReadUntimed(locator, "focus", [], onDiagnostic).pipe(Effect.asVoid)
 
   const focus = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
-    focusUntimed(locator).pipe(withLocatorTimeout(locator, "focus"))
+    Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return focusUntimed(locator, (detail) => {
+        lastDiagnostic = detail
+      }).pipe(withLocatorTimeout(locator, "focus", () => lastDiagnostic))
+    })
 
   const blur = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
     waitForStrictRead(locator, "blur", "blur", []).pipe(Effect.asVoid)
@@ -1189,22 +1325,40 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   ): Effect.Effect<void, BrowserError.BrowserError> => {
     const raw = InternalEncoding.revealSecret(value)
     const force = options?.force === true
-    return InternalJs.pollOption(
-      Effect.gen(function*() {
-        const res = yield* retryTransient(callOp(locator, "fill", [raw, force]))
-        if (res.status === "multiple") {
-          return yield* makeStrictModeError(locator, res.count ?? 2)
-        }
-        if (res.status === "not-editable") {
-          return yield* makeActionabilityError(
-            locator,
-            action,
-            "element is not a fillable input, textarea, or contenteditable element"
-          )
-        }
-        return res.status === "ok" ? Option.some(undefined) : Option.none<void>()
-      })
-    ).pipe(withLocatorTimeout(locator, action))
+    return Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return InternalJs.pollOption(
+        Effect.gen(function*() {
+          const res = yield* retryTransient(callOp(locator, "fill", [raw, force]))
+          if (res.status === "multiple") {
+            return yield* makeStrictModeError(locator, res.count ?? 2, res.matches)
+          }
+          if (res.status === "not-editable") {
+            return yield* makeActionabilityError(
+              locator,
+              action,
+              "element is not a fillable input, textarea, or contenteditable element"
+            )
+          }
+          if (res.status === "ok") return Option.some(undefined)
+          switch (res.status) {
+            case "none":
+              lastDiagnostic = "no matching element found"
+              break
+            case "not-visible":
+              lastDiagnostic = `${formatElementSubject(res.preview)} is not visible`
+              break
+            case "disabled":
+              lastDiagnostic = `${formatElementSubject(res.preview)} is disabled`
+              break
+            case "readonly":
+              lastDiagnostic = `${formatElementSubject(res.preview)} is readonly`
+              break
+          }
+          return Option.none<void>()
+        })
+      ).pipe(withLocatorTimeout(locator, action, () => lastDiagnostic))
+    })
   }
 
   const fill = (
@@ -1223,7 +1377,10 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     key: string,
     options?: { readonly delay?: Duration.Input | undefined }
   ): Effect.fn.Return<void, BrowserError.BrowserError> {
-    yield* focusUntimed(locator).pipe(withLocatorTimeout(locator, "press"))
+    let lastDiagnostic: string | undefined = undefined
+    yield* focusUntimed(locator, (detail) => {
+      lastDiagnostic = detail
+    }).pipe(withLocatorTimeout(locator, "press", () => lastDiagnostic))
     yield* driver.keyboard.press(key, options)
   })
 
@@ -1232,7 +1389,10 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     textValue: string | Redacted.Redacted<string>,
     options?: { readonly delay?: Duration.Input | undefined }
   ): Effect.fn.Return<void, BrowserError.BrowserError> {
-    yield* focusUntimed(locator).pipe(withLocatorTimeout(locator, "pressSequentially"))
+    let lastDiagnostic: string | undefined = undefined
+    yield* focusUntimed(locator, (detail) => {
+      lastDiagnostic = detail
+    }).pipe(withLocatorTimeout(locator, "pressSequentially", () => lastDiagnostic))
     yield* driver.keyboard.type(textValue, options)
   })
 
@@ -1242,14 +1402,19 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     action: string,
     options?: { readonly force?: boolean | undefined }
   ): Effect.fn.Return<void, BrowserError.BrowserError> {
+    let lastDiagnostic: string | undefined = undefined
+    const recordDiagnostic = (detail: string): void => {
+      lastDiagnostic = detail
+    }
     const point = yield* Effect.gen(function*() {
-      const checked = yield* isCheckedUntimed(locator)
+      const checked = yield* isCheckedUntimed(locator, recordDiagnostic)
       if (checked === targetState) return undefined
       return yield* waitForActionPointUntimed(locator, {
         force: options?.force,
-        requireEnabled: true
+        requireEnabled: true,
+        onDiagnostic: recordDiagnostic
       })
-    }).pipe(withLocatorTimeout(locator, action))
+    }).pipe(withLocatorTimeout(locator, action, () => lastDiagnostic))
     if (point !== undefined) {
       yield* driver.dispatchClick(point)
     }
@@ -1296,21 +1461,39 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       )
     }
 
-    return InternalJs.pollOption(
-      Effect.gen(function*() {
-        const res = yield* retryTransient(callOp(locator, "selectOption", [normalized]))
+    return Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return InternalJs.pollOption(
+        Effect.gen(function*() {
+          const res = yield* retryTransient(callOp(locator, "selectOption", [normalized]))
 
-        if (res.status === "multiple") {
-          return yield* makeStrictModeError(locator, res.count ?? 2)
-        }
-        if (res.status === "not-select") {
-          return yield* makeActionabilityError(locator, "selectOption", "element is not a <select>")
-        }
-        return res.status === "ok"
-          ? Option.some(res.selected ?? [])
-          : Option.none<ReadonlyArray<string>>()
-      })
-    ).pipe(withLocatorTimeout(locator, "selectOption"))
+          if (res.status === "multiple") {
+            return yield* makeStrictModeError(locator, res.count ?? 2, res.matches)
+          }
+          if (res.status === "not-select") {
+            return yield* makeActionabilityError(locator, "selectOption", "element is not a <select>")
+          }
+          if (res.status === "ok") {
+            return Option.some(res.selected ?? [])
+          }
+          switch (res.status) {
+            case "none":
+              lastDiagnostic = "no matching element found"
+              break
+            case "not-visible":
+              lastDiagnostic = `${formatElementSubject(res.preview)} is not visible`
+              break
+            case "disabled":
+              lastDiagnostic = `${formatElementSubject(res.preview)} is disabled`
+              break
+            case "option-not-found":
+              lastDiagnostic = `${formatElementSubject(res.preview)} does not have a matching option`
+              break
+          }
+          return Option.none<ReadonlyArray<string>>()
+        })
+      ).pipe(withLocatorTimeout(locator, "selectOption", () => lastDiagnostic))
+    })
   }
 
   const setInputFiles = (
@@ -1340,11 +1523,19 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     )
   }
 
-  const scrollIntoViewIfNeededUntimed = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed(locator, "scrollIntoView", []).pipe(Effect.asVoid)
+  const scrollIntoViewIfNeededUntimed = (
+    locator: Locator.Locator,
+    onDiagnostic?: (detail: string) => void
+  ): Effect.Effect<void, BrowserError.BrowserError> =>
+    waitForStrictReadUntimed(locator, "scrollIntoView", [], onDiagnostic).pipe(Effect.asVoid)
 
   const scrollIntoViewIfNeeded = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
-    scrollIntoViewIfNeededUntimed(locator).pipe(withLocatorTimeout(locator, "scrollIntoViewIfNeeded"))
+    Effect.suspend(() => {
+      let lastDiagnostic: string | undefined = undefined
+      return scrollIntoViewIfNeededUntimed(locator, (detail) => {
+        lastDiagnostic = detail
+      }).pipe(withLocatorTimeout(locator, "scrollIntoViewIfNeeded", () => lastDiagnostic))
+    })
 
   const screenshot = Effect.fnUntraced(function*(
     locator: Locator.Locator,
@@ -1354,10 +1545,14 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       readonly omitBackground?: boolean | undefined
     }
   ): Effect.fn.Return<Uint8Array, BrowserError.BrowserError> {
+    let lastDiagnostic: string | undefined = undefined
+    const recordDiagnostic = (detail: string): void => {
+      lastDiagnostic = detail
+    }
     const resolved = yield* Effect.gen(function*() {
-      yield* scrollIntoViewIfNeededUntimed(locator)
-      return yield* readBoundingBoxUntimed(locator)
-    }).pipe(withLocatorTimeout(locator, "screenshot"))
+      yield* scrollIntoViewIfNeededUntimed(locator, recordDiagnostic)
+      return yield* readBoundingBoxUntimed(locator, recordDiagnostic)
+    }).pipe(withLocatorTimeout(locator, "screenshot", () => lastDiagnostic))
     if (Option.isNone(resolved)) {
       return yield* makeActionabilityError(locator, "screenshot", "element has zero bounding box")
     }
