@@ -715,6 +715,22 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
   )
 
+  const executionUnitPriority = (unit: Planner.ExecutionUnit): number => {
+    switch (unit._tag) {
+      case "Test":
+        return unit.test.config.priority
+      case "Sequential":
+      case "Parallel": {
+        let max = Number.NEGATIVE_INFINITY
+        for (const item of unit.items) {
+          const p = executionUnitPriority(item)
+          if (p > max) max = p
+        }
+        return Number.isFinite(max) ? max : 0
+      }
+    }
+  }
+
   const executeUnit = (unit: Planner.ExecutionUnit): Effect.Effect<void, typeof BAIL_SIGNAL> => {
     switch (unit._tag) {
       case "Test":
@@ -728,8 +744,67 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         })
       case "Sequential":
         return Effect.forEach(unit.items, executeUnit, { concurrency: 1, discard: true })
-      case "Parallel":
-        return Effect.forEach(unit.items, executeUnit, { concurrency: "unbounded", discard: true })
+      case "Parallel": {
+        // Group sibling items sharing any `limit === 1` (Spec.sequential) concurrency binding
+        // so priority sorting never reorders tests inside a sequential group.
+        const itemCount = unit.items.length
+        const parent = Array.from({ length: itemCount }, (_, i) => i)
+        const find = (x: number): number => {
+          let cur = x
+          while (parent[cur] !== cur) cur = parent[cur]!
+          let p = x
+          while (p !== cur) {
+            const next = parent[p]!
+            parent[p] = cur
+            p = next
+          }
+          return cur
+        }
+        const firstBySeqKey = new Map<string, number>()
+        const collectSeqKeys = (u: Planner.ExecutionUnit, out: Set<string>): void => {
+          if (u._tag === "Test") {
+            for (const cb of u.test.concurrencyBindings) {
+              if (cb.limit === 1) out.add(cb.key)
+            }
+          } else {
+            for (const child of u.items) collectSeqKeys(child, out)
+          }
+        }
+        for (let i = 0; i < itemCount; i++) {
+          const keys = new Set<string>()
+          collectSeqKeys(unit.items[i]!, keys)
+          for (const key of keys) {
+            const prev = firstBySeqKey.get(key)
+            if (prev === undefined) {
+              firstBySeqKey.set(key, i)
+            } else {
+              const ra = find(prev)
+              const rb = find(i)
+              if (ra !== rb) parent[rb] = ra
+            }
+          }
+        }
+        const buckets = new Map<number, { readonly items: Array<Planner.ExecutionUnit>; priority: number }>()
+        for (let i = 0; i < itemCount; i++) {
+          const root = find(i)
+          const item = unit.items[i]!
+          const p = executionUnitPriority(item)
+          let bucket = buckets.get(root)
+          if (bucket === undefined) {
+            bucket = { items: [], priority: p }
+            buckets.set(root, bucket)
+          } else if (p > bucket.priority) {
+            bucket.priority = p
+          }
+          bucket.items.push(item)
+        }
+        const orderedBuckets = Array.from(buckets.values()).sort((a, b) => b.priority - a.priority)
+        const sorted: Array<Planner.ExecutionUnit> = []
+        for (const b of orderedBuckets) {
+          for (const item of b.items) sorted.push(item)
+        }
+        return Effect.forEach(sorted, executeUnit, { concurrency: "unbounded", discard: true })
+      }
     }
   }
 

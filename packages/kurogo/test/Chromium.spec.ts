@@ -467,7 +467,7 @@ export default Spec.merge([
           }
           NodeFs.rmSync(tmpDir, { recursive: true, force: true })
         }
-      }), { timeout: "15000 millis" }),
+      }), { timeout: "15000 millis", priority: 50 }),
 
     Spec.test("enriches Chromium.launchCdp early exits and classifies shared library vs plain stderr", () =>
       Effect.gen(function*() {

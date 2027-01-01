@@ -102,6 +102,7 @@ export interface EffectiveConfig {
   readonly allowZeroAssertions: boolean
   readonly allowZeroAssertionsReason?: string | undefined
   readonly detectLeakedFibers: boolean
+  readonly priority: number
 }
 
 /** @internal */
@@ -484,7 +485,8 @@ export const flattenSpecs = (
             ...(allowZeroAssertionsReason !== undefined
               ? { allowZeroAssertionsReason }
               : { allowZeroAssertionsReason: undefined }),
-            detectLeakedFibers: opts.detectLeakedFibers ?? cfg.detectLeakedFibers
+            detectLeakedFibers: opts.detectLeakedFibers ?? cfg.detectLeakedFibers,
+            priority: opts.priority ?? cfg.priority
           }
         }
         const childUnits = node.children.map((child) =>
@@ -710,6 +712,9 @@ export const flattenSpecs = (
           case "DetectLeakedFibers":
             nextCfg = { ...cfg, detectLeakedFibers: t.enabled }
             break
+          case "Priority":
+            nextCfg = { ...cfg, priority: t.weight }
+            break
         }
         return visit(
           node.child,
@@ -760,7 +765,8 @@ export const flattenSpecs = (
           ...(allowZeroAssertionsReason !== undefined
             ? { allowZeroAssertionsReason }
             : { allowZeroAssertionsReason: undefined }),
-          detectLeakedFibers: opts?.detectLeakedFibers ?? cfg.detectLeakedFibers
+          detectLeakedFibers: opts?.detectLeakedFibers ?? cfg.detectLeakedFibers,
+          priority: opts?.priority ?? cfg.priority
         }
 
         const coalesced = coalesceAdjacentPlayPresets(fixtures)
@@ -980,7 +986,8 @@ export const planTests = (
     skipForTags: [],
     artifacts: plan.defaultArtifactPolicy,
     allowZeroAssertions: true,
-    detectLeakedFibers: true
+    detectLeakedFibers: true,
+    priority: 0
   }
 
   const flattened = flattenSpecs(plan.specs, baseConfig)

@@ -584,5 +584,8 @@ export default Spec.merge([
         }),
       { timeout: "30000 millis" }
     )
-  ]).pipe(Spec.skipIf(() => LIVE_TINYBROWSER_PATH === undefined, "tinybrowser binary not found"))
+  ]).pipe(
+    Spec.priority(50),
+    Spec.skipIf(() => LIVE_TINYBROWSER_PATH === undefined, "tinybrowser binary not found")
+  )
 ])

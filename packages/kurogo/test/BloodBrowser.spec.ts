@@ -743,5 +743,8 @@ export default Spec.merge([
         }),
       { timeout: "30000 millis" }
     )
-  ]).pipe(Spec.skipIf(() => LIVE_BLOOD_BROWSER_PATH === undefined, "blood-browser binary not found"))
+  ]).pipe(
+    Spec.priority(50),
+    Spec.skipIf(() => LIVE_BLOOD_BROWSER_PATH === undefined, "blood-browser binary not found")
+  )
 ])

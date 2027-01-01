@@ -1,7 +1,5 @@
-import { NodeServices } from "@effect/platform-node"
-import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, PlatformError, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, PlatformError, Scope, Stream } from "effect"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
-import * as Socket from "effect/socket/Socket"
 import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import { Browser, BrowserError, Download, FileChooser, Locator, type Page } from "kurogo"
@@ -2059,477 +2057,501 @@ export default Spec.merge([
         yield* Scope.close(ctxScope, Exit.void)
       }))
   ]),
-  Spec.suite("Live Chromium: Downloads, File Choosers & FilePayload", [
-    Spec.test(
-      "verifies real HTTP downloads, target='_blank' attribution, cancel, temp-dir cleanup, acceptDownloads: false, DOM/off-DOM/iframe/OOPIF file choosers, and page.setInputFiles with FilePayload",
-      () =>
-        Effect.gen(function*() {
-          const exec = yield* Chromium.resolveExecutable().pipe(Effect.option)
-          if (Option.isNone(exec)) return
+  (() => {
+    class LiveChromiumFixture extends Context.Service<LiveChromiumFixture, {
+      readonly browser: Browser.Browser
+      readonly workDir: string
+      readonly sampleDiskFile: string
+      readonly originAUrl: string
+    }>()("test/LiveChromiumDownloadsFixture") {}
 
-          const fs = yield* FileSystem.FileSystem
-          const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-live-chromium-" })
-          const sampleDiskFile = NodePath.join(workDir, "disk-sample.txt")
-          yield* fs.writeFileString(sampleDiskFile, "from-local-disk")
+    const liveChromiumLayer = Layer.effect(
+      LiveChromiumFixture,
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-live-chromium-" })
+        const sampleDiskFile = NodePath.join(workDir, "disk-sample.txt")
+        yield* fs.writeFileString(sampleDiskFile, "from-local-disk")
 
-          // Origin B for real cross-origin OOPIF file chooser test
-          const originB = yield* makeLocalHttpServer((req, res) => {
-            if (req.url === "/oopif-chooser") {
-              res.writeHead(200, { "content-type": "text/html" })
-              res.end(renderFileInputPage("oopif-file", "oopif-out"))
-              return
-            }
-            res.writeHead(404)
-            res.end("not found")
-          })
+        // Origin B for real cross-origin OOPIF file chooser test
+        const originB = yield* makeLocalHttpServer((req, res) => {
+          if (req.url === "/oopif-chooser") {
+            res.writeHead(200, { "content-type": "text/html" })
+            res.end(renderFileInputPage("oopif-file", "oopif-out"))
+            return
+          }
+          res.writeHead(404)
+          res.end("not found")
+        })
 
-          // Origin A for downloads, same-origin iframe, off-DOM chooser, etc.
-          const originA = yield* makeLiveDownloadFixtureServer({
-            downloadFilename: "report.csv",
-            downloadBody: "col1,col2\n10,20\n",
-            blankHref: "/download",
-            iframeDownloadHref: "/download",
-            slowFilename: "slow.bin",
-            iframeId: "same-iframe",
-            frameInputId: "frame-input",
-            frameOutId: "frame-out",
-            frameMultiple: true,
-            oopifUrl: `${originB.url}/oopif-chooser`
-          })
+        // Origin A for downloads, same-origin iframe, off-DOM chooser, etc.
+        const originA = yield* makeLiveDownloadFixtureServer({
+          downloadFilename: "report.csv",
+          downloadBody: "col1,col2\n10,20\n",
+          blankHref: "/download",
+          iframeDownloadHref: "/download",
+          slowFilename: "slow.bin",
+          iframeId: "same-iframe",
+          frameInputId: "frame-input",
+          frameOutId: "frame-out",
+          frameMultiple: true,
+          oopifUrl: `${originB.url}/oopif-chooser`
+        })
 
-          const browserLayer = Chromium.layerLaunch({ headless: true })
-
-          yield* Effect.gen(function*() {
-            const browser = yield* Browser.Browser
-
-            // 1. Real HTTP download + bytes/text/stream/saveAs/remove/failure + target="_blank" + hidden iframe + slow cancel + temp-dir cleanup
-            let tempDownloadedFile = ""
-            yield* Effect.scoped(
-              Effect.gen(function*() {
-                const ctx = yield* browser.newContext()
-                const page = yield* ctx.newPage
-                yield* page.goto(originA.url)
-
-                // Direct download
-                const savedPath = NodePath.join(workDir, "saved", "report.csv")
-                yield* page.withDownload(
-                  page.click(Locator.css("#dl-link")),
-                  (dl) =>
-                    Effect.gen(function*() {
-                      Assert.strictEquals(dl.suggestedFilename, "report.csv")
-                      Assert.strictEquals(dl.url, `${originA.url}/download`)
-                      Assert.isTrue(Option.isNone(yield* dl.failure))
-                      const raw = yield* dl.bytes
-                      Assert.strictEquals(new TextDecoder().decode(raw), "col1,col2\n10,20\n")
-                      Assert.strictEquals(yield* dl.text, "col1,col2\n10,20\n")
-                      const streamed = yield* Stream.runCollect(dl.stream)
-                      const streamedText = new TextDecoder().decode(
-                        Uint8Array.from(Array.from(streamed).flatMap((c) => Array.from(c)))
-                      )
-                      Assert.strictEquals(streamedText, "col1,col2\n10,20\n")
-                      yield* dl.saveAs(savedPath)
-                      Assert.strictEquals(yield* fs.readFileString(savedPath), "col1,col2\n10,20\n")
-                      const p = yield* dl.path
-                      Assert.isTrue(yield* fs.exists(p))
-                      yield* dl.remove
-                      Assert.isFalse(yield* fs.exists(p))
-                    })
-                )
-
-                // <a target="_blank"> download attributed to opener page + verify no dead popup leaked + temp-dir cleanup
-                tempDownloadedFile = yield* page.withDownload(
-                  page.click(Locator.css("#dl-blank")),
-                  (dl) =>
-                    Effect.gen(function*() {
-                      Assert.strictEquals(dl.suggestedFilename, "report.csv")
-                      Assert.strictEquals(yield* dl.text, "col1,col2\n10,20\n")
-                      const p = yield* dl.path
-                      Assert.isTrue(yield* fs.exists(p))
-                      return p
-                    })
-                )
-                Assert.strictEquals((yield* ctx.pages).length, 1)
-
-                // Hidden <iframe src="/download"> download attributed to owning page
-                yield* page.withDownload(
-                  page.click(Locator.css("#dl-iframe-btn")),
-                  (dl) =>
-                    Effect.gen(function*() {
-                      Assert.strictEquals(dl.suggestedFilename, "report.csv")
-                      Assert.strictEquals(yield* dl.text, "col1,col2\n10,20\n")
-                    })
-                )
-
-                // Slow streaming download canceled via dl.cancel -> failure = Option.some(DownloadError)
-                yield* page.withDownload(
-                  page.click(Locator.css("#dl-slow")),
-                  (dl) =>
-                    Effect.gen(function*() {
-                      Assert.strictEquals(dl.suggestedFilename, "slow.bin")
-                      yield* dl.cancel
-                      const failOpt = yield* dl.failure
-                      Assert.isTrue(Option.isSome(failOpt))
-                      if (Option.isSome(failOpt)) {
-                        Assert.strictEquals(failOpt.value._tag, "DownloadError")
-                        Assert.strictEquals(failOpt.value.status, "canceled")
-                      }
-                    })
-                )
-              })
-            )
-            // Context temp-dir cleanup verified!
-            Assert.isTrue(tempDownloadedFile.length > 0)
-            Assert.isFalse(yield* fs.exists(tempDownloadedFile))
-
-            // 2. acceptDownloads: false denies downloads cleanly (no download event emitted)
-            yield* Effect.scoped(
-              Effect.gen(function*() {
-                const page = yield* browser.newPage({ acceptDownloads: false })
-                yield* page.goto(originA.url)
-                yield* page.withDownload(
-                  page.click(Locator.css("#dl-link")),
-                  (d) => d.path,
-                  { timeout: "600 millis" }
-                ).pipe(expectBrowserReason("TimeoutError"))
-              })
-            )
-
-            // 3. Real File Chooser (DOM single/multi, off-DOM dynamic input, cross-origin OOPIF) & setInputFiles (FilePayload, [], same-origin iframe, binary/empty/non-ASCII edge cases, validation)
-            yield* Effect.scoped(
-              Effect.gen(function*() {
-                const page = yield* browser.newPage()
-                yield* page.goto(originA.url)
-
-                // DOM single input via FileChooser with disk path
-                yield* page.withFileChooser(
-                  page.click(Locator.css("#single-input")),
-                  (fc) =>
-                    Effect.gen(function*() {
-                      Assert.isFalse(fc.isMultiple)
-                      yield* fc.setFiles(sampleDiskFile)
-                    })
-                )
-                yield* Expect.text(page, Locator.css("#single-out"), "disk-sample.txt|text/plain|from-local-disk")
-
-                // DOM multiple input via FileChooser with in-memory FilePayload[]
-                yield* page.withFileChooser(
-                  page.click(Locator.css("#multi-input")),
-                  (fc) =>
-                    Effect.gen(function*() {
-                      Assert.isTrue(fc.isMultiple)
-                      yield* fc.setFiles([
-                        { name: "m1.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("one") },
-                        {
-                          name: "m2.json",
-                          mimeType: "application/json",
-                          buffer: new TextEncoder().encode("{\"ok\":true}")
-                        }
-                      ])
-                    })
-                )
-                yield* Expect.text(
-                  page,
-                  Locator.css("#multi-out"),
-                  "m1.txt|text/plain|one;m2.json|application/json|{\"ok\":true}"
-                )
-
-                // Off-DOM dynamically created <input type="file"> via FileChooser with FilePayload
-                yield* page.withFileChooser(
-                  page.click(Locator.css("#offdom-btn")),
-                  {
-                    name: "offdom.csv",
-                    mimeType: "text/csv",
-                    buffer: new TextEncoder().encode("a,b\n1,2")
-                  }
-                )
-                yield* page.waitForFunction(
-                  () => document.getElementById("offdom-out")?.textContent === "offdom.csv|text/csv|a,b\n1,2"
-                )
-                Assert.strictEquals(
-                  Option.getOrUndefined(yield* page.textContent(Locator.css("#offdom-out"))),
-                  "offdom.csv|text/csv|a,b\n1,2"
-                )
-
-                // setInputFiles with single FilePayload, multiple FilePayload, binary/empty/non-ASCII FilePayload, and clearing []
-                yield* page.setInputFiles(Locator.css("#single-input"), {
-                  name: "mem-single.txt",
-                  mimeType: "text/plain",
-                  buffer: new TextEncoder().encode("single-mem")
-                })
-                yield* Expect.text(page, Locator.css("#single-out"), "mem-single.txt|text/plain|single-mem")
-
-                yield* page.setInputFiles(Locator.css("#multi-input"), [
-                  { name: "x.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("X") },
-                  { name: "y.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("Y") }
-                ])
-                yield* Expect.text(page, Locator.css("#multi-out"), "x.txt|text/plain|X;y.txt|text/plain|Y")
-
-                // Binary non-UTF-8 bytes, empty buffer, and non-ASCII filename round-trip
-                yield* verifyBinaryFilePayloadRoundTrip(page, "multi-input")
-
-                // Validation on real DOM: multi-file Paths on non-multiple input & [] clear on non-file div -> ActionabilityError
-                const liveNonMultiErr = yield* page
-                  .setInputFiles(Locator.css("#single-input"), [sampleDiskFile, sampleDiskFile])
-                  .pipe(expectBrowserReason("ActionabilityError"))
-                Assert.strictEquals(liveNonMultiErr.action, "setInputFiles")
-
-                const liveNonFileErr = yield* page
-                  .setInputFiles(Locator.css("#single-out").pipe(Locator.describe("non-file")), [])
-                  .pipe(expectBrowserReason("ActionabilityError"))
-                Assert.strictEquals(liveNonFileErr.selector, "#single-out")
-                Assert.includes(liveNonFileErr.description, "[non-file]")
-
-                yield* page.setInputFiles(Locator.css("#multi-input"), [])
-                const clearedCount = yield* page.evaluate(() =>
-                  (document.getElementById("multi-input") as HTMLInputElement).files?.length ?? -1
-                )
-                Assert.strictEquals(clearedCount, 0)
-                yield* Expect.text(page, Locator.css("#multi-out"), "empty", { timeout: "2 seconds" })
-
-                // setInputFiles inside same-origin iframe via Locator.inFrame (verifies cross-realm ownerDocument.defaultView from parent frame)
-                const sameIframe = Locator.css("#same-iframe")
-                yield* page.setInputFiles(Locator.css("#frame-input").pipe(Locator.inFrame(sameIframe)), {
-                  name: "inframe-mem.txt",
-                  mimeType: "text/plain",
-                  buffer: new TextEncoder().encode("via-inFrame")
-                })
-                yield* Expect.text(
-                  page,
-                  Locator.css("#frame-out").pipe(Locator.inFrame(sameIframe)),
-                  "inframe-mem.txt|text/plain|via-inFrame"
-                )
-
-                // setInputFiles inside same-origin iframe via page.frame(...)
-                const childFrame = yield* page.frame(sameIframe)
-                yield* childFrame.setInputFiles(Locator.css("#frame-input"), {
-                  name: "iframe-mem.txt",
-                  mimeType: "text/plain",
-                  buffer: new TextEncoder().encode("inside-iframe")
-                })
-                yield* Expect.text(
-                  childFrame,
-                  Locator.css("#frame-out"),
-                  "iframe-mem.txt|text/plain|inside-iframe"
-                )
-
-                // Real cross-origin OOPIF file chooser!
-                const oopifFrame = yield* page.frame(Locator.css("#oopif-iframe"))
-                yield* page.withFileChooser(
-                  oopifFrame.click(Locator.css("#oopif-file")),
-                  {
-                    name: "oopif.txt",
-                    mimeType: "text/plain",
-                    buffer: new TextEncoder().encode("cross-origin-ok")
-                  }
-                )
-                yield* Expect.text(oopifFrame, Locator.css("#oopif-out"), "oopif.txt|text/plain|cross-origin-ok")
-              })
-            )
-          }).pipe(Effect.provide(browserLayer))
-        }).pipe(Effect.provide(NodeServices.layer)),
-      { timeout: "60000 millis" }
+        const browser = yield* Chromium.launch({ headless: true })
+        return { browser, workDir, sampleDiskFile, originAUrl: originA.url }
+      })
     )
-  ]).pipe(Spec.skipIf(() => !HAS_CHROMIUM, "Chromium not installed")),
-  Spec.suite("Live Firefox: Downloads, File Choosers & FilePayload", [
-    Spec.test(
-      "verifies real HTTP downloads, target='_blank' attribution, hidden iframe downloads, acceptDownloads: false, temp-dir cleanup, Download.cancel UnsupportedError, page.setInputFiles (FilePayload, binary/empty/non-ASCII, [], iframe, disk paths), and DOM/off-DOM FileChooser",
-      () =>
+
+    return Spec.suite("Live Chromium: Downloads, File Choosers & FilePayload", [
+      Spec.test("verifies real HTTP downloads, target='_blank' attribution, hidden iframe, cancel, and temp-dir cleanup", () =>
         Effect.gen(function*() {
-          const exec = yield* Firefox.resolveExecutable().pipe(Effect.option)
-          if (Option.isNone(exec)) return
-
+          const { browser, originAUrl, workDir } = yield* LiveChromiumFixture
           const fs = yield* FileSystem.FileSystem
-          const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-live-firefox-" })
-          const sampleDiskFile = NodePath.join(workDir, "ff-disk.txt")
-          yield* fs.writeFileString(sampleDiskFile, "firefox-disk-file")
 
-          const server = yield* makeLiveDownloadFixtureServer({
-            downloadFilename: "ff-report.csv",
-            downloadBody: "k,v\n1,ff\n",
-            blankHref: "/download-blank",
-            blankFilename: "ff-blank.csv",
-            blankBody: "k,v\n2,blank\n",
-            iframeDownloadHref: "/download-iframe",
-            iframeDownloadFilename: "ff-iframe.csv",
-            iframeDownloadBody: "k,v\n3,iframe\n",
-            slowFilename: "ff-slow.bin",
-            iframeId: "ff-iframe",
-            frameInputId: "ff-frame-input",
-            frameOutId: "ff-frame-out"
-          })
+          let tempDownloadedFile = ""
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              const ctx = yield* browser.newContext()
+              const page = yield* ctx.newPage
+              yield* page.goto(originAUrl)
 
-          const browserLayer = Firefox.layerLaunch({ headless: true, launchTimeout: "45 seconds" }).pipe(
-            Layer.provide(Socket.layerWebSocketConstructorGlobal)
+              // Direct download
+              const savedPath = NodePath.join(workDir, "saved", "report.csv")
+              yield* page.withDownload(
+                page.click(Locator.css("#dl-link")),
+                (dl) =>
+                  Effect.gen(function*() {
+                    Assert.strictEquals(dl.suggestedFilename, "report.csv")
+                    Assert.strictEquals(dl.url, `${originAUrl}/download`)
+                    Assert.isTrue(Option.isNone(yield* dl.failure))
+                    const raw = yield* dl.bytes
+                    Assert.strictEquals(new TextDecoder().decode(raw), "col1,col2\n10,20\n")
+                    Assert.strictEquals(yield* dl.text, "col1,col2\n10,20\n")
+                    const streamed = yield* Stream.runCollect(dl.stream)
+                    const streamedText = new TextDecoder().decode(
+                      Uint8Array.from(Array.from(streamed).flatMap((c) => Array.from(c)))
+                    )
+                    Assert.strictEquals(streamedText, "col1,col2\n10,20\n")
+                    yield* dl.saveAs(savedPath)
+                    Assert.strictEquals(yield* fs.readFileString(savedPath), "col1,col2\n10,20\n")
+                    const p = yield* dl.path
+                    Assert.isTrue(yield* fs.exists(p))
+                    yield* dl.remove
+                    Assert.isFalse(yield* fs.exists(p))
+                  })
+              )
+
+              // <a target="_blank"> download attributed to opener page + verify no dead popup leaked + temp-dir cleanup
+              tempDownloadedFile = yield* page.withDownload(
+                page.click(Locator.css("#dl-blank")),
+                (dl) =>
+                  Effect.gen(function*() {
+                    Assert.strictEquals(dl.suggestedFilename, "report.csv")
+                    Assert.strictEquals(yield* dl.text, "col1,col2\n10,20\n")
+                    const p = yield* dl.path
+                    Assert.isTrue(yield* fs.exists(p))
+                    return p
+                  })
+              )
+              Assert.strictEquals((yield* ctx.pages).length, 1)
+
+              // Hidden <iframe src="/download"> download attributed to owning page
+              yield* page.withDownload(
+                page.click(Locator.css("#dl-iframe-btn")),
+                (dl) =>
+                  Effect.gen(function*() {
+                    Assert.strictEquals(dl.suggestedFilename, "report.csv")
+                    Assert.strictEquals(yield* dl.text, "col1,col2\n10,20\n")
+                  })
+              )
+
+              // Slow streaming download canceled via dl.cancel -> failure = Option.some(DownloadError)
+              yield* page.withDownload(
+                page.click(Locator.css("#dl-slow")),
+                (dl) =>
+                  Effect.gen(function*() {
+                    Assert.strictEquals(dl.suggestedFilename, "slow.bin")
+                    yield* dl.cancel
+                    const failOpt = yield* dl.failure
+                    Assert.isTrue(Option.isSome(failOpt))
+                    if (Option.isSome(failOpt)) {
+                      Assert.strictEquals(failOpt.value._tag, "DownloadError")
+                      Assert.strictEquals(failOpt.value.status, "canceled")
+                    }
+                  })
+              )
+            })
+          )
+          // Context temp-dir cleanup verified!
+          Assert.isTrue(tempDownloadedFile.length > 0)
+          Assert.isFalse(yield* fs.exists(tempDownloadedFile))
+        })),
+
+      Spec.test("verifies acceptDownloads: false denies downloads cleanly", () =>
+        Effect.gen(function*() {
+          const { browser, originAUrl } = yield* LiveChromiumFixture
+          const page = yield* browser.newPage({ acceptDownloads: false })
+          yield* page.goto(originAUrl)
+          yield* page.withDownload(
+            page.click(Locator.css("#dl-link")),
+            (d) => d.path,
+            { timeout: "600 millis" }
+          ).pipe(expectBrowserReason("TimeoutError"))
+        })),
+
+      Spec.test("verifies DOM/off-DOM/iframe/OOPIF file choosers and page.setInputFiles with FilePayload", () =>
+        Effect.gen(function*() {
+          const { browser, originAUrl, sampleDiskFile } = yield* LiveChromiumFixture
+          const page = yield* browser.newPage()
+          yield* page.goto(originAUrl)
+
+          // DOM single input via FileChooser with disk path
+          yield* page.withFileChooser(
+            page.click(Locator.css("#single-input")),
+            (fc) =>
+              Effect.gen(function*() {
+                Assert.isFalse(fc.isMultiple)
+                yield* fc.setFiles(sampleDiskFile)
+              })
+          )
+          yield* Expect.text(page, Locator.css("#single-out"), "disk-sample.txt|text/plain|from-local-disk")
+
+          // DOM multiple input via FileChooser with in-memory FilePayload[]
+          yield* page.withFileChooser(
+            page.click(Locator.css("#multi-input")),
+            (fc) =>
+              Effect.gen(function*() {
+                Assert.isTrue(fc.isMultiple)
+                yield* fc.setFiles([
+                  { name: "m1.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("one") },
+                  {
+                    name: "m2.json",
+                    mimeType: "application/json",
+                    buffer: new TextEncoder().encode("{\"ok\":true}")
+                  }
+                ])
+              })
+          )
+          yield* Expect.text(
+            page,
+            Locator.css("#multi-out"),
+            "m1.txt|text/plain|one;m2.json|application/json|{\"ok\":true}"
           )
 
-          yield* Effect.gen(function*() {
-            const browser = yield* Browser.Browser
-            let tempDownloadedPath = ""
-            yield* Effect.scoped(
-              Effect.gen(function*() {
-                const ctx = yield* browser.newContext()
-                const page = yield* ctx.newPage
-                yield* page.goto(server.url)
+          // Off-DOM dynamically created <input type="file"> via FileChooser with FilePayload
+          yield* page.withFileChooser(
+            page.click(Locator.css("#offdom-btn")),
+            {
+              name: "offdom.csv",
+              mimeType: "text/csv",
+              buffer: new TextEncoder().encode("a,b\n1,2")
+            }
+          )
+          yield* page.waitForFunction(
+            () => document.getElementById("offdom-out")?.textContent === "offdom.csv|text/csv|a,b\n1,2"
+          )
+          Assert.strictEquals(
+            Option.getOrUndefined(yield* page.textContent(Locator.css("#offdom-out"))),
+            "offdom.csv|text/csv|a,b\n1,2"
+          )
 
-                // 1. Real HTTP download: suggestedFilename, bytes, text, saveAs
-                const savedPath = NodePath.join(workDir, "saved-ff", "ff-report.csv")
-                tempDownloadedPath = yield* page.withDownload(
-                  page.click(Locator.css("#dl-link")),
-                  (dl) =>
-                    Effect.gen(function*() {
-                      Assert.strictEquals(dl.suggestedFilename, "ff-report.csv")
-                      const raw = yield* dl.bytes
-                      Assert.strictEquals(new TextDecoder().decode(raw), "k,v\n1,ff\n")
-                      Assert.strictEquals(yield* dl.text, "k,v\n1,ff\n")
-                      yield* dl.saveAs(savedPath)
-                      Assert.strictEquals(yield* fs.readFileString(savedPath), "k,v\n1,ff\n")
-                      const p = yield* dl.path
-                      Assert.isTrue(yield* fs.exists(p))
-                      return p
-                    })
-                )
+          // setInputFiles with single FilePayload, multiple FilePayload, binary/empty/non-ASCII FilePayload, and clearing []
+          yield* page.setInputFiles(Locator.css("#single-input"), {
+            name: "mem-single.txt",
+            mimeType: "text/plain",
+            buffer: new TextEncoder().encode("single-mem")
+          })
+          yield* Expect.text(page, Locator.css("#single-out"), "mem-single.txt|text/plain|single-mem")
 
-                // 1b. <a target="_blank"> download attributed cleanly to opener page without leaking dead popup
-                yield* page.withDownload(
-                  page.click(Locator.css("#dl-blank")),
-                  (dl) =>
-                    Effect.gen(function*() {
-                      Assert.strictEquals(dl.suggestedFilename, "ff-blank.csv")
-                      Assert.strictEquals(yield* dl.text, "k,v\n2,blank\n")
-                    })
-                )
-                Assert.strictEquals((yield* ctx.pages).length, 1)
+          yield* page.setInputFiles(Locator.css("#multi-input"), [
+            { name: "x.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("X") },
+            { name: "y.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("Y") }
+          ])
+          yield* Expect.text(page, Locator.css("#multi-out"), "x.txt|text/plain|X;y.txt|text/plain|Y")
 
-                // 1c. Hidden <iframe src="/download-iframe"> download attributed cleanly to owning page
-                yield* page.withDownload(
-                  page.click(Locator.css("#dl-iframe-btn")),
-                  (dl) =>
-                    Effect.gen(function*() {
-                      Assert.strictEquals(dl.suggestedFilename, "ff-iframe.csv")
-                      Assert.strictEquals(yield* dl.text, "k,v\n3,iframe\n")
-                    })
-                )
+          // Binary non-UTF-8 bytes, empty buffer, and non-ASCII filename round-trip
+          yield* verifyBinaryFilePayloadRoundTrip(page, "multi-input")
 
-                // 2. download.cancel on in-progress Firefox download -> UnsupportedError
-                const slowDl = yield* page.expectEvent(
-                  page.click(Locator.css("#dl-slow")),
-                  "download",
-                  (d) => d.suggestedFilename === "ff-slow.bin"
-                )
-                const cancelErr = yield* slowDl.cancel.pipe(expectBrowserReason("UnsupportedError"))
-                Assert.strictEquals(cancelErr.feature, "download.cancel")
+          // Validation on real DOM: multi-file Paths on non-multiple input & [] clear on non-file div -> ActionabilityError
+          const liveNonMultiErr = yield* page
+            .setInputFiles(Locator.css("#single-input"), [sampleDiskFile, sampleDiskFile])
+            .pipe(expectBrowserReason("ActionabilityError"))
+          Assert.strictEquals(liveNonMultiErr.action, "setInputFiles")
 
-                // 3. setInputFiles with disk path, single FilePayload, multiple FilePayload, binary/empty/non-ASCII, [], same-origin iframe
-                yield* page.setInputFiles(Locator.css("#single-input"), sampleDiskFile)
-                yield* Expect.text(page, Locator.css("#single-out"), "ff-disk.txt|text/plain|firefox-disk-file")
+          const liveNonFileErr = yield* page
+            .setInputFiles(Locator.css("#single-out").pipe(Locator.describe("non-file")), [])
+            .pipe(expectBrowserReason("ActionabilityError"))
+          Assert.strictEquals(liveNonFileErr.selector, "#single-out")
+          Assert.includes(liveNonFileErr.description, "[non-file]")
 
-                yield* page.setInputFiles(Locator.css("#single-input"), {
-                  name: "ff-mem.txt",
-                  mimeType: "text/plain",
-                  buffer: new TextEncoder().encode("ff-mem-body")
-                })
-                yield* Expect.text(page, Locator.css("#single-out"), "ff-mem.txt|text/plain|ff-mem-body")
+          yield* page.setInputFiles(Locator.css("#multi-input"), [])
+          const clearedCount = yield* page.evaluate(() =>
+            (document.getElementById("multi-input") as HTMLInputElement).files?.length ?? -1
+          )
+          Assert.strictEquals(clearedCount, 0)
+          yield* Expect.text(page, Locator.css("#multi-out"), "empty", { timeout: "2 seconds" })
 
-                yield* page.setInputFiles(Locator.css("#multi-input"), [
-                  { name: "f1.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("F1") },
-                  { name: "f2.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("F2") }
-                ])
-                yield* Expect.text(page, Locator.css("#multi-out"), "f1.txt|text/plain|F1;f2.txt|text/plain|F2")
+          // setInputFiles inside same-origin iframe via Locator.inFrame (verifies cross-realm ownerDocument.defaultView from parent frame)
+          const sameIframe = Locator.css("#same-iframe")
+          yield* page.setInputFiles(Locator.css("#frame-input").pipe(Locator.inFrame(sameIframe)), {
+            name: "inframe-mem.txt",
+            mimeType: "text/plain",
+            buffer: new TextEncoder().encode("via-inFrame")
+          })
+          yield* Expect.text(
+            page,
+            Locator.css("#frame-out").pipe(Locator.inFrame(sameIframe)),
+            "inframe-mem.txt|text/plain|via-inFrame"
+          )
 
-                // Binary non-UTF-8 bytes, empty buffer, and non-ASCII filename round-trip on Firefox
-                yield* verifyBinaryFilePayloadRoundTrip(page, "multi-input")
+          // setInputFiles inside same-origin iframe via page.frame(...)
+          const childFrame = yield* page.frame(sameIframe)
+          yield* childFrame.setInputFiles(Locator.css("#frame-input"), {
+            name: "iframe-mem.txt",
+            mimeType: "text/plain",
+            buffer: new TextEncoder().encode("inside-iframe")
+          })
+          yield* Expect.text(
+            childFrame,
+            Locator.css("#frame-out"),
+            "iframe-mem.txt|text/plain|inside-iframe"
+          )
 
-                // Validation on real DOM: multi-file Paths on non-multiple input -> ActionabilityError
-                const ffNonMultiErr = yield* page
-                  .setInputFiles(Locator.css("#single-input"), [sampleDiskFile, sampleDiskFile])
-                  .pipe(expectBrowserReason("ActionabilityError"))
-                Assert.strictEquals(ffNonMultiErr.action, "setInputFiles")
-
-                yield* page.setInputFiles(Locator.css("#multi-input"), [])
-                yield* Expect.text(page, Locator.css("#multi-out"), "empty")
-
-                const ffIframe = Locator.css("#ff-iframe")
-                yield* page.setInputFiles(Locator.css("#ff-frame-input").pipe(Locator.inFrame(ffIframe)), {
-                  name: "ff-inframe.txt",
-                  mimeType: "text/plain",
-                  buffer: new TextEncoder().encode("ff-via-inFrame")
-                })
-                yield* Expect.text(
-                  page,
-                  Locator.css("#ff-frame-out").pipe(Locator.inFrame(ffIframe)),
-                  "ff-inframe.txt|text/plain|ff-via-inFrame"
-                )
-
-                const childFrame = yield* page.frame(ffIframe)
-                yield* childFrame.setInputFiles(Locator.css("#ff-frame-input"), {
-                  name: "ff-iframe.txt",
-                  mimeType: "text/plain",
-                  buffer: new TextEncoder().encode("ff-inside-iframe")
-                })
-                yield* Expect.text(
-                  childFrame,
-                  Locator.css("#ff-frame-out"),
-                  "ff-iframe.txt|text/plain|ff-inside-iframe"
-                )
-
-                // 4. Real FileChooser via page.withFileChooser (paths, FilePayload, and off-DOM dynamic input)
-                yield* page.withFileChooser(
-                  page.click(Locator.css("#single-input")),
-                  sampleDiskFile
-                )
-                yield* Expect.text(page, Locator.css("#single-out"), "ff-disk.txt|text/plain|firefox-disk-file")
-
-                yield* page.withFileChooser(
-                  page.click(Locator.css("#multi-input")),
-                  [
-                    { name: "fc1.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("FC1") },
-                    { name: "fc2.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("FC2") }
-                  ]
-                )
-                yield* Expect.text(
-                  page,
-                  Locator.css("#multi-out"),
-                  "fc1.txt|text/plain|FC1;fc2.txt|text/plain|FC2"
-                )
-
-                // Off-DOM dynamically created <input type="file"> chooser on Firefox
-                yield* page.withFileChooser(
-                  page.click(Locator.css("#offdom-btn")),
-                  {
-                    name: "ff-offdom.csv",
-                    mimeType: "text/csv",
-                    buffer: new TextEncoder().encode("x,y\n3,4")
-                  }
-                )
-                yield* page.waitForFunction(
-                  () => document.getElementById("offdom-out")?.textContent === "ff-offdom.csv|text/csv|x,y\n3,4"
-                )
-                Assert.strictEquals(
-                  Option.getOrUndefined(yield* page.textContent(Locator.css("#offdom-out"))),
-                  "ff-offdom.csv|text/csv|x,y\n3,4"
-                )
-              })
-            )
-
-            // Context temp-dir cleanup verified!
-            Assert.isTrue(tempDownloadedPath.length > 0)
-            Assert.isFalse(yield* fs.exists(tempDownloadedPath))
-
-            // 5. acceptDownloads: false suppresses/denies downloads cleanly on Firefox
-            yield* Effect.scoped(
-              Effect.gen(function*() {
-                const page = yield* browser.newPage({ acceptDownloads: false })
-                yield* page.goto(server.url)
-                yield* page.withDownload(
-                  page.click(Locator.css("#dl-link")),
-                  (d) => d.path,
-                  { timeout: "600 millis" }
-                ).pipe(expectBrowserReason("TimeoutError"))
-              })
-            )
-          }).pipe(Effect.provide(browserLayer))
-        }).pipe(Effect.provide(NodeServices.layer)),
-      { timeout: "90000 millis" }
+          // Real cross-origin OOPIF file chooser!
+          const oopifFrame = yield* page.frame(Locator.css("#oopif-iframe"))
+          yield* page.withFileChooser(
+            oopifFrame.click(Locator.css("#oopif-file")),
+            {
+              name: "oopif.txt",
+              mimeType: "text/plain",
+              buffer: new TextEncoder().encode("cross-origin-ok")
+            }
+          )
+          yield* Expect.text(oopifFrame, Locator.css("#oopif-out"), "oopif.txt|text/plain|cross-origin-ok")
+        }))
+    ], { timeout: "60000 millis" }).pipe(
+      Spec.provideShared(liveChromiumLayer, { buildTimeout: "30 seconds" }),
+      Spec.priority(100),
+      Spec.skipIf(() => !HAS_CHROMIUM, "Chromium not installed")
     )
-  ]).pipe(Spec.skipIf(() => !HAS_FIREFOX, "Firefox not installed"))
+  })(),
+  (() => {
+    class LiveFirefoxFixture extends Context.Service<LiveFirefoxFixture, {
+      readonly browser: Browser.Browser
+      readonly workDir: string
+      readonly sampleDiskFile: string
+      readonly serverUrl: string
+    }>()("test/LiveFirefoxDownloadsFixture") {}
+
+    const liveFirefoxLayer = Layer.effect(
+      LiveFirefoxFixture,
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const workDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-live-firefox-" })
+        const sampleDiskFile = NodePath.join(workDir, "ff-disk.txt")
+        yield* fs.writeFileString(sampleDiskFile, "firefox-disk-file")
+
+        const server = yield* makeLiveDownloadFixtureServer({
+          downloadFilename: "ff-report.csv",
+          downloadBody: "k,v\n1,ff\n",
+          blankHref: "/download-blank",
+          blankFilename: "ff-blank.csv",
+          blankBody: "k,v\n2,blank\n",
+          iframeDownloadHref: "/download-iframe",
+          iframeDownloadFilename: "ff-iframe.csv",
+          iframeDownloadBody: "k,v\n3,iframe\n",
+          slowFilename: "ff-slow.bin",
+          iframeId: "ff-iframe",
+          frameInputId: "ff-frame-input",
+          frameOutId: "ff-frame-out"
+        })
+
+        const browser = yield* Firefox.launch({ headless: true, launchTimeout: "45 seconds" })
+        return { browser, workDir, sampleDiskFile, serverUrl: server.url }
+      })
+    )
+
+    return Spec.suite("Live Firefox: Downloads, File Choosers & FilePayload", [
+      Spec.test("verifies real HTTP downloads, target='_blank', hidden iframe, Download.cancel UnsupportedError, and temp-dir cleanup", () =>
+        Effect.gen(function*() {
+          const { browser, serverUrl, workDir } = yield* LiveFirefoxFixture
+          const fs = yield* FileSystem.FileSystem
+
+          let tempDownloadedPath = ""
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              const ctx = yield* browser.newContext()
+              const page = yield* ctx.newPage
+              yield* page.goto(serverUrl)
+
+              // 1. Real HTTP download: suggestedFilename, bytes, text, saveAs
+              const savedPath = NodePath.join(workDir, "saved-ff", "ff-report.csv")
+              tempDownloadedPath = yield* page.withDownload(
+                page.click(Locator.css("#dl-link")),
+                (dl) =>
+                  Effect.gen(function*() {
+                    Assert.strictEquals(dl.suggestedFilename, "ff-report.csv")
+                    const raw = yield* dl.bytes
+                    Assert.strictEquals(new TextDecoder().decode(raw), "k,v\n1,ff\n")
+                    Assert.strictEquals(yield* dl.text, "k,v\n1,ff\n")
+                    yield* dl.saveAs(savedPath)
+                    Assert.strictEquals(yield* fs.readFileString(savedPath), "k,v\n1,ff\n")
+                    const p = yield* dl.path
+                    Assert.isTrue(yield* fs.exists(p))
+                    return p
+                  })
+              )
+
+              // 1b. <a target="_blank"> download attributed cleanly to opener page without leaking dead popup
+              yield* page.withDownload(
+                page.click(Locator.css("#dl-blank")),
+                (dl) =>
+                  Effect.gen(function*() {
+                    Assert.strictEquals(dl.suggestedFilename, "ff-blank.csv")
+                    Assert.strictEquals(yield* dl.text, "k,v\n2,blank\n")
+                  })
+              )
+              Assert.strictEquals((yield* ctx.pages).length, 1)
+
+              // 1c. Hidden <iframe src="/download-iframe"> download attributed cleanly to owning page
+              yield* page.withDownload(
+                page.click(Locator.css("#dl-iframe-btn")),
+                (dl) =>
+                  Effect.gen(function*() {
+                    Assert.strictEquals(dl.suggestedFilename, "ff-iframe.csv")
+                    Assert.strictEquals(yield* dl.text, "k,v\n3,iframe\n")
+                  })
+              )
+
+              // 2. download.cancel on in-progress Firefox download -> UnsupportedError
+              const slowDl = yield* page.expectEvent(
+                page.click(Locator.css("#dl-slow")),
+                "download",
+                (d) => d.suggestedFilename === "ff-slow.bin"
+              )
+              const cancelErr = yield* slowDl.cancel.pipe(expectBrowserReason("UnsupportedError"))
+              Assert.strictEquals(cancelErr.feature, "download.cancel")
+            })
+          )
+
+          // Context temp-dir cleanup verified!
+          Assert.isTrue(tempDownloadedPath.length > 0)
+          Assert.isFalse(yield* fs.exists(tempDownloadedPath))
+        })),
+
+      Spec.test("verifies acceptDownloads: false suppresses downloads cleanly", () =>
+        Effect.gen(function*() {
+          const { browser, serverUrl } = yield* LiveFirefoxFixture
+          const page = yield* browser.newPage({ acceptDownloads: false })
+          yield* page.goto(serverUrl)
+          yield* page.withDownload(
+            page.click(Locator.css("#dl-link")),
+            (d) => d.path,
+            { timeout: "600 millis" }
+          ).pipe(expectBrowserReason("TimeoutError"))
+        })),
+
+      Spec.test("verifies setInputFiles (disk paths, FilePayload, binary/empty/non-ASCII, [], iframe) and DOM/off-DOM FileChooser", () =>
+        Effect.gen(function*() {
+          const { browser, sampleDiskFile, serverUrl } = yield* LiveFirefoxFixture
+          const page = yield* browser.newPage()
+          yield* page.goto(serverUrl)
+
+          // 3. setInputFiles with disk path, single FilePayload, multiple FilePayload, binary/empty/non-ASCII, [], same-origin iframe
+          yield* page.setInputFiles(Locator.css("#single-input"), sampleDiskFile)
+          yield* Expect.text(page, Locator.css("#single-out"), "ff-disk.txt|text/plain|firefox-disk-file")
+
+          yield* page.setInputFiles(Locator.css("#single-input"), {
+            name: "ff-mem.txt",
+            mimeType: "text/plain",
+            buffer: new TextEncoder().encode("ff-mem-body")
+          })
+          yield* Expect.text(page, Locator.css("#single-out"), "ff-mem.txt|text/plain|ff-mem-body")
+
+          yield* page.setInputFiles(Locator.css("#multi-input"), [
+            { name: "f1.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("F1") },
+            { name: "f2.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("F2") }
+          ])
+          yield* Expect.text(page, Locator.css("#multi-out"), "f1.txt|text/plain|F1;f2.txt|text/plain|F2")
+
+          // Binary non-UTF-8 bytes, empty buffer, and non-ASCII filename round-trip on Firefox
+          yield* verifyBinaryFilePayloadRoundTrip(page, "multi-input")
+
+          // Validation on real DOM: multi-file Paths on non-multiple input -> ActionabilityError
+          const ffNonMultiErr = yield* page
+            .setInputFiles(Locator.css("#single-input"), [sampleDiskFile, sampleDiskFile])
+            .pipe(expectBrowserReason("ActionabilityError"))
+          Assert.strictEquals(ffNonMultiErr.action, "setInputFiles")
+
+          yield* page.setInputFiles(Locator.css("#multi-input"), [])
+          yield* Expect.text(page, Locator.css("#multi-out"), "empty")
+
+          const ffIframe = Locator.css("#ff-iframe")
+          yield* page.setInputFiles(Locator.css("#ff-frame-input").pipe(Locator.inFrame(ffIframe)), {
+            name: "ff-inframe.txt",
+            mimeType: "text/plain",
+            buffer: new TextEncoder().encode("ff-via-inFrame")
+          })
+          yield* Expect.text(
+            page,
+            Locator.css("#ff-frame-out").pipe(Locator.inFrame(ffIframe)),
+            "ff-inframe.txt|text/plain|ff-via-inFrame"
+          )
+
+          const childFrame = yield* page.frame(ffIframe)
+          yield* childFrame.setInputFiles(Locator.css("#ff-frame-input"), {
+            name: "ff-iframe.txt",
+            mimeType: "text/plain",
+            buffer: new TextEncoder().encode("ff-inside-iframe")
+          })
+          yield* Expect.text(
+            childFrame,
+            Locator.css("#ff-frame-out"),
+            "ff-iframe.txt|text/plain|ff-inside-iframe"
+          )
+
+          // 4. Real FileChooser via page.withFileChooser (paths, FilePayload, and off-DOM dynamic input)
+          yield* page.withFileChooser(
+            page.click(Locator.css("#single-input")),
+            sampleDiskFile
+          )
+          yield* Expect.text(page, Locator.css("#single-out"), "ff-disk.txt|text/plain|firefox-disk-file")
+
+          yield* page.withFileChooser(
+            page.click(Locator.css("#multi-input")),
+            [
+              { name: "fc1.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("FC1") },
+              { name: "fc2.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("FC2") }
+            ]
+          )
+          yield* Expect.text(
+            page,
+            Locator.css("#multi-out"),
+            "fc1.txt|text/plain|FC1;fc2.txt|text/plain|FC2"
+          )
+
+          // Off-DOM dynamically created <input type="file"> chooser on Firefox
+          yield* page.withFileChooser(
+            page.click(Locator.css("#offdom-btn")),
+            {
+              name: "ff-offdom.csv",
+              mimeType: "text/csv",
+              buffer: new TextEncoder().encode("x,y\n3,4")
+            }
+          )
+          yield* page.waitForFunction(
+            () => document.getElementById("offdom-out")?.textContent === "ff-offdom.csv|text/csv|x,y\n3,4"
+          )
+          Assert.strictEquals(
+            Option.getOrUndefined(yield* page.textContent(Locator.css("#offdom-out"))),
+            "ff-offdom.csv|text/csv|x,y\n3,4"
+          )
+        }))
+    ], { timeout: "90000 millis" }).pipe(
+      Spec.provideShared(liveFirefoxLayer, { buildTimeout: "45 seconds" }),
+      Spec.priority(100),
+      Spec.skipIf(() => !HAS_FIREFOX, "Firefox not installed")
+    )
+  })()
 ])

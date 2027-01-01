@@ -2152,4 +2152,73 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
     30_000
   )
+
+  it.live("schedules higher Spec.priority tests earlier in parallel while preserving Spec.sequential and report order", () =>
+    Effect.gen(function*() {
+      const singleOrder: Array<string> = []
+      const singleSpec = Spec.merge([
+        Spec.test("low-1", () =>
+          Effect.sync(() => {
+            singleOrder.push("low-1")
+          })),
+        Spec.suite("seq-group", [
+          Spec.test("seq-first", () =>
+            Effect.sync(() => {
+              singleOrder.push("seq-first")
+            }), { priority: 1 }),
+          Spec.test("seq-second", () =>
+            Effect.sync(() => {
+              singleOrder.push("seq-second")
+            }), { priority: 100 })
+        ]).pipe(Spec.sequential, Spec.priority(50)),
+        Spec.test("high", () =>
+          Effect.sync(() => {
+            singleOrder.push("high")
+          })).pipe(Spec.priority(200)),
+        Spec.test("low-2", () =>
+          Effect.sync(() => {
+            singleOrder.push("low-2")
+          }))
+      ])
+
+      const singleReport = yield* Runner.run(Runner.plan({ specs: singleSpec, concurrency: 1 })).pipe(
+        Effect.provide(Reporter.silent)
+      )
+      assert.strictEqual(singleReport.passed, 5)
+      assert.strictEqual(singleOrder[0], "high")
+      assert.isBelow(singleOrder.indexOf("seq-first"), singleOrder.indexOf("seq-second"))
+      assert.isBelow(singleOrder.indexOf("seq-first"), singleOrder.indexOf("low-1"))
+      assert.isBelow(singleOrder.indexOf("low-1"), singleOrder.indexOf("low-2"))
+      assert.deepStrictEqual(singleReport.results.map((r) => r.name), [
+        "low-1",
+        "seq-first",
+        "seq-second",
+        "high",
+        "low-2"
+      ])
+
+      const mwOrder: Array<string> = []
+      const mwSpec = Spec.suite("mw-priority", [
+        Spec.test("a-default", () =>
+          Effect.sync(() => {
+            mwOrder.push("a-default")
+          })),
+        Spec.test("b-medium", () =>
+          Effect.sync(() => {
+            mwOrder.push("b-medium")
+          }), { priority: 10 }),
+        Spec.test("c-high", () =>
+          Effect.sync(() => {
+            mwOrder.push("c-high")
+          })).pipe(Spec.priority(100))
+      ])
+      const mwRes = yield* runInMemoryMultiWorker(Runner.plan({ specs: mwSpec, concurrency: 1 }), {
+        workers: 2,
+        concurrency: 1
+      })
+      assert.strictEqual(mwRes.report.passed, 3)
+      // c-high and b-medium are dispatched to the 2 workers before a-default
+      assert.strictEqual(mwOrder[mwOrder.length - 1], "a-default")
+      assert.deepStrictEqual(mwRes.report.results.map((r) => r.name), ["a-default", "b-medium", "c-high"])
+    }))
 })
