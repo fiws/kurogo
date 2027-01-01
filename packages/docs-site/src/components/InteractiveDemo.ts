@@ -878,11 +878,9 @@ export const InteractiveDemo = Html.component({
                   )
                   : undefined
               )
-              return isEmbedded
-                ? h.div.class("demo-preview-canvas").children(
-                  h.div.class("demo-preview-frame").children(browserChrome, viewport)
-                )
-                : [browserChrome, viewport]
+              return h.div.class("demo-preview-canvas").children(
+                h.div.class("demo-preview-frame").children(browserChrome, viewport)
+              )
             })(),
             isEmbedded
               ? model.errorTitle
