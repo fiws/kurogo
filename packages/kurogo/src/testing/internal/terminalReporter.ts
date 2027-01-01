@@ -351,6 +351,7 @@ type PendingFixture =
     readonly branch?: string | undefined
     readonly workerId?: number | undefined
     readonly durationMs: number
+    readonly services?: ReadonlyArray<string> | undefined
   }
   | {
     readonly kind: "failed"
@@ -463,8 +464,18 @@ const renderFixturesBlock = (state: TerminalState, out: Array<string>): void => 
     const branch = fx.branch !== undefined ? `${c.cyan(fx.branch)}${c.dim(" › ")}` : ""
 
     if (fx.kind === "ready") {
-      const left = `${joint}${c.cyan("●")} ${branch}${fx.fixtureId}${scope}`
-      out.push(spread(left, styleDur(c, fx.durationMs), w))
+      const dur = styleDur(c, fx.durationMs)
+      const prefix = `${joint}${c.cyan("●")} ${branch}${fx.fixtureId}`
+      let servicesSuffix = ""
+      if (fx.services !== undefined && fx.services.length > 0) {
+        const joined = fx.services.join(", ")
+        const maxInner = w - visLen(prefix) - visLen(scope) - visLen(dur) - 5
+        if (maxInner >= 2) {
+          servicesSuffix = ` ${c.dim(`(${truncatePlain(joined, maxInner)})`)}`
+        }
+      }
+      const left = `${prefix}${servicesSuffix}${scope}`
+      out.push(spread(left, dur, w))
     } else {
       const right = c.dim("—")
       const head = `${joint}${c.red("✕")} ${branch}${c.boldRed(fx.fixtureId)}${scope}  `
@@ -1006,7 +1017,8 @@ export const makeTerminalConsole = (
               tier: event.tier,
               branch: event.branch,
               workerId: event.workerId,
-              durationMs: event.durationMs
+              durationMs: event.durationMs,
+              ...(event.services !== undefined && event.services.length > 0 ? { services: event.services } : {})
             })
             return s
           })

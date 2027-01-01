@@ -25,6 +25,16 @@ import type * as Protocol from "./protocol.ts"
 const defaultCoordinatorWorkerInfo: Fixture.WorkerInfo = { index: 0, count: 1 }
 const rpcTextDecoder = new TextDecoder()
 
+const extractProvidedServices = (ctx: Context.Context<never>): ReadonlyArray<string> => {
+  const keys: Array<string> = []
+  for (const key of ctx.mapUnsafe.keys()) {
+    if (key !== Layer.CurrentMemoMap.key) {
+      keys.push(key)
+    }
+  }
+  return keys
+}
+
 // Lazy-load effect/rpc modules only when Fixture.globalRpc is used (~130ms saved on startup otherwise).
 const loadRpcModules = () =>
   Effect.promise(() =>
@@ -935,13 +945,15 @@ export const buildFixtureInStores = (
           )
 
           if (isSharedTier && !isRemoteGlobal) {
+            const services = fixture.unlabeled === true ? extractProvidedServices(buildExit.value) : []
             yield* env.emit({
               _tag: "FixtureBuilt",
               fixtureId: fixture.id,
               tier: fixture.tier,
               durationMs: buildDurationMs,
               ...branchMeta,
-              ...workerMeta
+              ...workerMeta,
+              ...(services.length > 0 ? { services } : {})
             })
           }
           return {

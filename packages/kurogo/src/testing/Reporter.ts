@@ -416,7 +416,8 @@ export const RunnerEvent = Schema.Union([
     tier: FixtureTier,
     durationMs: Schema.Number,
     branch: Schema.optional(Schema.String),
-    workerId: Schema.optional(Schema.Int)
+    workerId: Schema.optional(Schema.Int),
+    services: Schema.optional(Schema.Array(Schema.String))
   }),
   Schema.Struct({
     _tag: Schema.tag("FixtureFailed"),
