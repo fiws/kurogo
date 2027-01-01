@@ -230,7 +230,7 @@ export interface FrameOps extends Pipeable.Pipeable {
 
   // --- Element actions ---
 
-  /** Clicks the strict element matched by `locator` after auto-waiting for visibility and enabledness. */
+  /** Clicks the strict element matched by `locator` after auto-waiting for visibility, stability, and enabledness. */
   readonly click: (
     locator: Locator.Locator,
     options?: {
@@ -242,7 +242,7 @@ export interface FrameOps extends Pipeable.Pipeable {
       readonly force?: boolean | undefined
     }
   ) => Effect.Effect<void, BrowserError.BrowserError>
-  /** Double-clicks the strict element matched by `locator` after auto-waiting for visibility and enabledness. */
+  /** Double-clicks the strict element matched by `locator` after auto-waiting for visibility, stability, and enabledness. */
   readonly dblclick: (
     locator: Locator.Locator,
     options?: {
