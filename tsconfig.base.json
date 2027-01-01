@@ -33,7 +33,24 @@
         "globalErrorInEffectFailure": "off",
         "unstableApiUsage": "off",
         "experimentalApiUsage": "off",
-        "effectFnOpportunity": "error"
+        "effectFnOpportunity": "error",
+        "abortControllerInEffect": "error",
+        "cryptoRandomUUID": "error",
+        "cryptoRandomUUIDInEffect": "error",
+        "globalDate": "error",
+        "globalDateInEffect": "error",
+        "globalFetch": "error",
+        "globalFetchInEffect": "error",
+        "globalRandom": "error",
+        "globalRandomInEffect": "error",
+        "globalTimers": "error",
+        "globalTimersInEffect": "error",
+        "newPromise": "error",
+        "nodeBuiltinImport": "error",
+        "processEnv": "error",
+        "processEnvInEffect": "error",
+        "promiseAllInEffect": "error",
+        "promiseRaceInEffect": "error"
       },
       "includeSuggestionsInTsc": false,
       "ignoreEffectWarningsInTscExitCode": true,
@@ -56,6 +73,55 @@
           "options": {
             "diagnosticSeverity": {
               "apiStabilityLeak": "error"
+            }
+          }
+        },
+        {
+          "include": [
+            "**/test/**/*",
+            "**/typetest/**/*",
+            "**/examples/**/*",
+            "**/scripts/**/*",
+            "**/vite/**/*",
+            "**/*.config.ts",
+            "**/packages/tools/oxc/**/*",
+            "**/packages/kurogo/browser-scripts/**/*",
+            "**/packages/kurogo/src/internal/clock.ts",
+            "**/packages/kurogo/src/internal/js.ts",
+            "**/packages/kurogo/src/internal/locator.ts",
+            "**/packages/kurogo/src/internal/storage.ts",
+            "**/packages/docs-site/src/demo/**/*"
+          ],
+          "options": {
+            "diagnosticSeverity": {
+              "abortControllerInEffect": "off",
+              "cryptoRandomUUID": "off",
+              "cryptoRandomUUIDInEffect": "off",
+              "globalDate": "off",
+              "globalDateInEffect": "off",
+              "globalFetch": "off",
+              "globalFetchInEffect": "off",
+              "globalRandom": "off",
+              "globalRandomInEffect": "off",
+              "globalTimers": "off",
+              "globalTimersInEffect": "off",
+              "newPromise": "off",
+              "nodeBuiltinImport": "off",
+              "processEnv": "off",
+              "processEnvInEffect": "off",
+              "promiseAllInEffect": "off",
+              "promiseRaceInEffect": "off"
+            }
+          }
+        },
+        {
+          "include": [
+            "**/packages/kurogo/src/internal/bidi/frame.ts",
+            "**/packages/kurogo/src/internal/cdp/page.ts"
+          ],
+          "options": {
+            "diagnosticSeverity": {
+              "newPromise": "off"
             }
           }
         }

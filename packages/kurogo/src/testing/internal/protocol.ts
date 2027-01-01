@@ -66,6 +66,7 @@ export const generateAuthToken = (): string => {
     cryptoObj.getRandomValues(bytes)
   } else {
     for (let i = 0; i < bytes.length; i++) {
+      // @effect-diagnostics-next-line globalRandom:off
       bytes[i] = Math.floor(Math.random() * 256)
     }
   }

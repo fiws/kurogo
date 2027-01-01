@@ -36,12 +36,12 @@
  * @stability experimental
  * @since 0.4.2
  */
-import * as Cause from "effect/Cause"
+import * as ByteSize from "effect/ByteSize"
+import * as Config from "effect/Config"
 import * as Console from "effect/Console"
 import * as DateTime from "effect/DateTime"
 import * as Effect from "effect/Effect"
 import * as Base64 from "effect/encoding/Base64"
-import * as Exit from "effect/Exit"
 import * as FileSystem from "effect/FileSystem"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
@@ -298,33 +298,29 @@ const sanitizePathSegment = (segment: string): string => {
   return cleaned.length === 0 ? "artifact" : cleaned.slice(0, 80)
 }
 
-const formatByteSize = (bytes: number): string => {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
+const formatByteSize = (bytes: number): string =>
+  ByteSize.format(ByteSize.bytes(Math.max(0, Math.round(bytes))), { system: "binary", precision: 1 })
 
-const fileUrlToPath = (url: string): string => {
-  if (!url.startsWith("file://")) return TestingRuntime.normalizeSlashPath(url)
-  try {
-    const parsed = new URL(url)
-    let pathname = decodeURIComponent(parsed.pathname)
-    if (/^\/[A-Za-z]:\//.test(pathname)) {
-      pathname = pathname.slice(1)
-    }
-    return pathname
-  } catch {
-    return TestingRuntime.normalizeSlashPath(url.slice("file://".length))
+const readConfigString = (key: string): Effect.Effect<string | undefined> =>
+  Config.option(Config.String(key)).pipe(
+    Effect.orElseSucceed(() => Option.none<string>()),
+    Effect.map((opt) => (Option.isSome(opt) && opt.value.length > 0 ? opt.value : undefined))
+  )
+
+const readFirstConfigString = Effect.fnUntraced(function*(
+  keys: ReadonlyArray<string>
+): Effect.fn.Return<string | undefined> {
+  for (const key of keys) {
+    const value = yield* readConfigString(key)
+    if (value !== undefined) return value
   }
-}
+  return undefined
+})
 
-interface RuntimeProcess {
-  readonly cwd?: (() => string) | undefined
-  readonly env?: Readonly<Record<string, string | undefined>> | undefined
+const readDefaultCwd = (): string => {
+  const proc = (globalThis as { readonly process?: { readonly cwd?: (() => string) | undefined } | undefined }).process
+  return proc?.cwd?.() ?? "."
 }
-
-const getRuntimeProcess = (): RuntimeProcess | undefined =>
-  (globalThis as { readonly process?: RuntimeProcess | undefined }).process
 
 /**
  * Computes the canonical lookup key used by both {@link ReportBundle.artifacts}
@@ -460,11 +456,12 @@ export const loadTemplateHtml = Effect.fnUntraced(function*(
     readonly templateHtml?: string | undefined
     readonly templatePath?: string | undefined
   } | undefined
-): Effect.fn.Return<string, HtmlReportError, FileSystem.FileSystem> {
+): Effect.fn.Return<string, HtmlReportError, FileSystem.FileSystem | Path.Path> {
   if (options?.templateHtml !== undefined) {
     return options.templateHtml
   }
   const fs = yield* FileSystem.FileSystem
+  const pathSvc = yield* Path.Path
   if (options?.templatePath !== undefined) {
     return yield* fs.readFileString(options.templatePath).pipe(
       Effect.mapError((err) =>
@@ -476,18 +473,22 @@ export const loadTemplateHtml = Effect.fnUntraced(function*(
   }
   const distTemplateRel = "../../dist/report-template.html"
   const devTemplateRel = "../../../report-ui/dist/index.html"
-  const candidates = [
-    fileUrlToPath(new URL(/* @vite-ignore */ distTemplateRel, import.meta.url).href),
-    fileUrlToPath(new URL(/* @vite-ignore */ devTemplateRel, import.meta.url).href)
+  const candidateUrls = [
+    new URL(/* @vite-ignore */ distTemplateRel, import.meta.url),
+    new URL(/* @vite-ignore */ devTemplateRel, import.meta.url)
   ]
-  for (const candidate of candidates) {
-    const contentOpt = yield* fs.readFileString(candidate).pipe(Effect.option)
+  const checkedPaths: Array<string> = []
+  for (const candidateUrl of candidateUrls) {
+    const pathOpt = yield* pathSvc.fromFileUrl(candidateUrl).pipe(Effect.option)
+    if (Option.isNone(pathOpt)) continue
+    checkedPaths.push(pathOpt.value)
+    const contentOpt = yield* fs.readFileString(pathOpt.value).pipe(Effect.option)
     if (Option.isSome(contentOpt)) {
       return contentOpt.value
     }
   }
   return yield* new HtmlReportError({
-    reason: `Bundled HTML report template not found (checked ${candidates.join(", ")}). ` +
+    reason: `Bundled HTML report template not found (checked ${checkedPaths.join(", ")}). ` +
       `If running from a workspace checkout, run \`pnpm report-ui:build\` first.`
   })
 })
@@ -495,12 +496,16 @@ export const loadTemplateHtml = Effect.fnUntraced(function*(
 const readKurogoVersion = Effect.fnUntraced(function*(): Effect.fn.Return<
   string | undefined,
   never,
-  FileSystem.FileSystem
+  FileSystem.FileSystem | Path.Path
 > {
   const fs = yield* FileSystem.FileSystem
+  const pathSvc = yield* Path.Path
   const pkgJsonRel = "../../package.json"
-  const pkgPath = fileUrlToPath(new URL(/* @vite-ignore */ pkgJsonRel, import.meta.url).href)
-  const contentOpt = yield* fs.readFileString(pkgPath).pipe(Effect.option)
+  const pkgPathOpt = yield* pathSvc.fromFileUrl(new URL(/* @vite-ignore */ pkgJsonRel, import.meta.url)).pipe(
+    Effect.option
+  )
+  if (Option.isNone(pkgPathOpt)) return undefined
+  const contentOpt = yield* fs.readFileString(pkgPathOpt.value).pipe(Effect.option)
   if (Option.isNone(contentOpt)) return undefined
   const parsed = decodePackageVersion(contentOpt.value)
   return Option.isSome(parsed) && parsed.value.version.length > 0 ? parsed.value.version : undefined
@@ -541,18 +546,19 @@ const readGitMetadata = Effect.fnUntraced(function*(
   never,
   FileSystem.FileSystem | Path.Path
 > {
-  const env = getRuntimeProcess()?.env ?? {}
-  let branch: string | undefined = env.GITHUB_HEAD_REF ||
-    env.GITHUB_REF_NAME ||
-    env.CI_COMMIT_REF_NAME ||
-    env.BUILDKITE_BRANCH ||
-    env.BRANCH_NAME ||
-    undefined
-  let commit: string | undefined = env.GITHUB_SHA ||
-    env.CI_COMMIT_SHA ||
-    env.BUILDKITE_COMMIT ||
-    env.GIT_COMMIT ||
-    undefined
+  let branch = yield* readFirstConfigString([
+    "GITHUB_HEAD_REF",
+    "GITHUB_REF_NAME",
+    "CI_COMMIT_REF_NAME",
+    "BUILDKITE_BRANCH",
+    "BRANCH_NAME"
+  ])
+  let commit = yield* readFirstConfigString([
+    "GITHUB_SHA",
+    "CI_COMMIT_SHA",
+    "BUILDKITE_COMMIT",
+    "GIT_COMMIT"
+  ])
 
   if (branch === undefined || commit === undefined) {
     const gitDir = yield* findGitDir(cwd)
@@ -639,7 +645,7 @@ export const layer = (
         ...(options?.templatePath !== undefined ? { templatePath: options.templatePath } : {})
       })
 
-      const cwd = options?.cwd ?? getRuntimeProcess()?.cwd?.() ?? "."
+      const cwd = options?.cwd ?? readDefaultCwd()
       const rawOutputPath = options?.outputPath ?? DEFAULT_OUTPUT_PATH
       const resolvedOutputPath = resolveOutputFilePath(pathSvc, cwd, rawOutputPath)
       const outputDir = pathSvc.dirname(resolvedOutputPath)
@@ -697,19 +703,16 @@ export const layer = (
               sanitizePathSegment(ref.name)
             }`
             const absFile = pathSvc.join(outputDir, relFile)
-            const writeExit = yield* Effect.exit(
-              fs.makeDirectory(pathSvc.dirname(absFile), { recursive: true }).pipe(
-                Effect.andThen(fs.writeFile(absFile, bytes))
-              )
+            yield* fs.makeDirectory(pathSvc.dirname(absFile), { recursive: true }).pipe(
+              Effect.andThen(fs.writeFile(absFile, bytes)),
+              Effect.andThen(Effect.sync(() => {
+                normalizedPath = relFile
+              })),
+              Effect.ignore({
+                log: "Warn",
+                message: `Failed to write external HTML report artifact "${absFile}"`
+              })
             )
-            if (Exit.isFailure(writeExit)) {
-              if (Cause.hasInterruptsOnly(writeExit.cause)) {
-                return yield* Effect.failCause(writeExit.cause as Cause.Cause<never>)
-              }
-              yield* Effect.logWarning(`Failed to write external HTML report artifact "${absFile}"`, writeExit.cause)
-            } else {
-              normalizedPath = relFile
-            }
           }
 
           const updatedRef: Reporter.ArtifactRef = {
@@ -839,21 +842,19 @@ export const layer = (
 
             const html = renderHtml(bundle, templateHtml)
 
-            const writeExit = yield* Effect.exit(
-              fs.makeDirectory(outputDir, { recursive: true }).pipe(
-                Effect.andThen(fs.writeFileString(resolvedOutputPath, html))
-              )
+            yield* fs.makeDirectory(outputDir, { recursive: true }).pipe(
+              Effect.andThen(fs.writeFileString(resolvedOutputPath, html)),
+              Effect.andThen(() => {
+                if (quiet) return Effect.void
+                const displayPath = TestingRuntime.normalizeSlashPath(pathSvc.relative(cwd, resolvedOutputPath)) ||
+                  rawOutputPath
+                return Console.log(`HTML report: ${displayPath}`)
+              }),
+              Effect.ignore({
+                log: "Error",
+                message: `Failed to write HTML report to "${resolvedOutputPath}"`
+              })
             )
-            if (Exit.isFailure(writeExit)) {
-              if (Cause.hasInterruptsOnly(writeExit.cause)) {
-                return yield* Effect.failCause(writeExit.cause as Cause.Cause<never>)
-              }
-              yield* Effect.logError(`Failed to write HTML report to "${resolvedOutputPath}"`, writeExit.cause)
-            } else if (!quiet) {
-              const displayPath = TestingRuntime.normalizeSlashPath(pathSvc.relative(cwd, resolvedOutputPath)) ||
-                rawOutputPath
-              yield* Console.log(`HTML report: ${displayPath}`)
-            }
 
             if (options?.onHtml !== undefined) {
               yield* options.onHtml(html, bundle)

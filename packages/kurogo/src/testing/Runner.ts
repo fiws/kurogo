@@ -956,6 +956,7 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
     } else {
       const templateCheck = yield* HtmlReporter.loadTemplateHtml().pipe(
         Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+        Effect.provideService(Path.Path, pathOpt.value),
         Effect.result
       )
       if (templateCheck._tag === "Failure") {

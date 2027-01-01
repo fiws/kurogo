@@ -118,20 +118,19 @@ const makeWriteArtifact = (
     }
     artifacts.push(ref)
     if (onArtifact !== undefined) {
-      const hookExit = yield* Effect.exit(
+      yield* Effect.suspend(() =>
         onArtifact({
           testId: planned.id,
           attempt: attemptNumber,
           artifact: ref,
           data: bytes
         })
+      ).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => Effect.logWarning(`Reporter onArtifact hook failed for "${name}"`, cause)
+        )
       )
-      if (Exit.isFailure(hookExit)) {
-        if (Cause.hasInterruptsOnly(hookExit.cause)) {
-          return yield* Effect.failCause(hookExit.cause as Cause.Cause<never>)
-        }
-        yield* Effect.logWarning(`Reporter onArtifact hook failed for "${name}"`, hookExit.cause)
-      }
     }
   })
 

@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Deferred, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { ConfigProvider, Deferred, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { TestConsole } from "effect/testing"
 import * as Assert from "effect/testing/Assert"
 import { AppServer, Fixture, HtmlReporter, Reporter, Runner, Spec } from "kurogo/testing"
@@ -443,4 +443,39 @@ describe("HtmlReporter", () => {
       assert.strictEqual(report.preRunFailures[0]?._tag, "PreRunViolation")
       assert.include(report.preRunFailures[0]?.message ?? "", "FileSystem")
     }))
+
+  it.effect("reads CI git metadata through Effect ConfigProvider", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const pathSvc = yield* Path.Path
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-html-config-" })
+      const outFile = pathSvc.join(tmpDir, "config-meta.html")
+
+      const plan = Runner.plan({
+        specs: Spec.testSync("passes", () => Assert.strictEquals(1, 1))
+      })
+
+      yield* Runner.run(plan).pipe(
+        Effect.provide(
+          HtmlReporter.layer({
+            outputPath: outFile,
+            cwd: tmpDir,
+            templateHtml: minimalTemplate,
+            quiet: true
+          })
+        ),
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              GITHUB_HEAD_REF: "feat/config-provider",
+              GITHUB_SHA: "abcdef1234567890abcdef1234567890abcdef12"
+            })
+          )
+        )
+      )
+
+      const bundle = extractEmbeddedBundle(yield* fs.readFileString(outFile))
+      assert.strictEqual(bundle.meta.branch, "feat/config-provider")
+      assert.strictEqual(bundle.meta.commit, "abcdef1")
+    }).pipe(Effect.provide(NodeServices.layer)))
 })

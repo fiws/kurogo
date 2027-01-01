@@ -1991,32 +1991,30 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                   const artifactDiskPath = options.cwd !== undefined && Option.isSome(pathOption)
                     ? pathOption.value.resolve(options.cwd, msg.artifact.path)
                     : msg.artifact.path
-                  const readExit = yield* Effect.exit(fsOption.value.readFile(artifactDiskPath))
-                  if (Exit.isFailure(readExit) && Cause.hasInterruptsOnly(readExit.cause)) {
-                    return yield* Effect.failCause(readExit.cause as Cause.Cause<never>)
-                  }
-                  if (Exit.isSuccess(readExit)) {
-                    data = readExit.value
+                  const readOpt = yield* fsOption.value.readFile(artifactDiskPath).pipe(Effect.option)
+                  if (Option.isSome(readOpt)) {
+                    data = readOpt.value
                   }
                 }
                 if (data !== undefined) {
-                  const hookExit = yield* Effect.exit(
+                  const artifactBytes = data
+                  yield* Effect.suspend(() =>
                     onArtifact({
                       testId: msg.testId,
                       attempt: msg.attempt,
                       artifact: msg.artifact,
-                      data
+                      data: artifactBytes
                     })
-                  )
-                  if (Exit.isFailure(hookExit)) {
-                    if (Cause.hasInterruptsOnly(hookExit.cause)) {
-                      return yield* Effect.failCause(hookExit.cause as Cause.Cause<never>)
-                    }
-                    yield* Effect.logWarning(
-                      `Reporter onArtifact hook failed for "${msg.artifact.name}"`,
-                      hookExit.cause
+                  ).pipe(
+                    Effect.catchCauseIf(
+                      (cause) => !Cause.hasInterruptsOnly(cause),
+                      (cause) =>
+                        Effect.logWarning(
+                          `Reporter onArtifact hook failed for "${msg.artifact.name}"`,
+                          cause
+                        )
                     )
-                  }
+                  )
                 }
               }
               break

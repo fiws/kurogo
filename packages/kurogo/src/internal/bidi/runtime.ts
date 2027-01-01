@@ -146,6 +146,7 @@ const decodeRemoteValueInner = (
     case "bigint":
       return BigInt(remote.value)
     case "date": {
+      // @effect-diagnostics-next-line globalDate:off
       const value = new Date(remote.value)
       if (internalId !== undefined) seen.set(internalId, value)
       return value

@@ -1,12 +1,19 @@
 import { assert, describe, it, layer } from "@effect/vitest"
 import * as Effect from "effect/Effect"
+import * as FetchHttpClient from "effect/http/FetchHttpClient"
+import * as HttpClient from "effect/http/HttpClient"
+import * as HttpClientError from "effect/http/HttpClientError"
+import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as Layer from "effect/Layer"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Schema from "effect/Schema"
 import * as HtmlLocator from "effect/ui/html/testing/HtmlLocator"
 import * as HtmlPlay from "effect/ui/html/testing/HtmlPlay"
+import * as TestFiles from "effect/ui/html/testing/TestFiles"
 import * as Locator from "effect/ui/testing/Locator"
 import * as TestHost from "effect/ui/testing/TestHost"
 import { ReportApp } from "../src/components/ReportApp.ts"
+import { THEME_STORAGE_KEY } from "../src/components/ThemeToggle.ts"
 import { ReportBundle } from "../src/domain/ReportModels.ts"
 import {
   buildSuiteTree,
@@ -17,6 +24,7 @@ import {
   filterResults,
   formatBytes,
   formatDuration,
+  formatTimestamp,
   pickDefaultTestKey
 } from "../src/domain/ReportTree.ts"
 import { getMockReportBundle, layerMock } from "../src/services/MockReportData.ts"
@@ -43,13 +51,17 @@ describe("ReportModels & MockReportData", () => {
 describe("ReportTree helpers", () => {
   const bundle = getMockReportBundle("mixed")
 
-  it("formats durations and byte sizes cleanly", () => {
+  it("formats durations, byte sizes, and UTC timestamps cleanly", () => {
     assert.strictEqual(formatDuration(0.4), "<1ms")
     assert.strictEqual(formatDuration(428), "428ms")
     assert.strictEqual(formatDuration(5412), "5.41s")
     assert.strictEqual(formatDuration(65_500), "1m 5.5s")
+    assert.strictEqual(formatBytes(0), "0 B")
     assert.strictEqual(formatBytes(512), "512 B")
-    assert.strictEqual(formatBytes(2048), "2.0 KB")
+    assert.strictEqual(formatBytes(1536), "1.5 KiB")
+    assert.strictEqual(formatBytes(2048), "2 KiB")
+    assert.strictEqual(formatTimestamp("2027-01-01T09:05:03.000Z"), "2027-01-01 09:05:03 UTC")
+    assert.strictEqual(formatTimestamp("not-a-timestamp"), "not-a-timestamp")
   })
 
   it("collects tags, infrastructure issues, and builds a hierarchical suite tree with rolled-up counts", () => {
@@ -115,7 +127,16 @@ describe("ReportTree helpers", () => {
   })
 })
 
-layer(layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer())), {
+const testAppLayer = (scenario: "mixed" | "all-passed" | "pre-run-failure") =>
+  Layer.mergeAll(
+    layerMock(scenario),
+    FetchHttpClient.layer,
+    KeyValueStore.layerMemory,
+    TestFiles.layer,
+    TestHost.layer()
+  )
+
+layer(testAppLayer("mixed"), {
   buildPerTest: true
 })("ReportApp with mock layer (mixed)", (it) => {
   it.effect("renders Option 1 sidebar controls, pinned Setup & Teardown failures, steps, and artifacts", () =>
@@ -133,10 +154,19 @@ layer(layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer())), {
       yield* play.click(HtmlLocator.role("button", { name: /Collapse step navigate and verify cart summary/ }))
       yield* play.expect(Locator.text("2 steps")).toExist()
 
-      // Switch to server logs artifact tab and verify content + Download button
+      // Switch to server logs artifact tab and verify content + Download via HtmlFiles
       yield* play.click(HtmlLocator.role("tab", { name: /failure-server-logs\.txt/ }))
       yield* play.expect(Locator.text(/PaymentGatewayUnavailable/)).toExist()
-      yield* play.expect(Locator.text("Download")).toExist()
+      yield* play.click(HtmlLocator.role("button", { name: "Download" }))
+      const downloaded = yield* TestFiles.downloads
+      assert.strictEqual(downloaded.length, 1)
+      assert.strictEqual(downloaded[0]!.name, "failure-server-logs.txt")
+      assert.include(yield* Effect.promise(() => downloaded[0]!.text()), "PaymentGatewayUnavailable")
+
+      // Toggle color theme and verify persistence through KeyValueStore
+      yield* play.click(HtmlLocator.role("button", { name: "Toggle color theme" }))
+      const store = yield* KeyValueStore.KeyValueStore
+      assert.strictEqual(yield* store.get(THEME_STORAGE_KEY), "dark")
 
       // Switch to prior failed attempt (Attempt 1) and verify FixtureCrashed details
       yield* play.click(HtmlLocator.role("combobox", { name: "Test attempts" }))
@@ -181,7 +211,7 @@ layer(layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer())), {
     }))
 })
 
-layer(layerMock("pre-run-failure").pipe(Layer.provideMerge(TestHost.layer())), {
+layer(testAppLayer("pre-run-failure"), {
   buildPerTest: true
 })("ReportApp with mock layer (pre-run-failure)", (it) => {
   it.effect("renders pre-run failure scenario via pinned Setup & Teardown detail view", () =>
@@ -229,7 +259,13 @@ describe("ReportDataSource.layerEmbedded", () => {
           const artifact = yield* source.loadArtifact(firstArtifactKey, "image/svg+xml")
           assert.strictEqual(artifact._tag, "Image")
           assert.strictEqual(readCount, 1)
-        }).pipe(Effect.provide(ReportDataSource.layerEmbedded("test-embedded-report")))
+        }).pipe(
+          Effect.provide(
+            ReportDataSource.layerEmbedded("test-embedded-report").pipe(
+              Layer.provide(FetchHttpClient.layer)
+            )
+          )
+        )
       } finally {
         Object.defineProperty(globalThis, "document", {
           value: prevDocument,
@@ -237,5 +273,64 @@ describe("ReportDataSource.layerEmbedded", () => {
           writable: true
         })
       }
+    }))
+
+  it.effect("loads external non-inlined artifacts through HttpClient and handles failures cleanly", () =>
+    Effect.gen(function*() {
+      const bundle = getMockReportBundle("all-passed")
+      const requestedUrls: Array<string> = []
+      const mockHttp = HttpClient.make((request) => {
+        requestedUrls.push(request.url)
+        if (request.url.endsWith("logs/app.txt")) {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("INFO booted", { status: 200 })))
+        }
+        if (request.url.endsWith("dom/page.html")) {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("<main>hi</main>", { status: 200 })))
+        }
+        if (request.url.endsWith("diag/net.json")) {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{\"ok\":true}", { status: 200 })))
+        }
+        if (request.url.endsWith("missing.txt")) {
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })))
+        }
+        return Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request,
+              cause: new Error("offline")
+            })
+          })
+        )
+      })
+
+      yield* Effect.gen(function*() {
+        const source = yield* ReportDataSource
+
+        const textArt = yield* source.loadArtifact("k-text", "text/plain", "https://example.test/logs/app.txt")
+        assert.deepStrictEqual(textArt, { _tag: "Text", mediaType: "text/plain", text: "INFO booted" })
+
+        const htmlArt = yield* source.loadArtifact("k-html", "text/html", "https://example.test/dom/page.html")
+        assert.deepStrictEqual(htmlArt, { _tag: "Html", mediaType: "text/html", html: "<main>hi</main>" })
+
+        const jsonArt = yield* source.loadArtifact("k-json", "application/json", "https://example.test/diag/net.json")
+        assert.deepStrictEqual(jsonArt, { _tag: "Json", mediaType: "application/json", text: "{\"ok\":true}" })
+
+        const imgArt = yield* source.loadArtifact("k-img", "image/png", "shots/my shot.png")
+        assert.deepStrictEqual(imgArt, { _tag: "Image", mediaType: "image/png", src: "shots/my%20shot.png" })
+
+        const notFoundArt = yield* source.loadArtifact("k-404", "text/plain", "https://example.test/missing.txt")
+        assert.strictEqual(notFoundArt._tag, "Unavailable")
+
+        const networkErrArt = yield* source.loadArtifact("k-err", "text/plain", "https://example.test/boom.txt")
+        assert.strictEqual(networkErrArt._tag, "Unavailable")
+      }).pipe(
+        Effect.provide(
+          ReportDataSource.layerBundle({ ...bundle, artifacts: undefined }).pipe(
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, mockHttp))
+          )
+        )
+      )
+
+      assert.strictEqual(requestedUrls.length, 5)
     }))
 })

@@ -1,4 +1,5 @@
-import type * as Layer from "effect/Layer"
+import * as FetchHttpClient from "effect/http/FetchHttpClient"
+import * as Layer from "effect/Layer"
 import * as Schema from "effect/Schema"
 import type { ArtifactContent, ReportBundle } from "../domain/ReportModels.ts"
 import { ReportDataSource } from "./ReportDataSource.ts"
@@ -921,4 +922,4 @@ export const getMockReportBundle = (scenario: MockScenarioId = "mixed"): ReportB
 }
 
 export const layerMock = (scenario: MockScenarioId = "mixed"): Layer.Layer<ReportDataSource> =>
-  ReportDataSource.layerBundle(getMockReportBundle(scenario))
+  ReportDataSource.layerBundle(getMockReportBundle(scenario)).pipe(Layer.provide(FetchHttpClient.layer))

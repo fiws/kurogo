@@ -1,3 +1,6 @@
+import * as ByteSize from "effect/ByteSize"
+import * as DateTime from "effect/DateTime"
+import * as Option from "effect/Option"
 import type * as Reporter from "kurogo/testing/Reporter"
 import type { FixtureRecord, ReportBundle, StatusFilter } from "./ReportModels.ts"
 
@@ -60,18 +63,18 @@ export const formatDuration = (ms: number): string => {
 }
 
 export const formatBytes = (bytes: number): string => {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B"
+  return ByteSize.format(ByteSize.bytes(Math.round(bytes)), { system: "binary", precision: 1 })
 }
 
 export const formatTimestamp = (iso: string): string => {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
+  const parsed = DateTime.make(iso)
+  if (Option.isNone(parsed)) return iso
+  const parts = DateTime.toPartsUtc(parsed.value)
   const pad = (n: number) => String(n).padStart(2, "0")
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${
-    pad(date.getUTCHours())
-  }:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`
+  return `${parts.year}-${pad(parts.month)}-${pad(parts.day)} ${pad(parts.hour)}:${pad(parts.minute)}:${
+    pad(parts.second)
+  } UTC`
 }
 
 export const collectInfrastructureIssues = (bundle: ReportBundle): Array<InfrastructureIssue> => {

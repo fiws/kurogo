@@ -1,10 +1,16 @@
 import * as Effect from "effect/Effect"
+import * as Base64 from "effect/encoding/Base64"
+import * as HttpClient from "effect/http/HttpClient"
+import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as Layer from "effect/Layer"
+import * as Option from "effect/Option"
 import * as AsyncResult from "effect/reactivity/AsyncResult"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Command from "effect/ui/Command"
 import * as Component from "effect/ui/Component"
 import * as Html from "effect/ui/html/Html"
+import * as HtmlFiles from "effect/ui/html/HtmlFiles"
 import { Tabs } from "effect/ui/kit/Tabs"
 import * as UiSchema from "effect/ui/UiSchema"
 import { ArtifactContent } from "../domain/ReportModels.ts"
@@ -30,6 +36,19 @@ const ArtifactViewerMessage = UiSchema.TaggedEnum({
   ClickedDownload: { filename: Schema.String, content: ArtifactContent }
 })
 
+const decodeDataUriToFile = (src: string, filename: string, mediaType: string): File | undefined => {
+  const commaIdx = src.indexOf(",")
+  if (commaIdx < 0) return undefined
+  const header = src.slice(5, commaIdx)
+  const payload = src.slice(commaIdx + 1)
+  if (header.endsWith(";base64")) {
+    const decoded = Base64.decode(payload)
+    if (Result.isFailure(decoded)) return undefined
+    return new File([new Uint8Array(decoded.success)], filename, { type: mediaType })
+  }
+  return new File([decodeURIComponent(payload)], filename, { type: mediaType })
+}
+
 class DownloadArtifactCommand extends Command.Service<DownloadArtifactCommand>()(
   "report-ui/DownloadArtifact",
   {
@@ -41,36 +60,35 @@ class DownloadArtifactCommand extends Command.Service<DownloadArtifactCommand>()
   }
 ) {
   static readonly layer = this.toLayer(
-    Effect.succeed(
-      Effect.fnUntraced(function*({ content, filename }: {
+    Effect.gen(function*() {
+      const httpClient = yield* HttpClient.HttpClient
+      return Effect.fnUntraced(function*({ content, filename }: {
         readonly filename: string
         readonly content: ArtifactContent
       }) {
-        yield* Effect.sync(() => {
-          if (typeof document === "undefined" || content._tag === "Unavailable") return
-          let href: string
-          let objectUrl: string | null = null
-          if (content._tag === "Image") {
-            href = content.src
-          } else {
-            const text = content._tag === "Html" ? content.html : content.text
-            const blob = new Blob([text], { type: content.mediaType })
-            objectUrl = URL.createObjectURL(blob)
-            href = objectUrl
+        if (content._tag === "Unavailable") return
+        if (content._tag === "Image") {
+          if (content.src.startsWith("data:")) {
+            const file = decodeDataUriToFile(content.src, filename, content.mediaType)
+            if (file !== undefined) {
+              yield* HtmlFiles.download(file)
+            }
+            return
           }
-          const link = document.createElement("a")
-          link.href = href
-          link.download = filename
-          link.rel = "noopener"
-          document.body.appendChild(link)
-          link.click()
-          link.remove()
-          if (objectUrl !== null) {
-            setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+          const bufferOpt = yield* httpClient.get(content.src).pipe(
+            Effect.flatMap(HttpClientResponse.filterStatusOk),
+            Effect.flatMap((response) => response.arrayBuffer),
+            Effect.option
+          )
+          if (Option.isSome(bufferOpt)) {
+            yield* HtmlFiles.download(new File([bufferOpt.value], filename, { type: content.mediaType }))
           }
-        })
+          return
+        }
+        const text = content._tag === "Html" ? content.html : content.text
+        yield* HtmlFiles.download(new File([text], filename, { type: content.mediaType }))
       })
-    )
+    })
   )
 }
 
