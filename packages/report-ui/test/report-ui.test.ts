@@ -130,7 +130,7 @@ layer(ReportDataSource.layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer
       )
       yield* play.expect(Locator.text("PlayStepFailure")).toExist()
       yield* play.expect(Locator.text("Pending held requests")).toExist()
-      yield* play.expect(Locator.text("Infrastructure")).toExist()
+      yield* play.expect(Locator.text("Setup & Teardown")).toExist()
 
       // Collapsible StepTree toggles parent group
       yield* play.click(HtmlLocator.role("button", { name: /Collapse step navigate and verify cart summary/ }))
@@ -142,7 +142,8 @@ layer(ReportDataSource.layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer
       yield* play.expect(Locator.text("Download")).toExist()
 
       // Switch to prior failed attempt (Attempt 1) and verify FixtureCrashed details
-      yield* play.click(HtmlLocator.role("tab", { name: /Attempt 1/ }))
+      yield* play.click(HtmlLocator.role("combobox", { name: "Test attempts" }))
+      yield* play.click(HtmlLocator.role("option", { name: /Attempt 1/ }))
       yield* play.expect(Locator.text("FixtureCrashed")).toExist()
 
       // Inspect pinned Infrastructure fixture build failure and jump to a blocked test
@@ -172,7 +173,7 @@ layer(ReportDataSource.layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer
       yield* play.click(HtmlLocator.role("button", { name: "Reset" }))
       yield* play.click(HtmlLocator.role("button", { name: "Filter options and tags" }))
       yield* play.click(HtmlLocator.role("button", { name: "Flat" }))
-      yield* play.click(HtmlLocator.role("menuitem", { name: /#unit/ }))
+      yield* play.click(HtmlLocator.role("button", { name: /#unit/ }))
       yield* play.expect(Locator.text("#unit")).toExist()
 
       // Overview topbar toggle shows 5-tier Fixture lifecycle and Teardown failures
@@ -189,7 +190,7 @@ layer(ReportDataSource.layerMock("mixed").pipe(Layer.provideMerge(TestHost.layer
         showMockControls: true
       })
 
-      yield* play.expect(Locator.text("Infrastructure")).toExist()
+      yield* play.expect(Locator.text("Setup & Teardown")).toExist()
       yield* play.expect(Locator.text("PreRunViolation")).toExist()
       yield* play.expect(Locator.text(/--forbid-only/)).toExist()
     }))

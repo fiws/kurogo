@@ -1,16 +1,27 @@
 import type * as Html from "effect/ui/html/Html"
+import { Select } from "effect/ui/kit"
 import type * as Reporter from "kurogo/testing/Reporter"
 import type { FixtureRecord, MockScenarioId } from "../domain/ReportModels.ts"
 import {
   artifactLookupKey,
   effectiveStatus,
+  type EffectiveStatus,
   formatDuration,
   type InfrastructureIssue,
   testSelectionKey
 } from "../domain/ReportTree.ts"
 import { type ArtifactEntry, ArtifactViewer } from "./ArtifactViewer.ts"
 import { renderFailureView } from "./FailureView.ts"
-import { ClockIcon } from "./Icons.ts"
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ClockIcon,
+  StatusBlockedIcon,
+  StatusFailIcon,
+  StatusFlakyIcon,
+  StatusPassIcon,
+  StatusSkippedIcon
+} from "./Icons.ts"
 import { StepTree } from "./StepTree.ts"
 
 interface AttemptSnapshot {
@@ -59,6 +70,21 @@ const toArtifactEntries = (
     bytes: art.bytes
   }))
 
+const renderStatusIcon = <M>(h: Html.H<M>, status: EffectiveStatus) => {
+  switch (status) {
+    case "passed":
+      return StatusPassIcon(h, 20)
+    case "failed":
+      return StatusFailIcon(h, 20)
+    case "flaky":
+      return StatusFlakyIcon(h, 20)
+    case "blocked":
+      return StatusBlockedIcon(h, 20)
+    case "skipped":
+      return StatusSkippedIcon(h, 20)
+  }
+}
+
 export const renderTestDetail = <M>(
   h: Html.H<M>,
   result: Reporter.TestResult,
@@ -66,8 +92,11 @@ export const renderTestDetail = <M>(
     readonly fixtures: ReadonlyArray<FixtureRecord>
     readonly infrastructureIssues: ReadonlyArray<InfrastructureIssue>
     readonly selectedAttemptIndex: number | null
+    readonly attemptSelectOpen: boolean
     readonly scenario: MockScenarioId
     readonly onSelectAttempt: (index: number) => M
+    readonly onOpenAttemptSelect: () => M
+    readonly onCloseAttemptSelect: () => M
     readonly onSelectTag: (tag: string) => M
     readonly onSelectInfra: (id: string) => M
   }
@@ -101,8 +130,72 @@ export const renderTestDetail = <M>(
     h.header.class("detail-header").children(
       h.div.class("detail-breadcrumb").children(suiteBreadcrumb),
       h.div.class("detail-title-row").children(
-        h.h1.class("detail-title").children(result.name),
-        h.span.class(`status-pill is-${st}`).children(st)
+        h.div.class("detail-title-group").children(
+          h.span
+            .class(`detail-status-icon is-${st}`)
+            .attrs({ role: "img", "aria-label": st, title: st })
+            .children(renderStatusIcon(h, st)),
+          h.h1.class("detail-title").children(result.name)
+        ),
+        attempts.length > 1
+          ? Select(h, {
+            key: `attempt-select-${key}`,
+            props: {
+              open: options.attemptSelectOpen,
+              value: String(activeAttemptIdx),
+              alignItemWithTrigger: false,
+              side: "bottom",
+              align: "end",
+              sideOffset: 6,
+              items: attempts.map((attempt, idx) => ({
+                value: String(idx),
+                label: `Attempt ${attempt.attemptNumber} · ${formatDuration(attempt.durationMs)}`
+              }))
+            },
+            onEmit: {
+              RequestedOpen: () => options.onOpenAttemptSelect(),
+              RequestedClose: () => options.onCloseAttemptSelect(),
+              Picked: ({ value }) => {
+                const parsed = Number.parseInt(String(value), 10)
+                return options.onSelectAttempt(Number.isNaN(parsed) ? defaultAttemptIdx : parsed)
+              },
+              Settled: () => undefined
+            },
+            view: (select) =>
+              h.div.class("attempt-select-wrap").children(
+                select.trigger(
+                  h.button
+                    .class("attempt-select-trigger")
+                    .attrs({ type: "button", "aria-label": "Test attempts" })
+                ).children(
+                  h.span.class(`status-dot is-${activeAttempt.status}`),
+                  h.span.class("attempt-select-label").children(`Attempt ${activeAttempt.attemptNumber}`),
+                  h.span.class("attempt-select-dur").children(formatDuration(activeAttempt.durationMs)),
+                  select.icon(h.span.class("attempt-select-chevron")).children(ChevronDownIcon(h, 12))
+                ),
+                select.positioner(h.div.class("attempt-select-positioner")).children(
+                  select.popup(h.div.class("attempt-select-popup")).children(
+                    attempts.map((attempt, idx) =>
+                      select.item({
+                        element: h.div.class("attempt-select-item"),
+                        value: String(idx)
+                      }).children(
+                        h.span.class(`status-dot is-${attempt.status}`),
+                        select.itemText(h.div.class("attempt-select-item-text")).children(
+                          `Attempt ${attempt.attemptNumber}`
+                        ),
+                        h.span.class("attempt-select-dur").children(formatDuration(attempt.durationMs)),
+                        select.itemIndicator({
+                          element: h.span.class("attempt-select-check"),
+                          value: String(idx)
+                        })?.children(CheckIcon(h, 12))
+                      )
+                    )
+                  )
+                )
+              )
+          })
+          : null
       ),
       h.div.class("detail-meta-row").children(
         h.span.class("meta-item is-mono").children(
@@ -149,33 +242,11 @@ export const renderTestDetail = <M>(
         h.span.children(result.zeroAssertionsReason)
       )
       : null,
-    attempts.length > 1
-      ? h.div.class("attempt-bar").children(
-        h.div.class("attempt-tabs").attrs({ role: "tablist", "aria-label": "Test attempts" }).children(
-          attempts.map((attempt, idx) =>
-            h.button
-              .key(`att-${attempt.attemptNumber}`)
-              .class(idx === activeAttemptIdx ? "attempt-tab is-active" : "attempt-tab")
-              .attrs({
-                type: "button",
-                role: "tab",
-                "aria-selected": `${idx === activeAttemptIdx}`
-              })
-              .on("click", options.onSelectAttempt(idx))
-              .children(
-                h.span.children(`Attempt ${attempt.attemptNumber}`),
-                h.span.class(`status-dot is-${attempt.status}`),
-                h.span.class("attempt-tab-dur").children(formatDuration(attempt.durationMs))
-              )
-          )
-        ),
-        isFlaky
-          ? h.span.class("attempt-context-note").children(
-            activeAttempt.status === "failed"
-              ? `Passed on Attempt ${finalAttempt.attemptNumber} — showing Attempt ${activeAttempt.attemptNumber} failure`
-              : `Flaked on earlier attempt — passed on Attempt ${activeAttempt.attemptNumber}`
-          )
-          : null
+    isFlaky
+      ? h.span.class("attempt-context-note").children(
+        activeAttempt.status === "failed"
+          ? `Passed on Attempt ${finalAttempt.attemptNumber} — showing Attempt ${activeAttempt.attemptNumber} failure`
+          : `Flaked on earlier attempt — passed on Attempt ${activeAttempt.attemptNumber}`
       )
       : null,
     activeAttempt.failure !== undefined

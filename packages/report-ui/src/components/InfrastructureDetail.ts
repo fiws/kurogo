@@ -20,10 +20,10 @@ export const renderInfrastructureDetail = <M>(
     : []
 
   const categoryLabel = issue.kind === "pre-run"
-    ? "Infrastructure › Pre-run validation"
+    ? "Setup & Teardown › Pre-run validation"
     : issue.kind === "fixture"
-    ? "Infrastructure › Fixture build"
-    : "Infrastructure › Teardown"
+    ? "Setup & Teardown › Fixture build"
+    : "Setup & Teardown › Teardown"
 
   const badgeLabel = issue.kind === "pre-run"
     ? "pre-run"

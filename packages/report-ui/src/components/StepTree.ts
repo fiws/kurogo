@@ -7,8 +7,7 @@ import { computeMaxStepDuration, formatDuration } from "../domain/ReportTree.ts"
 import { ChevronDownIcon, ChevronRightIcon, StatusBlockedIcon, StatusFailIcon, StatusPassIcon } from "./Icons.ts"
 
 const StepTreeMessage = UiSchema.TaggedEnum({
-  ToggledGroup: { path: Schema.String },
-  ToggledLabel: { path: Schema.String }
+  ToggledGroup: { path: Schema.String }
 })
 
 const countStepNodes = (steps: ReadonlyArray<Reporter.StepNode>): number => {
@@ -54,23 +53,17 @@ export const StepTree = Html.component({
     steps: Schema.Array(Reporter.StepNode)
   }),
   model: Schema.Struct({
-    collapsedGroups: Schema.Array(Schema.String),
-    expandedLabels: Schema.Array(Schema.String)
+    collapsedGroups: Schema.Array(Schema.String)
   }),
   message: StepTreeMessage
 }).make({
   init: ($) => ({
-    collapsedGroups: collectInitialCollapsedGroups($.props.steps),
-    expandedLabels: []
+    collapsedGroups: collectInitialCollapsedGroups($.props.steps)
   }),
   update: {
     ToggledGroup: ($, { path }) =>
       $.evolve({
         collapsedGroups: (prev) => prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]
-      }),
-    ToggledLabel: ($, { path }) =>
-      $.evolve({
-        expandedLabels: (prev) => prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]
       })
   },
   view: (h, model) => {
@@ -81,7 +74,6 @@ export const StepTree = Html.component({
 
     const maxMs = computeMaxStepDuration(steps)
     const collapsedSet = new Set(model.collapsedGroups)
-    const expandedLabelSet = new Set(model.expandedLabels)
 
     const renderNode = (
       step: Reporter.StepNode,
@@ -90,7 +82,6 @@ export const StepTree = Html.component({
     ): View.Content<typeof StepTreeMessage.Type> => {
       const hasChildren = step.children.length > 0
       const isCollapsed = hasChildren && collapsedSet.has(path)
-      const isLabelExpanded = expandedLabelSet.has(path)
       const barPercent = maxMs > 0 ? Math.max(2, Math.min(100, Math.round((step.durationMs / maxMs) * 100))) : 0
       const statusIcon = step.status === "passed"
         ? StatusPassIcon(h, 13)
@@ -100,7 +91,7 @@ export const StepTree = Html.component({
 
       return h.li.key(`s-${path}`).class("step-node").children(
         h.div
-          .class(`step-row is-${step.status}${isLabelExpanded ? " is-label-expanded" : ""}`)
+          .class(`step-row is-${step.status}`)
           .style({ paddingLeft: `${8 + depth * 18}px` })
           .children(
             hasChildren
@@ -116,15 +107,7 @@ export const StepTree = Html.component({
               : h.span.class("step-collapse-spacer").attr("aria-hidden", "true"),
             h.span.class(`step-icon is-${step.status}`).children(statusIcon),
             h.span.class(`step-kind is-${step.kind}`).children(step.kind),
-            h.button
-              .class(isLabelExpanded ? "step-label-btn is-expanded" : "step-label-btn")
-              .attrs({
-                type: "button",
-                title: step.label,
-                "aria-expanded": `${isLabelExpanded}`
-              })
-              .on("click", StepTreeMessage.ToggledLabel({ path }))
-              .children(step.label),
+            h.span.class("step-label").attr("title", step.label).children(step.label),
             hasChildren && isCollapsed
               ? h.span.class("step-child-count").children(`${step.children.length} steps`)
               : null,

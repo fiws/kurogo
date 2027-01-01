@@ -185,12 +185,12 @@ export const renderInfrastructureSection = <M>(
         h.span.class("suite-chevron").children(
           isCollapsed ? ChevronRightIcon(h, 13) : ChevronDownIcon(h, 13)
         ),
-        h.span.class("suite-label").children("Infrastructure"),
+        h.span.class("suite-label").children("Setup & Teardown"),
         h.span.class("count-dot is-failed").children(String(issues.length))
       ),
     isCollapsed
       ? null
-      : h.ul.class("suite-children infra-list").attr("aria-label", "Infrastructure failures").children(
+      : h.ul.class("suite-children infra-list").attr("aria-label", "Setup & Teardown failures").children(
         issues.map((issue) => {
           const isSelected = issue.id === options.selectedInfraId
           return h.li.key(issue.id).class("test-row-item").children(

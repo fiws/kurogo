@@ -2,6 +2,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult"
 import * as Schema from "effect/Schema"
 import * as Component from "effect/ui/Component"
 import * as Html from "effect/ui/html/Html"
+import { Tabs } from "effect/ui/kit"
 import * as UiSchema from "effect/ui/UiSchema"
 import { type ArtifactContent, MockScenarioId } from "../domain/ReportModels.ts"
 import { formatBytes } from "../domain/ReportTree.ts"
@@ -113,27 +114,42 @@ export const ArtifactViewerNoDeps = Html.component({
     const activeIndex = artifacts[model.selectedIndex] !== undefined ? model.selectedIndex : 0
     const active = artifacts[activeIndex]!
 
-    return h.div.class("artifact-viewer").children(
-      h.div.class("artifact-tabs").attrs({ role: "tablist", "aria-label": "Captured artifacts" }).children(
-        artifacts.map((art, index) =>
-          h.button
-            .key(art.key)
-            .class(index === activeIndex ? "artifact-tab is-active" : "artifact-tab")
-            .attrs({
-              type: "button",
-              role: "tab",
-              "aria-selected": `${index === activeIndex}`,
-              title: `${art.name} (${formatBytes(art.bytes)})`
-            })
-            .on("click", ArtifactViewerMessage.SelectedArtifact({ index }))
-            .children(
-              iconForMediaType(h, art.mediaType),
-              h.span.class("artifact-tab-name").children(art.name),
-              h.span.class("artifact-tab-size").children(formatBytes(art.bytes))
+    return Tabs(h, {
+      key: "artifact-tabs",
+      props: {
+        value: active.key,
+        tabs: artifacts.map((art) => ({ value: art.key }))
+      },
+      onEmit: {
+        Selected: ({ value }) => {
+          const index = artifacts.findIndex((art) => art.key === value)
+          return index >= 0 ? ArtifactViewerMessage.SelectedArtifact({ index }) : undefined
+        }
+      },
+      view: (tabs) =>
+        tabs.root(h.div.class("artifact-viewer")).children(
+          tabs.list(h.div.class("artifact-tabs").attr("aria-label", "Captured artifacts")).children(
+            artifacts.map((art, index) =>
+              tabs.tab({
+                element: h.button
+                  .key(art.key)
+                  .class(index === activeIndex ? "artifact-tab is-active" : "artifact-tab")
+                  .attrs({
+                    type: "button",
+                    title: `${art.name} (${formatBytes(art.bytes)})`
+                  }),
+                value: art.key
+              }).children(
+                iconForMediaType(h, art.mediaType),
+                h.span.class("artifact-tab-name").children(art.name),
+                h.span.class("artifact-tab-size").children(formatBytes(art.bytes))
+              )
             )
-        )
-      ),
-      h.div.class("artifact-body").children(
+          ),
+          tabs.panel({
+            element: h.div.class("artifact-body"),
+            value: active.key
+          })?.children(
         h.div.class("artifact-meta-bar").children(
           h.div.class("artifact-meta-left").children(
             h.span.class("mono-pill").children(active.mediaType),
@@ -181,14 +197,7 @@ export const ArtifactViewerNoDeps = Html.component({
                 )
               }
               if (value._tag === "Image") {
-                return h.div.class("artifact-meta-actions").children(
-                  h.button
-                    .class("mini-btn")
-                    .attr("type", "button")
-                    .on("click", ArtifactViewerMessage.ToggledImageZoom())
-                    .children(model.zoomed ? "Fit width" : "Actual size"),
-                  downloadLink
-                )
+                return h.div.class("artifact-meta-actions").children(downloadLink)
               }
               return null
             }
@@ -234,8 +243,9 @@ export const ArtifactViewerNoDeps = Html.component({
             }
           }
         })
-      )
-    )
+          )
+        )
+    })
   }
 })
 

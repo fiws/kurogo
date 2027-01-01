@@ -6,6 +6,7 @@ import * as Command from "effect/ui/Command"
 import * as Component from "effect/ui/Component"
 import * as Html from "effect/ui/html/Html"
 import * as HtmlSubscription from "effect/ui/html/HtmlSubscription"
+import { Popover, ScrollArea, Toggle, ToggleGroup } from "effect/ui/kit"
 import * as UiSchema from "effect/ui/UiSchema"
 import type * as Reporter from "kurogo/testing/Reporter"
 import { ActivePane, MockScenarioId, type ReportBundle, StatusFilter, ViewMode } from "../domain/ReportModels.ts"
@@ -53,7 +54,7 @@ class ScrollDetailTopCommand extends Command.Service<ScrollDetailTopCommand>()("
 export const ReportAppMessage = UiSchema.TaggedEnum({
   ChangedStatusFilter: { status: StatusFilter },
   ChangedTagFilter: { tag: Schema.NullOr(Schema.String) },
-  ToggledFilterMenu: {},
+  OpenedFilterMenu: {},
   ClosedFilterMenu: {},
   UpdatedSearchQuery: { query: Schema.String },
   ClearedFilters: {},
@@ -62,6 +63,8 @@ export const ReportAppMessage = UiSchema.TaggedEnum({
   SelectedInfra: { id: Schema.String },
   ToggledOverview: {},
   SelectedAttempt: { index: Schema.Int },
+  OpenedAttemptSelect: {},
+  ClosedAttemptSelect: {},
   ToggledSuite: { suiteKey: Schema.String },
   ChangedScenario: { scenario: MockScenarioId },
   SteppedSelection: { delta: Schema.Int }
@@ -173,6 +176,7 @@ export const ReportAppNoDeps = Html.component({
     selectedTestKey: Schema.NullOr(Schema.String),
     selectedInfraId: Schema.NullOr(Schema.String),
     selectedAttemptIndex: Schema.NullOr(Schema.Int),
+    attemptSelectOpen: Schema.Boolean,
     collapsedSuites: Schema.Array(Schema.String)
   }),
   message: ReportAppMessage,
@@ -194,6 +198,7 @@ export const ReportAppNoDeps = Html.component({
     selectedTestKey: null,
     selectedInfraId: null,
     selectedAttemptIndex: null,
+    attemptSelectOpen: false,
     collapsedSuites: []
   }),
   update: {
@@ -202,16 +207,18 @@ export const ReportAppNoDeps = Html.component({
         statusFilter: $.model.statusFilter === status && status !== "all" ? "all" : status,
         activePane: "test",
         filterMenuOpen: false,
-        selectedAttemptIndex: null
+        selectedAttemptIndex: null,
+        attemptSelectOpen: false
       }),
     ChangedTagFilter: ($, { tag }) =>
       $.evolve({
         tagFilter: $.model.tagFilter === tag ? null : tag,
         activePane: "test",
         filterMenuOpen: false,
-        selectedAttemptIndex: null
+        selectedAttemptIndex: null,
+        attemptSelectOpen: false
       }),
-    ToggledFilterMenu: ($) => $.evolve({ filterMenuOpen: (open) => !open }),
+    OpenedFilterMenu: ($) => $.model.filterMenuOpen ? $.model : $.evolve({ filterMenuOpen: true }),
     ClosedFilterMenu: ($) => $.model.filterMenuOpen ? $.evolve({ filterMenuOpen: false }) : $.model,
     UpdatedSearchQuery: ($, { query }) => $.evolve({ searchQuery: query }),
     ClearedFilters: ($) =>
@@ -227,20 +234,24 @@ export const ReportAppNoDeps = Html.component({
         selectedTestKey: key,
         activePane: "test",
         filterMenuOpen: false,
-        selectedAttemptIndex: null
+        selectedAttemptIndex: null,
+        attemptSelectOpen: false
       }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop)),
     SelectedInfra: ($, { id }) =>
       $.evolve({
         selectedInfraId: id,
         activePane: "infra",
-        filterMenuOpen: false
+        filterMenuOpen: false,
+        attemptSelectOpen: false
       }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop)),
     ToggledOverview: ($) =>
       $.evolve({
         activePane: $.model.activePane === "overview" ? "test" : "overview",
         filterMenuOpen: false
       }).run(ScrollDetailTopCommand.make({}).pipe(Command.asNoop)),
-    SelectedAttempt: ($, { index }) => $.evolve({ selectedAttemptIndex: index }),
+    SelectedAttempt: ($, { index }) => $.evolve({ selectedAttemptIndex: index, attemptSelectOpen: false }),
+    OpenedAttemptSelect: ($) => $.model.attemptSelectOpen ? $.model : $.evolve({ attemptSelectOpen: true }),
+    ClosedAttemptSelect: ($) => $.model.attemptSelectOpen ? $.evolve({ attemptSelectOpen: false }) : $.model,
     ToggledSuite: ($, { suiteKey }) =>
       $.evolve({
         collapsedSuites: (prev) => prev.includes(suiteKey) ? prev.filter((k) => k !== suiteKey) : [...prev, suiteKey]
@@ -256,6 +267,7 @@ export const ReportAppNoDeps = Html.component({
         selectedTestKey: null,
         selectedInfraId: null,
         selectedAttemptIndex: null,
+        attemptSelectOpen: false,
         collapsedSuites: []
       }),
     SteppedSelection: ($, { delta }) => {
@@ -286,6 +298,8 @@ export const ReportAppNoDeps = Html.component({
         whileTyping: true,
         message: model.filterMenuOpen
           ? ReportAppMessage.ClosedFilterMenu()
+          : model.attemptSelectOpen
+          ? ReportAppMessage.ClosedAttemptSelect()
           : ReportAppMessage.UpdatedSearchQuery({ query: "" })
       }
     ])
@@ -343,8 +357,7 @@ export const ReportAppNoDeps = Html.component({
           model.tagFilter !== null ||
           model.searchQuery.trim().length > 0
 
-        const activeMenuFiltersCount = (model.tagFilter !== null ? 1 : 0) +
-          (model.statusFilter === "blocked" || model.statusFilter === "flaky" ? 1 : 0)
+        const activeMenuFiltersCount = model.tagFilter !== null ? 1 : 0
 
         const verdictLabel = failedTotal > 0
           ? `${failedTotal} failed`
@@ -436,197 +449,217 @@ export const ReportAppNoDeps = Html.component({
                         .children(CloseIcon(h, 12))
                       : null
                   ),
-                  h.div.class("filter-popover-wrap").children(
-                    h.button
-                      .class(
-                        model.filterMenuOpen || activeMenuFiltersCount > 0
-                          ? "filter-menu-btn is-active"
-                          : "filter-menu-btn"
-                      )
-                      .attrs({
-                        type: "button",
-                        "aria-haspopup": "menu",
-                        "aria-expanded": `${model.filterMenuOpen}`,
-                        "aria-label": "Filter options and tags",
-                        title: "Filter options and tags"
-                      })
-                      .on("click", ReportAppMessage.ToggledFilterMenu())
-                      .children(
-                        SlidersIcon(h, 14),
-                        activeMenuFiltersCount > 0
-                          ? h.span.class("filter-btn-badge").children(String(activeMenuFiltersCount))
-                          : null
-                      ),
-                    model.filterMenuOpen
-                      ? h.div.class("filter-popover").attr("role", "menu").children(
-                        h.div.class("popover-section").children(
-                          h.div.class("popover-section-head").children(
-                            h.span.children("View"),
-                            hasActiveFilters
-                              ? h.button
-                                .class("clear-filters-btn")
-                                .attr("type", "button")
-                                .on("click", ReportAppMessage.ClearedFilters())
-                                .children("Reset all")
-                              : null
-                          ),
-                          h.div.class("segmented-control is-full").children(
-                            h.button
-                              .class(model.viewMode === "tree" ? "seg-btn is-active" : "seg-btn")
-                              .attr("type", "button")
-                              .on("click", ReportAppMessage.ChangedViewMode({ mode: "tree" }))
-                              .children("Tree"),
-                            h.button
-                              .class(model.viewMode === "flat" ? "seg-btn is-active" : "seg-btn")
-                              .attr("type", "button")
-                              .on("click", ReportAppMessage.ChangedViewMode({ mode: "flat" }))
-                              .children("Flat")
-                          )
+                  Popover(h, {
+                    key: "filter-popover",
+                    props: {
+                      open: model.filterMenuOpen,
+                      side: "bottom",
+                      align: "end",
+                      sideOffset: 6
+                    },
+                    onEmit: {
+                      RequestedOpen: () => ReportAppMessage.OpenedFilterMenu(),
+                      RequestedClose: () => ReportAppMessage.ClosedFilterMenu(),
+                      Settled: () => undefined
+                    },
+                    view: (popover) =>
+                      h.div.class("filter-popover-wrap").children(
+                        popover.trigger({
+                          element: h.button
+                            .class(
+                              model.filterMenuOpen || activeMenuFiltersCount > 0
+                                ? "filter-menu-btn is-active"
+                                : "filter-menu-btn"
+                            )
+                            .attrs({
+                              type: "button",
+                              "aria-label": "Filter options and tags",
+                              title: "Filter options and tags"
+                            })
+                        }).children(
+                          SlidersIcon(h, 14),
+                          activeMenuFiltersCount > 0
+                            ? h.span.class("filter-btn-badge").children(String(activeMenuFiltersCount))
+                            : null
                         ),
-                        report.blocked > 0 || report.flaky > 0
-                          ? h.div.class("popover-section").children(
-                            h.div.class("popover-section-head").children(h.span.children("Sub-status")),
-                            h.div.class("popover-chip-row").children(
-                              report.blocked > 0
-                                ? h.button
-                                  .class(
-                                    model.statusFilter === "blocked"
-                                      ? "subfilter-pill is-blocked is-active"
-                                      : "subfilter-pill is-blocked"
+                        popover.portal(h.div)?.children(
+                          popover.positioner(h.div.class("filter-popover-positioner")).children(
+                            popover.popup(h.div.class("filter-popover"))
+                              .attr("aria-label", "Filter options and tags")
+                              .children(
+                                h.div.class("popover-section").children(
+                                  ToggleGroup(h, {
+                                    key: "view-mode-toggle",
+                                    props: {
+                                      value: [model.viewMode],
+                                      items: [{ value: "tree" }, { value: "flat" }]
+                                    },
+                                    onEmit: ({ value }) => {
+                                      const next = value[0]
+                                      return next === "tree" || next === "flat"
+                                        ? ReportAppMessage.ChangedViewMode({ mode: next })
+                                        : undefined
+                                    },
+                                    view: (toggleGroup) =>
+                                      toggleGroup.root(
+                                        h.div.class("segmented-control is-full").attr("aria-label", "View mode")
+                                      ).children(
+                                        toggleGroup.item({
+                                          element: h.button
+                                            .class(model.viewMode === "tree" ? "seg-btn is-active" : "seg-btn")
+                                            .attr("type", "button"),
+                                          value: "tree"
+                                        }).children("Tree"),
+                                        toggleGroup.item({
+                                          element: h.button
+                                            .class(model.viewMode === "flat" ? "seg-btn is-active" : "seg-btn")
+                                            .attr("type", "button"),
+                                          value: "flat"
+                                        }).children("Flat")
+                                      )
+                                  })
+                                ),
+                                tagCounts.length > 0
+                                  ? h.div.class("popover-section").children(
+                                    ScrollArea(h, {
+                                      key: "tag-scroll-area",
+                                      view: (scrollArea) =>
+                                        scrollArea.root(h.div.class("tag-scroll-root")).children(
+                                          scrollArea.viewport(h.div.class("tag-scroll-viewport")).children(
+                                            scrollArea.content(h.div.class("tag-scroll-content")).children(
+                                              tagCounts.map(({ count, tag }) =>
+                                                h.button
+                                                  .key(`topt-${tag}`)
+                                                  .class(
+                                                    model.tagFilter === tag
+                                                      ? "tag-popover-item is-active"
+                                                      : "tag-popover-item"
+                                                  )
+                                                  .attr("type", "button")
+                                                  .on("click", ReportAppMessage.ChangedTagFilter({ tag }))
+                                                  .children(
+                                                    h.span.class("is-mono").children(`#${tag}`),
+                                                    h.span.class("tag-popover-count").children(String(count))
+                                                  )
+                                              )
+                                            )
+                                          ),
+                                          scrollArea.scrollbar({
+                                            element: h.div.class("tag-scroll-bar"),
+                                            thumb: h.div.class("tag-scroll-thumb"),
+                                            orientation: "vertical"
+                                          })
+                                        )
+                                    })
                                   )
-                                  .attrs({ type: "button", role: "menuitem" })
-                                  .on("click", ReportAppMessage.ChangedStatusFilter({ status: "blocked" }))
-                                  .children(`Blocked only (${report.blocked})`)
-                                : null,
-                              report.flaky > 0
-                                ? h.button
-                                  .class(
-                                    model.statusFilter === "flaky"
-                                      ? "subfilter-pill is-flaky is-active"
-                                      : "subfilter-pill is-flaky"
-                                  )
-                                  .attrs({ type: "button", role: "menuitem" })
-                                  .on("click", ReportAppMessage.ChangedStatusFilter({ status: "flaky" }))
-                                  .children(`Flaky only (${report.flaky})`)
-                                : null
-                            )
-                          )
-                          : null,
-                        tagCounts.length > 0
-                          ? h.div.class("popover-section").children(
-                            h.div.class("popover-section-head").children(
-                              h.span.children(`Tags (${tagCounts.length})`),
-                              model.tagFilter !== null
-                                ? h.button
-                                  .class("clear-filters-btn")
-                                  .attr("type", "button")
-                                  .on("click", ReportAppMessage.ChangedTagFilter({ tag: null }))
-                                  .children("Clear")
-                                : null
-                            ),
-                            h.div.class("tag-popover-list").children(
-                              tagCounts.map(({ count, tag }) =>
-                                h.button
-                                  .key(`topt-${tag}`)
-                                  .class(model.tagFilter === tag ? "tag-popover-item is-active" : "tag-popover-item")
-                                  .attrs({ type: "button", role: "menuitem" })
-                                  .on("click", ReportAppMessage.ChangedTagFilter({ tag }))
-                                  .children(
-                                    h.span.class("is-mono").children(`#${tag}`),
-                                    h.span.class("tag-popover-count").children(String(count))
-                                  )
+                                  : null
                               )
-                            )
                           )
-                          : null
+                        )
                       )
-                      : null
-                  )
+                  })
                 ),
                 renderStatusBar(h, report, model.statusFilter, (status) =>
                   ReportAppMessage.ChangedStatusFilter({ status })),
-                h.div.class("sidebar-status-tabs").attr("role", "group").attr("aria-label", "Filter by status")
-                  .children(
-                    h.button
-                      .key("st-all")
-                      .class(model.statusFilter === "all" ? "sb-tab is-all is-active" : "sb-tab is-all")
-                      .attrs({ type: "button", "aria-pressed": `${model.statusFilter === "all"}` })
-                      .on("click", ReportAppMessage.ChangedStatusFilter({ status: "all" }))
-                      .children(
+                ToggleGroup(h, {
+                  key: "sidebar-status-tabs",
+                  props: {
+                    value: [isFailedActive ? "failed" : isPassedActive ? "passed" : model.statusFilter],
+                    items: [{ value: "all" }, { value: "failed" }, { value: "passed" }, { value: "skipped" }]
+                  },
+                  onEmit: ({ value }) => {
+                    const next = value[0]
+                    return ReportAppMessage.ChangedStatusFilter({
+                      status: next === "failed" || next === "passed" || next === "skipped" ? next : "all"
+                    })
+                  },
+                  view: (toggleGroup) =>
+                    toggleGroup.root(
+                      h.div.class("sidebar-status-tabs").attr("aria-label", "Filter by status")
+                    ).children(
+                      toggleGroup.item({
+                        element: h.button
+                          .key("st-all")
+                          .class(model.statusFilter === "all" ? "sb-tab is-all is-active" : "sb-tab is-all")
+                          .attr("type", "button"),
+                        value: "all"
+                      }).children(
                         h.span.children("All"),
                         h.span.class("sb-tab-count").children(String(report.results.length))
                       ),
-                    h.button
-                      .key("st-failed")
-                      .class(isFailedActive ? "sb-tab is-failed is-active" : "sb-tab is-failed")
-                      .attrs({
-                        type: "button",
-                        "aria-pressed": `${isFailedActive}`,
-                        title: report.blocked > 0 ? `${report.failed} failed, ${report.blocked} blocked` : "Failed"
-                      })
-                      .on("click", ReportAppMessage.ChangedStatusFilter({ status: "failed" }))
-                      .children(
+                      toggleGroup.item({
+                        element: h.button
+                          .key("st-failed")
+                          .class(isFailedActive ? "sb-tab is-failed is-active" : "sb-tab is-failed")
+                          .attrs({
+                            type: "button",
+                            title: report.blocked > 0 ? `${report.failed} failed, ${report.blocked} blocked` : "Failed"
+                          }),
+                        value: "failed"
+                      }).children(
                         h.span.children("Fail"),
                         h.span.class("sb-tab-count").children(String(failedTotal))
                       ),
-                    h.button
-                      .key("st-passed")
-                      .class(isPassedActive ? "sb-tab is-passed is-active" : "sb-tab is-passed")
-                      .attrs({
-                        type: "button",
-                        "aria-pressed": `${isPassedActive}`,
-                        title: report.flaky > 0 ? `${report.passed} passed (${report.flaky} flaky)` : "Passed"
-                      })
-                      .on("click", ReportAppMessage.ChangedStatusFilter({ status: "passed" }))
-                      .children(
+                      toggleGroup.item({
+                        element: h.button
+                          .key("st-passed")
+                          .class(isPassedActive ? "sb-tab is-passed is-active" : "sb-tab is-passed")
+                          .attrs({
+                            type: "button",
+                            title: report.flaky > 0 ? `${report.passed} passed (${report.flaky} flaky)` : "Passed"
+                          }),
+                        value: "passed"
+                      }).children(
                         h.span.children("Pass"),
                         h.span.class("sb-tab-count").children(String(report.passed))
                       ),
-                    h.button
-                      .key("st-skipped")
-                      .class(model.statusFilter === "skipped" ? "sb-tab is-skipped is-active" : "sb-tab is-skipped")
-                      .attrs({ type: "button", "aria-pressed": `${model.statusFilter === "skipped"}` })
-                      .on("click", ReportAppMessage.ChangedStatusFilter({ status: "skipped" }))
-                      .children(
+                      toggleGroup.item({
+                        element: h.button
+                          .key("st-skipped")
+                          .class(model.statusFilter === "skipped" ? "sb-tab is-skipped is-active" : "sb-tab is-skipped")
+                          .attr("type", "button"),
+                        value: "skipped"
+                      }).children(
                         h.span.children("Skip"),
                         h.span.class("sb-tab-count").children(String(report.skipped))
                       )
-                  ),
+                    )
+                }),
                 showActiveChipBar
                   ? h.div.class("sidebar-active-bar").children(
                     isFailedActive && report.blocked > 0
-                      ? h.button
-                        .key("st-blocked-sub")
-                        .class(
-                          model.statusFilter === "blocked"
-                            ? "subfilter-pill is-blocked is-active"
-                            : "subfilter-pill is-blocked"
-                        )
-                        .attrs({ type: "button", "aria-pressed": `${model.statusFilter === "blocked"}` })
-                        .on(
-                          "click",
+                      ? Toggle(h, {
+                        element: h.button
+                          .key("st-blocked-sub")
+                          .class(
+                            model.statusFilter === "blocked"
+                              ? "subfilter-pill is-blocked is-active"
+                              : "subfilter-pill is-blocked"
+                          )
+                          .attr("type", "button"),
+                        props: { pressed: model.statusFilter === "blocked" },
+                        onToggle: ({ pressed }) =>
                           ReportAppMessage.ChangedStatusFilter({
-                            status: model.statusFilter === "blocked" ? "failed" : "blocked"
+                            status: pressed ? "blocked" : "failed"
                           })
-                        )
-                        .children(`Blocked only (${report.blocked})`)
+                      }).children(`Blocked only (${report.blocked})`)
                       : null,
                     isPassedActive && report.flaky > 0
-                      ? h.button
-                        .key("st-flaky-sub")
-                        .class(
-                          model.statusFilter === "flaky"
-                            ? "subfilter-pill is-flaky is-active"
-                            : "subfilter-pill is-flaky"
-                        )
-                        .attrs({ type: "button", "aria-pressed": `${model.statusFilter === "flaky"}` })
-                        .on(
-                          "click",
+                      ? Toggle(h, {
+                        element: h.button
+                          .key("st-flaky-sub")
+                          .class(
+                            model.statusFilter === "flaky"
+                              ? "subfilter-pill is-flaky is-active"
+                              : "subfilter-pill is-flaky"
+                          )
+                          .attr("type", "button"),
+                        props: { pressed: model.statusFilter === "flaky" },
+                        onToggle: ({ pressed }) =>
                           ReportAppMessage.ChangedStatusFilter({
-                            status: model.statusFilter === "flaky" ? "passed" : "flaky"
+                            status: pressed ? "flaky" : "passed"
                           })
-                        )
-                        .children(`Flaky only (${report.flaky})`)
+                      }).children(`Flaky only (${report.flaky})`)
                       : null,
                     model.tagFilter !== null
                       ? h.button
@@ -685,8 +718,11 @@ export const ReportAppNoDeps = Html.component({
                   fixtures,
                   infrastructureIssues,
                   selectedAttemptIndex: model.selectedAttemptIndex,
+                  attemptSelectOpen: model.attemptSelectOpen,
                   scenario: model.scenario,
                   onSelectAttempt: (index) => ReportAppMessage.SelectedAttempt({ index }),
+                  onOpenAttemptSelect: () => ReportAppMessage.OpenedAttemptSelect(),
+                  onCloseAttemptSelect: () => ReportAppMessage.ClosedAttemptSelect(),
                   onSelectTag: (tag) => ReportAppMessage.ChangedTagFilter({ tag }),
                   onSelectInfra: (id) => ReportAppMessage.SelectedInfra({ id })
                 })
