@@ -43,5 +43,8 @@ export const chromiumSmokeSpec = Spec.suite("Chromium smoke", [
     }))
 ]).pipe(
   Spec.provide(SmokePlay),
-  Spec.provide(ChromiumPool)
+  Spec.provide(ChromiumPool),
+  Spec.priority(50)
 )
+
+export default chromiumSmokeSpec

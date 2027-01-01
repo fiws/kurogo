@@ -70,10 +70,7 @@ jobs:
         run: pnpm test --run
 
       - name: Test (kurogo runner)
-        run: node packages/kurogo/src/bin.ts test --config packages/kurogo/test/kurogo.config.ts --workers 4 --forbid-only
-
-      - name: Dogfood kurogo test
-        run: node packages/kurogo/src/bin.ts test --config packages/kurogo/test/pilot/kurogo.config.ts --forbid-only --html kurogo-report.html
+        run: node packages/kurogo/src/bin.ts test --config packages/kurogo/test/kurogo.config.ts --workers 4 --forbid-only --html kurogo-report.html
 
       - name: Upload HTML test report
         if: ${{ !cancelled() }}

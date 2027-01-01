@@ -4,14 +4,13 @@ import { specs } from "./specs.gen.ts"
 export default Runner.defineConfig({
   plan: Runner.plan({
     specs,
-    defaultTimeout: "15 seconds",
-    defaultTeardownTimeout: "10 seconds"
+    defaultTimeout: "30 seconds",
+    defaultTeardownTimeout: "15 seconds"
   }),
   manifests: [
     {
       out: "specs.gen.ts",
-      include: ["**/*.spec.ts"],
-      exclude: ["pilot/**"]
+      include: ["**/*.spec.ts"]
     }
   ]
 })

@@ -26,6 +26,9 @@ import cdpCdpclient from "./cdp/CdpClient.spec.ts"
 import cdpCdpdiscovery from "./cdp/CdpDiscovery.spec.ts"
 import cdpCdperror from "./cdp/CdpError.spec.ts"
 import cdpCdptransport from "./cdp/CdpTransport.spec.ts"
+import pilotChromiumSmoke from "./pilot/chromium-smoke.spec.ts"
+import pilotRunnerSelf from "./pilot/runner-self.spec.ts"
+import pilotWorkbenchPilot from "./pilot/workbench-pilot.spec.ts"
 
 export const specs = [
   bloodbrowser,
@@ -54,5 +57,8 @@ export const specs = [
   cdpCdpclient,
   cdpCdpdiscovery,
   cdpCdperror,
-  cdpCdptransport
+  cdpCdptransport,
+  pilotChromiumSmoke,
+  pilotRunnerSelf,
+  pilotWorkbenchPilot
 ] as const

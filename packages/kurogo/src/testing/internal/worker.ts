@@ -73,6 +73,20 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
   const workerEnv = options?.env ?? Protocol.readWorkerEnv()
   if (workerEnv === undefined) return
 
+  // Clear worker env vars in real OS worker processes so nested Runner.runCli calls
+  // or child kurogo invocations inside tests do not reconnect to this worker's coordinator.
+  if (options?.transport === undefined) {
+    const procEnv = (globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } })
+      .process?.env
+    if (procEnv !== undefined) {
+      delete procEnv[Protocol.WORKER_ENV.PORT]
+      delete procEnv[Protocol.WORKER_ENV.TOKEN]
+      delete procEnv[Protocol.WORKER_ENV.ID]
+      delete procEnv[Protocol.WORKER_ENV.INDEX]
+      delete procEnv[Protocol.WORKER_ENV.COUNT]
+    }
+  }
+
   const basePlatformContext = yield* Effect.context<RPlatform>()
   const liveClock = yield* Clock.Clock
   const platformContext = Context.add(basePlatformContext, Fixture.WorkerInfo, {
