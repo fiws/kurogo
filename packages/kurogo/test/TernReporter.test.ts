@@ -193,7 +193,7 @@ describe("TernReporter", () => {
     assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", ZELLIJ: "0" }))
   })
 
-  it.effect("streams a rich live flow surface with active shimmer, suite rings, native diffs, step traces, and footer rule", () =>
+  it.effect("streams a rich live flow surface with active shimmer, suite icons, column header, native diffs, step traces, and footer rule", () =>
     Effect.gen(function*() {
       const raw: Array<string> = []
       let flakyAttempt = 0
@@ -281,8 +281,12 @@ describe("TernReporter", () => {
       assert.isDefined(findNode(rootNode, (n) => n.id === "bar" && n.k === "meter"))
       assert.isDefined(findNode(rootNode, (n) => n.id === "hdr.spin" && n.k === "spinner"))
 
-      // Suite sections are created with collapsible: true, a child row head, and an inline ring meter.
+      // Results table header and suite sections are created with collapsible: true, a child row head, and a status icon.
       const allOps = frames.flatMap((f) => f.ops)
+      const resultsHdrAdd = allOps.find(
+        (op) => op[0] === "add" && op[1] === "results.hdr" && op[2] === "results"
+      )
+      assert.isDefined(resultsHdrAdd)
       const suiteAdds = allOps.filter(
         (op) => op[0] === "add" && op[2] === "results" && (op[4] as TspNodeLike).k === "section"
       )
@@ -290,10 +294,10 @@ describe("TernReporter", () => {
       for (const add of suiteAdds) {
         const sec = add[4] as TspNodeLike
         assert.strictEqual(sec.p?.collapsible, true)
+        assert.strictEqual(sec.p?.role, "kurogo.suite")
         assert.strictEqual(sec.p?.head, `${sec.id}.head`)
-        const ring = findNode(sec, (n) => n.id === `${sec.id}.ring` && n.k === "meter")
-        assert.isDefined(ring)
-        assert.strictEqual(ring?.p?.style, "ring")
+        const ic = findNode(sec, (n) => n.id === `${sec.id}.ic` && n.k === "icon")
+        assert.isDefined(ic)
       }
 
       // Live shimmer strip is created on TestStarted and removed on RunFinished.
@@ -676,6 +680,185 @@ describe("TernReporter", () => {
       const bodies = reassemble(chunks).filter((m) => m.verb === "f").map((m) => m.body)
       const lastFrame = JSON.parse(bodies[bodies.length - 1]!) as { ops: ReadonlyArray<ReadonlyArray<unknown>> }
       const suiteDurOp = lastFrame.ops.find((op) => op[0] === "set" && op[1] === "suite.1.dur")
-      assert.deepStrictEqual(suiteDurOp, ["set", "suite.1.dur", { spans: [{ t: "16.0 s", s: "dim mono" }] }])
+      assert.deepStrictEqual(suiteDurOp, ["set", "suite.1.dur", { spans: [{ t: "16.0 s", s: "strong warning mono" }] }])
+    }))
+
+  it.effect("formats matrix branches, pass ratios, clean Play details, and Suites stat tile on clean runs", () =>
+    Effect.gen(function*() {
+      const cleanResult: Reporter.TestResult = {
+        id: "m1",
+        path: ["[chromium]", "checkout", "submits order"],
+        name: "[chromium] > checkout > submits order",
+        tags: [],
+        site: "/repo/test/checkout.spec.ts:12:3",
+        status: "passed",
+        attempts: 1,
+        durationMs: 45,
+        assertionCount: 3,
+        steps: [],
+        artifacts: []
+      }
+      const playFailureResult: Reporter.TestResult = {
+        id: "p1",
+        path: ["[firefox]", "checkout", "fails step"],
+        name: "[firefox] > checkout > fails step",
+        tags: [],
+        site: "/repo/test/checkout.spec.ts:24:3",
+        status: "failed",
+        attempts: 1,
+        durationMs: 1200,
+        assertionCount: 1,
+        failure: {
+          _tag: "PlayStepFailure",
+          phase: "execution",
+          stepIndex: 1,
+          stepLabel: "click Pay",
+          transcript: [
+            { index: 0, label: "goto /pay", durationMs: 80, status: "passed" },
+            { index: 1, label: "click Pay", durationMs: 1120, status: "failed" }
+          ],
+          pendingRequests: ["POST /api/pay"],
+          pageErrors: [],
+          consoleErrors: [],
+          message: [
+            "Play failed at step 2 (click Pay)",
+            "Page URL: https://shop.test/pay",
+            "  ✓ 1. goto /pay (80ms)",
+            "  ✗ 2. click Pay (1120ms)",
+            "Pending held requests:",
+            "  - POST /api/pay",
+            "",
+            "Button #pay did not become visible"
+          ].join("\n")
+        },
+        steps: [],
+        artifacts: []
+      }
+
+      const messages = yield* runWithReporter([
+        {
+          _tag: "RunStarted",
+          totalTests: 2,
+          workers: 4,
+          suiteCounts: { "[chromium] › checkout": 1, "[firefox] › checkout": 1 }
+        },
+        { _tag: "TestFinished", result: cleanResult },
+        { _tag: "TestFinished", result: playFailureResult },
+        {
+          _tag: "RunFinished",
+          report: {
+            passed: 1,
+            flaky: 0,
+            failed: 1,
+            skipped: 0,
+            blocked: 0,
+            total: 2,
+            durationMs: 1245,
+            preRunFailures: [],
+            teardownFailures: [],
+            results: [cleanResult, playFailureResult]
+          }
+        }
+      ])
+
+      const frames = messages.slice(2, -1).map((m) =>
+        JSON.parse(m.body) as { ops: ReadonlyArray<ReadonlyArray<unknown>> }
+      )
+      const allOps = frames.flatMap((f) => f.ops)
+      const allJson = frames.map((f) => JSON.stringify(f)).join("\n")
+
+      // Clean passing suite shows 1/1 ratio and info-styled matrix branch without brackets.
+      assert.isTrue(allJson.includes("\"t\":\"1/1\",\"s\":\"success mono\""))
+      assert.isTrue(allJson.includes("\"t\":\"chromium\",\"s\":\"info\""))
+      assert.isTrue(allJson.includes("\"t\":\"firefox\",\"s\":\"info\""))
+
+      // Play failure extracts Page URL as a clickable link in playmeta and strips duplicated transcript boilerplate.
+      const addedNodes = allOps
+        .filter((op) => op[0] === "add")
+        .map((op) => op[4] as TspNodeLike)
+      const playMeta = addedNodes.flatMap((n) => collectNodes(n, (x) => x.id.endsWith(".playmeta")))[0]
+      assert.isDefined(playMeta)
+      assert.isTrue(JSON.stringify(playMeta).includes("\"href\":\"https://shop.test/pay\""))
+      const playMsg = addedNodes.flatMap((n) => collectNodes(n, (x) => x.id.endsWith(".msg")))[0]
+      assert.isDefined(playMsg)
+      assert.strictEqual(playMsg?.k, "text")
+      assert.isTrue(JSON.stringify(playMsg).includes("Button #pay did not become visible"))
+      assert.isFalse(JSON.stringify(playMsg).includes("Play failed at step 2"))
+
+      // Suite heads link their spec file and carry glass hovercards; passing test rows keep source links in their hovercard.
+      const suiteHead = addedNodes.flatMap((n) => collectNodes(n, (x) => x.id.endsWith(".head")))[0]
+      assert.isDefined(suiteHead)
+      assert.strictEqual(suiteHead?.p?.href, "/repo/test/checkout.spec.ts")
+      assert.isDefined(suiteHead?.p?.hovercard)
+
+      const suiteFileNode = addedNodes.flatMap((n) => collectNodes(n, (x) => x.id.endsWith(".file")))[0]
+      assert.isDefined(suiteFileNode)
+      assert.deepStrictEqual(suiteFileNode?.p?.spans, [
+        { t: "checkout.spec.ts", s: "muted", href: "/repo/test/checkout.spec.ts" }
+      ])
+
+      const testRow = addedNodes.flatMap((n) => collectNodes(n, (x) => x.p?.role === "kurogo.row"))[0]
+      assert.isDefined(testRow)
+      assert.strictEqual(testRow?.p?.href, "/repo/test/checkout.spec.ts:12")
+      assert.isDefined(testRow?.p?.hovercard)
+      const testHoverJson = JSON.stringify(testRow?.p?.hovercard)
+      assert.isTrue(testHoverJson.includes("/repo/test/checkout.spec.ts:12"))
+      assert.isFalse(testHoverJson.includes("\"href\""))
+      assert.isFalse(testHoverJson.includes("\"k\":\"Status\""))
+      assert.isFalse(testHoverJson.includes("\"k\":\"Duration\""))
+
+      // Test name itself is directly clickable to open file:line; no inline :line suffix.
+      const testNameNode = addedNodes.flatMap((n) => collectNodes(n, (x) => x.p?.role === "kurogo.testname"))[0]
+      assert.isDefined(testNameNode)
+      assert.deepStrictEqual(testNameNode?.p?.spans, [
+        { t: "submits order", href: "/repo/test/checkout.spec.ts:12" }
+      ])
+      const lineLinkNodes = addedNodes.flatMap((n) => collectNodes(n, (x) => x.p?.role === "kurogo.line"))
+      assert.strictEqual(lineLinkNodes.length, 0)
+
+      // Every kv item across the surface and inside hovercards must encode k/v as string or span array (never bare span object).
+      const checkKvTree = (node: unknown): void => {
+        if (typeof node !== "object" || node === null) return
+        if (
+          "k" in node && node.k === "kv" && "p" in node && typeof node.p === "object" && node.p !== null &&
+          "items" in node.p && Array.isArray(node.p.items)
+        ) {
+          for (const item of node.p.items) {
+            assert.isTrue(
+              typeof item.k === "string" || Array.isArray(item.k),
+              `kv.k must be string or span array: ${JSON.stringify(item)}`
+            )
+            assert.isTrue(
+              typeof item.v === "string" || Array.isArray(item.v),
+              `kv.v must be string or span array: ${JSON.stringify(item)}`
+            )
+          }
+        }
+        if ("p" in node && typeof node.p === "object" && node.p !== null && "hovercard" in node.p) {
+          const hc = node.p.hovercard
+          // Hovercards stay compact (no embedded trace rails).
+          assert.isFalse(JSON.stringify(hc).includes("\"k\":\"trace\""))
+          checkKvTree(hc)
+        }
+        if ("c" in node && Array.isArray(node.c)) {
+          for (const child of node.c) checkKvTree(child)
+        }
+      }
+      for (const n of addedNodes) checkKvTree(n)
+
+      // Third stat tile shows Suites on runs with zero skipped/blocked tests.
+      const lastStats = frames[frames.length - 1]!.ops.find((op) => op[0] === "set" && op[1] === "stats")
+      assert.isDefined(lastStats)
+      const statsProps = lastStats![2]
+      assert.isTrue(typeof statsProps === "object" && statsProps !== null && "items" in statsProps)
+      if (
+        typeof statsProps === "object" &&
+        statsProps !== null &&
+        "items" in statsProps &&
+        Array.isArray(statsProps.items)
+      ) {
+        const third = statsProps.items[2]
+        assert.deepStrictEqual(third, { label: "Suites", value: "2", sub: "4 assertions" })
+      }
     }))
 })
