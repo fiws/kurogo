@@ -1237,14 +1237,94 @@ const viewportOffset = (el, toTop) => {
   const scrollY = toTop && atTop && win ? (win.scrollY || 0) : undefined;
   return { x, y, atTop, hopsAboveWindow, scrollX, scrollY };
 };
-const __helper = { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, run, strictErr: __strictModeErr };
+const waitForStable = (el, toTop, onStable, sliceMs = 500) => {
+  const __native = typeof globalThis !== "undefined" ? globalThis[Symbol.for("kurogo/clock/native")] : undefined;
+  const doc = el.ownerDocument || (typeof document !== "undefined" ? document : null);
+  const win = (doc && doc.defaultView) || (typeof window !== "undefined" ? window : null);
+  const raf = (__native && __native.requestAnimationFrame)
+    || (typeof requestAnimationFrame === "function" ? requestAnimationFrame : undefined)
+    || (win && typeof win.requestAnimationFrame === "function" ? win.requestAnimationFrame.bind(win) : undefined);
+  if (typeof raf !== "function") {
+    return onStable(false);
+  }
+  const cancelRaf = (__native && __native.cancelAnimationFrame)
+    || (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : undefined)
+    || (win && typeof win.cancelAnimationFrame === "function" ? win.cancelAnimationFrame.bind(win) : undefined);
+  const _setTimeout = (__native && __native.setTimeout)
+    || (typeof setTimeout === "function" ? setTimeout : undefined);
+  const _clearTimeout = (__native && __native.clearTimeout)
+    || (typeof clearTimeout === "function" ? clearTimeout : undefined);
+  const nowMs = (__native && __native.performanceNow)
+    || (typeof performance !== "undefined" && typeof performance.now === "function"
+      ? () => performance.now()
+      : () => Date.now());
+  const isHiddenDoc = () =>
+    Boolean((doc && doc.hidden === true) || (typeof document !== "undefined" && document.hidden === true));
+  const scheduleFrame = (fn) => {
+    let fired = false;
+    let rafId = null;
+    let timerId = null;
+    const onFire = () => {
+      if (fired) return;
+      fired = true;
+      if (rafId !== null && cancelRaf) { try { cancelRaf(rafId); } catch {} }
+      if (timerId !== null && _clearTimeout) { try { _clearTimeout(timerId); } catch {} }
+      fn();
+    };
+    if (isHiddenDoc() && _setTimeout) {
+      timerId = _setTimeout(onFire, 16);
+    } else {
+      rafId = raf(onFire);
+      if (_setTimeout) {
+        timerId = _setTimeout(onFire, 100);
+      }
+    }
+  };
+  return new Promise((resolvePromise, rejectPromise) => {
+    const deadline = nowMs() + sliceMs;
+    const measureBox = () => {
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0)) return null;
+      const off = viewportOffset(el, toTop);
+      return { x: r.left + off.x, y: r.top + off.y, width: r.width, height: r.height };
+    };
+    let lastBox = isHiddenDoc() ? measureBox() : null;
+    const step = () => {
+      try {
+        if (!el.isConnected) { resolvePromise({ status: "none" }); return; }
+        const box = measureBox();
+        if (!box) { resolvePromise({ status: "not-visible" }); return; }
+        if (
+          lastBox !== null &&
+          lastBox.x === box.x &&
+          lastBox.y === box.y &&
+          lastBox.width === box.width &&
+          lastBox.height === box.height
+        ) {
+          resolvePromise(onStable(true));
+          return;
+        }
+        if (lastBox !== null && nowMs() >= deadline) {
+          resolvePromise({ status: "unstable" });
+          return;
+        }
+        lastBox = box;
+        scheduleFrame(step);
+      } catch (err) {
+        rejectPromise(err);
+      }
+    };
+    scheduleFrame(step);
+  });
+};
+const __helper = { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, waitForStable, run, strictErr: __strictModeErr };
 if (typeof globalThis !== "undefined") {
   try { globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] = __helper; } catch {}
 }
 return __helper;
 };
 const __h = (typeof globalThis !== "undefined" && globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")]) || __installHelper();
-const { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, strictErr: __strictModeErr } = __h;
+const { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, waitForStable, strictErr: __strictModeErr } = __h;
 `
 
 /** @internal */
@@ -1559,7 +1639,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     `function(spec, ...extra) { ${RESOLVE_HELPER_SOURCE}\nreturn __h.run(() => { ${body} }); }`
 
   const buildCachedHelperDecl = (body: string): string =>
-    `function(spec, ...extra) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; if (!__h) return { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; const { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset } = __h; return __h.run(() => { ${body} }); }`
+    `function(spec, ...extra) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; if (!__h) return { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; const { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, waitForStable } = __h; return __h.run(() => { ${body} }); }`
 
   const resolveHandleFullDecl =
     `function(spec) { ${RESOLVE_HELPER_SOURCE}\ntry { const els = resolve(document, spec); return els.length === 1 ? els[0] : null; } catch (err) { if (err && err[__strictModeErr] === true) return null; throw err; } }`
@@ -1765,7 +1845,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       Effect.gen(function*() {
         const res = yield* retryTransient(
           runHelper<{
-            readonly status: "none" | "multiple" | "not-visible" | "disabled" | "obscured" | "ok"
+            readonly status: "none" | "multiple" | "not-visible" | "disabled" | "obscured" | "unstable" | "ok"
             readonly count?: number
             readonly point?: Locator.Point
             readonly atTop?: boolean
@@ -1781,17 +1861,28 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
              if (!force && requireEnabled && isDisabled(el)) return { status: "disabled" };
              if (el.scrollIntoView) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
              if (!force && !isVisible(el)) return { status: "not-visible" };
-             const rect = el.getBoundingClientRect();
-             if (!force && !(rect.width > 0 && rect.height > 0)) return { status: "not-visible" };
-             const localX = pos ? rect.left + pos.x : rect.left + rect.width / 2;
-             const localY = pos ? rect.top + pos.y : rect.top + rect.height / 2;
-             if (!force && !isHitUnobscured(el, localX, localY)) {
-               return { status: "obscured" };
-             }
-             const off = viewportOffset(el, toTop);
-             const x = off.x + localX;
-             const y = off.y + localY;
-             return { status: "ok", point: { x, y }, atTop: off.atTop, hopsAboveWindow: off.hopsAboveWindow };`,
+             const finish = (didWait) => {
+               if (didWait && !force) {
+                 const curEls = resolve(document, spec);
+                 if (curEls.length === 0) return { status: "none" };
+                 if (curEls.length > 1) return { status: "multiple", count: curEls.length };
+                 if (curEls[0] !== el) return { status: "none" };
+                 if (!isVisible(el)) return { status: "not-visible" };
+                 if (requireEnabled && isDisabled(el)) return { status: "disabled" };
+               }
+               const rect = el.getBoundingClientRect();
+               if (!force && !(rect.width > 0 && rect.height > 0)) return { status: "not-visible" };
+               const localX = pos ? rect.left + pos.x : rect.left + rect.width / 2;
+               const localY = pos ? rect.top + pos.y : rect.top + rect.height / 2;
+               if (!force && !isHitUnobscured(el, localX, localY)) {
+                 return { status: "obscured" };
+               }
+               const off = viewportOffset(el, toTop);
+               const x = off.x + localX;
+               const y = off.y + localY;
+               return { status: "ok", point: { x, y }, atTop: off.atTop, hopsAboveWindow: off.hopsAboveWindow };
+             };
+             return force ? finish(false) : waitForStable(el, toTop, finish);`,
             [force, requireEnabled, pos ?? null, toTop]
           )
         )

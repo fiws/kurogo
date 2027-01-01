@@ -2479,4 +2479,418 @@ describe("Locator & Evaluate", () => {
       assert.isTrue(helper.isHitUnobscured(checkboxInput, 40, 5))
       assert.isFalse(helper.isHitUnobscured(titledBtn, 50, 5))
     }))
+
+  it.effect("waits for two stable animation frames before pointer actions, respects force, BrowserClock native timers, and hidden tabs", () =>
+    Effect.gen(function*() {
+      let unstablePolls = 0
+      let capturedClickDecl: string | undefined = undefined
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Runtime.callFunctionOn") {
+          const decl = String(cmd.params?.functionDeclaration ?? "")
+          const spec = (cmd.params?.arguments as Array<{ value?: { selector?: string } }> | undefined)?.[0]?.value
+          if (decl.includes("waitForStable") && capturedClickDecl === undefined && decl.includes("__installHelper")) {
+            capturedClickDecl = decl
+          }
+          if (spec?.selector === "#moving") {
+            unstablePolls += 1
+            return unstablePolls < 3
+              ? okObj({ status: "unstable" })
+              : okObj({ status: "ok", point: { x: 70, y: 30 } })
+          }
+          if (spec?.selector === "#forever") {
+            return okObj({ status: "unstable" })
+          }
+        }
+        return undefined
+      }, { defaultTimeout: "100 millis" })
+
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+
+        // 1. Outer pollOption retries while helper reports "unstable" and clicks once stable
+        const moveFiber = yield* page.click(Locator.css("#moving")).pipe(Effect.forkChild)
+        yield* TestClock.adjust("50 millis")
+        yield* TestClock.adjust("50 millis")
+        yield* Fiber.join(moveFiber)
+        assert.strictEqual(unstablePolls, 3)
+
+        // 2. Continuously unstable element times out with TimeoutError instead of clicking blindly
+        const foreverFiber = yield* page.click(Locator.css("#forever")).pipe(
+          expectBrowserReason("TimeoutError"),
+          Effect.forkChild
+        )
+        yield* TestClock.adjust("100 millis")
+        const timeoutErr = yield* Fiber.join(foreverFiber)
+        assert.strictEqual(timeoutErr.operation, "click")
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
+
+      assert.isDefined(capturedClickDecl)
+
+      // Helper to execute the real captured click helper against a controlled fake frame scheduler
+      const createHarness = (options: {
+        readonly rects: ReadonlyArray<
+          { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
+        >
+        readonly frameRects?: ReadonlyArray<
+          { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
+        >
+        readonly hidden?: boolean
+        readonly useNativeClock?: boolean
+        readonly stalledRaf?: boolean
+        readonly frameStepMs?: number
+        readonly onFrame?: (frameIndex: number, state: {
+          connected: boolean
+          disabled: boolean
+          obscured: boolean
+          matchCount: number
+        }) => void
+      }) => {
+        let now = 0
+        let frameIndex = 0
+        let rafCalls = 0
+        let cancelledRafs = 0
+        let timeoutCalls: Array<number> = []
+        let patchedRafCalls = 0
+        const state = { connected: true, disabled: false, obscured: false, matchCount: 1 }
+
+        const currentRect = () => options.rects[Math.min(Math.max(frameIndex - 1, 0), options.rects.length - 1)]!
+        const currentFrameRect = () =>
+          options.frameRects !== undefined
+            ? options.frameRects[Math.min(Math.max(frameIndex - 1, 0), options.frameRects.length - 1)]!
+            : undefined
+
+        const pendingRafs = new Map<number, () => void>()
+        const pendingTimers = new Map<number, { readonly delay: number; readonly cb: () => void }>()
+        let nextId = 1
+
+        const scheduleRaf = (cb: () => void): number => {
+          rafCalls += 1
+          const id = nextId++
+          pendingRafs.set(id, cb)
+          return id
+        }
+        const cancelRaf = (id: number): void => {
+          if (pendingRafs.delete(id)) cancelledRafs += 1
+        }
+        const scheduleTimeout = (cb: () => void, delay = 0): number => {
+          timeoutCalls.push(delay)
+          const id = nextId++
+          pendingTimers.set(id, { delay, cb })
+          return id
+        }
+        const clearScheduledTimeout = (id: number): void => {
+          pendingTimers.delete(id)
+        }
+
+        const nativeHandle = {
+          requestAnimationFrame: scheduleRaf,
+          cancelAnimationFrame: cancelRaf,
+          setTimeout: scheduleTimeout,
+          clearTimeout: clearScheduledTimeout,
+          performanceNow: () => now
+        }
+
+        const topWin: Record<string, unknown> = {
+          frameElement: null,
+          scrollX: 0,
+          scrollY: 0,
+          getComputedStyle: () => ({
+            visibility: "visible",
+            display: "block",
+            borderLeftWidth: "0px",
+            borderTopWidth: "0px",
+            paddingLeft: "0px",
+            paddingTop: "0px"
+          }),
+          requestAnimationFrame: options.useNativeClock
+            ? () => {
+              patchedRafCalls += 1
+              return 999
+            }
+            : scheduleRaf,
+          cancelAnimationFrame: cancelRaf
+        }
+        topWin.top = topWin
+
+        const el: Record<string, unknown> = {
+          tagName: "BUTTON",
+          get isConnected() {
+            return state.connected
+          },
+          get disabled() {
+            return state.disabled
+          },
+          getAttribute: () => null,
+          hasAttribute: () => false,
+          scrollIntoView: () => {},
+          getBoundingClientRect: () => currentRect()
+        }
+        const otherEl = { ...el }
+        const blocker = { tagName: "DIV" }
+
+        let targetDoc: Record<string, unknown>
+        if (options.frameRects !== undefined) {
+          const childWin: Record<string, unknown> = {
+            top: topWin,
+            getComputedStyle: topWin.getComputedStyle
+          }
+          const childDoc: Record<string, unknown> = {
+            nodeType: 9,
+            hidden: options.hidden === true,
+            defaultView: childWin,
+            elementFromPoint: () => (state.obscured ? blocker : el),
+            querySelectorAll: () => (state.matchCount === 0 ? [] : state.matchCount === 1 ? [el] : [el, otherEl])
+          }
+          el.ownerDocument = childDoc
+          const iframeEl: Record<string, unknown> = {
+            isConnected: true,
+            tagName: "IFRAME",
+            contentDocument: childDoc,
+            getBoundingClientRect: () => currentFrameRect()
+          }
+          childWin.frameElement = iframeEl
+          targetDoc = {
+            nodeType: 9,
+            hidden: options.hidden === true,
+            defaultView: topWin,
+            querySelectorAll: (sel: string) => (sel === "iframe" ? [iframeEl] : [])
+          }
+          iframeEl.ownerDocument = targetDoc
+        } else {
+          targetDoc = {
+            nodeType: 9,
+            hidden: options.hidden === true,
+            defaultView: topWin,
+            elementFromPoint: () => (state.obscured ? blocker : el),
+            querySelectorAll: () => (state.matchCount === 0 ? [] : state.matchCount === 1 ? [el] : [el, otherEl])
+          }
+          el.ownerDocument = targetDoc
+        }
+
+        const realmGlobal: Record<PropertyKey, unknown> = {
+          [Symbol.for("kurogo/clock/native")]: nativeHandle
+        }
+
+        const invoke = new Function("document", "window", "globalThis", `return (${capturedClickDecl})`)(
+          targetDoc,
+          topWin,
+          realmGlobal
+        ) as (
+          spec: unknown,
+          force: boolean,
+          requireEnabled: boolean,
+          pos: null,
+          toTop: boolean
+        ) =>
+          | Promise<
+            {
+              readonly value: {
+                readonly status: string
+                readonly count?: number
+                readonly point?: { readonly x: number; readonly y: number }
+              }
+            }
+          >
+          | {
+            readonly value: {
+              readonly status: string
+              readonly count?: number
+              readonly point?: { readonly x: number; readonly y: number }
+            }
+          }
+
+        const flushAll = async () => {
+          for (let guard = 0; guard < 100 && (pendingRafs.size > 0 || pendingTimers.size > 0); guard++) {
+            if (!options.stalledRaf && pendingRafs.size > 0) {
+              const [[id, cb]] = Array.from(pendingRafs.entries())
+              pendingRafs.delete(id)
+              frameIndex += 1
+              now += options.frameStepMs ?? 16
+              options.onFrame?.(frameIndex, state)
+              cb()
+            } else if (pendingTimers.size > 0) {
+              const [[id, entry]] = Array.from(pendingTimers.entries())
+              pendingTimers.delete(id)
+              frameIndex += 1
+              now += entry.delay
+              options.onFrame?.(frameIndex, state)
+              entry.cb()
+            }
+            await Promise.resolve()
+          }
+        }
+
+        return {
+          invoke,
+          flushAll,
+          stats: () => ({ rafCalls, cancelledRafs, timeoutCalls, patchedRafCalls, frameIndex })
+        }
+      }
+
+      // 3. Finite slide-in animation: moves across frames 1..3, settles on frames 3 & 4
+      const slide = createHarness({
+        rects: [
+          { left: 400, top: 20, width: 40, height: 20 },
+          { left: 200, top: 20, width: 40, height: 20 },
+          { left: 50, top: 20, width: 40, height: 20 },
+          { left: 50, top: 20, width: 40, height: 20 }
+        ]
+      })
+      const slidePromise = slide.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => slide.flushAll())
+      const slideRes = yield* Effect.promise(() => Promise.resolve(slidePromise))
+      assert.strictEqual(slideRes.value.status, "ok")
+      assert.deepStrictEqual(slideRes.value.point, { x: 70, y: 30 })
+      assert.strictEqual(slide.stats().rafCalls, 4)
+
+      // 4. Resizing element (left/top constant, width growing) waits until size stabilizes
+      const resize = createHarness({
+        rects: [
+          { left: 10, top: 20, width: 20, height: 20 },
+          { left: 10, top: 20, width: 60, height: 20 },
+          { left: 10, top: 20, width: 100, height: 20 },
+          { left: 10, top: 20, width: 100, height: 20 }
+        ]
+      })
+      const resizePromise = resize.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => resize.flushAll())
+      const resizeRes = yield* Effect.promise(() => Promise.resolve(resizePromise))
+      assert.strictEqual(resizeRes.value.status, "ok")
+      assert.deepStrictEqual(resizeRes.value.point, { x: 60, y: 30 })
+      assert.strictEqual(resize.stats().rafCalls, 4)
+
+      // 5. Same-origin iframe animating while inner element rect is constant
+      const movingFrame = createHarness({
+        rects: [{ left: 10, top: 10, width: 20, height: 20 }],
+        frameRects: [
+          { left: 300, top: 40, width: 200, height: 100 },
+          { left: 100, top: 40, width: 200, height: 100 },
+          { left: 100, top: 40, width: 200, height: 100 }
+        ]
+      })
+      const framePromise = movingFrame.invoke(
+        { _tag: "InFrame", frameChain: [{ _tag: "Css", selector: "iframe" }], inner: { _tag: "Css", selector: "#b" } },
+        false,
+        true,
+        null,
+        true
+      )
+      yield* Effect.promise(() => movingFrame.flushAll())
+      const frameRes = yield* Effect.promise(() => Promise.resolve(framePromise))
+      assert.strictEqual(frameRes.value.status, "ok")
+      assert.deepStrictEqual(frameRes.value.point, { x: 120, y: 60 })
+      assert.strictEqual(movingFrame.stats().rafCalls, 3)
+
+      // 6. Continuously moving element returns "unstable" after the 500ms slice
+      const endless = createHarness({
+        rects: Array.from({ length: 40 }, (_, i) => ({ left: i * 10, top: 20, width: 20, height: 20 }))
+      })
+      const endlessPromise = endless.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => endless.flushAll())
+      const endlessRes = yield* Effect.promise(() => Promise.resolve(endlessPromise))
+      assert.strictEqual(endlessRes.value.status, "unstable")
+
+      // 7. force: true skips stability wait completely (synchronous, 0 rAFs)
+      const forced = createHarness({
+        rects: Array.from({ length: 10 }, (_, i) => ({ left: i * 50, top: 20, width: 20, height: 20 }))
+      })
+      const forcedRes = forced.invoke({ _tag: "Css", selector: "#b" }, true, true, null, true)
+      assert.isFalse("then" in forcedRes)
+      assert.strictEqual((forcedRes as { readonly value: { readonly status: string } }).value.status, "ok")
+      assert.strictEqual(forced.stats().rafCalls, 0)
+
+      // 8. Paused BrowserClock: uses unpatched native rAF instead of patched window.requestAnimationFrame
+      const pausedClock = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        useNativeClock: true
+      })
+      const pausedPromise = pausedClock.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => pausedClock.flushAll())
+      const pausedRes = yield* Effect.promise(() => Promise.resolve(pausedPromise))
+      assert.strictEqual(pausedRes.value.status, "ok")
+      assert.strictEqual(pausedClock.stats().patchedRafCalls, 0)
+      assert.strictEqual(pausedClock.stats().rafCalls, 2)
+
+      // 9. Hidden background tab uses 16ms native setTimeout instead of throttled/suspended rAF
+      const hiddenTab = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        hidden: true
+      })
+      const hiddenPromise = hiddenTab.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => hiddenTab.flushAll())
+      const hiddenRes = yield* Effect.promise(() => Promise.resolve(hiddenPromise))
+      assert.strictEqual(hiddenRes.value.status, "ok")
+      assert.strictEqual(hiddenTab.stats().rafCalls, 0)
+      assert.deepStrictEqual(hiddenTab.stats().timeoutCalls, [16])
+
+      // 9b. Slow first frame (>500ms slice) still compares at least two frames instead of livelocking
+      const slowFrame = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        frameStepMs: 1000
+      })
+      const slowPromise = slowFrame.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => slowFrame.flushAll())
+      const slowRes = yield* Effect.promise(() => Promise.resolve(slowPromise))
+      assert.strictEqual(slowRes.value.status, "ok")
+      assert.strictEqual(slowFrame.stats().rafCalls, 2)
+
+      // 10. Stalled rAF (e.g. tab hidden mid-wait) recovers via 100ms fallback timer and cancels pending rAF
+      const stalled = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        stalledRaf: true
+      })
+      const stalledPromise = stalled.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => stalled.flushAll())
+      const stalledRes = yield* Effect.promise(() => Promise.resolve(stalledPromise))
+      assert.strictEqual(stalledRes.value.status, "ok")
+      assert.strictEqual(stalled.stats().cancelledRafs, 2)
+
+      // 11. State changes during stability wait: detached, obscured, disabled, and strict-mode violation
+      const detached = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        onFrame: (i, s) => {
+          if (i === 1) s.connected = false
+        }
+      })
+      const detachedPromise = detached.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => detached.flushAll())
+      assert.strictEqual((yield* Effect.promise(() => Promise.resolve(detachedPromise))).value.status, "none")
+      assert.strictEqual(detached.stats().rafCalls, 1)
+
+      const obscuredAfterMove = createHarness({
+        rects: [
+          { left: 200, top: 20, width: 40, height: 20 },
+          { left: 50, top: 20, width: 40, height: 20 },
+          { left: 50, top: 20, width: 40, height: 20 }
+        ],
+        onFrame: (i, s) => {
+          if (i >= 2) s.obscured = true
+        }
+      })
+      const obsPromise = obscuredAfterMove.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => obscuredAfterMove.flushAll())
+      assert.strictEqual((yield* Effect.promise(() => Promise.resolve(obsPromise))).value.status, "obscured")
+
+      const disabledAfterMove = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        onFrame: (i, s) => {
+          if (i === 2) s.disabled = true
+        }
+      })
+      const disPromise = disabledAfterMove.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => disabledAfterMove.flushAll())
+      assert.strictEqual((yield* Effect.promise(() => Promise.resolve(disPromise))).value.status, "disabled")
+
+      const multiAfterMove = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        onFrame: (i, s) => {
+          if (i === 2) s.matchCount = 2
+        }
+      })
+      const multiPromise = multiAfterMove.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => multiAfterMove.flushAll())
+      const multiRes = yield* Effect.promise(() => Promise.resolve(multiPromise))
+      assert.strictEqual(multiRes.value.status, "multiple")
+      assert.strictEqual(multiRes.value.count, 2)
+    }))
 })
