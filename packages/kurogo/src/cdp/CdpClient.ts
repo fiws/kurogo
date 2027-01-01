@@ -274,84 +274,40 @@ interface PendingCommand {
   readonly deferred: Deferred.Deferred<Readonly<Record<string, unknown>>, CdpError.CdpError>
 }
 
-interface EventSubscriber {
-  readonly sessionId: Cdp.SessionId | undefined
-  readonly allSessions: boolean
-  readonly method: string | undefined
-  readonly queue: Queue.Queue<RawEvent, Cause.Done | CdpError.CdpError>
-}
+type EventQueue = Queue.Queue<RawEvent, Cause.Done | CdpError.CdpError>
 
-interface SubscriberBucket {
-  readonly byMethod: Map<string, Set<EventSubscriber>>
-  readonly wildcard: Set<EventSubscriber>
-}
+const ALL_SESSIONS = Symbol("allSessions")
+type SubscriberScope = Cdp.SessionId | undefined | typeof ALL_SESSIONS
 
-const makeSubscriberBucket = (): SubscriberBucket => ({
-  byMethod: new Map(),
-  wildcard: new Set()
-})
-
-const isSubscriberBucketEmpty = (bucket: SubscriberBucket): boolean =>
-  bucket.byMethod.size === 0 && bucket.wildcard.size === 0
-
-const addToBucket = (bucket: SubscriberBucket, sub: EventSubscriber): void => {
-  if (sub.method === undefined) {
-    bucket.wildcard.add(sub)
-    return
-  }
-  let set = bucket.byMethod.get(sub.method)
+const addToSetMap = <K, V>(map: Map<K, Set<V>>, key: K, value: V): void => {
+  let set = map.get(key)
   if (set === undefined) {
     set = new Set()
-    bucket.byMethod.set(sub.method, set)
+    map.set(key, set)
   }
-  set.add(sub)
+  set.add(value)
 }
 
-const removeFromBucket = (bucket: SubscriberBucket, sub: EventSubscriber): void => {
-  if (sub.method === undefined) {
-    bucket.wildcard.delete(sub)
-    return
-  }
-  const set = bucket.byMethod.get(sub.method)
-  if (set !== undefined) {
-    set.delete(sub)
-    if (set.size === 0) bucket.byMethod.delete(sub.method)
-  }
+const removeFromSetMap = <K, V>(map: Map<K, Set<V>>, key: K, value: V): void => {
+  const set = map.get(key)
+  if (set === undefined) return
+  set.delete(value)
+  if (set.size === 0) map.delete(key)
 }
 
-const dispatchToBucket = (bucket: SubscriberBucket, event: RawEvent): void => {
-  const byMethod = bucket.byMethod.get(event.method)
-  if (byMethod !== undefined) {
-    for (const sub of byMethod) Queue.offerUnsafe(sub.queue, event)
-  }
-  if (bucket.wildcard.size > 0) {
-    for (const sub of bucket.wildcard) Queue.offerUnsafe(sub.queue, event)
-  }
-}
-
-const shutdownBucket = (
-  bucket: SubscriberBucket,
-  error: CdpError.CdpError,
-  failSubscribers: boolean
+const dispatchBucket = (
+  byMethod: Map<string | undefined, Set<EventQueue>> | undefined,
+  event: RawEvent
 ): void => {
-  for (const set of bucket.byMethod.values()) {
-    for (const sub of set) {
-      if (failSubscribers) {
-        Queue.failCauseUnsafe(sub.queue, Cause.fail(error))
-      } else {
-        Queue.endUnsafe(sub.queue)
-      }
-    }
+  if (byMethod === undefined) return
+  const exact = byMethod.get(event.method)
+  if (exact !== undefined) {
+    for (const queue of exact) Queue.offerUnsafe(queue, event)
   }
-  bucket.byMethod.clear()
-  for (const sub of bucket.wildcard) {
-    if (failSubscribers) {
-      Queue.failCauseUnsafe(sub.queue, Cause.fail(error))
-    } else {
-      Queue.endUnsafe(sub.queue)
-    }
+  const wildcard = byMethod.get(undefined)
+  if (wildcard !== undefined) {
+    for (const queue of wildcard) Queue.offerUnsafe(queue, event)
   }
-  bucket.wildcard.clear()
 }
 
 const closedCdpError = (description: string, sessionId?: Cdp.SessionId | undefined): CdpError.CdpError =>
@@ -393,9 +349,7 @@ export const make: (options?: {
   let terminalFailed = false
   const pending = new Map<number, PendingCommand>()
   const pendingBySession = new Map<Cdp.SessionId, Set<number>>()
-  const subscribersBySession = new Map<Cdp.SessionId, SubscriberBucket>()
-  const rootSubscribers = makeSubscriberBucket()
-  const allSessionSubscribers = makeSubscriberBucket()
+  const subscribers = new Map<SubscriberScope, Map<string | undefined, Set<EventQueue>>>()
   type AttachedSessionState = { detached: boolean }
   const MAX_DETACHED_SESSIONS = 4096
   const detachedSessions = new Set<Cdp.SessionId>()
@@ -403,63 +357,31 @@ export const make: (options?: {
 
   const addPending = (id: number, entry: PendingCommand): void => {
     pending.set(id, entry)
-    if (entry.sessionId !== undefined) {
-      let ids = pendingBySession.get(entry.sessionId)
-      if (ids === undefined) {
-        ids = new Set()
-        pendingBySession.set(entry.sessionId, ids)
-      }
-      ids.add(id)
-    }
+    if (entry.sessionId !== undefined) addToSetMap(pendingBySession, entry.sessionId, id)
   }
 
   const deletePending = (id: number): PendingCommand | undefined => {
     const entry = pending.get(id)
     if (entry === undefined) return undefined
     pending.delete(id)
-    if (entry.sessionId !== undefined) {
-      const ids = pendingBySession.get(entry.sessionId)
-      if (ids !== undefined) {
-        ids.delete(id)
-        if (ids.size === 0) pendingBySession.delete(entry.sessionId)
-      }
-    }
+    if (entry.sessionId !== undefined) removeFromSetMap(pendingBySession, entry.sessionId, id)
     return entry
   }
 
-  const addSubscriber = (sub: EventSubscriber): void => {
-    if (sub.allSessions) {
-      addToBucket(allSessionSubscribers, sub)
-      return
+  const addSubscriber = (scope: SubscriberScope, method: string | undefined, queue: EventQueue): void => {
+    let byMethod = subscribers.get(scope)
+    if (byMethod === undefined) {
+      byMethod = new Map()
+      subscribers.set(scope, byMethod)
     }
-    if (sub.sessionId === undefined) {
-      addToBucket(rootSubscribers, sub)
-      return
-    }
-    let bucket = subscribersBySession.get(sub.sessionId)
-    if (bucket === undefined) {
-      bucket = makeSubscriberBucket()
-      subscribersBySession.set(sub.sessionId, bucket)
-    }
-    addToBucket(bucket, sub)
+    addToSetMap(byMethod, method, queue)
   }
 
-  const removeSubscriber = (sub: EventSubscriber): void => {
-    if (sub.allSessions) {
-      removeFromBucket(allSessionSubscribers, sub)
-      return
-    }
-    if (sub.sessionId === undefined) {
-      removeFromBucket(rootSubscribers, sub)
-      return
-    }
-    const bucket = subscribersBySession.get(sub.sessionId)
-    if (bucket !== undefined) {
-      removeFromBucket(bucket, sub)
-      if (isSubscriberBucketEmpty(bucket)) {
-        subscribersBySession.delete(sub.sessionId)
-      }
-    }
+  const removeSubscriber = (scope: SubscriberScope, method: string | undefined, queue: EventQueue): void => {
+    const byMethod = subscribers.get(scope)
+    if (byMethod === undefined) return
+    removeFromSetMap(byMethod, method, queue)
+    if (byMethod.size === 0) subscribers.delete(scope)
   }
 
   const failPendingForSession = (sessionId: Cdp.SessionId, error: CdpError.CdpError) => {
@@ -476,15 +398,12 @@ export const make: (options?: {
   }
 
   const endSubscribersForSession = (sessionId: Cdp.SessionId) => {
-    const bucket = subscribersBySession.get(sessionId)
-    if (bucket === undefined) return
-    subscribersBySession.delete(sessionId)
-    for (const set of bucket.byMethod.values()) {
-      for (const sub of set) Queue.endUnsafe(sub.queue)
+    const byMethod = subscribers.get(sessionId)
+    if (byMethod === undefined) return
+    subscribers.delete(sessionId)
+    for (const set of byMethod.values()) {
+      for (const queue of set) Queue.endUnsafe(queue)
     }
-    bucket.byMethod.clear()
-    for (const sub of bucket.wildcard) Queue.endUnsafe(sub.queue)
-    bucket.wildcard.clear()
   }
 
   const markSessionDetached = (sessionId: Cdp.SessionId, description: string) => {
@@ -515,12 +434,18 @@ export const make: (options?: {
       pending.delete(id)
       Deferred.doneUnsafe(entry.deferred, Effect.fail(terminalError))
     }
-    shutdownBucket(rootSubscribers, terminalError, failSubscribers)
-    shutdownBucket(allSessionSubscribers, terminalError, failSubscribers)
-    for (const bucket of subscribersBySession.values()) {
-      shutdownBucket(bucket, terminalError, failSubscribers)
+    for (const byMethod of subscribers.values()) {
+      for (const set of byMethod.values()) {
+        for (const queue of set) {
+          if (failSubscribers) {
+            Queue.failCauseUnsafe(queue, Cause.fail(terminalError))
+          } else {
+            Queue.endUnsafe(queue)
+          }
+        }
+      }
     }
-    subscribersBySession.clear()
+    subscribers.clear()
   }
 
   const handleFrame = (frame: string): Effect.Effect<void, CdpError.CdpError> =>
@@ -596,15 +521,8 @@ export const make: (options?: {
           ? { method: parsed.method, params }
           : { method: parsed.method, params, sessionId }
 
-        if (sessionId === undefined) {
-          dispatchToBucket(rootSubscribers, event)
-        } else {
-          const sessionBucket = subscribersBySession.get(sessionId)
-          if (sessionBucket !== undefined) {
-            dispatchToBucket(sessionBucket, event)
-          }
-        }
-        dispatchToBucket(allSessionSubscribers, event)
+        dispatchBucket(subscribers.get(sessionId), event)
+        dispatchBucket(subscribers.get(ALL_SESSIONS), event)
 
         if (parsed.method === "Target.detachedFromTarget" && typeof params.sessionId === "string") {
           markSessionDetached(params.sessionId, `CDP session ${params.sessionId} detached`)
@@ -735,31 +653,32 @@ export const make: (options?: {
     sessionId: Cdp.SessionId | undefined,
     method: string | undefined,
     allSessions: boolean
-  ): Effect.Effect<Queue.Queue<RawEvent, Cause.Done | CdpError.CdpError>, CdpError.CdpError, Scope.Scope> =>
-    Effect.acquireRelease(
+  ): Effect.Effect<EventQueue, CdpError.CdpError, Scope.Scope> => {
+    const scope: SubscriberScope = allSessions ? ALL_SESSIONS : sessionId
+    return Effect.acquireRelease(
       Effect.map(Queue.unbounded<RawEvent, Cause.Done | CdpError.CdpError>(), (queue) => {
-        const sub: EventSubscriber = { sessionId, allSessions, method, queue }
         if (terminalError !== undefined) {
           if (terminalFailed) {
             Queue.failCauseUnsafe(queue, Cause.fail(terminalError))
           } else {
             Queue.endUnsafe(queue)
           }
-          return sub
+          return queue
         }
         if (!allSessions && sessionId !== undefined && detachedSessions.has(sessionId)) {
           Queue.endUnsafe(queue)
-          return sub
+          return queue
         }
-        addSubscriber(sub)
-        return sub
+        addSubscriber(scope, method, queue)
+        return queue
       }),
-      (sub) =>
+      (queue) =>
         Effect.sync(() => {
-          removeSubscriber(sub)
-          Queue.endUnsafe(sub.queue)
+          removeSubscriber(scope, method, queue)
+          Queue.endUnsafe(queue)
         })
-    ).pipe(Effect.map((sub) => sub.queue))
+    )
+  }
 
   const streamFromQueueSingle = (
     queue: Queue.Dequeue<RawEvent, Cause.Done | CdpError.CdpError>
