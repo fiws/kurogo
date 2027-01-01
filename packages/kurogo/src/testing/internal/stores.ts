@@ -643,7 +643,15 @@ export const buildFixtureInStores = (
       }
       const branchMeta = effectiveMatrixKey.length > 0 ? { branch: effectiveMatrixKey } : {}
       const workerMeta = env.workerId !== undefined ? { workerId: env.workerId } : {}
-      return env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta, ...workerMeta }).pipe(
+      return env.emit({
+        _tag: "FixtureFailed",
+        fixtureId: fixture.id,
+        tier: fixture.tier,
+        durationMs: 0,
+        failure,
+        ...branchMeta,
+        ...workerMeta
+      }).pipe(
         Effect.as(
           {
             tierContexts: emptyTierContexts,
@@ -841,7 +849,15 @@ export const buildFixtureInStores = (
               tier: fixture.tier,
               message: `Fixture "${fixture.id}" build timed out after ${rawBuildTimeoutMs}ms`
             }
-            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta, ...workerMeta })
+            yield* env.emit({
+              _tag: "FixtureFailed",
+              fixtureId: fixture.id,
+              tier: fixture.tier,
+              durationMs: buildDurationMs,
+              failure,
+              ...branchMeta,
+              ...workerMeta
+            })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
@@ -861,7 +877,15 @@ export const buildFixtureInStores = (
               tier: fixture.tier,
               message: Cause.pretty(buildExit.cause)
             }
-            yield* env.emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta, ...workerMeta })
+            yield* env.emit({
+              _tag: "FixtureFailed",
+              fixtureId: fixture.id,
+              tier: fixture.tier,
+              durationMs: buildDurationMs,
+              failure,
+              ...branchMeta,
+              ...workerMeta
+            })
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,

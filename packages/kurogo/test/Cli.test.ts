@@ -480,7 +480,67 @@ describe("kurogo init & kurogo test", () => {
         assert.include(brokenRes.stderr, "missing generated manifest")
         assert.include(brokenRes.stderr, "export const specs = [] as const")
 
-        // 5. Unknown CLI flag exits with code 2
+        // 5. --html and --reporter html emit standalone HTML reports (and --json --html keeps stdout pure JSON)
+        const jsonHtmlRun = yield* runBin(projectDir, [
+          "test",
+          "--config",
+          "bare.config.ts",
+          "--json",
+          "--html",
+          "reports/cli-report.html"
+        ])
+        assert.strictEqual(jsonHtmlRun.exitCode, 0, jsonHtmlRun.stderr)
+        assert.strictEqual((JSON.parse(jsonHtmlRun.stdout) as { readonly passed: number }).passed, 1)
+        const cliReportHtml = yield* fs.readFileString(pathSvc.join(projectDir, "reports/cli-report.html"))
+        assert.include(cliReportHtml, "<script id=\"kurogo-report\" type=\"application/json\">")
+        assert.include(cliReportHtml, "\"command\":\"kurogo test --html reports/cli-report.html --json\"")
+
+        const htmlOnlyRun = yield* runBin(projectDir, [
+          "test",
+          "--config",
+          "bare.config.ts",
+          "--reporter",
+          "html"
+        ])
+        assert.strictEqual(htmlOnlyRun.exitCode, 0, htmlOnlyRun.stderr)
+        assert.include(htmlOnlyRun.stdout, "HTML report: kurogo-report.html")
+        assert.isTrue(yield* fs.exists(pathSvc.join(projectDir, "kurogo-report.html")))
+
+        // --reporter silent --html stays quiet on stdout and shell-quotes spaced flags in display command
+        const silentHtmlRun = yield* runBin(projectDir, [
+          "test",
+          "--config",
+          "bare.config.ts",
+          "--reporter",
+          "silent",
+          "--filter",
+          "bare ok",
+          "--html",
+          "reports/silent.html"
+        ])
+        assert.strictEqual(silentHtmlRun.exitCode, 0, silentHtmlRun.stderr)
+        assert.strictEqual(silentHtmlRun.stdout.trim(), "")
+        const silentHtml = yield* fs.readFileString(pathSvc.join(projectDir, "reports/silent.html"))
+        assert.include(silentHtml, `\\"bare ok\\"`)
+
+        // Missing HTML template surfaces HtmlReportError.reason clearly on stderr
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "bad-html.config.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { HtmlReporter, Runner, Spec } from "kurogo/testing"`,
+            `export default Runner.defineConfig({`,
+            `  plan: Runner.plan({ specs: Spec.testSync("ok", () => Assert.isTrue(true)) }),`,
+            `  reporter: HtmlReporter.layer({ templatePath: "./missing-template.html" })`,
+            `})`,
+            ""
+          ].join("\n")
+        )
+        const badTemplateRun = yield* runBin(projectDir, ["test", "--config", "bad-html.config.ts"])
+        assert.strictEqual(badTemplateRun.exitCode, 1)
+        assert.include(badTemplateRun.stderr, "missing-template.html")
+
+        // 6. Unknown CLI flag exits with code 2
         const badFlag = yield* runBin(projectDir, ["test", "--not-a-real-flag"])
         assert.strictEqual(badFlag.exitCode, 2)
       }).pipe(Effect.provide(NodeServices.layer)),

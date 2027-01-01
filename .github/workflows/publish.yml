@@ -61,6 +61,9 @@ jobs:
       - name: Typecheck docs site
         run: pnpm docs:check
 
+      - name: Typecheck report UI
+        run: pnpm report-ui:check
+
       - name: Check README & codegen
         run: pnpm readme:check && pnpm codegen:check
 
@@ -69,6 +72,9 @@ jobs:
 
       - name: Generate API docs
         run: pnpm docgen
+
+      - name: Build report UI
+        run: pnpm report-ui:build
 
       - name: Test
         run: pnpm test --run

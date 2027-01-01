@@ -1018,7 +1018,7 @@ export const makeTerminalConsole = (
             const entry: Extract<PendingFixture, { readonly kind: "failed" }> = {
               kind: "failed",
               fixtureId: event.fixtureId,
-              tier: event.failure._tag === "FixtureBuildFailure" ? event.failure.tier : undefined,
+              tier: event.tier ?? (event.failure._tag === "FixtureBuildFailure" ? event.failure.tier : undefined),
               branch: event.branch,
               workerId: event.workerId,
               failure: event.failure

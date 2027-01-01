@@ -41,7 +41,8 @@ const maxTeardownMs = (
 export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   plan: Planner.RunPlanInternal,
   options: Planner.RunOptionsInternal,
-  emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>
+  emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>,
+  onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
 ): Effect.fn.Return<Reporter.RunReport, never, RPlatform> {
   const platformContext = yield* Effect.context<RPlatform>()
   const liveClock = yield* Clock.Clock
@@ -104,7 +105,8 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         plannedRun,
         emit,
         indexed,
-        schedule
+        schedule,
+        onArtifact
       )
     }
   }
@@ -527,7 +529,8 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                     teardownMs: attemptTeardownMs,
                     onSecondaryTeardownFailure: (td) => {
                       teardownFailures.push(td)
-                    }
+                    },
+                    ...(onArtifact !== undefined ? { onArtifact } : {})
                   })
                   return {
                     outcome: attemptOutcome,

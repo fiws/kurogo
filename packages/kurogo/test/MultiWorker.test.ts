@@ -22,7 +22,7 @@ import { Rpc, type RpcClient, type RpcClientError, RpcGroup } from "effect/rpc"
 import * as Socket from "effect/socket/Socket"
 import * as SocketServer from "effect/socket/SocketServer"
 import * as Assert from "effect/testing/Assert"
-import { Fixture, Reporter, Runner, Spec } from "kurogo/testing"
+import { AppServer, Fixture, HtmlReporter, Reporter, Runner, Spec } from "kurogo/testing"
 import * as Engine from "kurogo/testing/internal/engine"
 import * as Planner from "kurogo/testing/internal/planner"
 import * as Protocol from "kurogo/testing/internal/protocol"
@@ -208,6 +208,7 @@ const runInMemoryMultiWorker = Effect.fnUntraced(function*<RPlatform>(
     readonly workers: number
     readonly workerPlanOverride?: ((env: Protocol.WorkerEnvConfig) => Planner.RunPlanInternal) | undefined
     readonly customSpawner?: Planner.CustomWorkerSpawner | undefined
+    readonly reporter?: Reporter.TestReporter["Service"] | undefined
   }
 ) {
   const platformContext = yield* Effect.context<RPlatform>()
@@ -241,10 +242,11 @@ const runInMemoryMultiWorker = Effect.fnUntraced(function*<RPlatform>(
       _workerTransport: transport,
       _workerSpawner: options.customSpawner ?? defaultSpawner
     },
-    (ev) =>
-      Effect.sync(() => {
-        events.push(ev)
-      })
+    (ev) => {
+      events.push(ev)
+      return options.reporter !== undefined ? options.reporter.onEvent(ev) : Effect.void
+    },
+    options.reporter?.onArtifact
   )
 
   return { report, events } as const
@@ -1937,6 +1939,214 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
           report.results.map((r) => r.name),
           ["u1 🚀", "u2 café", "u3 日本語", "u4 ✓"]
         )
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
+  )
+
+  it.live("streams worker artifacts over IPC without artifactsDir into HtmlReporter and populates FixtureFailed tier/durationMs", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const pathSvc = yield* Path.Path
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-mw-html-" })
+      const outFile = pathSvc.join(tmpDir, "mw-report.html")
+
+      const serverFixture = Fixture.worker(
+        "web/mw",
+        Layer.succeed(
+          AppServer.AppServer,
+          AppServer.AppServer.of({
+            url: "http://127.0.0.1:4101",
+            recentLogs: Effect.succeed(["ERROR worker crash trace"]),
+            awaitCrash: Deferred.await(Deferred.makeUnsafe<AppServer.ServerStartupError>())
+          })
+        )
+      )
+      const brokenGlobal = Fixture.globalSetup("db/broken", Effect.fail(new Error("db init failed")))
+
+      const spec = Spec.suite("mw-html", [
+        Spec.test("worker-a fails", () =>
+          Effect.gen(function*() {
+            yield* AppServer.AppServer
+            Assert.fail("worker a boom")
+          })).pipe(Spec.provide(serverFixture)),
+        Spec.test("worker-b fails", () =>
+          Effect.gen(function*() {
+            yield* AppServer.AppServer
+            Assert.fail("worker b boom")
+          })).pipe(Spec.provide(serverFixture)),
+        Spec.suite("blocked", [
+          Spec.test("blocked test", () => Effect.sync(() => Assert.isTrue(true)))
+        ]).pipe(Spec.provide(brokenGlobal))
+      ])
+
+      const plan = Runner.plan({ specs: spec })
+      const reporterCtx = yield* Layer.build(
+        Reporter.composite(
+          Reporter.silent,
+          HtmlReporter.layer({
+            outputPath: outFile,
+            cwd: tmpDir,
+            templateHtml:
+              "<!doctype html><html><head><title>MW</title></head><body><div id=\"app\"></div><!-- kurogo-report-data --></body></html>",
+            quiet: true
+          })
+        )
+      )
+      const reporter = Context.get(reporterCtx, Reporter.TestReporter)
+
+      const { events, report } = yield* runInMemoryMultiWorker(plan, {
+        workers: 2,
+        concurrency: 1,
+        reporter
+      })
+
+      assert.strictEqual(report.failed, 2)
+      assert.strictEqual(report.blocked, 1)
+
+      const fixtureFailed = events.find((e) => e._tag === "FixtureFailed" && e.fixtureId === "db/broken")
+      assert.isDefined(fixtureFailed)
+      if (fixtureFailed?._tag === "FixtureFailed") {
+        assert.strictEqual(fixtureFailed.tier, "global")
+        assert.isNumber(fixtureFailed.durationMs)
+      }
+
+      const html = yield* fs.readFileString(outFile)
+      const match = /<script\s+id="kurogo-report"\s+type="application\/json">([\s\S]*?)<\/script>/.exec(html)
+      assert.isNotNull(match)
+      const bundle = Schema.decodeUnknownSync(Schema.fromJsonString(HtmlReporter.ReportBundle))(match![1]!)
+      const failedGlobal = bundle.fixtures.find((f) => f.fixtureId === "db/broken")
+      assert.isDefined(failedGlobal)
+      assert.strictEqual(failedGlobal?.status, "failed")
+      assert.strictEqual(failedGlobal?.tier, "global")
+      assert.isNumber(failedGlobal?.durationMs)
+
+      for (const name of ["worker-a fails", "worker-b fails"]) {
+        const res = bundle.report.results.find((r) => r.name === name)
+        assert.isDefined(res)
+        assert.strictEqual(res?.artifacts.length, 1)
+        const key = HtmlReporter.artifactLookupKey(res!.id, res!.attempts, res!.artifacts[0]!)
+        const art = bundle.artifacts?.[key]
+        assert.strictEqual(art?._tag, "Text")
+        if (art?._tag === "Text") {
+          assert.include(art.text, "ERROR worker crash trace")
+        }
+      }
+    }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.live(
+    "coordinator resolves relative artifactsDir against options.cwd when delivering worker onArtifact",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const pathSvc = yield* Path.Path
+        const projectDir = yield* makeTempProject("kurogo-mw-rel-art-")
+
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "rel-art.config.ts"),
+          [
+            `import { Deferred, Effect, Layer } from "effect"`,
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { AppServer, Fixture, HtmlReporter, Runner, Spec } from "kurogo/testing"`,
+            `const srv = Fixture.worker("web/rel", Layer.succeed(AppServer.AppServer, AppServer.AppServer.of({`,
+            `  url: "http://127.0.0.1:4103",`,
+            `  recentLogs: Effect.succeed(["ERROR relative cwd artifact"]),`,
+            `  awaitCrash: Deferred.await(Deferred.makeUnsafe())`,
+            `})))`,
+            `const spec = Spec.suite("rel", [`,
+            `  Spec.test("t1", () => Effect.gen(function*() { yield* AppServer.AppServer; Assert.fail("f1") })).pipe(Spec.provide(srv)),`,
+            `  Spec.test("t2", () => Effect.gen(function*() { yield* AppServer.AppServer; Assert.fail("f2") })).pipe(Spec.provide(srv))`,
+            `])`,
+            `export default Runner.defineConfig({`,
+            `  plan: Runner.plan({ specs: spec, concurrency: 1 }),`,
+            `  reporter: HtmlReporter.layer({ outputPath: "reports/mw.html", quiet: true })`,
+            `})`,
+            ""
+          ].join("\n")
+        )
+
+        const res = yield* runBin(projectDir, [
+          "test",
+          "--config",
+          "rel-art.config.ts",
+          "--workers",
+          "2",
+          "--artifacts-dir",
+          "rel-artifacts"
+        ])
+        assert.strictEqual(res.exitCode, 1)
+        const html = yield* fs.readFileString(pathSvc.join(projectDir, "reports/mw.html"))
+        const match = /<script\s+id="kurogo-report"\s+type="application\/json">([\s\S]*?)<\/script>/.exec(html)
+        assert.isNotNull(match)
+        const bundle = Schema.decodeUnknownSync(Schema.fromJsonString(HtmlReporter.ReportBundle))(match![1]!)
+        assert.strictEqual(bundle.report.failed, 2)
+        for (const r of bundle.report.results) {
+          const ref = r.artifacts[0]!
+          assert.isTrue(ref.path?.startsWith("../rel-artifacts/"), `Expected relative path, got: ${ref.path}`)
+          const art = bundle.artifacts?.[ref.path!]
+          assert.strictEqual(art?._tag, "Text")
+          if (art?._tag === "Text") {
+            assert.include(art.text, "ERROR relative cwd artifact")
+          }
+        }
+
+        // Also verify coordinator resolves relative artifactsDir against options.cwd when options.cwd !== process.cwd()
+        const configPath = pathSvc.join(projectDir, "rel-art.config.ts")
+        const distinctScript = pathSvc.join(projectDir, "distinct-cwd.mjs")
+        yield* fs.writeFileString(
+          distinctScript,
+          [
+            `import * as NodeServices from "@effect/platform-node/NodeServices"`,
+            `import { Effect } from "effect"`,
+            `import * as Engine from ${JSON.stringify(pathSvc.join(kurogoPkgDir, "src/testing/internal/engine.ts"))}`,
+            `import * as Planner from ${JSON.stringify(pathSvc.join(kurogoPkgDir, "src/testing/internal/planner.ts"))}`,
+            `import config from "./rel-art.config.ts"`,
+            `const received = []`,
+            `await Effect.runPromise(`,
+            `  Engine.executePlan(`,
+            `    Planner.getPlanInternal(config.plan),`,
+            `    {`,
+            `      workers: 2,`,
+            `      concurrency: 1,`,
+            `      cwd: ${JSON.stringify(projectDir)},`,
+            `      artifactsDir: "rel-spy-artifacts",`,
+            `      workerEntry: {`,
+            `        _tag: "Config",`,
+            `        configPath: ${JSON.stringify(configPath)},`,
+            `        binPath: ${JSON.stringify(binPath)},`,
+            `        execPath: process.execPath,`,
+            `        execArgv: []`,
+            `      }`,
+            `    },`,
+            `    () => Effect.void,`,
+            `    (captured) => Effect.sync(() => {`,
+            `      received.push({ path: captured.artifact.path, text: new TextDecoder().decode(captured.data) })`,
+            `    })`,
+            `  ).pipe(Effect.provide(NodeServices.layer))`,
+            `)`,
+            `console.log(JSON.stringify(received))`,
+            ""
+          ].join("\n")
+        )
+
+        const spyProc = yield* ChildProcess.make(process.execPath, [distinctScript], {
+          cwd: repoRoot,
+          env: { ...process.env, CI: undefined, TERN_TSP: "0" }
+        })
+        const spyOut = yield* Effect.all({
+          exitCode: spyProc.exitCode,
+          stdout: Stream.mkString(Stream.decodeText(spyProc.stdout)),
+          stderr: Stream.mkString(Stream.decodeText(spyProc.stderr))
+        }, { concurrency: "unbounded" })
+        assert.strictEqual(spyOut.exitCode, 0, spyOut.stderr)
+        const received = JSON.parse(spyOut.stdout) as ReadonlyArray<{
+          readonly path: string | undefined
+          readonly text: string
+        }>
+        assert.strictEqual(received.length, 2)
+        for (const item of received) {
+          assert.isTrue(item.path?.startsWith("rel-spy-artifacts/"), `Unexpected path: ${item.path}`)
+          assert.include(item.text, "ERROR relative cwd artifact")
+        }
       }).pipe(Effect.provide(NodeServices.layer)),
     30_000
   )

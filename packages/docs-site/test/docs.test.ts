@@ -769,7 +769,10 @@ describe("buildDocsSiteData", () => {
       .flatMap((c) => c.exports)
       .find((e) => e.name === "TestReporter" && e.kind === "class")!
     assert.strictEqual(testReporterClass.memberLayout, "entries")
-    assert.deepStrictEqual(testReporterClass.members.map((m) => [m.name, m.kind]), [["onEvent", "method"]])
+    assert.deepStrictEqual(testReporterClass.members.map((m) => [m.name, m.kind]), [
+      ["onEvent", "method"],
+      ["onArtifact", "property"]
+    ])
 
     assert.isTrue(
       searchDocs(data.searchIndex, "TimeoutError.operation").some((i) => i.title === "TimeoutError.operation")

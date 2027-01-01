@@ -1,68 +1,8 @@
 import * as Schema from "effect/Schema"
 import * as Query from "effect/ui/Query"
-import * as Reporter from "kurogo/testing/Reporter"
+import { ArtifactContent, FixtureRecord, ReportBundle, ReportMeta } from "kurogo/testing/HtmlReporter"
 
-export const FixtureRecord = Schema.Struct({
-  fixtureId: Schema.String,
-  tier: Reporter.FixtureTier,
-  status: Schema.Literals(["built", "failed"]),
-  durationMs: Schema.optional(Schema.Number),
-  branch: Schema.optional(Schema.String),
-  workerId: Schema.optional(Schema.Int),
-  failure: Schema.optional(Reporter.TestFailure)
-})
-
-export type FixtureRecord = typeof FixtureRecord.Type
-
-export const ReportMeta = Schema.Struct({
-  title: Schema.String,
-  generatedAt: Schema.String,
-  kurogoVersion: Schema.optional(Schema.String),
-  command: Schema.optional(Schema.String),
-  branch: Schema.optional(Schema.String),
-  commit: Schema.optional(Schema.String)
-})
-
-export type ReportMeta = typeof ReportMeta.Type
-
-export const ArtifactContent = Schema.Union([
-  Schema.Struct({
-    _tag: Schema.tag("Image"),
-    mediaType: Schema.String,
-    src: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Html"),
-    mediaType: Schema.String,
-    html: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Json"),
-    mediaType: Schema.String,
-    text: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Text"),
-    mediaType: Schema.String,
-    text: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Unavailable"),
-    mediaType: Schema.String,
-    reason: Schema.String
-  })
-])
-
-export type ArtifactContent = typeof ArtifactContent.Type
-
-export const ReportBundle = Schema.Struct({
-  meta: ReportMeta,
-  report: Reporter.RunReport,
-  fixtures: Schema.Array(FixtureRecord),
-  artifacts: Schema.optional(Schema.Record(Schema.String, ArtifactContent))
-})
-
-export type ReportBundle = typeof ReportBundle.Type
+export { ArtifactContent, FixtureRecord, ReportBundle, ReportMeta }
 
 export const StatusFilter = Schema.Literals([
   "all",

@@ -50,12 +50,14 @@
  * @since 0.4.0
  */
 import * as Console from "effect/Console"
+import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import type * as FileSystem from "effect/FileSystem"
+import * as FileSystem from "effect/FileSystem"
 import * as Inspectable from "effect/Inspectable"
-import type * as Layer from "effect/Layer"
-import type * as Path from "effect/Path"
+import * as Layer from "effect/Layer"
+import * as Option from "effect/Option"
+import * as Path from "effect/Path"
 import * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
@@ -66,6 +68,7 @@ import type * as Stdio from "effect/Stdio"
 import * as Stream from "effect/Stream"
 import type * as Terminal from "effect/Terminal"
 import type * as Types from "effect/Types"
+import * as HtmlReporter from "./HtmlReporter.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
 import * as Planner from "./internal/planner.ts"
@@ -334,6 +337,8 @@ export interface RunOptions {
 export interface CliOptions extends RunOptions {
   /** Emit machine-readable JSON output (`RunReport` or `ListReport`). */
   readonly json: boolean
+  /** Optional output file or directory path for a self-contained HTML test report. */
+  readonly html?: string | undefined
   /** Print CLI usage help and exit without running tests. */
   readonly help?: boolean | undefined
   /** List matched tests without building fixtures or running tests. */
@@ -472,6 +477,7 @@ export const formatHelp = (): string =>
     "      --forbid-only          Fail before running if any Spec.only marker is present",
     "  -x, --bail                 Stop scheduling new tests after the first failure",
     "      --artifacts-dir <dir>  Directory where failure artifacts are written",
+    "      --html <path>          Write a self-contained HTML report to this file or directory",
     "      --list                 List matched tests without building fixtures or running tests",
     "      --json                 Emit machine-readable JSON output",
     "  -h, --help                 Show this help message and exit"
@@ -496,6 +502,7 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   let forbidOnly = false
   let bail = false
   let json = false
+  let html: string | undefined = undefined
   let listMode = false
   let help = false
   let artifactsDir: string | undefined = undefined
@@ -579,6 +586,12 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
         i = next
         break
       }
+      case "--html": {
+        const [val, next] = readValue(i, flag, inline)
+        if (val !== undefined) html = val
+        i = next
+        break
+      }
       case "--concurrency":
       case "-c": {
         const [val, next] = readValue(i, flag, inline)
@@ -642,6 +655,7 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   return {
     json,
     errors,
+    ...(html !== undefined ? { html } : {}),
     ...(filter !== undefined ? { filter } : {}),
     ...(tag !== undefined ? { tag } : {}),
     ...(files !== undefined ? { files } : {}),
@@ -728,7 +742,8 @@ export const run = <RPlatform>(
     Engine.executePlan<RPlatform>(
       Planner.getPlanInternal(runPlan),
       withDefaultCwd(options),
-      (event) => reporter.onEvent(event)
+      (event) => reporter.onEvent(event),
+      reporter.onArtifact
     ))
 
 /**
@@ -923,21 +938,63 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
     }
   }
 
-  const reporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
+  const baseReporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
     ((cli.json ? Reporter.json : Reporter.terminal) as Layer.Layer<Reporter.TestReporter, ERep, RRep>)
   const cwd = readRuntimeCwd()
   const workerEntry = options?.workerEntry ?? readDefaultScriptWorkerEntry(options?.argv === undefined)
+  const preRunErrors: Array<string> = [...cli.errors]
+  let htmlReporterLayer: Layer.Layer<Reporter.TestReporter> | undefined = undefined
+
+  if (cli.html !== undefined) {
+    const ambientContext = yield* Effect.context<RPlatform | RRep>()
+    const fsOpt = Context.getOption(ambientContext as Context.Context<unknown>, FileSystem.FileSystem)
+    const pathOpt = Context.getOption(ambientContext as Context.Context<unknown>, Path.Path)
+    if (Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+      preRunErrors.push(
+        `Flag "--html" requires FileSystem and Path services (provide NodeServices.layer).`
+      )
+    } else {
+      const templateCheck = yield* HtmlReporter.loadTemplateHtml().pipe(
+        Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+        Effect.result
+      )
+      if (templateCheck._tag === "Failure") {
+        preRunErrors.push(templateCheck.failure.reason)
+      } else {
+        htmlReporterLayer = HtmlReporter.layer({
+          outputPath: cli.html,
+          ...(cwd !== undefined ? { cwd } : {}),
+          templateHtml: templateCheck.success,
+          quiet: cli.json
+        }).pipe(
+          Layer.provide(
+            Layer.merge(
+              Layer.succeed(FileSystem.FileSystem, fsOpt.value),
+              Layer.succeed(Path.Path, pathOpt.value)
+            )
+          ),
+          Layer.orDie
+        )
+      }
+    }
+  }
+
+  const reporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = htmlReporterLayer !== undefined
+    ? Reporter.composite(baseReporterLayer, htmlReporterLayer)
+    : baseReporterLayer
+
   const runOpts: Planner.RunOptionsInternal = {
     ...cli,
     ...(cwd !== undefined ? { cwd } : {}),
     ...(workerEntry !== undefined ? { workerEntry } : {}),
-    ...(cli.errors.length > 0 ? { preRunErrors: cli.errors } : {})
+    ...(preRunErrors.length > 0 ? { preRunErrors } : {})
   }
   const report = yield* Effect.flatMap(Reporter.TestReporter, (reporter) =>
     Engine.executePlan<RPlatform>(
       Planner.getPlanInternal(runPlan),
       runOpts,
-      (event) => reporter.onEvent(event)
+      (event) => reporter.onEvent(event),
+      reporter.onArtifact
     )).pipe(Effect.provide(reporterLayer))
   const hasFailure = report.failed > 0 ||
     report.blocked > 0 ||

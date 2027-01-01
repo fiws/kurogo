@@ -4,10 +4,13 @@ import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Base64 from "effect/encoding/Base64"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
+import * as FileSystem from "effect/FileSystem"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
+import * as Path from "effect/Path"
 import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
@@ -194,10 +197,13 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   plannedRun: Planner.PlannedRun,
   emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>,
   preIndexed?: Scheduler.IndexedPlanFixtures | undefined,
-  preCompiled?: Scheduler.CompiledSchedule | undefined
+  preCompiled?: Scheduler.CompiledSchedule | undefined,
+  onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
 ): Effect.fn.Return<Reporter.RunReport, never, RPlatform> {
   const platformContext = yield* Effect.context<RPlatform>()
   const liveClock = yield* Clock.Clock
+  const fsOption = Context.getOption(platformContext as Context.Context<unknown>, FileSystem.FileSystem)
+  const pathOption = Context.getOption(platformContext as Context.Context<unknown>, Path.Path)
   const runStartMs = liveClock.currentTimeMillisUnsafe()
   const preRunFailures: Array<Reporter.TestFailure> = [...plannedRun.preRunFailures]
   const teardownFailures: Array<Reporter.TestFailure> = []
@@ -758,7 +764,14 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         const built: CoordinatorGlobalBuilt = { _tag: "Failed", failure }
         Deferred.doneUnsafe(d, Exit.succeed(built))
         const entry: CoordinatorGlobalEntry = { deferred: d, firstFailureClaimed: false }
-        return emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta }).pipe(
+        return emit({
+          _tag: "FixtureFailed",
+          fixtureId: fixture.id,
+          tier: "global",
+          durationMs: 0,
+          failure,
+          ...branchMeta
+        }).pipe(
           Effect.as({ entry, built })
         )
       }
@@ -825,7 +838,14 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                   tier: "global",
                   message: Cause.pretty(hydratedExit.cause)
                 }
-                yield* emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta })
+                yield* emit({
+                  _tag: "FixtureFailed",
+                  fixtureId: fixture.id,
+                  tier: "global",
+                  durationMs: 0,
+                  failure,
+                  ...branchMeta
+                })
                 return { _tag: "Failed" as const, failure }
               }
               return { _tag: "Ok" as const, context: hydratedExit.value }
@@ -1053,7 +1073,14 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 tier: "global",
                 message: `Fixture "${fixture.id}" build timed out after ${rawBuildTimeoutMs}ms`
               }
-              yield* emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta })
+              yield* emit({
+                _tag: "FixtureFailed",
+                fixtureId: fixture.id,
+                tier: "global",
+                durationMs: buildDurationMs,
+                failure,
+                ...branchMeta
+              })
               return { _tag: "Failed" as const, failure }
             }
 
@@ -1069,7 +1096,14 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 tier: "global",
                 message: Cause.pretty(buildExit.cause)
               }
-              yield* emit({ _tag: "FixtureFailed", fixtureId: fixture.id, failure, ...branchMeta })
+              yield* emit({
+                _tag: "FixtureFailed",
+                fixtureId: fixture.id,
+                tier: "global",
+                durationMs: buildDurationMs,
+                failure,
+                ...branchMeta
+              })
               return { _tag: "Failed" as const, failure }
             }
 
@@ -1858,7 +1892,8 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
               options: serializedOptions,
               planFingerprint,
               totalTests: plannedRun.totalTests,
-              crossWorkerPermitKeys: Array.from(schedule.crossWorkerPermitKeys.keys())
+              crossWorkerPermitKeys: Array.from(schedule.crossWorkerPermitKeys.keys()),
+              ...(onArtifact !== undefined ? { captureArtifacts: true } : {})
             })
             return
           }
@@ -1941,6 +1976,48 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 }
               } else {
                 yield* emit(ev)
+              }
+              break
+            }
+            case "Artifact": {
+              if (onArtifact !== undefined) {
+                let data: Uint8Array | undefined = undefined
+                if (msg.dataBase64 !== undefined) {
+                  const decoded = Base64.decode(msg.dataBase64)
+                  if (decoded._tag === "Success") {
+                    data = decoded.success
+                  }
+                } else if (msg.artifact.path !== undefined && Option.isSome(fsOption)) {
+                  const artifactDiskPath = options.cwd !== undefined && Option.isSome(pathOption)
+                    ? pathOption.value.resolve(options.cwd, msg.artifact.path)
+                    : msg.artifact.path
+                  const readExit = yield* Effect.exit(fsOption.value.readFile(artifactDiskPath))
+                  if (Exit.isFailure(readExit) && Cause.hasInterruptsOnly(readExit.cause)) {
+                    return yield* Effect.failCause(readExit.cause as Cause.Cause<never>)
+                  }
+                  if (Exit.isSuccess(readExit)) {
+                    data = readExit.value
+                  }
+                }
+                if (data !== undefined) {
+                  const hookExit = yield* Effect.exit(
+                    onArtifact({
+                      testId: msg.testId,
+                      attempt: msg.attempt,
+                      artifact: msg.artifact,
+                      data
+                    })
+                  )
+                  if (Exit.isFailure(hookExit)) {
+                    if (Cause.hasInterruptsOnly(hookExit.cause)) {
+                      return yield* Effect.failCause(hookExit.cause as Cause.Cause<never>)
+                    }
+                    yield* Effect.logWarning(
+                      `Reporter onArtifact hook failed for "${msg.artifact.name}"`,
+                      hookExit.cause
+                    )
+                  }
+                }
               }
               break
             }

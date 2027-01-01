@@ -6,13 +6,22 @@ import { type ArtifactContent, ArtifactLoadError, ReportBundle, ReportLoadError 
 
 const decodeReportBundleJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ReportBundle))
 
+const encodeRelativeArtifactUrl = (rawPath: string): string => {
+  if (/^(?:data:|https?:\/\/|blob:)/i.test(rawPath)) return rawPath
+  return rawPath
+    .split("/")
+    .map((segment) => (segment === "" || segment === "." || segment === ".." ? segment : encodeURIComponent(segment)))
+    .join("/")
+}
+
 const loadExternalArtifact = (
   artifactKey: string,
   mediaType: string,
   path: string
 ): Effect.Effect<ArtifactContent> => {
+  const url = encodeRelativeArtifactUrl(path)
   if (mediaType.startsWith("image/")) {
-    return Effect.succeed({ _tag: "Image", mediaType, src: path })
+    return Effect.succeed({ _tag: "Image", mediaType, src: url })
   }
   if (typeof fetch !== "function") {
     return Effect.succeed({
@@ -22,7 +31,7 @@ const loadExternalArtifact = (
     })
   }
   return Effect.tryPromise(async () => {
-    const response = await fetch(path)
+    const response = await fetch(url)
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`)
     }
