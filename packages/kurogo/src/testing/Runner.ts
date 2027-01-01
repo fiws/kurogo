@@ -426,7 +426,11 @@ export const plan = <const Specs extends PlanSpecsInput>(config: {
   readonly specs: Specs
   readonly artifactsDir?: string | undefined
   readonly defaultArtifactPolicy?: PlayFixture.ArtifactPolicy | undefined
+  /** Default live-clock timeout for each test body (and `attempt`/`test`-tier fixture setup). Defaults to `"10 seconds"`. */
   readonly defaultTimeout?: Duration.Input | undefined
+  /** Default live-clock build timeout for shared (`suite`, `worker`, `global`) fixtures and `Spec.provideShared` / `Spec.beforeAll` setup. Defaults to `"30 seconds"`; pass `Duration.infinity` to disable. */
+  readonly defaultBuildTimeout?: Duration.Input | undefined
+  /** Default live-clock grace period for scope teardown finalizers. Defaults to `"15 seconds"`. */
   readonly defaultTeardownTimeout?: Duration.Input | undefined
   readonly concurrency?: number | undefined
   readonly workers?: number | undefined
@@ -440,6 +444,7 @@ export const plan = <const Specs extends PlanSpecsInput>(config: {
     ...(config.artifactsDir !== undefined ? { artifactsDir: config.artifactsDir } : {}),
     defaultArtifactPolicy: config.defaultArtifactPolicy ?? "on-failure",
     defaultTimeout: config.defaultTimeout ?? "10 seconds",
+    defaultBuildTimeout: config.defaultBuildTimeout ?? "30 seconds",
     defaultTeardownTimeout: config.defaultTeardownTimeout ?? "15 seconds",
     defaultConcurrency: config.concurrency ?? 8,
     defaultWorkers: config.workers ?? 1

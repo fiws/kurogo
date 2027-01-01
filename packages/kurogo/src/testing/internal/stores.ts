@@ -320,6 +320,7 @@ export interface FixtureBuildEnv {
   >
   readonly platformContext: Context.Context<unknown>
   readonly liveClock: Clock.Clock
+  readonly defaultBuildTimeoutMs: number
   readonly defaultTeardownMs: number
   readonly defaultTestTimeoutMs: number
   readonly inlineIds: WeakMap<Ast.FixtureInternal, number>
@@ -615,6 +616,26 @@ const hydrateRemoteGlobalFixtureEffect = (
 /** @internal */
 export const makeBuildMemoMapForStore = makeBuildMemoMap
 
+/** @internal */
+export const resolveBuildTimeoutMs = (
+  fixture: Ast.FixtureInternal,
+  defaultBuildTimeoutMs: number,
+  defaultTestTimeoutMs?: number | undefined
+): { readonly rawBuildTimeoutMs: number | undefined; readonly buildTimeoutMs: number | undefined } => {
+  const candidateMs = fixture.buildTimeout !== undefined
+    ? Duration.toMillis(Duration.fromInputUnsafe(fixture.buildTimeout))
+    : fixture.tier === "attempt" || fixture.tier === "test"
+    ? defaultTestTimeoutMs
+    : defaultBuildTimeoutMs
+  const rawBuildTimeoutMs = candidateMs !== undefined && Number.isFinite(candidateMs)
+    ? candidateMs
+    : undefined
+  const buildTimeoutMs = rawBuildTimeoutMs !== undefined
+    ? rawBuildTimeoutMs + (fixture.buildTimeoutGraceMs ?? 0)
+    : undefined
+  return { rawBuildTimeoutMs, buildTimeoutMs }
+}
+
 /**
  * Builds `rawFixture` at its declared lifecycle tier inside `stores`, keeping
  * ambient services partitioned by tier (so narrower-tier services never leak
@@ -785,14 +806,11 @@ export const buildFixtureInStores = (
           }
 
           const buildStartMs = env.liveClock.currentTimeMillisUnsafe()
-          const rawBuildTimeoutMs = fixture.buildTimeout !== undefined
-            ? Duration.toMillis(Duration.fromInputUnsafe(fixture.buildTimeout))
-            : fixture.tier === "attempt" || fixture.tier === "test"
-            ? env.defaultTestTimeoutMs
-            : undefined
-          const buildTimeoutMs = rawBuildTimeoutMs !== undefined
-            ? rawBuildTimeoutMs + (fixture.buildTimeoutGraceMs ?? 0)
-            : undefined
+          const { buildTimeoutMs, rawBuildTimeoutMs } = resolveBuildTimeoutMs(
+            fixture,
+            env.defaultBuildTimeoutMs,
+            env.defaultTestTimeoutMs
+          )
           const buildTeardownMs = fixture.teardownTimeout !== undefined
             ? Duration.toMillis(Duration.fromInputUnsafe(fixture.teardownTimeout))
             : store.teardownBudgetMs

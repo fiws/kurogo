@@ -117,7 +117,7 @@ export default Spec.merge([arithmetic, rounding]).pipe(Spec.tag("unit"))
 
 Pipe any test or suite through `Spec` modifiers, or pass the same fields as an options object on `Spec.suite`, `Spec.each`, or `Spec.test`:
 
-- **Timeouts & retries** — `Spec.timeout("20 seconds")`, `Spec.teardownTimeout("10 seconds")`, and `Spec.retry(2)` (or a `Schedule`). Test timeouts only count the test body itself—waiting for a browser slot and running teardown cleanup don't eat into it. Each retry gets fresh per-test setup and a brand-new browser page.
+- **Timeouts & retries** — `Spec.timeout("20 seconds")`, `Spec.teardownTimeout("10 seconds")`, and `Spec.retry(2)` (or a `Schedule`). Defaults on `Runner.plan(...)` are `defaultTimeout: "10 seconds"` for test bodies (and `attempt`/`test` setup), `defaultBuildTimeout: "30 seconds"` for shared (`suite`, `worker`, `global`) fixture setup (`Spec.provideShared`, `Spec.beforeAll`, `Fixture.suite`/`worker`/`global*`), and `defaultTeardownTimeout: "15 seconds"` for scope teardown. Test timeouts only count the test body itself—waiting for a browser slot and running teardown cleanup don't eat into it. Each retry gets fresh per-test setup and a brand-new browser page.
 - **Tags & skipping** — `Spec.tag("smoke", "checkout")`, `Spec.only`, `Spec.skip("reason")`, `Spec.skipForTag("browser:firefox", "reason")`, and `Spec.skipIf(predicate, "reason")`.
 - **Execution order** — tests run in parallel by default; pipe a suite through `Spec.sequential` or `Spec.concurrency(2)` to restrict concurrency within that suite (see [Concurrency and resource limits](#concurrency-and-resource-limits)).
 
@@ -392,6 +392,7 @@ Tests run in parallel by default, bounded by your browser pool (`max` and `maxPa
 
 - **Suite-level concurrency** — pipe a suite through `Spec.sequential` or `Spec.concurrency(2)` to limit concurrency inside that suite without blocking unrelated suites from running alongside it.
 - **Resource-level capacity & setup timeouts** — `Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`, and `Spec.beforeEach` all accept optional `label`, `buildTimeout`, `teardownTimeout`, and `capacity`:
+  - `buildTimeout` defaults to `Runner.plan`'s `defaultBuildTimeout` (`"30 seconds"`) for `Spec.provideShared` / `Spec.beforeAll` (and `"suite"` / `"worker"` / `"global"` fixtures), and to the test's `timeout` (`"10 seconds"` by default) for `Spec.provideEach` / `Spec.beforeEach` (and `"test"` / `"attempt"` fixtures). Pass `Duration.infinity` to disable a build timeout.
   - `{ _tag: "Slots", permits: 4 }` — allows at most 4 tests using this resource to run at the same time.
   - `{ _tag: "Exclusive" }` — allows only 1 test using this resource at a time (useful for shared external accounts or databases).
 

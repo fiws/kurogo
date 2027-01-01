@@ -151,6 +151,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
 
   const allResults: Array<Reporter.TestResult> = []
   const artifactsRoot = options.artifactsDir ?? plan.artifactsDir
+  const defaultBuildTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultBuildTimeout))
   const defaultTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultTeardownTimeout))
   const effectiveConcurrency = options.concurrency ?? plan.defaultConcurrency
   const globalConcurrencySemaphore = Semaphore.makeUnsafe(Math.max(1, effectiveConcurrency))
@@ -440,6 +441,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         overridesById: planned.overridesById,
         platformContext: platformContext as Context.Context<unknown>,
         liveClock,
+        defaultBuildTimeoutMs,
         defaultTeardownMs,
         defaultTestTimeoutMs: testTimeoutMs,
         inlineIds,
