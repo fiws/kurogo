@@ -13,8 +13,6 @@ allowBuilds:
   esbuild: false
   workerd: false
 
-peerDependencyRules:
-  allowedVersions:
-    "@effect/docgen>typescript": "7"
-    "tsconfck>typescript": "7"
-  esbuild: set this to true or false
+overrides:
+  "@effect/docgen>typescript:peer": ">=5.8.2 <8.0.0"
+  "tsconfck>typescript:peer": "^5.0.0 || ^7.0.0"
