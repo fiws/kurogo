@@ -1,7 +1,7 @@
 {
   "name": "kurogo",
   "type": "module",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "MIT",
   "description": "High-level Effect-native browser automation",
   "repository": {
@@ -53,7 +53,8 @@
     "dist/**/*.js.map",
     "dist/**/*.d.ts",
     "dist/**/*.d.ts.map",
-    "THIRD_PARTY_NOTICES.md"
+    "THIRD_PARTY_NOTICES.md",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",
