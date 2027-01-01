@@ -2893,4 +2893,310 @@ describe("Locator & Evaluate", () => {
       assert.strictEqual(multiRes.value.status, "multiple")
       assert.strictEqual(multiRes.value.count, 2)
     }))
+
+  it.effect("resolves innermost Text matches across display:contents, visibility:hidden, zero-box, and slotted wrappers", () =>
+    Effect.gen(function*() {
+      let fullDecl: string | undefined = undefined
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Runtime.callFunctionOn") {
+          const decl = String(cmd.params?.functionDeclaration ?? "")
+          if (fullDecl === undefined && decl.includes("__installHelper")) fullDecl = decl
+          return okNum(0)
+        }
+        return undefined
+      })
+      yield* Effect.flatMap(Page.Page, (page) => page.count(Locator.css("#seed"))).pipe(
+        Effect.provide(Page.layerIsolated()),
+        Effect.provide(mock.layer)
+      )
+      assert.isDefined(fullDecl)
+      const fakeGlobal: Record<symbol, any> = {}
+      const initFn = new Function("document", "globalThis", `return (${fullDecl})`)(
+        { querySelectorAll: () => [] },
+        fakeGlobal
+      ) as (spec: unknown) => unknown
+      initFn({ _tag: "Css", selector: "x" })
+      const helperSym = Object.getOwnPropertySymbols(fakeGlobal)[0]
+      const helper = helperSym !== undefined ? fakeGlobal[helperSym] : undefined
+      assert.isDefined(helper)
+
+      type FakeNode = {
+        nodeType: number
+        tagName: string
+        id: string
+        isConnected: boolean
+        textContent: string
+        innerText: string
+        children: Array<FakeNode>
+        firstElementChild: FakeNode | null
+        nextElementSibling: FakeNode | null
+        parentNode: FakeNode | { nodeType: number; host: FakeNode; children: Array<FakeNode> } | null
+        assignedSlot: FakeNode | null
+        shadowRoot?: {
+          nodeType: number
+          host: FakeNode
+          children: Array<FakeNode>
+          querySelectorAll: (sel: string) => Array<FakeNode>
+        }
+        ownerDocument?: any
+        _style: { readonly display: string; readonly visibility: string }
+        _rect: { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
+        getAttribute: (name: string) => string | null
+        hasAttribute: (name: string) => boolean
+        getBoundingClientRect: () => {
+          readonly left: number
+          readonly top: number
+          readonly width: number
+          readonly height: number
+        }
+        closest: () => null
+        matches: (sel: string) => boolean
+        getRootNode: () => any
+        querySelectorAll: (sel: string) => Array<FakeNode>
+      }
+
+      const collectDescendants = (root: { children?: Array<FakeNode> }, sel: string): Array<FakeNode> => {
+        const out: Array<FakeNode> = []
+        const walk = (kids: Array<FakeNode> | undefined) => {
+          if (!kids) return
+          for (const kid of kids) {
+            if (sel === "*" || kid.matches(sel)) out.push(kid)
+            walk(kid.children)
+          }
+        }
+        walk(root.children)
+        return out
+      }
+
+      const makeEl = (
+        tag: string,
+        opts: {
+          readonly id?: string
+          readonly text?: string
+          readonly innerText?: string
+          readonly display?: string
+          readonly visibility?: string
+          readonly hasBox?: boolean
+          readonly children?: Array<FakeNode>
+          readonly shadowChildren?: Array<FakeNode>
+        } = {}
+      ): FakeNode => {
+        const display = opts.display ?? "block"
+        const visibility = opts.visibility ?? "visible"
+        const hasBox = opts.hasBox ?? (display !== "none" && display !== "contents")
+        const id = opts.id ?? ""
+        const el: FakeNode = {
+          nodeType: 1,
+          tagName: tag.toUpperCase(),
+          id,
+          isConnected: true,
+          textContent: opts.text ?? "",
+          innerText: opts.innerText ?? opts.text ?? "",
+          children: opts.children ?? [],
+          firstElementChild: (opts.children ?? [])[0] ?? null,
+          nextElementSibling: null,
+          parentNode: null,
+          assignedSlot: null,
+          _style: { display, visibility },
+          _rect: hasBox
+            ? { left: 0, top: 0, width: 100, height: 20 }
+            : { left: 0, top: 0, width: 0, height: 0 },
+          getAttribute: (name: string) => (name === "id" && id !== "" ? id : null),
+          hasAttribute: (name: string) => name === "id" && id !== "",
+          getBoundingClientRect: () => el._rect,
+          closest: () => null,
+          matches: (sel: string) =>
+            sel === "*" || (id !== "" && sel === `#${id}`) || sel.toLowerCase() === tag.toLowerCase(),
+          getRootNode: () => el.ownerDocument,
+          querySelectorAll: (sel: string) => collectDescendants(el, sel)
+        }
+        for (let i = 0; i < el.children.length; i++) {
+          el.children[i].parentNode = el
+          el.children[i].nextElementSibling = el.children[i + 1] ?? null
+        }
+        if (opts.shadowChildren !== undefined) {
+          const shadowChildren = opts.shadowChildren
+          const sr = {
+            nodeType: 11,
+            host: el,
+            children: shadowChildren,
+            querySelectorAll: (sel: string) => collectDescendants({ children: shadowChildren }, sel)
+          }
+          for (let i = 0; i < shadowChildren.length; i++) {
+            shadowChildren[i].parentNode = sr
+            shadowChildren[i].nextElementSibling = shadowChildren[i + 1] ?? null
+          }
+          el.shadowRoot = sr
+        }
+        return el
+      }
+
+      // 1. Single display:contents wrapper (<div id="outer"><div style="display:contents"><p>Hello</p></div></div>)
+      const dcLeaf = makeEl("p", { id: "dc-p", text: "Hello" })
+      const dcWrap = makeEl("div", { id: "dc-wrap", text: "Hello", display: "contents", children: [dcLeaf] })
+      const dcOuter = makeEl("div", { id: "dc-outer", text: "Hello", children: [dcWrap] })
+
+      // 2. Nested display:contents wrappers
+      const nestedLeaf = makeEl("p", { id: "nested-p", text: "Nested" })
+      const nestedInner = makeEl("div", {
+        id: "nested-dc2",
+        text: "Nested",
+        display: "contents",
+        children: [nestedLeaf]
+      })
+      const nestedOuterDc = makeEl("div", {
+        id: "nested-dc1",
+        text: "Nested",
+        display: "contents",
+        children: [nestedInner]
+      })
+      const nestedOuter = makeEl("div", { id: "nested-outer", text: "Nested", children: [nestedOuterDc] })
+
+      // 3. display:contents directly holding text with no child element -> resolves to visible parent
+      const directDc = makeEl("div", { id: "direct-dc", text: "DirectText", display: "contents" })
+      const directOuter = makeEl("div", { id: "direct-outer", text: "DirectText", children: [directDc] })
+
+      // 4. visibility:hidden wrapper with visibility:visible child
+      const visChild = makeEl("p", { id: "vis-child", text: "Revealed", visibility: "visible" })
+      const hiddenWrap = makeEl("div", {
+        id: "vis-hidden-wrap",
+        text: "Revealed",
+        visibility: "hidden",
+        children: [visChild]
+      })
+      const visOuter = makeEl("div", { id: "vis-outer", text: "Revealed", children: [hiddenWrap] })
+
+      // 5. 0x0 wrapper with visible overflowing/positioned child
+      const zeroBoxChild = makeEl("p", { id: "zero-child", text: "Overflowing" })
+      const zeroBoxWrap = makeEl("div", {
+        id: "zero-wrap",
+        text: "Overflowing",
+        hasBox: false,
+        children: [zeroBoxChild]
+      })
+      const zeroBoxOuter = makeEl("div", { id: "zero-outer", text: "Overflowing", children: [zeroBoxWrap] })
+
+      // 6. Hidden subtree with display:contents returning empty innerText (as Chromium does under display:none)
+      const hiddenDcLeaf = makeEl("p", { id: "hid-dc-p", text: "HiddenDC", hasBox: false })
+      const hiddenDcWrap = makeEl("div", {
+        id: "hid-dc-wrap",
+        text: "HiddenDC",
+        innerText: "",
+        display: "contents",
+        children: [hiddenDcLeaf]
+      })
+      const hiddenDcOuter = makeEl("div", {
+        id: "hid-dc-outer",
+        text: "HiddenDC",
+        display: "none",
+        children: [hiddenDcWrap]
+      })
+
+      // 7. Shadow DOM with display:contents wrapper inside shadow root
+      const shadowDcLeaf = makeEl("p", { id: "shadow-dc-p", text: "ShadowDC" })
+      const shadowDcWrap = makeEl("div", {
+        id: "shadow-dc-wrap",
+        text: "ShadowDC",
+        display: "contents",
+        children: [shadowDcLeaf]
+      })
+      const shadowDcHost = makeEl("div", { id: "shadow-dc-host", text: "ShadowDC", shadowChildren: [shadowDcWrap] })
+
+      // 8. Slotted light-DOM element inside a <slot> (display:contents by default)
+      const slotEl = makeEl("slot", { id: "slot-el", text: "SlottedText", display: "contents" })
+      const slotShadowWrap = makeEl("div", { id: "slot-shadow-wrap", text: "SlottedText", children: [slotEl] })
+      const slottedLeaf = makeEl("p", { id: "slotted-p", text: "SlottedText" })
+      slottedLeaf.assignedSlot = slotEl
+      const slotHost = makeEl("div", {
+        id: "slot-host",
+        text: "SlottedText",
+        children: [slottedLeaf],
+        shadowChildren: [slotShadowWrap]
+      })
+
+      // 9. Multiple visible siblings inside a display:contents wrapper
+      const sibA = makeEl("p", { id: "sib-a", text: "Repeated" })
+      const sibB = makeEl("p", { id: "sib-b", text: "Repeated" })
+      const sibDc = makeEl("div", {
+        id: "sib-dc",
+        text: "Repeated Repeated",
+        display: "contents",
+        children: [sibA, sibB]
+      })
+      const sibOuter = makeEl("div", { id: "sib-outer", text: "Repeated Repeated", children: [sibDc] })
+
+      // 10. Visible parent with nested hidden descendant having the same text
+      const deepHidLeaf = makeEl("span", { id: "deep-hid-leaf", text: "DupText", hasBox: false })
+      const deepHidWrap = makeEl("div", {
+        id: "deep-hid-wrap",
+        text: "DupText",
+        display: "none",
+        children: [deepHidLeaf]
+      })
+      const deepVisParent = makeEl("div", { id: "deep-vis-parent", text: "DupText", children: [deepHidWrap] })
+
+      const bodyEl = makeEl("body", {
+        text: "Hello Nested DirectText Revealed Overflowing ShadowDC SlottedText Repeated DupText",
+        children: [
+          dcOuter,
+          nestedOuter,
+          directOuter,
+          visOuter,
+          zeroBoxOuter,
+          hiddenDcOuter,
+          shadowDcHost,
+          slotHost,
+          sibOuter,
+          deepVisParent
+        ]
+      })
+      const htmlEl = makeEl("html", { text: bodyEl.textContent, children: [bodyEl] })
+      const rootDoc: any = {
+        nodeType: 9,
+        defaultView: { getComputedStyle: (el: FakeNode) => el._style },
+        documentElement: htmlEl,
+        getElementsByTagName: () => [],
+        querySelectorAll: (sel: string) => {
+          const all: Array<FakeNode> = []
+          if (sel === "*" || htmlEl.matches(sel)) all.push(htmlEl)
+          all.push(...collectDescendants(htmlEl, sel))
+          return all
+        }
+      }
+      htmlEl.parentNode = rootDoc
+
+      const assignDoc = (node: FakeNode) => {
+        node.ownerDocument = rootDoc
+        for (const kid of node.children) assignDoc(kid)
+        if (node.shadowRoot) {
+          for (const sk of node.shadowRoot.children) assignDoc(sk)
+        }
+      }
+      assignDoc(htmlEl)
+
+      const resolveText = (value: string, exact?: boolean) =>
+        helper.resolve(rootDoc, { _tag: "Text", matcher: { kind: "string", value, exact } })
+
+      assert.deepStrictEqual(resolveText("Hello"), [dcLeaf])
+      assert.deepStrictEqual(resolveText("Hello", true), [dcLeaf])
+      assert.deepStrictEqual(resolveText("Nested"), [nestedLeaf])
+      assert.deepStrictEqual(resolveText("DirectText"), [directOuter])
+      assert.deepStrictEqual(resolveText("Revealed"), [visChild])
+      assert.deepStrictEqual(resolveText("Overflowing"), [zeroBoxChild])
+      assert.deepStrictEqual(resolveText("HiddenDC"), [hiddenDcLeaf])
+      assert.deepStrictEqual(resolveText("ShadowDC"), [shadowDcLeaf])
+      assert.deepStrictEqual(resolveText("SlottedText"), [slottedLeaf])
+      assert.deepStrictEqual(resolveText("Repeated"), [sibA, sibB])
+      assert.deepStrictEqual(resolveText("DupText"), [deepVisParent])
+
+      // Scoped Chain under #dc-outer also resolves only the inner <p>
+      assert.deepStrictEqual(
+        helper.resolve(rootDoc, {
+          _tag: "Chain",
+          parent: { _tag: "Css", selector: "#dc-outer" },
+          child: { _tag: "Text", matcher: { kind: "string", value: "Hello" } }
+        }),
+        [dcLeaf]
+      )
+    }))
 })
