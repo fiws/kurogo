@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Layer } from "effect"
 import * as Assert from "effect/testing/Assert"
+import * as TestClock from "effect/testing/TestClock"
 import * as TestConsole from "effect/testing/TestConsole"
 import { Reporter, Runner, Spec } from "kurogo/testing"
 
@@ -465,5 +466,66 @@ describe("Reporter.terminal", () => {
         assert.isTrue(line.length <= 60, `Line exceeded 60 columns (${line.length}): ${line}`)
       }
       assert.isTrue(narrow.logText.includes("● provideShared (app/VeryLongDatabase…)  suite · w2"))
+    }))
+
+  it.effect("reports wall-clock merged interval duration for concurrent and interleaved suites", () =>
+    Effect.gen(function*() {
+      const suite = "Live Firefox: Downloads, File Choosers & FilePayload"
+      const makeResult = (id: string, leaf: string, durationMs: number): Reporter.TestResult => ({
+        id,
+        path: [suite, leaf],
+        name: `${suite} > ${leaf}`,
+        tags: [],
+        site: "/repo/test/downloads.spec.ts:10:3",
+        status: "passed",
+        attempts: 1,
+        durationMs,
+        assertionCount: 1,
+        steps: [],
+        artifacts: []
+      })
+
+      // Concurrent: 3 overlapping tests (15.5s, 15.9s, 16.0s) -> 16.0s (not 47.4s)
+      const concurrent = yield* Effect.gen(function*() {
+        const reporter = yield* Reporter.TestReporter
+        yield* reporter.onEvent({ _tag: "RunStarted", totalTests: 3, workers: 3, suiteCounts: { [suite]: 3 } })
+        yield* reporter.onEvent({ _tag: "TestStarted", id: "t1", path: [suite, "a"], attempt: 1 })
+        yield* reporter.onEvent({ _tag: "TestStarted", id: "t2", path: [suite, "b"], attempt: 1 })
+        yield* reporter.onEvent({ _tag: "TestStarted", id: "t3", path: [suite, "c"], attempt: 1 })
+        yield* TestClock.adjust("15500 millis")
+        yield* reporter.onEvent({ _tag: "TestFinished", result: makeResult("t1", "a", 15_500) })
+        yield* TestClock.adjust("400 millis")
+        yield* reporter.onEvent({ _tag: "TestFinished", result: makeResult("t2", "b", 15_900) })
+        yield* TestClock.adjust("100 millis")
+        yield* reporter.onEvent({ _tag: "TestFinished", result: makeResult("t3", "c", 16_000) })
+        return (yield* TestConsole.logLines).map(String).join("\n")
+      }).pipe(
+        Effect.provide(Reporter.terminalWith({ color: false, width: 100, programStatus: false })),
+        Effect.provide(Layer.fresh(TestConsole.layer))
+      )
+
+      const concurrentHeader = concurrent.split("\n").find((l) => l.includes(suite)) ?? ""
+      assert.isTrue(concurrentHeader.includes("3/3  16.0s"), `Expected 16.0s in header: ${concurrentHeader}`)
+      assert.isFalse(concurrentHeader.includes("47."))
+
+      // Interleaved: [0, 2s] and [12s, 14s] -> 4.0s (excludes 10s gap spent on another suite)
+      const interleaved = yield* Effect.gen(function*() {
+        const reporter = yield* Reporter.TestReporter
+        yield* reporter.onEvent({ _tag: "RunStarted", totalTests: 2, workers: 1, suiteCounts: { [suite]: 2 } })
+        yield* reporter.onEvent({ _tag: "TestStarted", id: "i1", path: [suite, "a"], attempt: 1 })
+        yield* TestClock.adjust("2000 millis")
+        yield* reporter.onEvent({ _tag: "TestFinished", result: makeResult("i1", "a", 2_000) })
+        yield* TestClock.adjust("10000 millis")
+        yield* reporter.onEvent({ _tag: "TestStarted", id: "i2", path: [suite, "b"], attempt: 1 })
+        yield* TestClock.adjust("2000 millis")
+        yield* reporter.onEvent({ _tag: "TestFinished", result: makeResult("i2", "b", 2_000) })
+        return (yield* TestConsole.logLines).map(String).join("\n")
+      }).pipe(
+        Effect.provide(Reporter.terminalWith({ color: false, width: 100, programStatus: false })),
+        Effect.provide(Layer.fresh(TestConsole.layer))
+      )
+
+      const interleavedHeader = interleaved.split("\n").find((l) => l.includes(suite)) ?? ""
+      assert.isTrue(interleavedHeader.includes("2/2  4.00s"), `Expected 4.00s in header: ${interleavedHeader}`)
     }))
 })

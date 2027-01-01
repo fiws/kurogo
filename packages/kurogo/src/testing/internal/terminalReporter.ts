@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock"
 import * as Console from "effect/Console"
 import * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
@@ -362,6 +363,24 @@ type PendingFixture =
     readonly failure: Reporter.TestFailure
   }
 
+const mergedIntervalsMs = (intervals: ReadonlyArray<readonly [number, number]>): number => {
+  if (intervals.length === 0) return 0
+  const sorted = intervals.slice().sort((a, b) => a[0] - b[0])
+  let [curStart, curEnd] = sorted[0]!
+  let total = 0
+  for (let i = 1; i < sorted.length; i++) {
+    const [start, end] = sorted[i]!
+    if (start <= curEnd) {
+      if (end > curEnd) curEnd = end
+    } else {
+      total += curEnd - curStart
+      curStart = start
+      curEnd = end
+    }
+  }
+  return total + (curEnd - curStart)
+}
+
 interface TerminalState {
   readonly width: number
   readonly cwd: string | undefined
@@ -373,6 +392,8 @@ interface TerminalState {
   readonly failedFixtures: Array<Extract<PendingFixture, { readonly kind: "failed" }>>
   readonly blockedCountByFixture: Map<string, number>
   readonly blockedSuitesByFixture: Map<string, Set<string>>
+  readonly testStartMs: Map<string, number>
+  readonly suiteIntervals: Map<string, Array<readonly [number, number]>>
   readonly bufferedSuites: Map<string, Array<Reporter.TestResult>>
   readonly flushedFailures: Array<Reporter.TestResult>
   readonly flushedSuiteCount: number
@@ -389,6 +410,8 @@ const makeInitialState = (options?: TerminalFormatterOptions | undefined): Termi
   failedFixtures: [],
   blockedCountByFixture: new Map(),
   blockedSuitesByFixture: new Map(),
+  testStartMs: new Map(),
+  suiteIntervals: new Map(),
   bufferedSuites: new Map(),
   flushedFailures: [],
   flushedSuiteCount: 0
@@ -504,7 +527,13 @@ const renderSuiteBlock = (
   const sFail = items.filter((r) => r.status === "failed").length
   const sBlock = items.filter((r) => r.status === "blocked").length
   const sSkip = items.filter((r) => r.status === "skipped").length
-  const sDur = items.reduce((acc, r) => acc + r.durationMs, 0)
+  const key = suiteKeyOf(items[0]!.path)
+  const intervals = state.suiteIntervals.get(key)
+  state.suiteIntervals.delete(key)
+  const maxDur = items.reduce((acc, r) => Math.max(acc, r.durationMs), 0)
+  const sDur = intervals !== undefined && intervals.length > 0
+    ? Math.max(mergedIntervalsMs(intervals), maxDur)
+    : maxDur
 
   const suiteText = suites.length > 0 ? suites.join(" › ") : "Tests"
   const tallyParts: Array<string> = []
@@ -976,6 +1005,7 @@ export const makeTerminalConsole = (
   options?: TerminalFormatterOptions | undefined
 ): Effect.Effect<Reporter.TestReporter["Service"]> =>
   Effect.gen(function*() {
+    const liveClock = yield* Clock.Clock
     const stateRef = yield* Ref.make<TerminalState>(makeInitialState(options))
 
     const onEvent = Effect.fnUntraced(function*(event: Reporter.RunnerEvent) {
@@ -1042,7 +1072,19 @@ export const makeTerminalConsole = (
           return
         }
 
+        case "TestStarted": {
+          const nowMs = liveClock.currentTimeMillisUnsafe()
+          yield* Ref.update(stateRef, (s) => {
+            if (!s.testStartMs.has(event.id)) {
+              s.testStartMs.set(event.id, nowMs)
+            }
+            return s
+          })
+          return
+        }
+
         case "TestFinished": {
+          const nowMs = liveClock.currentTimeMillisUnsafe()
           const r = event.result
           const linesToFlush = yield* Ref.modify(stateRef, (s) => {
             if (
@@ -1066,6 +1108,17 @@ export const makeTerminalConsole = (
             }
 
             const key = suiteKeyOf(r.path)
+            const startMs = s.testStartMs.get(r.id)
+            if (startMs !== undefined) {
+              s.testStartMs.delete(r.id)
+              let intervals = s.suiteIntervals.get(key)
+              if (intervals === undefined) {
+                intervals = []
+                s.suiteIntervals.set(key, intervals)
+              }
+              const endMs = Math.max(nowMs, startMs + Math.max(0, r.durationMs))
+              intervals.push([startMs, endMs])
+            }
             let list = s.bufferedSuites.get(key)
             if (list === undefined) {
               list = []

@@ -19,6 +19,7 @@
  * @stability experimental
  * @since 0.4.0
  */
+import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Ref from "effect/Ref"
@@ -728,6 +729,24 @@ const makeMeterProps = (counts: Counts, total: number) => {
   }
 }
 
+const mergedIntervalsMs = (intervals: ReadonlyArray<readonly [number, number]>): number => {
+  if (intervals.length === 0) return 0
+  const sorted = intervals.slice().sort((a, b) => a[0] - b[0])
+  let [curStart, curEnd] = sorted[0]!
+  let total = 0
+  for (let i = 1; i < sorted.length; i++) {
+    const [start, end] = sorted[i]!
+    if (start <= curEnd) {
+      if (end > curEnd) curEnd = end
+    } else {
+      total += curEnd - curStart
+      curStart = start
+      curEnd = end
+    }
+  }
+  return total + (curEnd - curStart)
+}
+
 interface SuiteState {
   readonly id: string
   readonly segments: ReadonlyArray<string>
@@ -738,6 +757,8 @@ interface SuiteState {
   readonly blocked: number
   readonly skipped: number
   readonly durationMs: number
+  readonly maxTestDurationMs: number
+  readonly intervals: ReadonlyArray<readonly [number, number]>
   readonly expanded: boolean
 }
 
@@ -1291,6 +1312,7 @@ interface ReporterState {
   readonly itemSeq: number
   readonly liveCreated: boolean
   readonly activeTests: ReadonlyMap<string, ActiveTest>
+  readonly testStartMs: ReadonlyMap<string, number>
   readonly fixturesCreated: boolean
   readonly fixturesBuilt: number
   readonly fixturesFailed: number
@@ -1338,6 +1360,7 @@ export const layer = (
       const keep = options?.keep ?? true
       const showPassed = options?.showPassed ?? true
       const slowThresholdMs = options?.slowThresholdMs ?? DEFAULT_SLOW_THRESHOLD_MS
+      const liveClock = yield* Clock.Clock
       const cwd = getCwd()
 
       const stateRef = yield* Ref.make<ReporterState>({
@@ -1354,6 +1377,7 @@ export const layer = (
         itemSeq: 0,
         liveCreated: false,
         activeTests: new Map(),
+        testStartMs: new Map(),
         fixturesCreated: false,
         fixturesBuilt: 0,
         fixturesFailed: 0,
@@ -1523,15 +1547,21 @@ export const layer = (
             return
           }
           case "TestStarted": {
+            const nowMs = liveClock.currentTimeMillisUnsafe()
             yield* ensureOpened(0)
             const snap = yield* Ref.modify(stateRef, (s) => {
               const nextActive = new Map(s.activeTests)
               nextActive.set(event.id, { id: event.id, path: event.path, attempt: event.attempt })
+              const nextTestStartMs = new Map(s.testStartMs)
+              if (!nextTestStartMs.has(event.id)) {
+                nextTestStartMs.set(event.id, nowMs)
+              }
               const createLive = !s.liveCreated
               const nextState: ReporterState = {
                 ...s,
                 liveCreated: true,
-                activeTests: nextActive
+                activeTests: nextActive,
+                testStartMs: nextTestStartMs
               }
               return [
                 {
@@ -1868,6 +1898,7 @@ export const layer = (
             return
           }
           case "TestFinished": {
+            const nowMs = liveClock.currentTimeMillisUnsafe()
             yield* ensureOpened(0)
             const r = event.result
             const segments = suiteSegmentsOf(r.path)
@@ -1885,11 +1916,24 @@ export const layer = (
 
               const nextActive = new Map(s.activeTests)
               nextActive.delete(r.id)
+              const nextTestStartMs = new Map(s.testStartMs)
+              const startMs = nextTestStartMs.get(r.id)
+              nextTestStartMs.delete(r.id)
 
               const prevSuite = s.suites.get(key)
               const isNewSuite = prevSuite === undefined
               const needsExpand = r.status === "failed" || r.status === "blocked"
               const suiteId = prevSuite?.id ?? `suite.${nextItem}`
+              const nextIntervals = startMs !== undefined
+                ? [
+                  ...(prevSuite?.intervals ?? []),
+                  [startMs, Math.max(nowMs, startMs + Math.max(0, r.durationMs))] as const
+                ]
+                : (prevSuite?.intervals ?? [])
+              const nextMaxTestDurationMs = Math.max(prevSuite?.maxTestDurationMs ?? 0, r.durationMs)
+              const suiteDurationMs = nextIntervals.length > 0
+                ? Math.max(mergedIntervalsMs(nextIntervals), nextMaxTestDurationMs)
+                : nextMaxTestDurationMs
               const nextSuite: SuiteState = {
                 id: suiteId,
                 segments,
@@ -1899,7 +1943,9 @@ export const layer = (
                 failed: (prevSuite?.failed ?? 0) + (r.status === "failed" ? 1 : 0),
                 blocked: (prevSuite?.blocked ?? 0) + (r.status === "blocked" ? 1 : 0),
                 skipped: (prevSuite?.skipped ?? 0) + (r.status === "skipped" ? 1 : 0),
-                durationMs: (prevSuite?.durationMs ?? 0) + r.durationMs,
+                durationMs: suiteDurationMs,
+                maxTestDurationMs: nextMaxTestDurationMs,
+                intervals: nextIntervals,
                 expanded: (prevSuite?.expanded ?? false) || needsExpand
               }
               const nextSuites = new Map(s.suites)
@@ -1942,6 +1988,7 @@ export const layer = (
                   skipped: nextSkipped,
                   assertions: nextAssertions,
                   activeTests: nextActive,
+                  testStartMs: nextTestStartMs,
                   suites: nextSuites,
                   slowest: nextSlowest
                 }

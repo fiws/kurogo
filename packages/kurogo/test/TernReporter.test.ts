@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Result } from "effect"
 import * as Base64 from "effect/encoding/Base64"
 import * as Assert from "effect/testing/Assert"
+import * as TestClock from "effect/testing/TestClock"
 import { Reporter, Runner, Spec, TernReporter } from "kurogo/testing"
 
 const ESC = "\u001b"
@@ -627,5 +628,54 @@ describe("TernReporter", () => {
       )
       assert.strictEqual(partitionStream(pureTspRaw).osc7501.length, 0)
       assert.isTrue(partitionStream(pureTspRaw).tsp.length >= 4)
+    }))
+
+  it.effect("reports merged wall-clock suite duration for concurrent tests instead of summing", () =>
+    Effect.gen(function*() {
+      const suite = "Live Firefox: Downloads, File Choosers & FilePayload"
+      const chunks: Array<string> = []
+      const makeResult = (id: string, leaf: string, durationMs: number): Reporter.TestResult => ({
+        id,
+        path: [suite, leaf],
+        name: `${suite} > ${leaf}`,
+        tags: [],
+        site: "/repo/test/downloads.spec.ts:10:3",
+        status: "passed",
+        attempts: 1,
+        durationMs,
+        assertionCount: 1,
+        steps: [],
+        artifacts: []
+      })
+
+      yield* Effect.gen(function*() {
+        const rep = yield* Reporter.TestReporter
+        yield* rep.onEvent({ _tag: "RunStarted", totalTests: 3, workers: 3 })
+        yield* rep.onEvent({ _tag: "TestStarted", id: "t1", path: [suite, "a"], attempt: 1 })
+        yield* rep.onEvent({ _tag: "TestStarted", id: "t2", path: [suite, "b"], attempt: 1 })
+        yield* rep.onEvent({ _tag: "TestStarted", id: "t3", path: [suite, "c"], attempt: 1 })
+        yield* TestClock.adjust("15500 millis")
+        yield* rep.onEvent({ _tag: "TestFinished", result: makeResult("t1", "a", 15_500) })
+        yield* TestClock.adjust("400 millis")
+        yield* rep.onEvent({ _tag: "TestFinished", result: makeResult("t2", "b", 15_900) })
+        yield* TestClock.adjust("100 millis")
+        yield* rep.onEvent({ _tag: "TestFinished", result: makeResult("t3", "c", 16_000) })
+      }).pipe(
+        Effect.provide(
+          TernReporter.layer({
+            surfaceId: "kurogo-concurrent-dur",
+            programStatus: false,
+            write: (chunk) =>
+              Effect.sync(() => {
+                chunks.push(chunk)
+              })
+          })
+        )
+      )
+
+      const bodies = reassemble(chunks).filter((m) => m.verb === "f").map((m) => m.body)
+      const lastFrame = JSON.parse(bodies[bodies.length - 1]!) as { ops: ReadonlyArray<ReadonlyArray<unknown>> }
+      const suiteDurOp = lastFrame.ops.find((op) => op[0] === "set" && op[1] === "suite.1.dur")
+      assert.deepStrictEqual(suiteDurOp, ["set", "suite.1.dur", { spans: [{ t: "16.0 s", s: "dim mono" }] }])
     }))
 })
