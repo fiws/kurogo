@@ -601,6 +601,7 @@ export const testCommand = Command.make("test", {
     // Worker process entrypoint: skip manifests, checkFiles, and reporter; inherit config.layer + WorkerInfo
     const workerEnv = Protocol.readWorkerEnv(runtime.env)
     if (workerEnv !== undefined) {
+      Protocol.clearWorkerEnv()
       const workerLoaded = yield* loadConfig(configPath, false, true)
       const WorkerRuntime = yield* Effect.promise(() => import("../../testing/internal/worker.ts"))
       const workerPlanInternal = Planner.getPlanInternal(workerLoaded.config.plan)
@@ -768,6 +769,12 @@ export const testCommand = Command.make("test", {
               message:
                 `Updated manifests on disk, but could not determine CLI binary path to re-exec. Re-run \`kurogo test\`.`
             })
+          }
+
+          // Dispose any prestarted worker pool before spawning the re-exec child so
+          // stale worker processes and the parent TCP server do not stay alive during re-exec.
+          if (prestartedWorkers !== undefined) {
+            yield* prestartedWorkers.dispose
           }
 
           const spawner = yield* ChildProcessSpawner.ChildProcessSpawner

@@ -76,15 +76,7 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
   // Clear worker env vars in real OS worker processes so nested Runner.runCli calls
   // or child kurogo invocations inside tests do not reconnect to this worker's coordinator.
   if (options?.transport === undefined) {
-    const procEnv = (globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } })
-      .process?.env
-    if (procEnv !== undefined) {
-      delete procEnv[Protocol.WORKER_ENV.PORT]
-      delete procEnv[Protocol.WORKER_ENV.TOKEN]
-      delete procEnv[Protocol.WORKER_ENV.ID]
-      delete procEnv[Protocol.WORKER_ENV.INDEX]
-      delete procEnv[Protocol.WORKER_ENV.COUNT]
-    }
+    Protocol.clearWorkerEnv()
   }
 
   const basePlatformContext = yield* Effect.context<RPlatform>()
@@ -303,12 +295,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         return
       }
 
-      const readySent = yield* sendSafe({ _tag: "Ready", ok: true })
-      if (!readySent) {
-        yield* Fiber.interrupt(readerFiber)
-        return
-      }
-
       const indexed = Scheduler.indexPlanFixtures(plannedRun.plannedTests)
       const inlineIds = indexed.inlineIds
       let inlineCounter = indexed.inlineCount
@@ -350,7 +336,10 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
       const artifactsRoot = init.options.artifactsDir ?? plan.artifactsDir
       const defaultTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultTeardownTimeout))
       const effectiveConcurrency = init.options.concurrency ?? plan.defaultConcurrency
-      const workerConcurrencySemaphore = Semaphore.makeUnsafe(Math.max(1, effectiveConcurrency))
+      const finiteConcurrency = Number.isFinite(effectiveConcurrency)
+        ? Math.max(1, Math.floor(effectiveConcurrency))
+        : Number.MAX_SAFE_INTEGER
+      const workerConcurrencySemaphore = Semaphore.makeUnsafe(finiteConcurrency)
       const crossWorkerPermitSet = new Set(init.crossWorkerPermitKeys)
 
       const testById = new Map<string, Planner.PlannedTest>()
@@ -1127,14 +1116,36 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         }
       })
 
-      // Main pull-based work loop: run up to `effectiveConcurrency` work units concurrently
-      // per worker so I/O-bound tests and single-test units overlap without TCP stalls.
-      const maxInFlight = Math.max(1, effectiveConcurrency)
+      // Main pull-based work loop: cap unit prefetch depth at 2 so I/O-bound single-test
+      // units stay pipelined without draining the coordinator queue upfront (multi-test
+      // suites still run inner tests concurrently up to workerConcurrencySemaphore).
+      const maxInFlight = Math.min(2, finiteConcurrency)
+
+      // Send initial RequestWork permits BEFORE Ready so that when the coordinator observes
+      // all workers Ready, every worker is already registered in readyWorkers and receives
+      // top-priority work fairly without starving the last-ready worker.
+      for (let i = 0; i < maxInFlight; i++) {
+        const requested = yield* sendSafe({ _tag: "RequestWork" })
+        if (!requested) {
+          yield* Fiber.interrupt(readerFiber)
+          return
+        }
+      }
+      const readySent = yield* sendSafe({ _tag: "Ready", ok: true })
+      if (!readySent) {
+        yield* Fiber.interrupt(readerFiber)
+        return
+      }
+
       const pullSlotLoop = Effect.gen(function*() {
+        let needRequest = false
         while (true) {
           if (shuttingDown || disconnected) break
-          const requested = yield* sendSafe({ _tag: "RequestWork" })
-          if (!requested) break
+          if (needRequest) {
+            const requested = yield* sendSafe({ _tag: "RequestWork" })
+            if (!requested) break
+          }
+          needRequest = true
           const next = yield* Effect.raceFirst(
             Queue.take(workQueue),
             Effect.as(Deferred.await(shutdownDeferred), { _tag: "Shutdown" as const })

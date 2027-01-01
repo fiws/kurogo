@@ -111,6 +111,12 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
   }
 
+  // Dispose any prestarted multi-worker pool immediately when taking the single-worker
+  // or pre-run failure path so idle worker processes do not linger during execution.
+  if (options._prestartedWorkers !== undefined) {
+    yield* options._prestartedWorkers.dispose
+  }
+
   const suiteCounts = TerminalReporter.computeSuiteCounts(tests)
 
   if (preRunFailures.length > 0) {

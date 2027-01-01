@@ -2178,47 +2178,60 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
         Spec.test("low-2", () =>
           Effect.sync(() => {
             singleOrder.push("low-2")
-          }))
+          }), { priority: Number.NaN }),
+        Spec.test("inf-normalized", () =>
+          Effect.sync(() => {
+            singleOrder.push("inf-normalized")
+          })).pipe(Spec.priority(Number.POSITIVE_INFINITY))
       ])
 
       const singleReport = yield* Runner.run(Runner.plan({ specs: singleSpec, concurrency: 1 })).pipe(
         Effect.provide(Reporter.silent)
       )
-      assert.strictEqual(singleReport.passed, 5)
+      assert.strictEqual(singleReport.passed, 6)
       assert.strictEqual(singleOrder[0], "high")
       assert.isBelow(singleOrder.indexOf("seq-first"), singleOrder.indexOf("seq-second"))
       assert.isBelow(singleOrder.indexOf("seq-first"), singleOrder.indexOf("low-1"))
       assert.isBelow(singleOrder.indexOf("low-1"), singleOrder.indexOf("low-2"))
+      assert.isBelow(singleOrder.indexOf("low-2"), singleOrder.indexOf("inf-normalized"))
       assert.deepStrictEqual(singleReport.results.map((r) => r.name), [
         "low-1",
         "seq-first",
         "seq-second",
         "high",
-        "low-2"
+        "low-2",
+        "inf-normalized"
       ])
 
+      // Synchronize c-high and b-medium with a shared Deferred barrier so the test
+      // deterministically proves both higher-priority tests are dispatched concurrently
+      // to the 2 workers before a-default is assigned.
       const mwOrder: Array<string> = []
+      const bothHighStarted = Deferred.makeUnsafe<void>()
+      let highStartedCount = 0
+      const enterHigh = Effect.fnUntraced(function*(name: string) {
+        mwOrder.push(name)
+        highStartedCount += 1
+        if (highStartedCount === 2) {
+          yield* Deferred.succeed(bothHighStarted, undefined)
+        }
+        yield* Deferred.await(bothHighStarted)
+      })
       const mwSpec = Spec.suite("mw-priority", [
         Spec.test("a-default", () =>
           Effect.sync(() => {
             mwOrder.push("a-default")
           })),
-        Spec.test("b-medium", () =>
-          Effect.sync(() => {
-            mwOrder.push("b-medium")
-          }), { priority: 10 }),
-        Spec.test("c-high", () =>
-          Effect.sync(() => {
-            mwOrder.push("c-high")
-          })).pipe(Spec.priority(100))
+        Spec.test("b-medium", () => enterHigh("b-medium"), { priority: 10 }),
+        Spec.test("c-high", () => enterHigh("c-high")).pipe(Spec.priority(100))
       ])
       const mwRes = yield* runInMemoryMultiWorker(Runner.plan({ specs: mwSpec, concurrency: 1 }), {
         workers: 2,
         concurrency: 1
       })
       assert.strictEqual(mwRes.report.passed, 3)
-      // c-high and b-medium are dispatched to the 2 workers before a-default
-      assert.strictEqual(mwOrder[mwOrder.length - 1], "a-default")
+      assert.strictEqual(mwOrder[2], "a-default")
+      assert.deepStrictEqual(mwOrder.slice(0, 2).sort(), ["b-medium", "c-high"])
       assert.deepStrictEqual(mwRes.report.results.map((r) => r.name), ["a-default", "b-medium", "c-high"])
     }))
 })

@@ -264,6 +264,15 @@ export const prestartWorkerPool = Effect.fnUntraced(function*(options: {
     handles.push(res.success)
   }
 
+  const dispose: Effect.Effect<void> = Effect.suspend(() => {
+    if (pool.claimed) return Effect.void
+    pool.claimed = true
+    return Scope.close(workersProcScope, Exit.void).pipe(
+      Effect.andThen(Scope.close(serverScope, Exit.void)),
+      Effect.ignore
+    )
+  })
+
   const pool: Planner.PrestartedWorkerPool = {
     workerCount: options.workerCount,
     port,
@@ -272,20 +281,11 @@ export const prestartWorkerPool = Effect.fnUntraced(function*(options: {
     workersProcScope,
     authToken,
     handles,
+    dispose,
     claimed: false
   }
 
-  yield* Scope.addFinalizer(
-    callerScope,
-    Effect.suspend(() =>
-      pool.claimed
-        ? Effect.void
-        : Scope.close(workersProcScope, Exit.void).pipe(
-          Effect.andThen(Scope.close(serverScope, Exit.void)),
-          Effect.ignore
-        )
-    )
-  )
+  yield* Scope.addFinalizer(callerScope, dispose)
 
   return pool
 })
@@ -485,6 +485,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       prestartedCandidate.workerCount === actualWorkers
     ? (prestartedCandidate.claimed = true, prestartedCandidate)
     : undefined
+  if (prestartedPool === undefined && options._prestartedWorkers !== undefined) {
+    yield* options._prestartedWorkers.dispose
+  }
 
   const transport = options._workerTransport ?? Protocol.loadNodeSocketTransport()
   const serverScope = prestartedPool !== undefined ? prestartedPool.serverScope : Scope.makeUnsafe()
@@ -1697,24 +1700,39 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   }
 
   const dispatchWork = Effect.fnUntraced(function*() {
-    let idx = 0
-    while (idx < readyWorkers.length && pendingUnits.length > 0) {
+    while (readyWorkers.length > 0 && pendingUnits.length > 0) {
       if (shuttingDown || bailed) break
-      const session = readyWorkers[idx]!
-      if (!session.alive || session.pendingWorkRequests <= 0) {
-        readyWorkers.splice(idx, 1)
-        continue
+      // Drop dead or satisfied worker entries first
+      for (let i = readyWorkers.length - 1; i >= 0; i--) {
+        const s = readyWorkers[i]!
+        if (!s.alive || s.pendingWorkRequests <= 0) {
+          readyWorkers.splice(i, 1)
+        }
       }
-      const unitIdx = findNextUnitIndexForWorker(session.workerId)
-      if (unitIdx === -1) {
-        // This worker cannot take any pinned units currently queued; check next ready worker
-        idx += 1
-        continue
+      // Prefer the eligible ready worker with the fewest currently in-flight units
+      // (breaking ties by queue order) so top-priority units fan out across all workers
+      // before any worker receives a second pipelined unit.
+      let chosenIdx = -1
+      let chosenUnitIdx = -1
+      let chosenInFlight = Number.POSITIVE_INFINITY
+      for (let i = 0; i < readyWorkers.length; i++) {
+        const candidate = readyWorkers[i]!
+        const inFlight = inFlightUnitsByWorker.get(candidate.workerId)?.size ?? 0
+        if (inFlight >= chosenInFlight) continue
+        const uIdx = findNextUnitIndexForWorker(candidate.workerId)
+        if (uIdx !== -1) {
+          chosenIdx = i
+          chosenUnitIdx = uIdx
+          chosenInFlight = inFlight
+          if (inFlight === 0) break
+        }
       }
-      readyWorkers.splice(idx, 1)
+      if (chosenIdx === -1) break
+      const session = readyWorkers.splice(chosenIdx, 1)[0]!
+      const unitIdx = chosenUnitIdx
       session.pendingWorkRequests -= 1
       if (session.pendingWorkRequests > 0) {
-        // Rotate to the back for strict round-robin distribution across all workers
+        // Rotate to the back for round-robin tie-breaking among equal in-flight counts
         readyWorkers.push(session)
       }
       const queued = pendingUnits.splice(unitIdx, 1)[0]!

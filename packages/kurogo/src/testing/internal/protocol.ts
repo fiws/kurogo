@@ -2,12 +2,11 @@ import * as Data from "effect/Data"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
-import * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import * as Socket from "effect/socket/Socket"
 import type * as SocketServer from "effect/socket/SocketServer"
-import * as Reporter from "../Reporter.ts"
+import type * as Reporter from "../Reporter.ts"
 import type * as Planner from "./planner.ts"
 
 /** @internal */
@@ -54,6 +53,21 @@ export const readWorkerEnv = (
   if (!Number.isInteger(workerIndex) || workerIndex < 0) return undefined
   if (!Number.isInteger(workerCount) || workerCount < 1) return undefined
   return { port, token, workerId, workerIndex, workerCount }
+}
+
+/** @internal */
+export const clearWorkerEnv = (
+  env?: Record<string, string | undefined> | undefined
+): void => {
+  const target = env ?? (globalThis as {
+    readonly process?: { readonly env?: Record<string, string | undefined> | undefined } | undefined
+  }).process?.env
+  if (target === undefined) return
+  delete target[WORKER_ENV.PORT]
+  delete target[WORKER_ENV.TOKEN]
+  delete target[WORKER_ENV.ID]
+  delete target[WORKER_ENV.INDEX]
+  delete target[WORKER_ENV.COUNT]
 }
 
 /** @internal */
@@ -112,24 +126,21 @@ export const computePlanFingerprint = (plannedTests: ReadonlyArray<Planner.Plann
   return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`
 }
 
-const StringOrArray = Schema.Union([Schema.String, Schema.Array(Schema.String)])
+type StringOrArray = string | ReadonlyArray<string>
 
 /** @internal */
-export const SerializedRunOptions = Schema.Struct({
-  filter: Schema.optional(StringOrArray),
-  tag: Schema.optional(StringOrArray),
-  files: Schema.optional(StringOrArray),
-  cwd: Schema.optional(Schema.String),
-  seed: Schema.optional(Schema.Number),
-  replay: Schema.optional(Schema.String),
-  forbidOnly: Schema.optional(Schema.Boolean),
-  bail: Schema.optional(Schema.Boolean),
-  artifactsDir: Schema.optional(Schema.String),
-  concurrency: Schema.optional(Schema.Int)
-})
-
-/** @internal */
-export type SerializedRunOptions = typeof SerializedRunOptions.Type
+export interface SerializedRunOptions {
+  readonly filter?: StringOrArray | undefined
+  readonly tag?: StringOrArray | undefined
+  readonly files?: StringOrArray | undefined
+  readonly cwd?: string | undefined
+  readonly seed?: number | undefined
+  readonly replay?: string | undefined
+  readonly forbidOnly?: boolean | undefined
+  readonly bail?: boolean | undefined
+  readonly artifactsDir?: string | undefined
+  readonly concurrency?: number | undefined
+}
 
 /** @internal */
 export const serializeRunOptions = (options: Planner.RunOptionsInternal): SerializedRunOptions => ({
@@ -146,154 +157,124 @@ export const serializeRunOptions = (options: Planner.RunOptionsInternal): Serial
 })
 
 /** @internal */
-export const GlobalAcquireOutcome = Schema.Union([
-  Schema.Struct({
-    _tag: Schema.tag("Value"),
-    payload: Schema.Unknown
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Setup")
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Rpc"),
-    endpointKey: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Failed"),
-    failure: Reporter.TestFailure,
-    blocked: Schema.Boolean
-  })
-])
+export type GlobalAcquireOutcome =
+  | { readonly _tag: "Value"; readonly payload: unknown }
+  | { readonly _tag: "Setup" }
+  | { readonly _tag: "Rpc"; readonly endpointKey: string }
+  | { readonly _tag: "Failed"; readonly failure: Reporter.TestFailure; readonly blocked: boolean }
 
 /** @internal */
-export type GlobalAcquireOutcome = typeof GlobalAcquireOutcome.Type
+export type WorkerToCoordinator =
+  | {
+    readonly _tag: "Auth"
+    readonly token: string
+    readonly workerId: number
+    readonly workerIndex: number
+  }
+  | {
+    readonly _tag: "Ready"
+    readonly ok: boolean
+    readonly error?: string | undefined
+  }
+  | { readonly _tag: "RequestWork" }
+  | {
+    readonly _tag: "AcquireGlobal"
+    readonly reqId: number
+    readonly fixtureKey: string
+    readonly ambientGlobalKeys: ReadonlyArray<string>
+  }
+  | {
+    readonly _tag: "AcquirePermits"
+    readonly reqId: number
+    readonly keys: ReadonlyArray<string>
+  }
+  | {
+    readonly _tag: "ReleasePermits"
+    readonly reqId: number
+    readonly keys: ReadonlyArray<string>
+  }
+  | {
+    readonly _tag: "Event"
+    readonly event: Reporter.RunnerEvent
+  }
+  | {
+    readonly _tag: "Artifact"
+    readonly testId: string
+    readonly attempt: number
+    readonly artifact: Reporter.ArtifactRef
+    readonly dataBase64?: string | undefined
+  }
+  | {
+    readonly _tag: "UnitDone"
+    readonly unitId: number
+    readonly teardownFailures: ReadonlyArray<Reporter.TestFailure>
+  }
+  | {
+    readonly _tag: "MatrixReleased"
+    readonly reqId: number
+    readonly matrixKey: string
+    readonly teardownFailures: ReadonlyArray<Reporter.TestFailure>
+  }
+  | {
+    readonly _tag: "SuiteReleased"
+    readonly reqId: number
+    readonly suiteKey: string
+    readonly teardownFailures: ReadonlyArray<Reporter.TestFailure>
+  }
+  | {
+    readonly _tag: "RpcToServer"
+    readonly endpointKey: string
+    readonly clientId: number
+    readonly payload: string
+  }
+  | {
+    readonly _tag: "ShutdownAck"
+    readonly teardownFailures: ReadonlyArray<Reporter.TestFailure>
+  }
 
 /** @internal */
-export const WorkerToCoordinator = Schema.Union([
-  Schema.Struct({
-    _tag: Schema.tag("Auth"),
-    token: Schema.String,
-    workerId: Schema.Int,
-    workerIndex: Schema.Int
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Ready"),
-    ok: Schema.Boolean,
-    error: Schema.optional(Schema.String)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("RequestWork")
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("AcquireGlobal"),
-    reqId: Schema.Int,
-    fixtureKey: Schema.String,
-    ambientGlobalKeys: Schema.Array(Schema.String)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("AcquirePermits"),
-    reqId: Schema.Int,
-    keys: Schema.Array(Schema.String)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("ReleasePermits"),
-    reqId: Schema.Int,
-    keys: Schema.Array(Schema.String)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Event"),
-    event: Reporter.RunnerEvent
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Artifact"),
-    testId: Schema.String,
-    attempt: Schema.Int,
-    artifact: Reporter.ArtifactRef,
-    dataBase64: Schema.optional(Schema.String)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("UnitDone"),
-    unitId: Schema.Int,
-    teardownFailures: Schema.Array(Reporter.TestFailure)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("MatrixReleased"),
-    reqId: Schema.Int,
-    matrixKey: Schema.String,
-    teardownFailures: Schema.Array(Reporter.TestFailure)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("SuiteReleased"),
-    reqId: Schema.Int,
-    suiteKey: Schema.String,
-    teardownFailures: Schema.Array(Reporter.TestFailure)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("RpcToServer"),
-    endpointKey: Schema.String,
-    clientId: Schema.Int,
-    payload: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("ShutdownAck"),
-    teardownFailures: Schema.Array(Reporter.TestFailure)
-  })
-])
-
-/** @internal */
-export type WorkerToCoordinator = typeof WorkerToCoordinator.Type
-
-/** @internal */
-export const CoordinatorToWorker = Schema.Union([
-  Schema.Struct({
-    _tag: Schema.tag("Init"),
-    options: SerializedRunOptions,
-    planFingerprint: Schema.String,
-    totalTests: Schema.Int,
-    crossWorkerPermitKeys: Schema.Array(Schema.String),
-    captureArtifacts: Schema.optional(Schema.Boolean)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("AssignUnit"),
-    unitId: Schema.Int,
-    testIds: Schema.Array(Schema.String),
-    suiteKeysToClose: Schema.Array(Schema.String)
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("GlobalResult"),
-    reqId: Schema.Int,
-    outcome: GlobalAcquireOutcome
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("PermitsGranted"),
-    reqId: Schema.Int
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("ReleaseMatrix"),
-    reqId: Schema.Int,
-    matrixKey: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("ReleaseSuite"),
-    reqId: Schema.Int,
-    suiteKey: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Bail")
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("RpcToClient"),
-    endpointKey: Schema.String,
-    clientId: Schema.Int,
-    payload: Schema.String
-  }),
-  Schema.Struct({
-    _tag: Schema.tag("Shutdown")
-  })
-])
-
-/** @internal */
-export type CoordinatorToWorker = typeof CoordinatorToWorker.Type
+export type CoordinatorToWorker =
+  | {
+    readonly _tag: "Init"
+    readonly options: SerializedRunOptions
+    readonly planFingerprint: string
+    readonly totalTests: number
+    readonly crossWorkerPermitKeys: ReadonlyArray<string>
+    readonly captureArtifacts?: boolean | undefined
+  }
+  | {
+    readonly _tag: "AssignUnit"
+    readonly unitId: number
+    readonly testIds: ReadonlyArray<string>
+    readonly suiteKeysToClose: ReadonlyArray<string>
+  }
+  | {
+    readonly _tag: "GlobalResult"
+    readonly reqId: number
+    readonly outcome: GlobalAcquireOutcome
+  }
+  | {
+    readonly _tag: "PermitsGranted"
+    readonly reqId: number
+  }
+  | {
+    readonly _tag: "ReleaseMatrix"
+    readonly reqId: number
+    readonly matrixKey: string
+  }
+  | {
+    readonly _tag: "ReleaseSuite"
+    readonly reqId: number
+    readonly suiteKey: string
+  }
+  | { readonly _tag: "Bail" }
+  | {
+    readonly _tag: "RpcToClient"
+    readonly endpointKey: string
+    readonly clientId: number
+    readonly payload: string
+  }
+  | { readonly _tag: "Shutdown" }
 
 const parseTaggedIpcMessage = <T extends { readonly _tag: string }>(line: string): T => {
   const parsed: unknown = JSON.parse(line)

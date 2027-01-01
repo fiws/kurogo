@@ -42,6 +42,7 @@ const enableNodeCompileCache = async (): Promise<void> => {
 const extractConfigArg = (argv: ReadonlyArray<string>): string | undefined => {
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i]
+    if (arg === "--") break
     if (arg === "--config") {
       return argv[i + 1]
     }
@@ -66,7 +67,9 @@ const runBin = async (): Promise<void> => {
   const proc = (globalThis as {
     readonly process?: {
       readonly argv?: ReadonlyArray<string>
-      readonly env?: Readonly<Record<string, string | undefined>>
+      readonly env?: Record<string, string | undefined>
+      readonly stderr?: { readonly write?: (chunk: string) => unknown } | undefined
+      exitCode?: number | undefined
       readonly cwd?: () => string
     } | undefined
   }).process
@@ -75,7 +78,15 @@ const runBin = async (): Promise<void> => {
 
   // Fast-path spawned worker processes: bypass effect/cli, init, manifest, and reporters,
   // and overlap loading the test config + specs with Effect/NodeServices imports.
-  const isWorkerProcess = proc?.env?.KUROGO_WORKER_PORT !== undefined && configArg !== undefined
+  const rawPort = proc?.env?.KUROGO_WORKER_PORT
+  const rawToken = proc?.env?.KUROGO_WORKER_TOKEN
+  const parsedPort = rawPort !== undefined ? Number(rawPort) : Number.NaN
+  const isWorkerProcess = argv[2] === "test" &&
+    Number.isInteger(parsedPort) &&
+    parsedPort > 0 &&
+    rawToken !== undefined &&
+    rawToken.length > 0 &&
+    configArg !== undefined
   if (isWorkerProcess) {
     const [nodePath, nodeUrl] = await Promise.all([
       import("node:path"),
@@ -141,6 +152,9 @@ const runBin = async (): Promise<void> => {
 
     const workerEnv = Protocol.readWorkerEnv(proc?.env)
     if (workerEnv !== undefined) {
+      // Clear worker env vars before building config.layer or running tests so child
+      // processes spawned during layer setup or test execution do not inherit them.
+      Protocol.clearWorkerEnv(proc?.env)
       const platformLayer = Layer.merge(NodeServices.layer, Socket.layerWebSocketConstructorGlobal)
       const workerProgram = Effect.gen(function*() {
         if (!configModResult.ok) {
@@ -172,8 +186,29 @@ const runBin = async (): Promise<void> => {
             count: workerEnv.workerCount
           })
         )
-        yield* (providedWorker as EffectModule.Effect<void, unknown, RunnerModule.DefaultCliPlatformServices>)
-      }).pipe(Effect.provide(platformLayer))
+        yield* (providedWorker as EffectModule.Effect<void, unknown, RunnerModule.DefaultCliPlatformServices>).pipe(
+          Effect.mapError((error) =>
+            error instanceof CliRuntime.KurogoCliError
+              ? error
+              : new CliRuntime.KurogoCliError({
+                message: `Worker #${workerEnv.workerId} failed to build config layer: ${
+                  error instanceof Error ? error.message : String(error)
+                }`
+              })
+          )
+        )
+      }).pipe(
+        Effect.catchTag("KurogoCliError", (error) =>
+          Effect.sync(() => {
+            if (!error.silent && error.message.length > 0) {
+              proc?.stderr?.write?.(`${error.message}\n`)
+            }
+            if (proc !== undefined) {
+              proc.exitCode = error.exitCode
+            }
+          })),
+        Effect.provide(platformLayer)
+      )
 
       NodeRuntime.runMain(workerProgram as EffectModule.Effect<void, unknown>)
       return

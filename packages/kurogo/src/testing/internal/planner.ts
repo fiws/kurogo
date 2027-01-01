@@ -15,6 +15,8 @@ import * as Runtime from "./runtime.ts"
 
 const RunPlanRegistry = new WeakMap<object, RunPlanInternal>()
 
+const normalizePriority = (weight: number): number => Number.isFinite(weight) ? weight : 0
+
 /** @internal */
 export const registerPlanInternal = (runPlan: object, internal: RunPlanInternal): void => {
   RunPlanRegistry.set(runPlan, internal)
@@ -56,6 +58,7 @@ export interface PrestartedWorkerPool {
   readonly workersProcScope: Scope.Closeable
   readonly authToken: string
   readonly handles: ReadonlyArray<SpawnedWorkerHandle>
+  readonly dispose: Effect.Effect<void>
   claimed: boolean
 }
 
@@ -486,7 +489,7 @@ export const flattenSpecs = (
               ? { allowZeroAssertionsReason }
               : { allowZeroAssertionsReason: undefined }),
             detectLeakedFibers: opts.detectLeakedFibers ?? cfg.detectLeakedFibers,
-            priority: opts.priority ?? cfg.priority
+            priority: opts.priority !== undefined ? normalizePriority(opts.priority) : cfg.priority
           }
         }
         const childUnits = node.children.map((child) =>
@@ -713,7 +716,7 @@ export const flattenSpecs = (
             nextCfg = { ...cfg, detectLeakedFibers: t.enabled }
             break
           case "Priority":
-            nextCfg = { ...cfg, priority: t.weight }
+            nextCfg = { ...cfg, priority: normalizePriority(t.weight) }
             break
         }
         return visit(
@@ -766,7 +769,7 @@ export const flattenSpecs = (
             ? { allowZeroAssertionsReason }
             : { allowZeroAssertionsReason: undefined }),
           detectLeakedFibers: opts?.detectLeakedFibers ?? cfg.detectLeakedFibers,
-          priority: opts?.priority ?? cfg.priority
+          priority: opts?.priority !== undefined ? normalizePriority(opts.priority) : cfg.priority
         }
 
         const coalesced = coalesceAdjacentPlayPresets(fixtures)
