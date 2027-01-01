@@ -263,33 +263,46 @@ export const globFiles = Effect.fnUntraced(function*(
     )
   )
 
-  const files: Array<string> = []
-  for (const rel of rawMatches) {
-    const abs = pathSvc.resolve(rootDir, rel)
-    const info = yield* fs.stat(abs).pipe(
-      Effect.option
-    )
-    if (Option.isSome(info) && info.value.type === "File") {
-      files.push(TestingRuntime.normalizeSlashPath(rel))
-    }
-  }
+  const checked = yield* Effect.forEach(
+    rawMatches,
+    (rel) => {
+      const abs = pathSvc.resolve(rootDir, rel)
+      return fs.stat(abs).pipe(
+        Effect.option,
+        Effect.map((info) =>
+          Option.isSome(info) && info.value.type === "File" ? TestingRuntime.normalizeSlashPath(rel) : undefined
+        )
+      )
+    },
+    { concurrency: 16 }
+  )
+  const files = checked.filter((f): f is string => f !== undefined)
   files.sort(compareLex)
   return files
 })
 
 let validationCounter = 0
+const validatedOncePaths = new Set<string>()
 
 /** @internal */
 export const validateSpecDefaultExport = Effect.fnUntraced(function*(
   absPath: string,
-  displayPath: string
+  displayPath: string,
+  reuseLoadedModules = false
 ): Effect.fn.Return<ManifestFileIssue | undefined, never, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem
-  const statOpt = yield* fs.stat(absPath).pipe(Effect.option)
-  const mtimeMs = Option.isSome(statOpt) && Option.isSome(statOpt.value.mtime)
-    ? statOpt.value.mtime.value.getTime()
-    : ++validationCounter
-  const url = CliRuntime.pathToFileUrl(absPath, `kurogo-check=${mtimeMs}-${++validationCounter}`)
+  let url: string
+  if (reuseLoadedModules && !validatedOncePaths.has(absPath)) {
+    validatedOncePaths.add(absPath)
+    url = CliRuntime.pathToFileUrl(absPath)
+  } else {
+    validatedOncePaths.add(absPath)
+    const statOpt = yield* fs.stat(absPath).pipe(Effect.option)
+    const mtimeMs = Option.isSome(statOpt) && Option.isSome(statOpt.value.mtime)
+      ? statOpt.value.mtime.value.getTime()
+      : ++validationCounter
+    url = CliRuntime.pathToFileUrl(absPath, `kurogo-check=${mtimeMs}-${++validationCounter}`)
+  }
 
   const loaded = yield* Effect.tryPromise({
     try: () => import(url) as Promise<Record<string, unknown>>,
@@ -333,7 +346,10 @@ export const validateSpecDefaultExport = Effect.fnUntraced(function*(
 export const evaluateManifest = Effect.fnUntraced(function*(
   configDir: string,
   manifest: Runner.ManifestConfig,
-  options?: { readonly validateExports?: boolean | undefined } | undefined
+  options?: {
+    readonly validateExports?: boolean | undefined
+    readonly reuseLoadedModules?: boolean | undefined
+  } | undefined
 ): Effect.fn.Return<ManifestEvaluation, CliRuntime.KurogoCliError, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
   const pathSvc = yield* Path.Path
@@ -352,14 +368,21 @@ export const evaluateManifest = Effect.fnUntraced(function*(
   const usedIds = new Set<string>()
   const entries: Array<ManifestEntry> = []
 
-  for (const rel of matchedRelPaths) {
+  const validationResults = options?.validateExports !== false
+    ? yield* Effect.forEach(
+      matchedRelPaths,
+      (rel) => validateSpecDefaultExport(pathSvc.resolve(configDir, rel), rel, options?.reuseLoadedModules === true),
+      { concurrency: 16 }
+    )
+    : undefined
+
+  for (let i = 0; i < matchedRelPaths.length; i++) {
+    const rel = matchedRelPaths[i]!
     const absPath = pathSvc.resolve(configDir, rel)
-    if (options?.validateExports !== false) {
-      const issue = yield* validateSpecDefaultExport(absPath, rel)
-      if (issue !== undefined) {
-        issues.push(issue)
-        continue
-      }
+    const issue = validationResults?.[i]
+    if (issue !== undefined) {
+      issues.push(issue)
+      continue
     }
     const importSpecifier = formatImportSpecifier(pathSvc, outDirAbs, absPath, importExtension)
     const identifier = toSpecIdentifier(importSpecifier, usedIds)

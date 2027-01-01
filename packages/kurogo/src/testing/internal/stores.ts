@@ -10,11 +10,8 @@ import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Queue from "effect/Queue"
-import * as RpcClient from "effect/rpc/RpcClient"
 import type * as RpcGroup from "effect/rpc/RpcGroup"
 import type * as RpcMessage from "effect/rpc/RpcMessage"
-import * as RpcSerialization from "effect/rpc/RpcSerialization"
-import * as RpcServer from "effect/rpc/RpcServer"
 import * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
 import * as AppServer from "../AppServer.ts"
@@ -27,6 +24,16 @@ import type * as Protocol from "./protocol.ts"
 
 const defaultCoordinatorWorkerInfo: Fixture.WorkerInfo = { index: 0, count: 1 }
 const rpcTextDecoder = new TextDecoder()
+
+// Lazy-load effect/rpc modules only when Fixture.globalRpc is used (~130ms saved on startup otherwise).
+const loadRpcModules = () =>
+  Effect.promise(() =>
+    Promise.all([
+      import("effect/rpc/RpcClient"),
+      import("effect/rpc/RpcServer"),
+      import("effect/rpc/RpcSerialization")
+    ]).then(([RpcClient, RpcServer, RpcSerialization]) => ({ RpcClient, RpcServer, RpcSerialization }))
+  )
 
 /** @internal */
 export interface TierBuildRecord {
@@ -217,6 +224,18 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
     teardownMs: number,
     fixtureId?: string | undefined
   ): Effect.fn.Return<Reporter.TestFailure | undefined> {
+    // Fast-path already-closed or empty scopes without forking a fiber or scheduling a live timeout timer.
+    const state = scope.state
+    if (state._tag === "Closed") {
+      return undefined
+    }
+    if (
+      state._tag === "Empty" ||
+      (state.finalizerKey === undefined && (state.finalizers === undefined || state.finalizers.size === 0))
+    ) {
+      yield* Scope.close(scope, exit)
+      return undefined
+    }
     const closeFiber = yield* Effect.forkDetach(Effect.exit(Scope.close(scope, exit)))
     const raceResult = yield* Effect.raceFirst(
       Effect.map(Fiber.join(closeFiber), (closeExit) => ({ _tag: "Closed" as const, closeExit })),
@@ -375,6 +394,7 @@ const makeInMemoryJsonRpcPair = Effect.fnUntraced(function*(
   scope: Scope.Scope,
   coordinatorContext: Context.Context<unknown>
 ) {
+  const { RpcClient, RpcSerialization, RpcServer } = yield* loadRpcModules()
   const c2s = yield* Queue.unbounded<readonly [clientId: number, payload: string]>()
   const s2c = yield* Queue.unbounded<readonly [clientId: number, payload: string]>()
   const disconnects = yield* Queue.unbounded<number>()
@@ -497,6 +517,7 @@ const buildGlobalFixtureEffect = (
               fixtureScope
             ).pipe(Effect.provideContext(coordinatorServices))
 
+            const { RpcClient, RpcServer } = yield* loadRpcModules()
             const coordinatorRpcEnv = Context.merge(coordinatorServices, handlersCtx)
             const { clientProtocol, serverProtocol } = yield* makeInMemoryJsonRpcPair(
               fixtureScope,
@@ -676,17 +697,23 @@ export const buildFixtureInStores = (
             const record = yield* restore(Deferred.await(existing))
             if (record.failure !== undefined) {
               if (isSharedTier) {
+                const rootFixtureId = "fixtureId" in record.failure && record.failure.fixtureId !== undefined
+                  ? record.failure.fixtureId
+                  : fixture.id
+                const blockedFailure: Reporter.TestFailure = record.failure._tag === "BlockedByFixture"
+                  ? record.failure
+                  : {
+                    _tag: "BlockedByFixture",
+                    phase: "fixture-build",
+                    fixtureId: rootFixtureId,
+                    message: `Blocked by failed ${fixture.tier} fixture "${rootFixtureId}": ${
+                      firstLineOf(record.failure.message)
+                    }`
+                  }
                 return {
                   tierContexts: emptyTierContexts,
                   appServers: [],
-                  failure: {
-                    _tag: "BlockedByFixture",
-                    phase: "fixture-build",
-                    fixtureId: fixture.id,
-                    message: `Blocked by failed ${fixture.tier} fixture "${fixture.id}": ${
-                      firstLineOf(record.failure.message)
-                    }`
-                  },
+                  failure: blockedFailure,
                   blocked: true
                 } satisfies FixtureContextResult
               }

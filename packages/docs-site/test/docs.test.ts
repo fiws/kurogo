@@ -558,245 +558,254 @@ describe("searchDocs", () => {
 })
 
 describe("buildDocsSiteData", () => {
-  it("parses README and all @effect/docgen modules with fixed source links, interactive demo TOC, and highlighted code", async () => {
-    const data = await buildDocsSiteData(repoRoot)
+  let cachedDocsData: ReturnType<typeof buildDocsSiteData> | undefined = undefined
+  const getDocsData = () => (cachedDocsData ??= buildDocsSiteData(repoRoot))
 
-    assert.strictEqual(data.packageName, "kurogo")
-    assert.isTrue(data.modules.length >= 30)
-    assert.isTrue(data.palette.length > 0)
-    assert.strictEqual(data.guide.toc[0]?.id, "interactive-demo")
-    assert.isTrue(data.searchIndex.some((item) => item.path === "/playground"))
-    assert.deepStrictEqual(
-      data.groups.map((group) => group.label),
-      ["kurogo", "kurogo/browsers", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
-    )
+  it(
+    "parses README and all @effect/docgen modules with fixed source links, interactive demo TOC, and highlighted code",
+    async () => {
+      const data = await getDocsData()
 
-    const cdpClient = data.modulesBySlug["cdp/CdpClient"]
-    assert.isDefined(cdpClient)
-    assert.strictEqual(
-      cdpClient.sourceUrl,
-      "https://github.com/fiws/kurogo/tree/main/packages/kurogo/src/cdp/CdpClient.ts"
-    )
-    const makeExport = cdpClient.categories
-      .flatMap((category) => category.exports)
-      .find((entry) => entry.name === "make")
-    assert.isDefined(makeExport)
-    assert.include(makeExport.sourceUrl ?? "", "/packages/kurogo/src/cdp/CdpClient.ts#L")
-    assert.isNotNull(makeExport.signature)
+      assert.strictEqual(data.packageName, "kurogo")
+      assert.isTrue(data.modules.length >= 30)
+      assert.isTrue(data.palette.length > 0)
+      assert.strictEqual(data.guide.toc[0]?.id, "interactive-demo")
+      assert.isTrue(data.searchIndex.some((item) => item.path === "/playground"))
+      assert.deepStrictEqual(
+        data.groups.map((group) => group.label),
+        ["kurogo", "kurogo/browsers", "kurogo/testing", "kurogo/bidi", "kurogo/cdp"]
+      )
 
-    const cdpClientInterface = cdpClient.categories
-      .flatMap((category) => category.exports)
-      .find((entry) => entry.name === "CdpClient" && entry.kind === "interface")
-    assert.isDefined(cdpClientInterface)
-    assert.strictEqual(cdpClientInterface.memberLayout, "entries")
-    assert.strictEqual(
-      codeToText(cdpClientInterface.signature!.lines),
-      "export interface CdpClient extends CdpEndpoint"
-    )
-    assert.isDefined(cdpClientInterface.rawSignature)
-    assert.deepStrictEqual(
-      cdpClientInterface.members.map((m) => [m.name, m.kind]),
-      [
-        ["sessionId", "property"],
-        ["eventsRaw", "method"],
-        ["subscribeRaw", "method"],
-        ["attach", "method"],
-        ["session", "method"]
-      ]
-    )
-    const attachMember = cdpClientInterface.members.find((m) => m.name === "attach")!
-    assert.include(attachMember.sourceUrl ?? "", "/packages/kurogo/src/cdp/CdpClient.ts#L")
-    assert.isTrue(attachMember.body.blocks.length >= 2)
-    assert.isTrue(cdpClient.toc.some((entry) => entry.id === attachMember.id && entry.depth === 4))
+      const cdpClient = data.modulesBySlug["cdp/CdpClient"]
+      assert.isDefined(cdpClient)
+      assert.strictEqual(
+        cdpClient.sourceUrl,
+        "https://github.com/fiws/kurogo/tree/main/packages/kurogo/src/cdp/CdpClient.ts"
+      )
+      const makeExport = cdpClient.categories
+        .flatMap((category) => category.exports)
+        .find((entry) => entry.name === "make")
+      assert.isDefined(makeExport)
+      assert.include(makeExport.sourceUrl ?? "", "/packages/kurogo/src/cdp/CdpClient.ts#L")
+      assert.isNotNull(makeExport.signature)
 
-    const browser = data.modulesBySlug["Browser"]
-    assert.isDefined(browser)
-    assert.isTrue(browser.categories.every((cat) => /^[A-Z]/.test(cat.name)))
-    assert.isTrue(browser.toc.some((entry) => entry.depth === 2 && entry.mono === false))
-    assert.isTrue(browser.toc.some((entry) => entry.depth === 3 && entry.mono === true))
+      const cdpClientInterface = cdpClient.categories
+        .flatMap((category) => category.exports)
+        .find((entry) => entry.name === "CdpClient" && entry.kind === "interface")
+      assert.isDefined(cdpClientInterface)
+      assert.strictEqual(cdpClientInterface.memberLayout, "entries")
+      assert.strictEqual(
+        codeToText(cdpClientInterface.signature!.lines),
+        "export interface CdpClient extends CdpEndpoint"
+      )
+      assert.isDefined(cdpClientInterface.rawSignature)
+      assert.deepStrictEqual(
+        cdpClientInterface.members.map((m) => [m.name, m.kind]),
+        [
+          ["sessionId", "property"],
+          ["eventsRaw", "method"],
+          ["subscribeRaw", "method"],
+          ["attach", "method"],
+          ["session", "method"]
+        ]
+      )
+      const attachMember = cdpClientInterface.members.find((m) => m.name === "attach")!
+      assert.include(attachMember.sourceUrl ?? "", "/packages/kurogo/src/cdp/CdpClient.ts#L")
+      assert.isTrue(attachMember.body.blocks.length >= 2)
+      assert.isTrue(cdpClient.toc.some((entry) => entry.id === attachMember.id && entry.depth === 4))
 
-    const sessions = browser.categories
-      .flatMap((category) => category.exports)
-      .find((entry) => entry.name === "Sessions" && entry.kind === "interface")
-    assert.isDefined(sessions)
-    assert.strictEqual(sessions.memberLayout, "entries")
-    assert.deepStrictEqual(
-      sessions.members.map((m) => m.name),
-      ["context", "page", "invalidate"]
-    )
-    const sessionPage = sessions.members.find((m) => m.name === "page")!
-    assert.include(codeToText(sessionPage.signature!.lines), "page(name: K)")
-    assert.include(JSON.stringify(sessionPage.body), "/modules/Page#page-interface")
+      const browser = data.modulesBySlug["Browser"]
+      assert.isDefined(browser)
+      assert.isTrue(browser.categories.every((cat) => /^[A-Z]/.test(cat.name)))
+      assert.isTrue(browser.toc.some((entry) => entry.depth === 2 && entry.mono === false))
+      assert.isTrue(browser.toc.some((entry) => entry.depth === 3 && entry.mono === true))
 
-    const browserContext = data.modulesBySlug["BrowserContext"]!
-    const contextOptions = browserContext.categories
-      .flatMap((category) => category.exports)
-      .find((entry) => entry.name === "ContextOptions" && entry.kind === "interface")
-    assert.isDefined(contextOptions)
-    assert.strictEqual(contextOptions.memberLayout, "properties")
-    assert.isTrue(contextOptions.members.length >= 15)
-    const contextOptionIds = new Set(contextOptions.members.map((m) => m.id))
-    assert.isFalse(browserContext.toc.some((entry) => contextOptionIds.has(entry.id)))
+      const sessions = browser.categories
+        .flatMap((category) => category.exports)
+        .find((entry) => entry.name === "Sessions" && entry.kind === "interface")
+      assert.isDefined(sessions)
+      assert.strictEqual(sessions.memberLayout, "entries")
+      assert.deepStrictEqual(
+        sessions.members.map((m) => m.name),
+        ["context", "page", "invalidate"]
+      )
+      const sessionPage = sessions.members.find((m) => m.name === "page")!
+      assert.include(codeToText(sessionPage.signature!.lines), "page(name: K)")
+      assert.include(JSON.stringify(sessionPage.body), "/modules/Page#page-interface")
 
-    const contextInfo = browserContext.categories
-      .flatMap((category) => category.exports)
-      .find((entry) => entry.name === "ContextInfo" && entry.kind === "interface")
-    assert.isDefined(contextInfo)
-    assert.strictEqual(contextInfo.members.length, 0)
+      const browserContext = data.modulesBySlug["BrowserContext"]!
+      const contextOptions = browserContext.categories
+        .flatMap((category) => category.exports)
+        .find((entry) => entry.name === "ContextOptions" && entry.kind === "interface")
+      assert.isDefined(contextOptions)
+      assert.strictEqual(contextOptions.memberLayout, "properties")
+      assert.isTrue(contextOptions.members.length >= 15)
+      const contextOptionIds = new Set(contextOptions.members.map((m) => m.id))
+      assert.isFalse(browserContext.toc.some((entry) => contextOptionIds.has(entry.id)))
 
-    const play = data.modulesBySlug["testing/Play"]!
-    const playInterface = play.categories
-      .flatMap((category) => category.exports)
-      .find((entry) => entry.name === "Play" && entry.kind === "interface")
-    assert.isDefined(playInterface)
-    assert.strictEqual(playInterface.memberLayout, "entries")
-    const withClock = playInterface.members.find((m) => m.name === "withClock")!
-    assert.strictEqual(withClock.kind, "method")
-    assert.strictEqual(codeToText(withClock.signature!.lines).match(/withClock</g)?.length, 2)
+      const contextInfo = browserContext.categories
+        .flatMap((category) => category.exports)
+        .find((entry) => entry.name === "ContextInfo" && entry.kind === "interface")
+      assert.isDefined(contextInfo)
+      assert.strictEqual(contextInfo.members.length, 0)
 
-    const playExpect = play.categories
-      .flatMap((category) => category.exports)
-      .find((entry) => entry.name === "PlayExpect" && entry.kind === "interface")
-    assert.isDefined(playExpect)
-    assert.strictEqual(playExpect.members[0]?.kind, "call")
+      const play = data.modulesBySlug["testing/Play"]!
+      const playInterface = play.categories
+        .flatMap((category) => category.exports)
+        .find((entry) => entry.name === "Play" && entry.kind === "interface")
+      assert.isDefined(playInterface)
+      assert.strictEqual(playInterface.memberLayout, "entries")
+      const withClock = playInterface.members.find((m) => m.name === "withClock")!
+      assert.strictEqual(withClock.kind, "method")
+      assert.strictEqual(codeToText(withClock.signature!.lines).match(/withClock</g)?.length, 2)
 
-    const searchSendRaw = searchDocs(data.searchIndex, "sendRaw")
-    assert.isTrue(searchSendRaw.some((item) => item.title === "BidiClient.sendRaw" && item.kind === "member"))
-    const searchFulfill = searchDocs(data.searchIndex, "fulfillJson")
-    assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
+      const playExpect = play.categories
+        .flatMap((category) => category.exports)
+        .find((entry) => entry.name === "PlayExpect" && entry.kind === "interface")
+      assert.isDefined(playExpect)
+      assert.strictEqual(playExpect.members[0]?.kind, "call")
 
-    assert.strictEqual(data.testRunner.title, "Test Runner (kurogo/testing)")
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "writing-tests"))
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "browsers-and-app-servers"))
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "setup-cleanup-and-fixtures"))
-    assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "configuration-and-cli"))
-    assert.isTrue(data.testRunner.codeBlocks.length >= 6)
+      const searchSendRaw = searchDocs(data.searchIndex, "sendRaw")
+      assert.isTrue(searchSendRaw.some((item) => item.title === "BidiClient.sendRaw" && item.kind === "member"))
+      const searchFulfill = searchDocs(data.searchIndex, "fulfillJson")
+      assert.strictEqual(searchFulfill[0]?.title, "PlayNetwork.fulfillJson")
 
-    const searchTestRunner = searchDocs(data.searchIndex, "test runner")
-    assert.isTrue(searchTestRunner.some((item) => item.path === "/test-runner"))
-    const searchRunnerModule = searchDocs(data.searchIndex, "Runner")
-    assert.isTrue(searchRunnerModule.some((item) => item.path === "/modules/testing/Runner"))
+      assert.strictEqual(data.testRunner.title, "Test Runner (kurogo/testing)")
+      assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "writing-tests"))
+      assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "browsers-and-app-servers"))
+      assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "setup-cleanup-and-fixtures"))
+      assert.isTrue(data.testRunner.toc.some((entry) => entry.id === "configuration-and-cli"))
+      assert.isTrue(data.testRunner.codeBlocks.length >= 6)
 
-    const runnerMod = data.modulesBySlug["testing/Runner"]
-    assert.isDefined(runnerMod)
-    assert.isTrue(runnerMod.overviewCodeBlocks.length >= 1)
+      const searchTestRunner = searchDocs(data.searchIndex, "test runner")
+      assert.isTrue(searchTestRunner.some((item) => item.path === "/test-runner"))
+      const searchRunnerModule = searchDocs(data.searchIndex, "Runner")
+      assert.isTrue(searchRunnerModule.some((item) => item.path === "/modules/testing/Runner"))
 
-    // Schema.Error, Schema.TaggedError, and Context.Service classes expose structured fields/methods
-    const browserErrorMod = data.modulesBySlug["BrowserError"]!
-    const browserErrorExports = browserErrorMod.categories.flatMap((c) => c.exports)
-    const browserErrorClass = browserErrorExports.find((e) => e.name === "BrowserError" && e.kind === "class")!
-    assert.strictEqual(browserErrorClass.memberLayout, "properties")
-    assert.isNull(browserErrorClass.rawSignature)
-    assert.deepStrictEqual(
-      browserErrorClass.members.map((m) => [m.name, m.optional === true, codeToText(m.signature!.lines)]),
-      [
-        ["_tag", false, "\"BrowserError\""],
-        ["reason", false, "BrowserErrorReason"],
-        ["cause", false, "BrowserErrorReason"],
-        ["message", false, "string"]
-      ]
-    )
-    assert.isTrue(browserErrorClass.members.every((m) => m.sourceUrl?.includes("/src/BrowserError.ts#L")))
+      const runnerMod = data.modulesBySlug["testing/Runner"]
+      assert.isDefined(runnerMod)
+      assert.isTrue(runnerMod.overviewCodeBlocks.length >= 1)
 
-    const timeoutErrorClass = browserErrorExports.find((e) => e.name === "TimeoutError" && e.kind === "class")!
-    assert.strictEqual(timeoutErrorClass.memberLayout, "properties")
-    assert.deepStrictEqual(
-      timeoutErrorClass.members.map((m) => [m.name, m.optional === true, codeToText(m.signature!.lines)]),
-      [
-        ["_tag", false, "\"TimeoutError\""],
-        ["operation", false, "string"],
-        ["selector", true, "string"],
-        ["duration", true, "string"],
-        ["description", true, "string"],
-        ["cause", true, "unknown"],
-        ["message", false, "string"]
-      ]
-    )
-    assert.isTrue(timeoutErrorClass.members.find((m) => m.name === "operation")!.body.blocks.length > 0)
+      // Schema.Error, Schema.TaggedError, and Context.Service classes expose structured fields/methods
+      const browserErrorMod = data.modulesBySlug["BrowserError"]!
+      const browserErrorExports = browserErrorMod.categories.flatMap((c) => c.exports)
+      const browserErrorClass = browserErrorExports.find((e) => e.name === "BrowserError" && e.kind === "class")!
+      assert.strictEqual(browserErrorClass.memberLayout, "properties")
+      assert.isNull(browserErrorClass.rawSignature)
+      assert.deepStrictEqual(
+        browserErrorClass.members.map((m) => [m.name, m.optional === true, codeToText(m.signature!.lines)]),
+        [
+          ["_tag", false, "\"BrowserError\""],
+          ["reason", false, "BrowserErrorReason"],
+          ["cause", false, "BrowserErrorReason"],
+          ["message", false, "string"]
+        ]
+      )
+      assert.isTrue(browserErrorClass.members.every((m) => m.sourceUrl?.includes("/src/BrowserError.ts#L")))
 
-    const protocolErrorClass = browserErrorExports.find((e) => e.name === "ProtocolError" && e.kind === "class")!
-    assert.strictEqual(
-      codeToText(protocolErrorClass.members.find((m) => m.name === "code")!.signature!.lines),
-      "string | number"
-    )
+      const timeoutErrorClass = browserErrorExports.find((e) => e.name === "TimeoutError" && e.kind === "class")!
+      assert.strictEqual(timeoutErrorClass.memberLayout, "properties")
+      assert.deepStrictEqual(
+        timeoutErrorClass.members.map((m) => [m.name, m.optional === true, codeToText(m.signature!.lines)]),
+        [
+          ["_tag", false, "\"TimeoutError\""],
+          ["operation", false, "string"],
+          ["selector", true, "string"],
+          ["duration", true, "string"],
+          ["description", true, "string"],
+          ["cause", true, "unknown"],
+          ["message", false, "string"]
+        ]
+      )
+      assert.isTrue(timeoutErrorClass.members.find((m) => m.name === "operation")!.body.blocks.length > 0)
 
-    const closedErrorClass = browserErrorExports.find((e) => e.name === "ClosedError" && e.kind === "class")!
-    assert.strictEqual(
-      codeToText(closedErrorClass.members.find((m) => m.name === "target")!.signature!.lines),
-      "\"browser\" | \"context\" | \"page\" | \"frame\""
-    )
+      const protocolErrorClass = browserErrorExports.find((e) => e.name === "ProtocolError" && e.kind === "class")!
+      assert.strictEqual(
+        codeToText(protocolErrorClass.members.find((m) => m.name === "code")!.signature!.lines),
+        "string | number"
+      )
 
-    const cdpErrorClass = data.modulesBySlug["cdp/CdpError"]!.categories
-      .flatMap((c) => c.exports)
-      .find((e) => e.name === "CdpError" && e.kind === "class")!
-    assert.deepStrictEqual(cdpErrorClass.members.map((m) => m.name), ["_tag", "reason", "cause", "message"])
+      const closedErrorClass = browserErrorExports.find((e) => e.name === "ClosedError" && e.kind === "class")!
+      assert.strictEqual(
+        codeToText(closedErrorClass.members.find((m) => m.name === "target")!.signature!.lines),
+        "\"browser\" | \"context\" | \"page\" | \"frame\""
+      )
 
-    const bidiErrorClass = data.modulesBySlug["bidi/BidiError"]!.categories
-      .flatMap((c) => c.exports)
-      .find((e) => e.name === "BidiError" && e.kind === "class")!
-    assert.deepStrictEqual(bidiErrorClass.members.map((m) => m.name), ["_tag", "reason", "cause", "message"])
+      const cdpErrorClass = data.modulesBySlug["cdp/CdpError"]!.categories
+        .flatMap((c) => c.exports)
+        .find((e) => e.name === "CdpError" && e.kind === "class")!
+      assert.deepStrictEqual(cdpErrorClass.members.map((m) => m.name), ["_tag", "reason", "cause", "message"])
 
-    const appServerExports = data.modulesBySlug["testing/AppServer"]!.categories.flatMap((c) => c.exports)
-    const startupErrorClass = appServerExports.find((e) => e.name === "ServerStartupError" && e.kind === "class")!
-    assert.deepStrictEqual(
-      startupErrorClass.members.map((m) => m.name),
-      ["_tag", "id", "reason", "exitCode", "logs", "cause", "message"]
-    )
-    const appServerClass = appServerExports.find((e) => e.name === "AppServer" && e.kind === "class")!
-    assert.deepStrictEqual(appServerClass.members.map((m) => m.name), ["url", "recentLogs", "awaitCrash"])
+      const bidiErrorClass = data.modulesBySlug["bidi/BidiError"]!.categories
+        .flatMap((c) => c.exports)
+        .find((e) => e.name === "BidiError" && e.kind === "class")!
+      assert.deepStrictEqual(bidiErrorClass.members.map((m) => m.name), ["_tag", "reason", "cause", "message"])
 
-    const playErrorClass = play.categories
-      .flatMap((c) => c.exports)
-      .find((e) => e.name === "PlayError" && e.kind === "class")!
-    assert.strictEqual(
-      codeToText(playErrorClass.members.find((m) => m.name === "pageUrl")!.signature!.lines),
-      "Option.Option<string>"
-    )
-    assert.strictEqual(
-      codeToText(playErrorClass.members.find((m) => m.name === "transcript")!.signature!.lines),
-      "ReadonlyArray<StepRecord>"
-    )
+      const appServerExports = data.modulesBySlug["testing/AppServer"]!.categories.flatMap((c) => c.exports)
+      const startupErrorClass = appServerExports.find((e) => e.name === "ServerStartupError" && e.kind === "class")!
+      assert.deepStrictEqual(
+        startupErrorClass.members.map((m) => m.name),
+        ["_tag", "id", "reason", "exitCode", "logs", "cause", "message"]
+      )
+      const appServerClass = appServerExports.find((e) => e.name === "AppServer" && e.kind === "class")!
+      assert.deepStrictEqual(appServerClass.members.map((m) => m.name), ["url", "recentLogs", "awaitCrash"])
 
-    const assertionErrorClass = data.modulesBySlug["testing/Expect"]!.categories
-      .flatMap((c) => c.exports)
-      .find((e) => e.name === "AssertionError" && e.kind === "class")!
-    assert.deepStrictEqual(
-      assertionErrorClass.members.map((m) => m.name),
-      ["_tag", "assertion", "expected", "actual", "selector", "description", "duration", "cause", "message"]
-    )
+      const playErrorClass = play.categories
+        .flatMap((c) => c.exports)
+        .find((e) => e.name === "PlayError" && e.kind === "class")!
+      assert.strictEqual(
+        codeToText(playErrorClass.members.find((m) => m.name === "pageUrl")!.signature!.lines),
+        "Option.Option<string>"
+      )
+      assert.strictEqual(
+        codeToText(playErrorClass.members.find((m) => m.name === "transcript")!.signature!.lines),
+        "ReadonlyArray<StepRecord>"
+      )
 
-    const testReporterClass = data.modulesBySlug["testing/Reporter"]!.categories
-      .flatMap((c) => c.exports)
-      .find((e) => e.name === "TestReporter" && e.kind === "class")!
-    assert.strictEqual(testReporterClass.memberLayout, "entries")
-    assert.deepStrictEqual(testReporterClass.members.map((m) => [m.name, m.kind]), [
-      ["onEvent", "method"],
-      ["onArtifact", "property"]
-    ])
+      const assertionErrorClass = data.modulesBySlug["testing/Expect"]!.categories
+        .flatMap((c) => c.exports)
+        .find((e) => e.name === "AssertionError" && e.kind === "class")!
+      assert.deepStrictEqual(
+        assertionErrorClass.members.map((m) => m.name),
+        ["_tag", "assertion", "expected", "actual", "selector", "description", "duration", "cause", "message"]
+      )
 
-    assert.isTrue(
-      searchDocs(data.searchIndex, "TimeoutError.operation").some((i) => i.title === "TimeoutError.operation")
-    )
-    assert.isTrue(searchDocs(data.searchIndex, "TestReporter.onEvent").some((i) => i.title === "TestReporter.onEvent"))
+      const testReporterClass = data.modulesBySlug["testing/Reporter"]!.categories
+        .flatMap((c) => c.exports)
+        .find((e) => e.name === "TestReporter" && e.kind === "class")!
+      assert.strictEqual(testReporterClass.memberLayout, "entries")
+      assert.deepStrictEqual(testReporterClass.members.map((m) => [m.name, m.kind]), [
+        ["onEvent", "method"],
+        ["onArtifact", "property"]
+      ])
 
-    assert.strictEqual(data.troubleshooting.title, "CI & Troubleshooting")
-    assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "linux-container-sandbox-flags"))
-    assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "github-actions-ci"))
-    assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "docker-and-linux-shared-libraries"))
-    assert.isTrue(data.troubleshooting.codeBlocks.length >= 5)
+      assert.isTrue(
+        searchDocs(data.searchIndex, "TimeoutError.operation").some((i) => i.title === "TimeoutError.operation")
+      )
+      assert.isTrue(
+        searchDocs(data.searchIndex, "TestReporter.onEvent").some((i) => i.title === "TestReporter.onEvent")
+      )
 
-    const searchTroubleshooting = searchDocs(data.searchIndex, "troubleshooting")
-    assert.isTrue(searchTroubleshooting.some((item) => item.path === "/troubleshooting"))
-    const searchDocker = searchDocs(data.searchIndex, "docker")
-    assert.isTrue(searchDocker.some((item) => item.path === "/troubleshooting"))
-    const searchSandbox = searchDocs(data.searchIndex, "no-sandbox")
-    assert.isTrue(searchSandbox.some((item) => item.path === "/troubleshooting"))
+      assert.strictEqual(data.troubleshooting.title, "CI & Troubleshooting")
+      assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "linux-container-sandbox-flags"))
+      assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "github-actions-ci"))
+      assert.isTrue(data.troubleshooting.toc.some((entry) => entry.id === "docker-and-linux-shared-libraries"))
+      assert.isTrue(data.troubleshooting.codeBlocks.length >= 5)
 
-    const guideJson = JSON.stringify(data.guide.document)
-    assert.include(guideJson, "\"url\":\"/test-runner\"")
-    assert.include(guideJson, "\"url\":\"/troubleshooting\"")
-    assert.notInclude(guideJson, "https://fiws.github.io/kurogo")
-  })
+      const searchTroubleshooting = searchDocs(data.searchIndex, "troubleshooting")
+      assert.isTrue(searchTroubleshooting.some((item) => item.path === "/troubleshooting"))
+      const searchDocker = searchDocs(data.searchIndex, "docker")
+      assert.isTrue(searchDocker.some((item) => item.path === "/troubleshooting"))
+      const searchSandbox = searchDocs(data.searchIndex, "no-sandbox")
+      assert.isTrue(searchSandbox.some((item) => item.path === "/troubleshooting"))
+
+      const guideJson = JSON.stringify(data.guide.document)
+      assert.include(guideJson, "\"url\":\"/test-runner\"")
+      assert.include(guideJson, "\"url\":\"/troubleshooting\"")
+      assert.notInclude(guideJson, "https://fiws.github.io/kurogo")
+    },
+    30_000
+  )
 
   it("keeps root README.md and packages/kurogo/README.md in sync", () => {
     const rootReadme = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8")
@@ -808,7 +817,7 @@ describe("buildDocsSiteData", () => {
   })
 
   it("parses link preview targets and resolves module, export, and member docs", async () => {
-    const data = await buildDocsSiteData(repoRoot)
+    const data = await getDocsData()
 
     assert.deepStrictEqual(
       parsePreviewTarget("/modules/BrowserContext#browsercontext-interface", "Browser"),
@@ -928,5 +937,5 @@ describe("buildDocsSiteData", () => {
     assert.include(locatorOverviewJson, "\"url\":\"/modules/BrowserError#strictmodeerror-class\"")
     const locatorExportsJson = JSON.stringify(data.modulesBySlug["Locator"]!.categories)
     assert.include(locatorExportsJson, "\"url\":\"/modules/Frame#frameops-frame\"")
-  })
+  }, 30_000)
 })

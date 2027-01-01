@@ -15,15 +15,13 @@ import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Queue from "effect/Queue"
-import * as RpcClient from "effect/rpc/RpcClient"
-import * as RpcClientError from "effect/rpc/RpcClientError"
 import type * as RpcMessage from "effect/rpc/RpcMessage"
-import * as RpcSerialization from "effect/rpc/RpcSerialization"
-import * as RpcServer from "effect/rpc/RpcServer"
+import type * as RpcSerialization from "effect/rpc/RpcSerialization"
 import * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import type * as Socket from "effect/socket/Socket"
+import type * as SocketServer from "effect/socket/SocketServer"
 import * as Stream from "effect/Stream"
 import * as Fixture from "../Fixture.ts"
 import type * as Reporter from "../Reporter.ts"
@@ -40,6 +38,22 @@ const WORKER_BOOT_TIMEOUT_MS = 30_000
 const WORKER_CRASH_EXIT_GRACE_MS = 300
 const defaultCoordinatorWorkerInfo: Fixture.WorkerInfo = { index: 0, count: 1 }
 const rpcTextDecoder = new TextDecoder()
+
+// Lazy-load effect/rpc modules only when Fixture.globalRpc is actually used.
+const loadCoordinatorRpcModules = () =>
+  Effect.promise(() =>
+    Promise.all([
+      import("effect/rpc/RpcClient"),
+      import("effect/rpc/RpcClientError"),
+      import("effect/rpc/RpcSerialization"),
+      import("effect/rpc/RpcServer")
+    ]).then(([RpcClient, RpcClientError, RpcSerialization, RpcServer]) => ({
+      RpcClient,
+      RpcClientError,
+      RpcSerialization,
+      RpcServer
+    }))
+  )
 
 const firstLineOf = (message: string): string => {
   for (const line of message.split("\n")) {
@@ -184,6 +198,97 @@ const makeRealWorkerSpawner = (
       kill: Scope.close(procScope, Exit.void).pipe(Effect.ignore)
     } satisfies Planner.SpawnedWorkerHandle
   })
+
+/**
+ * Pure-Effect helper that opens the coordinator loopback TCP listener and
+ * spawns worker processes inside Effect `Scope`s so CLI config/spec loading
+ * overlaps with worker startup. Unclaimed pools are closed automatically when
+ * the caller's `Scope` exits.
+ *
+ * @internal
+ */
+export const prestartWorkerPool = Effect.fnUntraced(function*(options: {
+  readonly workerEntry: Runner.WorkerEntry
+  readonly cwd: string | undefined
+  readonly workerCount: number
+}): Effect.fn.Return<
+  Planner.PrestartedWorkerPool | undefined,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
+> {
+  const callerScope = yield* Effect.scope
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const transport = Protocol.loadNodeSocketTransport()
+  const serverScope = Scope.makeUnsafe()
+  const workersProcScope = Scope.makeUnsafe()
+
+  const listenResult = yield* Effect.result(
+    transport.listen.pipe(Effect.provideService(Scope.Scope, serverScope))
+  )
+  if (listenResult._tag === "Failure") {
+    yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore)
+    yield* Scope.close(workersProcScope, Exit.void).pipe(Effect.ignore)
+    return undefined
+  }
+
+  const { port, server } = listenResult.success
+  const authToken = Protocol.generateAuthToken()
+  const compileCacheDir = yield* prepareWorkerCompileCache
+  const workerSpawner = makeRealWorkerSpawner(options.workerEntry, spawner, options.cwd, compileCacheDir)
+
+  const spawnResults = yield* Effect.forEach(
+    Array.from({ length: options.workerCount }, (_, idx) => idx),
+    (idx) =>
+      Effect.result(
+        workerSpawner(
+          {
+            port,
+            token: authToken,
+            workerId: idx + 1,
+            workerIndex: idx,
+            workerCount: options.workerCount
+          },
+          transport
+        ).pipe(Effect.provideService(Scope.Scope, workersProcScope))
+      ),
+    { concurrency: "unbounded" }
+  )
+
+  const handles: Array<Planner.SpawnedWorkerHandle> = []
+  for (const res of spawnResults) {
+    if (res._tag === "Failure") {
+      yield* Scope.close(workersProcScope, Exit.void).pipe(Effect.ignore)
+      yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore)
+      return undefined
+    }
+    handles.push(res.success)
+  }
+
+  const dispose: Effect.Effect<void> = Effect.suspend(() => {
+    if (pool.claimed) return Effect.void
+    pool.claimed = true
+    return Scope.close(workersProcScope, Exit.void).pipe(
+      Effect.andThen(Scope.close(serverScope, Exit.void)),
+      Effect.ignore
+    )
+  })
+
+  const pool: Planner.PrestartedWorkerPool = {
+    workerCount: options.workerCount,
+    port,
+    server,
+    serverScope,
+    workersProcScope,
+    authToken,
+    handles,
+    dispose,
+    claimed: false
+  }
+
+  yield* Scope.addFinalizer(callerScope, dispose)
+
+  return pool
+})
 
 /**
  * Runs a compiled `PlannedRun` across multiple worker processes (or in-memory
@@ -371,22 +476,44 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
     workerSpawner = makeRealWorkerSpawner(options.workerEntry, spawnerOpt.value, options.cwd, compileCacheDir)
   }
 
+  const prestartedCandidate = options._workerTransport === undefined &&
+      options._workerSpawner === undefined
+    ? options._prestartedWorkers
+    : undefined
+  const prestartedPool = prestartedCandidate !== undefined &&
+      !prestartedCandidate.claimed &&
+      prestartedCandidate.workerCount === actualWorkers
+    ? (prestartedCandidate.claimed = true, prestartedCandidate)
+    : undefined
+  if (prestartedPool === undefined && options._prestartedWorkers !== undefined) {
+    yield* options._prestartedWorkers.dispose
+  }
+
   const transport = options._workerTransport ?? Protocol.loadNodeSocketTransport()
-  const serverScope = Scope.makeUnsafe()
-  const listenResult = yield* Effect.result(
-    transport.listen.pipe(Effect.provideService(Scope.Scope, serverScope))
-  )
-  if (listenResult._tag === "Failure") {
-    yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore)
-    preRunFailures.push({
-      _tag: "PreRunViolation",
-      phase: "pre-run",
-      message: listenResult.failure.message
-    })
-    yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests, ...seedMeta })
-    const report = assembleReport()
-    yield* emit({ _tag: "RunFinished", report })
-    return report
+  const serverScope = prestartedPool !== undefined ? prestartedPool.serverScope : Scope.makeUnsafe()
+  let port: number
+  let server: SocketServer.SocketServer["Service"]
+  if (prestartedPool !== undefined) {
+    port = prestartedPool.port
+    server = prestartedPool.server
+  } else {
+    const listenResult = yield* Effect.result(
+      transport.listen.pipe(Effect.provideService(Scope.Scope, serverScope))
+    )
+    if (listenResult._tag === "Failure") {
+      yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore)
+      preRunFailures.push({
+        _tag: "PreRunViolation",
+        phase: "pre-run",
+        message: listenResult.failure.message
+      })
+      yield* emit({ _tag: "RunStarted", totalTests: plannedRun.totalTests, ...seedMeta })
+      const report = assembleReport()
+      yield* emit({ _tag: "RunFinished", report })
+      return report
+    }
+    port = listenResult.success.port
+    server = listenResult.success.server
   }
 
   yield* emit({
@@ -400,9 +527,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   for (const planned of schedule.skippedOrInvalidTests) {
     yield* emitSkippedOrConflict(planned)
   }
-
-  const { port, server } = listenResult.success
-  const authToken = Protocol.generateAuthToken()
+  const authToken = prestartedPool !== undefined ? prestartedPool.authToken : Protocol.generateAuthToken()
   const planFingerprint = Protocol.computePlanFingerprint(plannedRun.plannedTests)
   const serializedOptions = Protocol.serializeRunOptions(options)
 
@@ -472,6 +597,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
     readonly sendSafe: (msg: Protocol.CoordinatorToWorker) => Effect.Effect<boolean>
     readonly handle: Planner.SpawnedWorkerHandle
     readonly shutdownAckDeferred: Deferred.Deferred<void>
+    pendingWorkRequests: number
     shutdownAcked: boolean
     alive: boolean
   }
@@ -484,7 +610,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
     connected: boolean
   }
 
-  const workersProcScope = Scope.makeUnsafe()
+  const workersProcScope = prestartedPool !== undefined ? prestartedPool.workersProcScope : Scope.makeUnsafe()
   const globalBuildScope = Scope.makeUnsafe()
   const lifecycleScope = Scope.makeUnsafe()
   const pendingSpawns = new Map<number, PendingWorkerSpawn>()
@@ -517,6 +643,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
     readonly activeServerClientsByWorker: Map<number, Set<number>>
     readonly parsersByServerClient: Map<number, RpcSerialization.Parser>
     readonly localReceivers: Map<number, LocalRpcReceiver>
+    readonly makeParser: () => RpcSerialization.Parser
   }
 
   const rpcEndpoints = new Map<string, CoordinatorRpcEndpoint>()
@@ -610,6 +737,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             }
             if (built._tag === "Rpc" && globalKind._tag === "Rpc") {
               return Effect.gen(function*() {
+                const { RpcClient, RpcClientError, RpcSerialization } = yield* loadCoordinatorRpcModules()
                 const endpoint = rpcEndpoints.get(built.endpointKey)
                 if (endpoint === undefined) {
                   return yield* Effect.fail(new Error(`Coordinator RPC endpoint "${built.endpointKey}" not found`))
@@ -813,6 +941,12 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             > {
               const depRes = yield* buildGlobalOnCoordinator(depKey, depAmbient, nextActive)
               if (depRes.built._tag === "Failed") {
+                if (depRes.built.failure._tag === "BlockedByFixture") {
+                  return {
+                    _tag: "Failed" as const,
+                    failure: depRes.built.failure
+                  }
+                }
                 const depFixtureId = indexed.globalFixturesByKey.get(depKey)?.fixture.id ?? depKey
                 return {
                   _tag: "Failed" as const,
@@ -914,6 +1048,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                   })
                 case "Rpc":
                   return Effect.gen(function*() {
+                    const { RpcSerialization, RpcServer } = yield* loadCoordinatorRpcModules()
                     const handlersCtx = yield* Layer.buildWithMemoMap(
                       globalKind.handlers,
                       Stores.makeBuildMemoMapForStore(store),
@@ -954,7 +1089,8 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                           localChannelToServerClientId,
                           activeServerClientsByWorker,
                           parsersByServerClient,
-                          localReceivers
+                          localReceivers,
+                          makeParser: () => serialization.makeUnsafe()
                         })
 
                         return {
@@ -1183,6 +1319,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       case "Failed": {
         if (!entry.firstFailureClaimed) {
           entry.firstFailureClaimed = true
+          return { _tag: "Failed", failure: built.failure, blocked: true }
+        }
+        if (built.failure._tag === "BlockedByFixture") {
           return { _tag: "Failed", failure: built.failure, blocked: true }
         }
         const desc = indexed.globalFixturesByKey.get(fixtureKey)
@@ -1426,10 +1565,16 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
 
   let nextReplacementUnitId = schedule.allUnits.length + 1000
   const pendingUnits: Array<QueuedWorkItem> = []
-  const idleWorkers: Array<WorkerSession> = []
-  const inFlightUnitByWorker = new Map<number, InFlightUnit>()
+  const readyWorkers: Array<WorkerSession> = []
+  const inFlightUnitsByWorker = new Map<number, Map<number, InFlightUnit>>()
   const pinnedWorkerByGroup = new Map<string, number>()
   const unitPreStartCrashCounts = new Map<string, number>()
+
+  const totalInFlightUnits = (): number => {
+    let count = 0
+    for (const m of inFlightUnitsByWorker.values()) count += m.size
+    return count
+  }
 
   const resolveBatchIfDone = (batch: BatchTracker): Effect.Effect<void> =>
     batch.remainingUnits <= 0
@@ -1555,26 +1700,51 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   }
 
   const dispatchWork = Effect.fnUntraced(function*() {
-    let idx = 0
-    while (idx < idleWorkers.length && pendingUnits.length > 0) {
+    while (readyWorkers.length > 0 && pendingUnits.length > 0) {
       if (shuttingDown || bailed) break
-      const session = idleWorkers[idx]!
-      if (!session.alive) {
-        idleWorkers.splice(idx, 1)
-        continue
+      // Drop dead or satisfied worker entries first
+      for (let i = readyWorkers.length - 1; i >= 0; i--) {
+        const s = readyWorkers[i]!
+        if (!s.alive || s.pendingWorkRequests <= 0) {
+          readyWorkers.splice(i, 1)
+        }
       }
-      const unitIdx = findNextUnitIndexForWorker(session.workerId)
-      if (unitIdx === -1) {
-        // This worker cannot take any pinned units currently queued; check next idle worker
-        idx += 1
-        continue
+      // Prefer the eligible ready worker with the fewest currently in-flight units
+      // (breaking ties by queue order) so top-priority units fan out across all workers
+      // before any worker receives a second pipelined unit.
+      let chosenIdx = -1
+      let chosenUnitIdx = -1
+      let chosenInFlight = Number.POSITIVE_INFINITY
+      for (let i = 0; i < readyWorkers.length; i++) {
+        const candidate = readyWorkers[i]!
+        const inFlight = inFlightUnitsByWorker.get(candidate.workerId)?.size ?? 0
+        if (inFlight >= chosenInFlight) continue
+        const uIdx = findNextUnitIndexForWorker(candidate.workerId)
+        if (uIdx !== -1) {
+          chosenIdx = i
+          chosenUnitIdx = uIdx
+          chosenInFlight = inFlight
+          if (inFlight === 0) break
+        }
       }
-      idleWorkers.splice(idx, 1)
+      if (chosenIdx === -1) break
+      const session = readyWorkers.splice(chosenIdx, 1)[0]!
+      const unitIdx = chosenUnitIdx
+      session.pendingWorkRequests -= 1
+      if (session.pendingWorkRequests > 0) {
+        // Rotate to the back for round-robin tie-breaking among equal in-flight counts
+        readyWorkers.push(session)
+      }
       const queued = pendingUnits.splice(unitIdx, 1)[0]!
       if (queued.unit.pinnedGroupKey !== undefined) {
         pinnedWorkerByGroup.set(queued.unit.pinnedGroupKey, session.workerId)
       }
-      inFlightUnitByWorker.set(session.workerId, {
+      let workerUnits = inFlightUnitsByWorker.get(session.workerId)
+      if (workerUnits === undefined) {
+        workerUnits = new Map()
+        inFlightUnitsByWorker.set(session.workerId, workerUnits)
+      }
+      workerUnits.set(queued.unit.unitId, {
         unit: queued.unit,
         batch: queued.batch,
         startedTests: new Set()
@@ -1587,9 +1757,11 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       })
       if (!sent) {
         // Guard against double-requeue: only restore if handleWorkerCrash has not already handled this unit
-        const currentInFlight = inFlightUnitByWorker.get(session.workerId)
+        const map = inFlightUnitsByWorker.get(session.workerId)
+        const currentInFlight = map?.get(queued.unit.unitId)
         if (currentInFlight !== undefined && currentInFlight.unit === queued.unit) {
-          inFlightUnitByWorker.delete(session.workerId)
+          map!.delete(queued.unit.unitId)
+          if (map!.size === 0) inFlightUnitsByWorker.delete(session.workerId)
           pendingUnits.unshift(queued)
         }
         if (!hasLiveOrPendingWorkers() && pendingUnits.length > 0) {
@@ -1601,7 +1773,12 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
 
   const spawnWorker = (workerIndex: number, isRespawn = false): Effect.Effect<PendingWorkerSpawn, Error> =>
     Effect.gen(function*() {
-      const workerId = ++nextWorkerId
+      const preClaimed = !isRespawn && prestartedPool !== undefined
+        ? prestartedPool.handles[workerIndex]
+        : undefined
+      const workerId = preClaimed !== undefined
+        ? (nextWorkerId = Math.max(nextWorkerId, workerIndex + 1), workerIndex + 1)
+        : ++nextWorkerId
       const readyDeferred = Deferred.makeUnsafe<{ readonly ok: boolean; readonly error?: string | undefined }>()
       const env: Protocol.WorkerEnvConfig = {
         port,
@@ -1611,14 +1788,16 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         workerCount: actualWorkers
       }
 
-      const handle = yield* workerSpawner(env, transport).pipe(
-        Effect.provideService(Scope.Scope, workersProcScope),
-        Effect.mapError((cause) =>
-          new Error(
-            `Failed to spawn worker #${workerId}: ${cause instanceof Error ? cause.message : String(cause)}`
+      const handle = preClaimed !== undefined
+        ? preClaimed
+        : yield* workerSpawner(env, transport).pipe(
+          Effect.provideService(Scope.Scope, workersProcScope),
+          Effect.mapError((cause) =>
+            new Error(
+              `Failed to spawn worker #${workerId}: ${cause instanceof Error ? cause.message : String(cause)}`
+            )
           )
         )
-      )
 
       const pending: PendingWorkerSpawn = {
         workerId,
@@ -1698,8 +1877,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
     if (!session.alive) return
     session.alive = false
     workersById.delete(session.workerId)
-    const idleIdx = idleWorkers.indexOf(session)
-    if (idleIdx >= 0) idleWorkers.splice(idleIdx, 1)
+    session.pendingWorkRequests = 0
+    const readyIdx = readyWorkers.indexOf(session)
+    if (readyIdx >= 0) readyWorkers.splice(readyIdx, 1)
 
     for (const [pinKey, ownerId] of pinnedWorkerByGroup) {
       if (ownerId === session.workerId) {
@@ -1760,73 +1940,75 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       exitCode !== undefined ? ` (exitCode=${exitCode})` : ""
     }${tailPart}`
 
-    const inFlight = inFlightUnitByWorker.get(session.workerId)
-    inFlightUnitByWorker.delete(session.workerId)
+    const workerInFlightMap = inFlightUnitsByWorker.get(session.workerId)
+    inFlightUnitsByWorker.delete(session.workerId)
 
     let needsReplacement = false
-    if (inFlight !== undefined) {
-      const unstartedIds: Array<string> = []
-      let hitFailure = false
-      for (const testId of inFlight.unit.testIds) {
-        if (resultById.has(testId)) continue
-        if (inFlight.startedTests.has(testId)) {
-          yield* synthesizeCrashResult(testId, crashMsg, session.workerId)
-          hitFailure = true
-        } else {
-          unstartedIds.push(testId)
-        }
-      }
-
-      if (hitFailure && options.bail === true) {
-        yield* triggerGlobalBail()
-      }
-
-      if (unstartedIds.length > 0 && !bailed) {
-        const firstUnstarted = unstartedIds[0]!
-        const priorPreStartCrashes = inFlight.startedTests.size === 0
-          ? (unitPreStartCrashCounts.get(firstUnstarted) ?? 0)
-          : 0
-        const canRequeue = (inFlight.startedTests.size > 0 || priorPreStartCrashes < 1) &&
-          (hasLiveOrPendingWorkers() || respawnCount < maxRespawns)
-
-        if (canRequeue) {
-          if (inFlight.startedTests.size === 0) {
-            unitPreStartCrashCounts.set(firstUnstarted, priorPreStartCrashes + 1)
-          }
-          pendingUnits.unshift({
-            unit: {
-              unitId: ++nextReplacementUnitId,
-              testIds: unstartedIds,
-              suiteKeysToClose: inFlight.unit.suiteKeysToClose,
-              coordinatedSharedOrder: inFlight.unit.coordinatedSharedOrder,
-              ...(inFlight.unit.pinnedGroupKey !== undefined
-                ? { pinnedGroupKey: inFlight.unit.pinnedGroupKey }
-                : {})
-            },
-            batch: inFlight.batch
-          })
-          needsReplacement = true
-        } else {
-          for (const testId of unstartedIds) {
+    if (workerInFlightMap !== undefined) {
+      for (const inFlight of workerInFlightMap.values()) {
+        const unstartedIds: Array<string> = []
+        let hitFailure = false
+        for (const testId of inFlight.unit.testIds) {
+          if (resultById.has(testId)) continue
+          if (inFlight.startedTests.has(testId)) {
             yield* synthesizeCrashResult(testId, crashMsg, session.workerId)
+            hitFailure = true
+          } else {
+            unstartedIds.push(testId)
           }
-          if (options.bail === true) {
-            yield* triggerGlobalBail()
+        }
+
+        if (hitFailure && options.bail === true) {
+          yield* triggerGlobalBail()
+        }
+
+        if (unstartedIds.length > 0 && !bailed) {
+          const firstUnstarted = unstartedIds[0]!
+          const priorPreStartCrashes = inFlight.startedTests.size === 0
+            ? (unitPreStartCrashCounts.get(firstUnstarted) ?? 0)
+            : 0
+          const canRequeue = (inFlight.startedTests.size > 0 || priorPreStartCrashes < 1) &&
+            (hasLiveOrPendingWorkers() || respawnCount < maxRespawns)
+
+          if (canRequeue) {
+            if (inFlight.startedTests.size === 0) {
+              unitPreStartCrashCounts.set(firstUnstarted, priorPreStartCrashes + 1)
+            }
+            pendingUnits.unshift({
+              unit: {
+                unitId: ++nextReplacementUnitId,
+                testIds: unstartedIds,
+                suiteKeysToClose: inFlight.unit.suiteKeysToClose,
+                coordinatedSharedOrder: inFlight.unit.coordinatedSharedOrder,
+                ...(inFlight.unit.pinnedGroupKey !== undefined
+                  ? { pinnedGroupKey: inFlight.unit.pinnedGroupKey }
+                  : {})
+              },
+              batch: inFlight.batch
+            })
+            needsReplacement = true
+          } else {
+            for (const testId of unstartedIds) {
+              yield* synthesizeCrashResult(testId, crashMsg, session.workerId)
+            }
+            if (options.bail === true) {
+              yield* triggerGlobalBail()
+            }
+            inFlight.batch.remainingUnits = Math.max(0, inFlight.batch.remainingUnits - 1)
+            yield* decrementSharedForUnit(inFlight.unit, inFlight.batch)
+            yield* resolveBatchIfDone(inFlight.batch)
           }
+        } else {
           inFlight.batch.remainingUnits = Math.max(0, inFlight.batch.remainingUnits - 1)
           yield* decrementSharedForUnit(inFlight.unit, inFlight.batch)
           yield* resolveBatchIfDone(inFlight.batch)
         }
-      } else {
-        inFlight.batch.remainingUnits = Math.max(0, inFlight.batch.remainingUnits - 1)
-        yield* decrementSharedForUnit(inFlight.unit, inFlight.batch)
-        yield* resolveBatchIfDone(inFlight.batch)
       }
     }
 
     if (
       !shuttingDown && !bailed && respawnCount < maxRespawns &&
-      (needsReplacement || pendingUnits.length > 0 || inFlightUnitByWorker.size > 0)
+      (needsReplacement || pendingUnits.length > 0 || totalInFlightUnits() > 0)
     ) {
       respawnCount += 1
       const respawnRes = yield* Effect.result(spawnWorker(session.workerIndex, true))
@@ -1881,6 +2063,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
               sendSafe,
               handle: pendingSpawn.handle,
               shutdownAckDeferred: Deferred.makeUnsafe<void>(),
+              pendingWorkRequests: 0,
               shutdownAcked: false,
               alive: true
             }
@@ -1914,8 +2097,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             }
             case "RequestWork": {
               if (!shuttingDown && !bailed) {
-                if (!idleWorkers.includes(session)) {
-                  idleWorkers.push(session)
+                session.pendingWorkRequests += 1
+                if (!readyWorkers.includes(session)) {
+                  readyWorkers.push(session)
                 }
                 yield* dispatchWork()
               }
@@ -1961,9 +2145,14 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             case "Event": {
               const ev = msg.event
               if (ev._tag === "TestStarted") {
-                const inFlight = inFlightUnitByWorker.get(session.workerId)
-                if (inFlight !== undefined) {
-                  inFlight.startedTests.add(ev.id)
+                const workerUnits = inFlightUnitsByWorker.get(session.workerId)
+                if (workerUnits !== undefined) {
+                  for (const inFlight of workerUnits.values()) {
+                    if (inFlight.unit.testIds.includes(ev.id)) {
+                      inFlight.startedTests.add(ev.id)
+                      break
+                    }
+                  }
                 }
                 yield* emit(ev)
               } else if (ev._tag === "TestFinished") {
@@ -2021,9 +2210,11 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             }
             case "UnitDone": {
               for (const td of msg.teardownFailures) teardownFailures.push(td)
-              const inFlight = inFlightUnitByWorker.get(session.workerId)
-              if (inFlight !== undefined && inFlight.unit.unitId === msg.unitId) {
-                inFlightUnitByWorker.delete(session.workerId)
+              const workerUnits = inFlightUnitsByWorker.get(session.workerId)
+              const inFlight = workerUnits?.get(msg.unitId)
+              if (inFlight !== undefined) {
+                workerUnits!.delete(msg.unitId)
+                if (workerUnits!.size === 0) inFlightUnitsByWorker.delete(session.workerId)
                 inFlight.batch.remainingUnits = Math.max(0, inFlight.batch.remainingUnits - 1)
                 yield* decrementSharedForUnit(inFlight.unit, inFlight.batch)
                 yield* resolveBatchIfDone(inFlight.batch)
@@ -2064,7 +2255,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 }
                 let parser = endpoint.parsersByServerClient.get(serverClientId)
                 if (parser === undefined) {
-                  parser = RpcSerialization.ndjson.makeUnsafe()
+                  parser = endpoint.makeParser()
                   endpoint.parsersByServerClient.set(serverClientId, parser)
                 }
                 let decoded: ReadonlyArray<RpcMessage.FromClientEncoded>
@@ -2086,6 +2277,8 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
               workersById.delete(session.workerId)
               yield* completeWorkerOnSharedBarriers(session.workerId)
               yield* Deferred.succeed(session.shutdownAckDeferred, undefined)
+              // Close the TCP socket immediately so the worker's readerFiber sees EOF without sleeping.
+              yield* Deferred.succeed(rejectDeferred, undefined)
               break
             }
           }
@@ -2118,11 +2311,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       })
     )
 
-  const serverFiber = yield* Effect.forkIn(
-    server.run(handleConnection).pipe(Effect.catch(() => Effect.void)),
-    serverScope,
-    { startImmediately: true }
-  )
+  let serverFiber: Fiber.Fiber<void, never> | undefined = undefined
 
   const executeScheduleNode = (node: Scheduler.ScheduleNode): Effect.Effect<void> =>
     Effect.gen(function*() {
@@ -2171,9 +2360,13 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
     })
 
   const runBody = Effect.gen(function*() {
+    const spawnResults = yield* Effect.forEach(
+      Array.from({ length: actualWorkers }, (_, idx) => idx),
+      (idx) => Effect.result(spawnWorker(idx, false)),
+      { concurrency: "unbounded" }
+    )
     const initialSpawns: Array<PendingWorkerSpawn> = []
-    for (let idx = 0; idx < actualWorkers; idx++) {
-      const spawnRes = yield* Effect.result(spawnWorker(idx, false))
+    for (const spawnRes of spawnResults) {
       if (spawnRes._tag === "Failure") {
         preRunFailures.push({
           _tag: "PreRunViolation",
@@ -2184,6 +2377,14 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       }
       initialSpawns.push(spawnRes.success)
     }
+
+    // Start accepting connections AFTER pendingSpawns is populated so pre-started workers
+    // that already connected during config load never race Auth against pendingSpawns.
+    serverFiber = yield* Effect.forkIn(
+      server.run(handleConnection).pipe(Effect.asVoid, Effect.catch(() => Effect.void)),
+      serverScope,
+      { startImmediately: true }
+    )
 
     const readyResults = yield* Effect.forEach(
       initialSpawns,
@@ -2281,7 +2482,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         // Close spawned child process scopes, stop server & in-flight global builds BEFORE closing global scopes
         yield* Scope.close(workersProcScope, scopeExit).pipe(Effect.ignore)
         yield* Scope.close(globalBuildScope, scopeExit).pipe(Effect.ignore)
-        yield* Fiber.interrupt(serverFiber).pipe(Effect.ignore)
+        if (serverFiber !== undefined) {
+          yield* Fiber.interrupt(serverFiber).pipe(Effect.ignore)
+        }
 
         // Drain any in-flight matrix/suite release tasks before closing remaining global scopes
         for (const done of Array.from(activeSharedReleaseTasks)) {

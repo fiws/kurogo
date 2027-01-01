@@ -25,7 +25,7 @@ import * as Runtime from "./runtime.ts"
 import * as Stores from "./stores.ts"
 
 const DEADLOCK_POLL_INTERVAL_MS = 40
-const DEADLOCK_CONFIRM_DELAY_MS = 30
+const DEADLOCK_CONFIRM_DELAY_MS = 60
 const DIAGNOSTIC_PROBE_MAX_MS = 2000
 const textEncoder = new TextEncoder()
 
@@ -430,7 +430,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
           liveClock,
           probeBudgetMs,
           writeArtifact
-        )
+        ).pipe(Effect.provideService(Clock.Clock, liveClock))
       })
     }
     return hooks
@@ -569,19 +569,23 @@ export const executeAttempt = Effect.fnUntraced(function*(
     const blockedMap = new Map<Fiber.Fiber<unknown, unknown>, unknown>()
     let supervisedRootFiber: Fiber.Fiber<unknown, unknown> | undefined = undefined
     let liveWaitFiberId: string | undefined = undefined
+    let fiberActivitySeq = 0
 
     const supervisor: Supervisor.Supervisor = {
       onStart: (fiber) => {
+        fiberActivitySeq += 1
         if (supervisedRootFiber === undefined) {
           supervisedRootFiber = fiber
         }
         liveFibers.add(fiber)
       },
       onEnd: (fiber) => {
+        fiberActivitySeq += 1
         liveFibers.delete(fiber)
         blockedMap.delete(fiber)
       },
       onBlock: (fiber, blockedOn) => {
+        fiberActivitySeq += 1
         blockedMap.set(fiber, blockedOn)
         if (
           testClockKind === "strict-virtual" &&
@@ -594,6 +598,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         }
       },
       onUnblock: (fiber) => {
+        fiberActivitySeq += 1
         blockedMap.delete(fiber)
       }
     }
@@ -633,19 +638,30 @@ export const executeAttempt = Effect.fnUntraced(function*(
     )
 
     const allServers = Array.from(appServerSet)
-    const crashRace: Effect.Effect<{ readonly _tag: "Crash"; readonly error: AppServer.ServerStartupError }> =
-      allServers.length > 0
-        ? Effect.map(Deferred.await(serverCrashDeferred), (error) => ({ _tag: "Crash" as const, error }))
-        : Effect.never
+    const hasCrashWatch = allServers.length > 0
+    const hasDeadlockWatch = testClockKind === "strict-virtual" && activeTestClock !== undefined
 
-    // Gate deadlock detection strictly on non-bridged virtual-clock tests,
-    // and never treat external waits (`blockedOn === undefined`) or liveClock fibers as deadlocked.
-    const deadlockRace: Effect.Effect<{
-      readonly _tag: "Deadlock"
-      readonly sleeps: ReadonlyArray<number>
-      readonly fibers: ReadonlyArray<string>
-    }> = testClockKind === "strict-virtual" && activeTestClock !== undefined
-      ? Effect.gen(function*() {
+    type BodyRaceOutcome =
+      | { readonly _tag: "Done"; readonly exit: Exit.Exit<unknown, unknown> }
+      | { readonly _tag: "Timeout" }
+      | { readonly _tag: "Crash"; readonly error: AppServer.ServerStartupError }
+      | { readonly _tag: "Deadlock"; readonly sleeps: ReadonlyArray<number>; readonly fibers: ReadonlyArray<string> }
+
+    let abortRace: Effect.Effect<BodyRaceOutcome> = Effect.map(
+      liveClock.sleep(Duration.millis(timeoutMs)),
+      (): BodyRaceOutcome => ({ _tag: "Timeout" })
+    )
+    if (hasCrashWatch) {
+      const crashArm = Effect.map(
+        Deferred.await(serverCrashDeferred),
+        (error): BodyRaceOutcome => ({ _tag: "Crash", error })
+      )
+      abortRace = Effect.raceFirst(abortRace, crashArm)
+    }
+    if (hasDeadlockWatch) {
+      // Gate deadlock detection strictly on non-bridged virtual-clock tests,
+      // and never treat external waits (`blockedOn === undefined`) or liveClock fibers as deadlocked.
+      const deadlockArm: Effect.Effect<BodyRaceOutcome> = Effect.gen(function*() {
         const isDeadlockedNow = (): ReadonlyArray<number> | undefined => {
           if (liveFibers.size === 0 || blockedMap.size < liveFibers.size) return undefined
           const state = activeTestClock.stateUnsafe()
@@ -662,26 +678,31 @@ export const executeAttempt = Effect.fnUntraced(function*(
         while (true) {
           yield* liveClock.sleep(Duration.millis(DEADLOCK_POLL_INTERVAL_MS))
           if (isDeadlockedNow() !== undefined) {
+            const seqBefore = fiberActivitySeq
+            const clockBefore = activeTestClock.currentTimeMillisUnsafe()
             yield* liveClock.sleep(Duration.millis(DEADLOCK_CONFIRM_DELAY_MS))
-            const confirmedSleeps = isDeadlockedNow()
-            if (confirmedSleeps !== undefined) {
-              return {
-                _tag: "Deadlock" as const,
-                sleeps: confirmedSleeps,
-                fibers: Array.from(liveFibers).map((f) => String(f.id))
+            if (
+              fiberActivitySeq === seqBefore &&
+              activeTestClock.currentTimeMillisUnsafe() === clockBefore
+            ) {
+              const confirmedSleeps = isDeadlockedNow()
+              if (confirmedSleeps !== undefined) {
+                return {
+                  _tag: "Deadlock" as const,
+                  sleeps: confirmedSleeps,
+                  fibers: Array.from(liveFibers).map((f) => String(f.id))
+                }
               }
             }
           }
         }
       })
-      : Effect.never
+      abortRace = Effect.raceFirst(abortRace, deadlockArm)
+    }
 
     const outcome = yield* Effect.raceFirst(
-      Effect.map(Fiber.join(bodyFiber), (exit) => ({ _tag: "Done" as const, exit })),
-      Effect.raceFirst(
-        Effect.map(liveClock.sleep(Duration.millis(timeoutMs)), () => ({ _tag: "Timeout" as const })),
-        Effect.raceFirst(crashRace, deadlockRace)
-      )
+      Effect.map(Fiber.join(bodyFiber), (exit): BodyRaceOutcome => ({ _tag: "Done", exit })),
+      abortRace
     )
 
     let attemptFailure: Reporter.TestFailure | undefined = undefined

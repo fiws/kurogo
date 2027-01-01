@@ -3018,7 +3018,9 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Spec.sequential
         )
 
-        const report = yield* runSubPlan([inner])
+        const report = yield* runSubPlan([inner]).pipe(
+          Effect.provideService(Fixture.WorkerInfo, { index: 0, count: 1 })
+        )
         Assert.strictEquals(report.passed, 2)
         Assert.strictEquals(setupCount, 1)
         Assert.strictEquals(hydrateCount, 1)
@@ -3707,3 +3709,5 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
       }))
   ])
 ])
+
+export default runnerSelfSpec
