@@ -217,7 +217,33 @@ export const make: (options?: {
     let terminalError: BidiError.BidiError | undefined = undefined
     let terminalFailed = false
     const pending = new Map<number, PendingCommand>()
-    const subscribers = new Set<EventSubscriber>()
+    const subscribersByMethod = new Map<string, Set<EventSubscriber>>()
+    const wildcardSubscribers = new Set<EventSubscriber>()
+
+    const addSubscriber = (sub: EventSubscriber): void => {
+      if (sub.method === undefined) {
+        wildcardSubscribers.add(sub)
+        return
+      }
+      let set = subscribersByMethod.get(sub.method)
+      if (set === undefined) {
+        set = new Set()
+        subscribersByMethod.set(sub.method, set)
+      }
+      set.add(sub)
+    }
+
+    const removeSubscriber = (sub: EventSubscriber): void => {
+      if (sub.method === undefined) {
+        wildcardSubscribers.delete(sub)
+        return
+      }
+      const set = subscribersByMethod.get(sub.method)
+      if (set !== undefined) {
+        set.delete(sub)
+        if (set.size === 0) subscribersByMethod.delete(sub.method)
+      }
+    }
 
     const shutdownAll = (error: BidiError.BidiError, failSubscribers: boolean) => {
       if (terminalError === undefined) {
@@ -228,14 +254,24 @@ export const make: (options?: {
         pending.delete(id)
         Deferred.doneUnsafe(entry.deferred, Effect.fail(terminalError))
       }
-      for (const sub of subscribers) {
-        subscribers.delete(sub)
+      for (const set of subscribersByMethod.values()) {
+        for (const sub of set) {
+          if (failSubscribers) {
+            Queue.failCauseUnsafe(sub.queue, Cause.fail(terminalError))
+          } else {
+            Queue.endUnsafe(sub.queue)
+          }
+        }
+      }
+      subscribersByMethod.clear()
+      for (const sub of wildcardSubscribers) {
         if (failSubscribers) {
           Queue.failCauseUnsafe(sub.queue, Cause.fail(terminalError))
         } else {
           Queue.endUnsafe(sub.queue)
         }
       }
+      wildcardSubscribers.clear()
     }
 
     const handleFrame = (frame: string): Effect.Effect<void, BidiError.BidiError> =>
@@ -339,9 +375,12 @@ export const make: (options?: {
           }
           const params = Predicate.isObject(parsed.params) ? parsed.params : {}
           const event: RawEvent = { method: parsed.method, params }
-          for (const sub of subscribers) {
-            if (sub.method !== undefined && sub.method !== event.method) continue
-            Queue.offerUnsafe(sub.queue, event)
+          const matching = subscribersByMethod.get(event.method)
+          if (matching !== undefined) {
+            for (const sub of matching) Queue.offerUnsafe(sub.queue, event)
+          }
+          if (wildcardSubscribers.size > 0) {
+            for (const sub of wildcardSubscribers) Queue.offerUnsafe(sub.queue, event)
           }
           return Effect.void
         }
@@ -477,12 +516,12 @@ export const make: (options?: {
             }
             return sub
           }
-          subscribers.add(sub)
+          addSubscriber(sub)
           return sub
         }),
         (sub) =>
           Effect.sync(() => {
-            subscribers.delete(sub)
+            removeSubscriber(sub)
             Queue.endUnsafe(sub.queue)
           })
       ).pipe(Effect.map((sub) => sub.queue))
