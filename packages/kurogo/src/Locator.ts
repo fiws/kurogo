@@ -293,7 +293,7 @@ export const isLocator = (u: unknown): u is Locator => Predicate.hasProperty(u, 
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.2.0
  */
 export type DomElement = typeof globalThis extends { readonly Element: abstract new(...args: Array<any>) => infer E }
   ? E

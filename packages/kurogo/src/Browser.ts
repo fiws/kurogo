@@ -177,7 +177,7 @@ export const isSessions = (u: unknown): u is Sessions<any> => Predicate.hasPrope
  *
  * @stability experimental
  * @category models
- * @since 0.1.0
+ * @since 0.2.0
  */
 export interface NavigatePageOptions extends BrowserContext.ContextOptions {
   readonly waitUntil?: Frame.WaitUntil | undefined
