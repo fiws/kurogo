@@ -32,6 +32,8 @@ import * as NodeOs from "node:os"
 import * as NodePath from "node:path"
 import {
   expectBrowserReason,
+  getLocatorOp,
+  getLocatorSpec,
   makeCdpFrameTree,
   makeControllableCdpBrowser,
   makeErrorWebSocketLayer,
@@ -625,18 +627,18 @@ describe("CDP page.frame", () => {
         }
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-          const selector = args[0]?.value?.selector
-          if (selector === "iframe#child" && decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          const op = getLocatorOp(cmd.params)
+          const selector = getLocatorSpec(cmd.params)?.selector
+          if (selector === "iframe#child" && op === "count") {
+            return { result: { result: { type: "number", value: 1 } } }
           }
-          if (selector === "iframe#child" && decl.includes("els.length === 1 ? els[0] : null")) {
+          if (selector === "iframe#child" && decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "iframe-obj-1" } } }
           }
-          if (selector === "div.not-frame" && decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          if (selector === "div.not-frame" && op === "count") {
+            return { result: { result: { type: "number", value: 1 } } }
           }
-          if (selector === "div.not-frame" && decl.includes("els.length === 1 ? els[0] : null")) {
+          if (selector === "div.not-frame" && decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "div-obj-1" } } }
           }
           if (cmd.params?.executionContextId === 99) {
@@ -780,13 +782,13 @@ describe("CDP page.frame", () => {
         }
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-          const selector = args[0]?.value?.selector
+          const op = getLocatorOp(cmd.params)
+          const selector = getLocatorSpec(cmd.params)?.selector
           if (cmd.sessionId === "session-1") {
-            if (selector === "iframe#cross-origin" && decl.includes("return { count:")) {
-              return { result: { result: { type: "object", value: { count: 1 } } } }
+            if (selector === "iframe#cross-origin" && op === "count") {
+              return { result: { result: { type: "number", value: 1 } } }
             }
-            if (selector === "iframe#cross-origin" && decl.includes("els.length === 1 ? els[0] : null")) {
+            if (selector === "iframe#cross-origin" && decl.includes("__h.resolveSingle(spec)")) {
               return { result: { result: { type: "object", objectId: "oopif-el-1" } } }
             }
           }
@@ -919,18 +921,18 @@ describe("CDP page.frame", () => {
         }
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-          const selector = args[0]?.value?.selector
+          const op = getLocatorOp(cmd.params)
+          const selector = getLocatorSpec(cmd.params)?.selector
           if (cmd.sessionId === "session-1") {
-            if (selector === "iframe#cross-origin" && decl.includes("return { count:")) {
-              return { result: { result: { type: "object", value: { count: 1 } } } }
+            if (selector === "iframe#cross-origin" && op === "count") {
+              return { result: { result: { type: "number", value: 1 } } }
             }
-            if (selector === "iframe#cross-origin" && decl.includes("els.length === 1 ? els[0] : null")) {
+            if (selector === "iframe#cross-origin" && decl.includes("__h.resolveSingle(spec)")) {
               return { result: { result: { type: "object", objectId: "oopif-el-1" } } }
             }
           }
           if (cmd.sessionId === "session-2") {
-            if (decl.includes("point: { x, y }")) {
+            if (op === "actionPoint") {
               return {
                 result: {
                   result: {
@@ -940,7 +942,7 @@ describe("CDP page.frame", () => {
                 }
               }
             }
-            if (decl.includes("r.width === 0 && r.height === 0")) {
+            if (op === "boundingBox") {
               return {
                 result: {
                   result: {
@@ -953,7 +955,7 @@ describe("CDP page.frame", () => {
                 }
               }
             }
-            if (decl.includes("scrollIntoView")) {
+            if (op === "scrollIntoView") {
               return { result: { result: { type: "object", value: { status: "ok", value: undefined } } } }
             }
           }

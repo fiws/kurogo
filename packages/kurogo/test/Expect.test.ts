@@ -2,8 +2,8 @@ import { assert, describe, it } from "@effect/vitest"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Fiber, Schema } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { Browser, BrowserError, Locator } from "kurogo"
-import * as InternalLocator from "kurogo/internal/locator"
 import { Expect, Play } from "kurogo/testing"
+import { createLocatorHelper } from "../browser-scripts/locator/helper.ts"
 import {
   expectAssertionError,
   expectBrowserReason,
@@ -57,20 +57,7 @@ const trackUnhandledRejections = (expectedMessages: ReadonlySet<string>) =>
     ).pipe(Effect.as(unhandled))
   })
 
-const locatorHelper = (() => {
-  const sym = Symbol.for(InternalLocator.HELPER_GLOBAL_KEY)
-  const hadPrev = sym in globalThis
-  const prev = (globalThis as Record<symbol, unknown>)[sym]
-  try {
-    return new Function(`${InternalLocator.RESOLVE_HELPER_SOURCE}\nreturn __h;`)()
-  } finally {
-    if (hadPrev) {
-      ;(globalThis as Record<symbol, unknown>)[sym] = prev
-    } else {
-      delete (globalThis as Record<symbol, unknown>)[sym]
-    }
-  }
-})()
+const locatorHelper = createLocatorHelper()
 
 /**
  * Extracts and executes the callback passed to `Locator.evaluateAll` inside a

@@ -24,6 +24,40 @@ import * as BidiInput from "./input.ts"
 import * as BidiIntercept from "./intercept.ts"
 import * as BidiRuntime from "./runtime.ts"
 
+const writeDocumentHtmlCommit = (contentHtml: string): void => {
+  document.open()
+  document.write(contentHtml)
+  document.close()
+}
+
+const writeDocumentHtmlAndWait = (contentHtml: string, eventName: string): Promise<void> =>
+  new Promise<void>((resolve) => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      document.removeEventListener("DOMContentLoaded", finish)
+      window.removeEventListener("load", finish)
+      resolve()
+    }
+    document.open()
+    if (eventName === "DOMContentLoaded") {
+      document.addEventListener("DOMContentLoaded", finish, { once: true })
+    }
+    window.addEventListener("load", finish, { once: true })
+    document.write(contentHtml)
+    document.close()
+    if (
+      document.readyState === "complete" ||
+      (eventName === "DOMContentLoaded" && document.readyState === "interactive")
+    ) {
+      finish()
+    }
+  })
+
+const WRITE_DOCUMENT_HTML_COMMIT_DECL = InternalJs.wrapFunctionDeclaration(writeDocumentHtmlCommit, "...args")
+const WRITE_DOCUMENT_HTML_AND_WAIT_DECL = InternalJs.wrapFunctionDeclaration(writeDocumentHtmlAndWait, "...args")
+
 const navigationEventError = (
   method: string,
   url: string
@@ -640,7 +674,7 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
           yield* BidiRuntime.callFunction({
             bidi: state.bidi,
             context: state.id,
-            functionDeclaration: `function(html) { document.open(); document.write(html); document.close(); }`,
+            functionDeclaration: WRITE_DOCUMENT_HTML_COMMIT_DECL,
             args: [{ type: "string", value: html }],
             awaitPromise: true
           })
@@ -649,31 +683,7 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
           yield* BidiRuntime.callFunction({
             bidi: state.bidi,
             context: state.id,
-            functionDeclaration: `function(html, targetEvent) {
-              return new Promise(function(resolve) {
-                var done = false;
-                var finish = function() {
-                  if (done) return;
-                  done = true;
-                  document.removeEventListener("DOMContentLoaded", finish);
-                  window.removeEventListener("load", finish);
-                  resolve();
-                };
-                document.open();
-                if (targetEvent === "DOMContentLoaded") {
-                  document.addEventListener("DOMContentLoaded", finish, { once: true });
-                }
-                window.addEventListener("load", finish, { once: true });
-                document.write(html);
-                document.close();
-                if (
-                  document.readyState === "complete" ||
-                  (targetEvent === "DOMContentLoaded" && document.readyState === "interactive")
-                ) {
-                  finish();
-                }
-              });
-            }`,
+            functionDeclaration: WRITE_DOCUMENT_HTML_AND_WAIT_DECL,
             args: [
               { type: "string", value: html },
               { type: "string", value: targetEvent }
@@ -800,6 +810,8 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
     evaluate,
     evaluateSchema,
     waitForFunction,
+    callFunction: <R>(functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+      state.ensureOpen.pipe(Effect.andThen(locatorDriver.callFunction<R>(functionDeclaration, args))),
     ...locatorOps,
     defaultTimeout: state.defaultTimeout,
     baseUrl: state.baseUrl,

@@ -133,6 +133,10 @@ export interface FrameDriver extends FrameDocumentOps, Omit<InternalLocator.Fram
   readonly name: Effect.Effect<string, BrowserError.BrowserError>
   readonly defaultTimeout?: Duration.Duration | undefined
   readonly baseUrl?: string | undefined
+  readonly callFunction: <R>(
+    functionDeclaration: string,
+    args: ReadonlyArray<unknown>
+  ) => Effect.Effect<R, BrowserError.BrowserError>
 
   // --- Protocol escape hatches ---
 

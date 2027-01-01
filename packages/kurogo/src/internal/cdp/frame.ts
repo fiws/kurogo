@@ -25,6 +25,8 @@ import * as CdpErrors from "./errors.ts"
 import * as CdpInput from "./input.ts"
 import * as CdpRuntime from "./runtime.ts"
 
+const READY_STATE_DECL = InternalJs.wrapFunctionDeclaration(() => document.readyState, "...args")
+
 /** @internal */
 export const responseFromCdp = (response: Network.Response): Frame.NavigationResponse => ({
   url: response.url,
@@ -404,7 +406,7 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
       if (execContextId === undefined) return Effect.succeed("loading")
       return CdpRuntime.callFunction({
         cdp: state.cdp,
-        functionDeclaration: "function() { return document.readyState; }",
+        functionDeclaration: READY_STATE_DECL,
         executionContextId: execContextId,
         onStaleExecutionContext: state.onStaleExecutionContext,
         allowGlobalFallback: false,
@@ -509,27 +511,31 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
     isTransientError: InternalErrors.isTransientEvaluationError,
     getContextKey: state.getExecutionContextId,
     callFunction: <R>(functionDeclaration: string, args: ReadonlyArray<unknown>) =>
-      CdpRuntime.callFunction({
-        cdp: state.cdp,
-        functionDeclaration,
-        args: CdpRuntime.serializeCallArguments(args),
-        executionContextId: state.getExecutionContextId(),
-        onStaleExecutionContext: state.onStaleExecutionContext,
-        allowGlobalFallback,
-        returnByValue: true,
-        awaitPromise: true
-      }).pipe(Effect.map((res) => CdpRuntime.decodeRemoteObject(res) as R)),
+      Effect.suspend(() =>
+        CdpRuntime.callFunction({
+          cdp: state.cdp,
+          functionDeclaration,
+          args: CdpRuntime.serializeCallArguments(args),
+          executionContextId: state.getExecutionContextId(),
+          onStaleExecutionContext: state.onStaleExecutionContext,
+          allowGlobalFallback,
+          returnByValue: true,
+          awaitPromise: true
+        })
+      ).pipe(Effect.map((res) => CdpRuntime.decodeRemoteObject(res) as R)),
     resolveElementHandle: (functionDeclaration, args) =>
-      CdpRuntime.callFunction({
-        cdp: state.cdp,
-        functionDeclaration,
-        args: CdpRuntime.serializeCallArguments(args),
-        executionContextId: state.getExecutionContextId(),
-        onStaleExecutionContext: state.onStaleExecutionContext,
-        allowGlobalFallback,
-        returnByValue: false,
-        awaitPromise: false
-      }).pipe(
+      Effect.suspend(() =>
+        CdpRuntime.callFunction({
+          cdp: state.cdp,
+          functionDeclaration,
+          args: CdpRuntime.serializeCallArguments(args),
+          executionContextId: state.getExecutionContextId(),
+          onStaleExecutionContext: state.onStaleExecutionContext,
+          allowGlobalFallback,
+          returnByValue: false,
+          awaitPromise: false
+        })
+      ).pipe(
         Effect.map((obj) => obj.objectId !== undefined ? makeCdpElementHandle(state.cdp, obj.objectId) : undefined)
       ),
     dispatchClick: CdpInput.dispatchClickAt(state.inputCdp ?? state.cdp),
@@ -588,6 +594,8 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
     evaluate,
     evaluateSchema,
     waitForFunction,
+    callFunction: <R>(functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+      state.ensureOpen.pipe(Effect.andThen(locatorDriver.callFunction<R>(functionDeclaration, args))),
     ...locatorOps,
     defaultTimeout: state.defaultTimeout,
     baseUrl: state.baseUrl,

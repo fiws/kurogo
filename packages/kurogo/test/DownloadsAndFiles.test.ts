@@ -11,6 +11,7 @@ import * as NodeFs from "node:fs"
 import * as NodePath from "node:path"
 import {
   expectBrowserReason,
+  getLocatorOp,
   makeBidiHandshakeWebSocketLayer,
   makeCdpFrameTree,
   makeLocalHttpServer,
@@ -1097,10 +1098,10 @@ describe("CDP File Choosers & In-Memory FilePayload (mock)", () => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
           const args = (cmd.params?.arguments as ReadonlyArray<{ readonly value?: unknown }>) ?? []
-          if (decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          if (getLocatorOp(cmd.params) === "count") {
+            return { result: { result: { type: "number", value: 1 } } }
           }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "file-input-obj-1" } } }
           }
           if (decl.includes("DataTransferCtor")) {
@@ -1186,10 +1187,10 @@ describe("CDP File Choosers & In-Memory FilePayload (mock)", () => {
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          if (decl.includes("return { count:")) {
-            return { result: { result: { type: "object", value: { count: 1 } } } }
+          if (getLocatorOp(cmd.params) === "count") {
+            return { result: { result: { type: "number", value: 1 } } }
           }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             return { result: { result: { type: "object", objectId: "target-obj-1" } } }
           }
           if (decl.includes("DataTransferCtor")) {

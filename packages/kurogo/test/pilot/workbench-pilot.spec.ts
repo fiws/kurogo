@@ -7,6 +7,8 @@ import { Case } from "effect/ui/testing"
 import { BrowserPool, Locator, Page } from "kurogo"
 import { AppServer, Dialogs, Fixture, Play, PlayFixture, Reporter, Runner, Spec } from "kurogo/testing"
 import {
+  getLocatorOp,
+  getLocatorSpec,
   makeCdpDialogMock,
   makeCdpFrameInfo,
   makeCdpNavigationHandler,
@@ -64,9 +66,9 @@ const makeMockPoolFixture = (id: string, onNavigate?: (url: string) => void) =>
               if (cmd.method !== "Runtime.callFunctionOn") return undefined
               const decl = String(cmd.params?.functionDeclaration ?? "")
               const body = probeBody(decl)
-              const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-              const selector = args[0]?.value?.selector
-              if (decl.includes("return resolve(document, spec).length;")) {
+              const op = getLocatorOp(cmd.params)
+              const selector = getLocatorSpec(cmd.params)?.selector
+              if (op === "count") {
                 if (selector === "#root[data-workbench-ready]" || selector === ".status") return okNum(1)
                 return okNum(0)
               }

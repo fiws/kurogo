@@ -10,9 +10,21 @@ import type * as Redacted from "effect/Redacted"
 import type * as Schema from "effect/Schema"
 import * as BrowserError from "../BrowserError.ts"
 import type * as Locator from "../Locator.ts"
+import {
+  HELPER_GLOBAL_KEY,
+  type LocatorEnvelope,
+  type LocatorOpMap,
+  type LocatorOpName,
+  type LocatorSpec,
+  type SerializedRoleOptions,
+  type SerializedTextMatcher,
+  STRICT_MODE_ENVELOPE_TAG,
+  type StrictReadResult
+} from "./browserProtocol.ts"
 import * as InternalEncoding from "./encoding.ts"
 import * as InternalErrors from "./errors.ts"
 import * as InternalFiles from "./files.ts"
+import * as BrowserScripts from "./generated/browserScripts.ts"
 import * as InternalJs from "./js.ts"
 
 /** @internal */
@@ -21,45 +33,6 @@ export const LocatorTypeId = "~kurogo/Locator" as const
 const SpecSymbol = Symbol.for("kurogo/Locator/spec")
 const InvalidReasonSymbol = Symbol.for("kurogo/Locator/invalidReason")
 const DescriptionSymbol = Symbol.for("kurogo/Locator/description")
-
-interface SerializedTextMatcher {
-  readonly kind: "string" | "regex"
-  readonly value: string
-  readonly flags?: string | undefined
-  readonly exact?: boolean | undefined
-}
-
-type SerializedRoleOptions = {
-  readonly name?: SerializedTextMatcher | undefined
-  readonly checked?: boolean | undefined
-  readonly disabled?: boolean | undefined
-  readonly expanded?: boolean | undefined
-  readonly pressed?: boolean | undefined
-  readonly selected?: boolean | undefined
-  readonly level?: number | undefined
-  readonly includeHidden?: boolean | undefined
-}
-
-type LocatorSpec =
-  | { readonly _tag: "Css"; readonly selector: string }
-  | { readonly _tag: "Role"; readonly role: string; readonly options?: SerializedRoleOptions | undefined }
-  | { readonly _tag: "Text"; readonly matcher: SerializedTextMatcher }
-  | { readonly _tag: "Label"; readonly matcher: SerializedTextMatcher }
-  | { readonly _tag: "Placeholder"; readonly matcher: SerializedTextMatcher }
-  | { readonly _tag: "TestId"; readonly matcher: SerializedTextMatcher }
-  | { readonly _tag: "Chain"; readonly parent: LocatorSpec; readonly child: LocatorSpec }
-  | {
-    readonly _tag: "Filter"
-    readonly base: LocatorSpec
-    readonly has?: LocatorSpec | undefined
-    readonly hasNot?: LocatorSpec | undefined
-    readonly hasText?: SerializedTextMatcher | undefined
-    readonly hasNotText?: SerializedTextMatcher | undefined
-  }
-  | { readonly _tag: "And"; readonly left: LocatorSpec; readonly right: LocatorSpec }
-  | { readonly _tag: "Or"; readonly left: LocatorSpec; readonly right: LocatorSpec }
-  | { readonly _tag: "Nth"; readonly base: LocatorSpec; readonly index: number }
-  | { readonly _tag: "InFrame"; readonly frameChain: ReadonlyArray<LocatorSpec>; readonly inner: LocatorSpec }
 
 const serializeTextMatcher = (
   input: string | RegExp,
@@ -522,819 +495,23 @@ export const combineLocator = (
 export const nthLocator = (base: Locator.Locator, index: number): Locator.Locator =>
   makePureLocator(nthSpec(getSpec(base), index), getInvalidReason(base), getDescription(base))
 
-const STRICT_MODE_ENVELOPE_TAG = "__kurogo_locator_envelope__" as const
+const CALL_OP_FULL_DECL =
+  `function(op, spec, args) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); return __h.call(op, spec, args); }`
 
-/** @internal */
-export const HELPER_GLOBAL_KEY = "__kurogo_locator_v2"
+const CALL_OP_CACHED_DECL =
+  `function(op, spec, args) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.call(op, spec, args) : { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; }`
 
-/**
- * Self-contained browser-side helper factory installed on
- * `globalThis[Symbol.for("__kurogo_locator_v2")]` on first call per
- * execution context so subsequent locator invocations send only a tiny invoker.
- *
- * @internal
- */
-export const RESOLVE_HELPER_SOURCE = `
-const __installHelper = () => {
-const __strictModeErr = Symbol();
-const isVisible = (el) => {
-  if (!el || !el.isConnected) return false;
-  const win = el.ownerDocument && el.ownerDocument.defaultView;
-  if (!win) return false;
-  const style = win.getComputedStyle(el);
-  if (!style || style.visibility === "hidden" || style.visibility === "collapse" || style.display === "none") {
-    return false;
-  }
-  const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
-};
-const closestComposed = (el, selector) => {
-  let cur = el;
-  while (cur) {
-    try {
-      if (cur.closest) {
-        const hit = cur.closest(selector);
-        if (hit) return hit;
-      } else if (cur.matches && cur.matches(selector)) {
-        return cur;
-      }
-    } catch {}
-    const root = cur.getRootNode ? cur.getRootNode() : null;
-    cur = root && root.host ? root.host : null;
-  }
-  return null;
-};
-const containsComposed = (ancestor, node) => {
-  if (!ancestor || !node) return false;
-  if (ancestor === node) return true;
-  if (ancestor.contains) {
-    try { if (ancestor.contains(node)) return true; } catch {}
-  }
-  let cur = node;
-  while (cur) {
-    if (cur === ancestor) return true;
-    cur = cur.assignedSlot || cur.parentNode || cur.host || null;
-  }
-  return false;
-};
-const isDisabled = (el) => {
-  if (!el) return false;
-  if (el.disabled === true) return true;
-  if (el.matches) {
-    try { if (el.matches(":disabled")) return true; } catch {}
-  }
-  if (el.getAttribute && String(el.getAttribute("aria-disabled") || "").toLowerCase() === "true") return true;
-  if (closestComposed(el, '[inert],[aria-disabled="true" i]')) return true;
-  return false;
-};
-const isAriaHiddenOrInert = (el) => {
-  if (!el) return false;
-  if (el.getAttribute && String(el.getAttribute("aria-hidden") || "").toLowerCase() === "true") return true;
-  if (el.hasAttribute && el.hasAttribute("inert")) return true;
-  return Boolean(closestComposed(el, '[aria-hidden="true" i],[inert]'));
-};
-const NON_TEXT_TAGS = new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link"]);
-const NON_FILLABLE_INPUT_TYPES = new Set([
-  "file",
-  "checkbox",
-  "radio",
-  "button",
-  "submit",
-  "reset",
-  "image",
-  "hidden"
-]);
-const BUTTON_INPUT_TYPES = new Set(["button", "submit", "reset"]);
-const isNonTextElement = (el) => {
-  const tag = (el && el.tagName ? el.tagName : "").toLowerCase();
-  return NON_TEXT_TAGS.has(tag) || Boolean(el && el.closest && el.closest("script,style,noscript,template,head"));
-};
-const rootHasOpenShadow = (root) => {
-  if (root.shadowRoot) return true;
-  if (typeof root.getElementsByTagName === "function") {
-    const all = root.getElementsByTagName("*");
-    if (all && all.length > 0) {
-      for (let i = 0, n = all.length; i < n; i++) {
-        if (all[i].shadowRoot) return true;
-      }
-      return false;
-    }
-  }
-  const startChildren = root.nodeType === 9
-    ? (root.documentElement ? [root.documentElement] : null)
-    : root.children;
-  if (!startChildren) return false;
-  const scan = [];
-  for (let i = startChildren.length - 1; i >= 0; i--) scan.push(startChildren[i]);
-  while (scan.length > 0) {
-    const cur = scan.pop();
-    if (!cur) continue;
-    if (cur.shadowRoot) return true;
-    const kids = cur.children;
-    if (kids) {
-      for (let i = kids.length - 1; i >= 0; i--) scan.push(kids[i]);
-    }
-  }
-  return false;
-};
-const queryAll = (root, selector) => {
-  if (!root || !root.querySelectorAll) return [];
-  if (selector.indexOf(":scope") !== -1 || !rootHasOpenShadow(root)) {
-    return Array.from(root.querySelectorAll(selector));
-  }
-  const out = [];
-  const walk = (scopeRoot) => {
-    const matched = selector === "*" ? null : new Set(scopeRoot.querySelectorAll(selector));
-    const kids = scopeRoot.nodeType === 9
-      ? (scopeRoot.documentElement ? [scopeRoot.documentElement] : null)
-      : scopeRoot.children;
-    if (!kids) return;
-    const visitEl = (el) => {
-      if (matched === null || matched.has(el)) out.push(el);
-      if (el.shadowRoot) walk(el.shadowRoot);
-      const ch = el.children;
-      if (ch) {
-        for (let i = 0; i < ch.length; i++) visitEl(ch[i]);
-      }
-    };
-    for (let i = 0; i < kids.length; i++) visitEl(kids[i]);
-  };
-  if (root.shadowRoot) walk(root.shadowRoot);
-  walk(root);
-  return out;
-};
-const isFillableControl = (el) => {
-  const tag = (el && el.tagName ? el.tagName : "").toLowerCase();
-  if (tag === "textarea") return true;
-  if (tag !== "input") return false;
-  const inputType = ((el.getAttribute && el.getAttribute("type")) || "text").toLowerCase();
-  return !NON_FILLABLE_INPUT_TYPES.has(inputType);
-};
-const isHitUnobscured = (el, cx, cy) => {
-  const doc = el && el.ownerDocument;
-  if (!doc || typeof doc.elementFromPoint !== "function") return true;
-  let hit = doc.elementFromPoint(cx, cy);
-  if (hit === undefined) return true;
-  if (hit === null) return false;
-  while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
-    const inner = hit.shadowRoot.elementFromPoint(cx, cy);
-    if (!inner || inner === hit) break;
-    hit = inner;
-  }
-  if (containsComposed(el, hit)) return true;
-  const lbl = closestComposed(hit, "label");
-  if (lbl && (lbl.control === el || (el.labels && Array.prototype.indexOf.call(el.labels, lbl) !== -1))) {
-    return true;
-  }
-  return false;
-};
-const normalizeText = (actual) => String(actual ?? "").replace(/\\s+/g, " ").trim();
-const extractRegexNeedle = (source, flags) => {
-  if (flags && flags.indexOf("v") !== -1) return null;
-  let out = "";
-  let i = 0;
-  const len = source.length;
-  const isOptAt = (idx) => {
-    if (idx >= len) return false;
-    const c = source[idx];
-    return c === "?" || c === "*" || (c === "{" && source[idx + 1] === "0");
-  };
-  while (i < len) {
-    const ch = source[i];
-    if (ch === "|") return null;
-    if (ch === "\\\\") {
-      if (i + 1 >= len) return null;
-      const nx = source[i + 1];
-      if ("bBdDwWsSnrtfv".indexOf(nx) !== -1) {
-        i += 2;
-        continue;
-      }
-      if ((nx >= "a" && nx <= "z") || (nx >= "A" && nx <= "Z") || (nx >= "0" && nx <= "9")) {
-        return null;
-      }
-      const code = nx.charCodeAt(0);
-      i += 2;
-      if (!isOptAt(i) && code > 32 && code < 127) out += nx.toLowerCase();
-      continue;
-    }
-    if (ch === "[") {
-      i++;
-      while (i < len && source[i] !== "]") {
-        if (source[i] === "\\\\") i += 2;
-        else i++;
-      }
-      if (i < len) i++;
-      continue;
-    }
-    if (ch === "(") {
-      let depth = 1;
-      i++;
-      while (i < len && depth > 0) {
-        const c = source[i];
-        if (c === "\\\\") i += 2;
-        else if (c === "[") {
-          i++;
-          while (i < len && source[i] !== "]") {
-            if (source[i] === "\\\\") i += 2;
-            else i++;
-          }
-          if (i < len) i++;
-        } else if (c === "(") { depth++; i++; }
-        else if (c === ")") { depth--; i++; }
-        else i++;
-      }
-      continue;
-    }
-    if (ch === "{") {
-      while (i < len && source[i] !== "}") i++;
-      if (i < len) i++;
-      continue;
-    }
-    if (ch === "." || ch === "^" || ch === "$" || ch === "+" || ch === "*" || ch === "?") {
-      i++;
-      continue;
-    }
-    const code = ch.charCodeAt(0);
-    i++;
-    if (!isOptAt(i) && code > 32 && code < 127) out += ch.toLowerCase();
-  }
-  return out.length >= 2 ? out : null;
-};
-const hasSubsequence = (haystack, needle) => {
-  let pos = 0;
-  for (let i = 0; i < needle.length; i++) {
-    pos = haystack.indexOf(needle[i], pos);
-    if (pos === -1) return false;
-    pos++;
-  }
-  return true;
-};
-const mayHaveShadow = (el) => {
-  if (el.shadowRoot) return true;
-  if (el.tagName && el.tagName.indexOf("-") !== -1) return true;
-  let count = 0;
-  for (let c = el.firstElementChild; c !== null; c = c.nextElementSibling) {
-    if (++count > 16 || c.shadowRoot || c.firstElementChild !== null || (c.tagName && c.tagName.indexOf("-") !== -1)) {
-      return true;
-    }
-  }
-  return false;
-};
-const isPureAscii = (s) => {
-  for (let i = 0; i < s.length; i++) {
-    if (s.charCodeAt(i) > 127) return false;
-  }
-  return true;
-};
-const compileMatcher = (matcher) => {
-  if (matcher.kind === "regex") {
-    const flags = (matcher.flags || "").replace(/g/g, "");
-    const sticky = flags.includes("y");
-    const re = new RegExp(matcher.value, flags);
-    const needle = extractRegexNeedle(matcher.value, flags);
-    return {
-      needle,
-      testNorm: (norm) => { if (sticky) re.lastIndex = 0; return re.test(norm); },
-      test: (actual) => { if (sticky) re.lastIndex = 0; return re.test(normalizeText(actual)); }
-    };
-  }
-  if (matcher.exact) {
-    const val = matcher.value;
-    const valLower = val.toLowerCase();
-    const stripped = valLower.replace(/\\s+/g, "");
-    const needle = stripped.length >= 2 && !/[^\\x00-\\x7f]/.test(stripped) ? stripped : null;
-    return {
-      needle,
-      testNorm: (norm) => norm === val,
-      test: (actual) => normalizeText(actual) === val
-    };
-  }
-  const valLower = matcher.value.toLowerCase();
-  const stripped = valLower.replace(/\\s+/g, "");
-  const needle = stripped.length >= 2 && !/[^\\x00-\\x7f]/.test(stripped) ? stripped : null;
-  return {
-    needle,
-    testNorm: (norm) => norm.toLowerCase().includes(valLower),
-    test: (actual) => normalizeText(actual).toLowerCase().includes(valLower)
-  };
-};
-const couldMatchText = (el, compiled) => {
-  const needle = compiled.needle;
-  if (!needle || mayHaveShadow(el)) return true;
-  const tc = el.textContent || "";
-  if (hasSubsequence(tc.toLowerCase(), needle)) return true;
-  return !isPureAscii(tc);
-};
-const cssStr = (s) => '"' + String(s).replace(/[\\\\"\\n\\r\\f\\0]/g, (c) => c === "\\\\" ? "\\\\\\\\" : c === '"' ? '\\\\"' : "\\\\" + c.charCodeAt(0).toString(16) + " ") + '"';
-const ROLE_SELECTORS = Object.assign(Object.create(null), {
-  link: "a[href],[role]",
-  button: 'button,input[type="button" i],input[type="submit" i],input[type="reset" i],input[type="image" i],[role]',
-  checkbox: 'input[type="checkbox" i],[role]',
-  radio: 'input[type="radio" i],[role]',
-  searchbox: 'input[type="search" i],[role]',
-  slider: 'input[type="range" i],[role]',
-  spinbutton: 'input[type="number" i],[role]',
-  textbox: "input,textarea,[role]",
-  listbox: "select,[role]",
-  combobox: "select,[role]",
-  img: "img,[role]",
-  navigation: "nav,[role]",
-  main: "main,[role]",
-  list: "ul,ol,[role]",
-  listitem: "li,[role]",
-  table: "table,[role]",
-  row: "tr,[role]",
-  cell: "td,[role]",
-  gridcell: "td,[role]",
-  dialog: "dialog,[role]",
-  option: "option,[role]",
-  heading: "h1,h2,h3,h4,h5,h6,[role]"
-});
-const implicitRole = (el) => {
-  const explicit = el.getAttribute && el.getAttribute("role");
-  if (explicit) {
-    const trimmed = explicit.trim();
-    if (trimmed) return trimmed.split(/\\s+/)[0].toLowerCase();
-  }
-  const tag = (el.tagName || "").toLowerCase();
-  switch (tag) {
-    case "a": return el.hasAttribute("href") ? "link" : "";
-    case "button": return "button";
-    case "input": {
-      const t = (el.getAttribute("type") || "text").toLowerCase();
-      if (
-        t === "hidden" ||
-        t === "file" ||
-        t === "date" ||
-        t === "datetime-local" ||
-        t === "month" ||
-        t === "time" ||
-        t === "week" ||
-        t === "color" ||
-        t === "password"
-      ) return "";
-      if (t === "checkbox") return "checkbox";
-      if (t === "radio") return "radio";
-      if (t === "button" || t === "submit" || t === "reset" || t === "image") return "button";
-      if (t === "search") return "searchbox";
-      if (t === "range") return "slider";
-      if (t === "number") return "spinbutton";
-      return "textbox";
-    }
-    case "textarea": return "textbox";
-    case "select": return el.multiple || el.size > 1 ? "listbox" : "combobox";
-    case "img": {
-      const alt = el.getAttribute && el.getAttribute("alt");
-      if (
-        alt === "" &&
-        !(el.getAttribute("aria-label") || "").trim() &&
-        !(el.getAttribute("aria-labelledby") || "").trim() &&
-        !(el.getAttribute("title") || "").trim()
-      ) return "presentation";
-      return "img";
-    }
-    case "nav": return "navigation";
-    case "main": return "main";
-    case "ul": case "ol": return "list";
-    case "li": return "listitem";
-    case "table": return "table";
-    case "tr": return "row";
-    case "td": {
-      const container = el.closest && el.closest('table,[role="table"],[role="grid"],[role="treegrid"]');
-      const cRole = container && container.getAttribute ? (container.getAttribute("role") || "").toLowerCase() : "";
-      return cRole === "grid" || cRole === "treegrid" ? "gridcell" : "cell";
-    }
-    case "dialog": return "dialog";
-    case "option": return "option";
-    case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": return "heading";
-    default: return "";
-  }
-};
-const resolveLabelledByText = (el, doc) => {
-  const labelledBy = el.getAttribute && el.getAttribute("aria-labelledby");
-  if (!labelledBy) return "";
-  const rootNode = el.getRootNode ? el.getRootNode() : doc;
-  const parts = labelledBy.trim().split(/\\s+/).map((id) => {
-    const ref = (rootNode && rootNode.getElementById && rootNode.getElementById(id)) || (doc && doc.getElementById && doc.getElementById(id));
-    return ref ? (ref.textContent || "") : "";
-  });
-  return parts.join(" ").trim();
-};
-const parseAriaTriBool = (raw) => {
-  if (raw === null || raw === undefined) return undefined;
-  const lower = String(raw).trim().toLowerCase();
-  if (lower === "true") return true;
-  if (lower === "false") return false;
-  return undefined;
-};
-const matchesAccessibleName = (el, nameMatcher, hasLabels) => {
-  const doc = el.ownerDocument;
-  const labelledByText = resolveLabelledByText(el, doc);
-  if (labelledByText) return nameMatcher.test(labelledByText);
-  const ariaLabel = el.getAttribute && el.getAttribute("aria-label");
-  if (ariaLabel && ariaLabel.trim()) return nameMatcher.test(ariaLabel);
-  if ((hasLabels || (el.getRootNode && el.getRootNode() !== doc)) && el.labels && el.labels.length > 0) {
-    const labelText = Array.from(el.labels).map((l) => l.textContent || "").join(" ").trim();
-    if (labelText) return nameMatcher.test(labelText);
-  }
-  const tag = (el.tagName || "").toLowerCase();
-  const inputType = tag === "input" ? (el.getAttribute && el.getAttribute("type") || "text").toLowerCase() : "";
-  if (tag === "img" || tag === "area" || (tag === "input" && inputType === "image")) {
-    const alt = el.getAttribute && el.getAttribute("alt");
-    if (alt && alt.trim()) return nameMatcher.test(alt);
-  }
-  if (tag === "input" && BUTTON_INPUT_TYPES.has(inputType)) {
-    const btnVal = el.value || (inputType === "submit" ? "Submit" : inputType === "reset" ? "Reset" : "");
-    if (btnVal && String(btnVal).trim()) return nameMatcher.test(btnVal);
-  }
-  const title = el.getAttribute && el.getAttribute("title");
-  const hasTitle = Boolean(title && title.trim());
-  if (tag !== "input" && tag !== "textarea" && tag !== "select") {
-    if (!hasTitle && !couldMatchText(el, nameMatcher)) return false;
-    const text = el.innerText !== undefined ? el.innerText : (el.textContent || "");
-    if (text && text.trim()) return nameMatcher.test(text);
-  }
-  if (tag === "input" || tag === "textarea") {
-    const placeholder = el.getAttribute && el.getAttribute("placeholder");
-    if (placeholder && placeholder.trim()) return nameMatcher.test(placeholder);
-  }
-  if (hasTitle) return nameMatcher.test(title);
-  return nameMatcher.test("");
-};
-const dedupe = (els) => {
-  if (els.length <= 1) return els;
-  const out = [];
-  const seen = new Set();
-  for (let i = 0; i < els.length; i++) {
-    const el = els[i];
-    if (el && !seen.has(el)) { seen.add(el); out.push(el); }
-  }
-  return out;
-};
-const resolve = (root, spec) => {
-  const textCache = new WeakMap();
-  const getElementText = (el) => {
-    let cached = textCache.get(el);
-    if (cached === undefined) {
-      const raw = el.innerText !== undefined ? el.innerText : (el.textContent || "");
-      cached = normalizeText(raw);
-      textCache.set(el, cached);
-    }
-    return cached;
-  };
-  const resolveInner = (r, s) => {
-    const doc = r.nodeType === 9 ? r : r.ownerDocument;
-    switch (s._tag) {
-      case "Css":
-        return queryAll(r, s.selector);
-      case "Role": {
-        const opts = s.options || {};
-        const nameMatcher = opts.name ? compileMatcher(opts.name) : null;
-        const hasLabels = nameMatcher ? (doc && doc.getElementsByTagName ? doc.getElementsByTagName("label").length > 0 || Boolean(r.shadowRoot) : true) : false;
-        const sel = ROLE_SELECTORS[s.role] || (s.role ? "[role]" : "*");
-        const candidates = queryAll(r, sel);
-        const out = [];
-        for (let i = 0; i < candidates.length; i++) {
-          const el = candidates[i];
-          if (implicitRole(el) !== s.role) continue;
-          if (opts.disabled !== undefined && isDisabled(el) !== opts.disabled) continue;
-          if (opts.checked !== undefined && Boolean(el.checked || el.getAttribute("aria-checked") === "true") !== opts.checked) continue;
-          if (opts.expanded !== undefined && parseAriaTriBool(el.getAttribute("aria-expanded")) !== opts.expanded) continue;
-          if (opts.pressed !== undefined && parseAriaTriBool(el.getAttribute("aria-pressed")) !== opts.pressed) continue;
-          if (opts.selected !== undefined && Boolean(el.selected || el.getAttribute("aria-selected") === "true") !== opts.selected) continue;
-          if (opts.level !== undefined) {
-            const ariaLevel = el.getAttribute("aria-level");
-            const tagLevel = /^h([1-6])$/i.exec(el.tagName || "");
-            const level = ariaLevel ? Number(ariaLevel) : (tagLevel ? Number(tagLevel[1]) : undefined);
-            if (level !== opts.level) continue;
-          }
-          if (nameMatcher && !matchesAccessibleName(el, nameMatcher, hasLabels)) continue;
-          if (!opts.includeHidden && (!isVisible(el) || isAriaHiddenOrInert(el))) continue;
-          out.push(el);
-        }
-        return out;
-      }
-      case "Text": {
-        const m = compileMatcher(s.matcher);
-        const nodes = queryAll(r, "*");
-        const matches = [];
-        const visibleFlags = [];
-        const hasVisibleDesc = new Set();
-        const hasAnyDesc = new Set();
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          if (isNonTextElement(el)) continue;
-          if (!couldMatchText(el, m) || !m.testNorm(getElementText(el))) continue;
-          const elVisible = isVisible(el);
-          matches.push(el);
-          visibleFlags.push(elVisible);
-          let anc = el.assignedSlot || el.parentNode || el.host || null;
-          while (anc && anc !== r) {
-            if (elVisible) {
-              if (hasVisibleDesc.has(anc)) break;
-              hasVisibleDesc.add(anc);
-              hasAnyDesc.add(anc);
-            } else {
-              if (hasAnyDesc.has(anc)) break;
-              hasAnyDesc.add(anc);
-            }
-            anc = anc.assignedSlot || anc.parentNode || anc.host || null;
-          }
-        }
-        const matchedVisible = new Set();
-        for (let i = 0; i < matches.length; i++) {
-          if (visibleFlags[i] && !hasVisibleDesc.has(matches[i])) {
-            matchedVisible.add(matches[i]);
-          }
-        }
-        const out = [];
-        for (let i = 0; i < matches.length; i++) {
-          const el = matches[i];
-          if (visibleFlags[i]) {
-            if (matchedVisible.has(el)) out.push(el);
-          } else {
-            if (hasAnyDesc.has(el)) continue;
-            if (matchedVisible.size > 0) {
-              let underVisible = false;
-              let anc = el.assignedSlot || el.parentNode || el.host || null;
-              while (anc && anc !== r) {
-                if (matchedVisible.has(anc)) { underVisible = true; break; }
-                anc = anc.assignedSlot || anc.parentNode || anc.host || null;
-              }
-              if (underVisible) continue;
-            }
-            out.push(el);
-          }
-        }
-        return out;
-      }
-      case "Label": {
-        const m = compileMatcher(s.matcher);
-        const isRootDoc = r.nodeType === 9;
-        const inScope = (el) => Boolean(el && (isRootDoc || containsComposed(r, el)));
-        const nodes = queryAll(
-          r,
-          isRootDoc
-            ? "label,[aria-label],[aria-labelledby]"
-            : "label,[aria-label],[aria-labelledby],input,textarea,select,button,meter,output,progress"
-        );
-        const out = [];
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          const tag = el.tagName ? el.tagName.toLowerCase() : "";
-          if (tag === "label") {
-            if (m.test(el.textContent || "")) {
-              let target = el.control || null;
-              if (!target) {
-                const forId = el.getAttribute("for");
-                const rootNode = el.getRootNode ? el.getRootNode() : doc;
-                target = forId
-                  ? ((rootNode && rootNode.getElementById && rootNode.getElementById(forId)) || (doc && doc.getElementById && doc.getElementById(forId)))
-                  : el.querySelector("input,textarea,select");
-              }
-              if (inScope(target)) out.push(target);
-            }
-          } else {
-            const labelledByText = resolveLabelledByText(el, doc);
-            if (labelledByText) {
-              if (m.test(labelledByText)) out.push(el);
-              continue;
-            }
-            const ariaLabel = el.getAttribute && el.getAttribute("aria-label");
-            if (ariaLabel && ariaLabel.trim()) {
-              if (m.test(ariaLabel)) out.push(el);
-              continue;
-            }
-            if (!isRootDoc && el.labels && el.labels.length > 0) {
-              const labelsArr = Array.from(el.labels);
-              const combined = labelsArr.map((l) => l.textContent || "").join(" ").trim();
-              if (labelsArr.some((l) => m.test(l.textContent || "")) || m.test(combined)) out.push(el);
-            }
-          }
-        }
-        return dedupe(out);
-      }
-      case "Placeholder": {
-        const m = compileMatcher(s.matcher);
-        const nodes = queryAll(r, "[placeholder]");
-        const out = [];
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          if (m.test(el.getAttribute("placeholder"))) out.push(el);
-        }
-        return out;
-      }
-      case "TestId": {
-        if (s.matcher.kind === "string" && s.matcher.exact) {
-          return queryAll(r, "[data-testid=" + cssStr(s.matcher.value) + "]");
-        }
-        const m = compileMatcher(s.matcher);
-        const nodes = queryAll(r, "[data-testid]");
-        const out = [];
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          const attr = el.getAttribute("data-testid") || "";
-          if (s.matcher.kind === "regex" ? m.testNorm(attr) : m.test(attr)) out.push(el);
-        }
-        return out;
-      }
-      case "Chain": {
-        const parents = resolveInner(r, s.parent);
-        if (parents.length === 0) return [];
-        if (parents.length === 1) return resolveInner(parents[0], s.child);
-        const out = [];
-        for (let i = 0; i < parents.length; i++) {
-          const children = resolveInner(parents[i], s.child);
-          for (let j = 0; j < children.length; j++) out.push(children[j]);
-        }
-        return dedupe(out);
-      }
-      case "Filter": {
-        const base = resolveInner(r, s.base);
-        const hasTextMatcher = s.hasText ? compileMatcher(s.hasText) : null;
-        const hasNotTextMatcher = s.hasNotText ? compileMatcher(s.hasNotText) : null;
-        const out = [];
-        for (let i = 0; i < base.length; i++) {
-          const el = base[i];
-          if (s.has && resolveInner(el, s.has).length === 0) continue;
-          if (s.hasNot && resolveInner(el, s.hasNot).length > 0) continue;
-          if (hasTextMatcher && (!couldMatchText(el, hasTextMatcher) || !hasTextMatcher.testNorm(getElementText(el)))) continue;
-          if (hasNotTextMatcher && couldMatchText(el, hasNotTextMatcher) && hasNotTextMatcher.testNorm(getElementText(el))) continue;
-          out.push(el);
-        }
-        return out;
-      }
-      case "And": {
-        const left = resolveInner(r, s.left);
-        if (left.length === 0) return [];
-        const rightSet = new Set(resolveInner(r, s.right));
-        return left.filter((el) => rightSet.has(el));
-      }
-      case "Or":
-        return dedupe([...resolveInner(r, s.left), ...resolveInner(r, s.right)]);
-      case "Nth": {
-        const all = resolveInner(r, s.base);
-        const idx = s.index < 0 ? all.length + s.index : s.index;
-        return idx >= 0 && idx < all.length ? [all[idx]] : [];
-      }
-      case "InFrame": {
-        let current = r;
-        for (let i = 0; i < s.frameChain.length; i++) {
-          const frames = resolveInner(current, s.frameChain[i]);
-          if (frames.length === 0) return [];
-          if (frames.length > 1) {
-            throw { [__strictModeErr]: true, count: frames.length };
-          }
-          const iframe = frames[0];
-          if (!iframe || !iframe.contentDocument) return [];
-          current = iframe.contentDocument;
-        }
-        return resolveInner(current, s.inner);
-      }
-    }
-    return [];
-  };
-  return resolveInner(root, spec);
-};
-const waitUntil = ${InternalJs.DOM_WAIT_UNTIL_EXPR};
-const __wrap = (value) => value !== null && typeof value === "object" ? { ${STRICT_MODE_ENVELOPE_TAG}: true, ok: true, value } : value;
-const __onErr = (err) => { if (err && err[__strictModeErr] === true) return { ${STRICT_MODE_ENVELOPE_TAG}: true, ok: false, strictModeCount: err.count }; throw err; };
-const run = (fn) => {
-  try {
-    const res = fn();
-    if (res !== null && (typeof res === "object" || typeof res === "function") && typeof res.then === "function") {
-      return res.then(__wrap, __onErr);
-    }
-    return __wrap(res);
-  } catch (err) {
-    return __onErr(err);
-  }
-};
-const viewportOffset = (el, toTop) => {
-  let x = 0, y = 0, hopsAboveWindow = 0;
-  let win = el.ownerDocument && el.ownerDocument.defaultView;
-  const selfWin = typeof window !== "undefined" ? window : null;
-  let reachedSelf = win === selfWin;
-  let atTop = true;
-  while (win) {
-    if (!toTop && reachedSelf) break;
-    if (toTop) {
-      let isTop = false;
-      try { isTop = win === win.top; } catch {}
-      if (isTop) break;
-    }
-    let frameEl = null;
-    try { frameEl = win.frameElement; } catch {}
-    if (!frameEl) {
-      if (toTop) atTop = false;
-      break;
-    }
-    const r = frameEl.getBoundingClientRect();
-    const pWin = frameEl.ownerDocument && frameEl.ownerDocument.defaultView;
-    const cs = pWin && pWin.getComputedStyle ? pWin.getComputedStyle(frameEl) : null;
-    const bl = cs ? (parseFloat(cs.borderLeftWidth) || 0) : 0;
-    const bt = cs ? (parseFloat(cs.borderTopWidth) || 0) : 0;
-    const pl = cs ? (parseFloat(cs.paddingLeft) || 0) : 0;
-    const pt = cs ? (parseFloat(cs.paddingTop) || 0) : 0;
-    x += r.left + bl + pl;
-    y += r.top + bt + pt;
-    if (reachedSelf) hopsAboveWindow++;
-    win = pWin;
-    if (win === selfWin) reachedSelf = true;
-  }
-  const scrollX = toTop && atTop && win ? (win.scrollX || 0) : undefined;
-  const scrollY = toTop && atTop && win ? (win.scrollY || 0) : undefined;
-  return { x, y, atTop, hopsAboveWindow, scrollX, scrollY };
-};
-const waitForStable = (el, toTop, onStable, sliceMs = 500) => {
-  const __native = typeof globalThis !== "undefined" ? globalThis[Symbol.for("kurogo/clock/native")] : undefined;
-  const doc = el.ownerDocument || (typeof document !== "undefined" ? document : null);
-  const win = (doc && doc.defaultView) || (typeof window !== "undefined" ? window : null);
-  const raf = (__native && __native.requestAnimationFrame)
-    || (typeof requestAnimationFrame === "function" ? requestAnimationFrame : undefined)
-    || (win && typeof win.requestAnimationFrame === "function" ? win.requestAnimationFrame.bind(win) : undefined);
-  if (typeof raf !== "function") {
-    return onStable(false);
-  }
-  const cancelRaf = (__native && __native.cancelAnimationFrame)
-    || (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : undefined)
-    || (win && typeof win.cancelAnimationFrame === "function" ? win.cancelAnimationFrame.bind(win) : undefined);
-  const _setTimeout = (__native && __native.setTimeout)
-    || (typeof setTimeout === "function" ? setTimeout : undefined);
-  const _clearTimeout = (__native && __native.clearTimeout)
-    || (typeof clearTimeout === "function" ? clearTimeout : undefined);
-  const nowMs = (__native && __native.performanceNow)
-    || (typeof performance !== "undefined" && typeof performance.now === "function"
-      ? () => performance.now()
-      : () => Date.now());
-  const isHiddenDoc = () =>
-    Boolean((doc && doc.hidden === true) || (typeof document !== "undefined" && document.hidden === true));
-  const scheduleFrame = (fn) => {
-    let fired = false;
-    let rafId = null;
-    let timerId = null;
-    const onFire = () => {
-      if (fired) return;
-      fired = true;
-      if (rafId !== null && cancelRaf) { try { cancelRaf(rafId); } catch {} }
-      if (timerId !== null && _clearTimeout) { try { _clearTimeout(timerId); } catch {} }
-      fn();
-    };
-    if (isHiddenDoc() && _setTimeout) {
-      timerId = _setTimeout(onFire, 16);
-    } else {
-      rafId = raf(onFire);
-      if (_setTimeout) {
-        timerId = _setTimeout(onFire, 100);
-      }
-    }
-  };
-  return new Promise((resolvePromise, rejectPromise) => {
-    const deadline = nowMs() + sliceMs;
-    const measureBox = () => {
-      const r = el.getBoundingClientRect();
-      if (!(r.width > 0 && r.height > 0)) return null;
-      const off = viewportOffset(el, toTop);
-      return { x: r.left + off.x, y: r.top + off.y, width: r.width, height: r.height };
-    };
-    let lastBox = isHiddenDoc() ? measureBox() : null;
-    const step = () => {
-      try {
-        if (!el.isConnected) { resolvePromise({ status: "none" }); return; }
-        const box = measureBox();
-        if (!box) { resolvePromise({ status: "not-visible" }); return; }
-        if (
-          lastBox !== null &&
-          lastBox.x === box.x &&
-          lastBox.y === box.y &&
-          lastBox.width === box.width &&
-          lastBox.height === box.height
-        ) {
-          resolvePromise(onStable(true));
-          return;
-        }
-        if (lastBox !== null && nowMs() >= deadline) {
-          resolvePromise({ status: "unstable" });
-          return;
-        }
-        lastBox = box;
-        scheduleFrame(step);
-      } catch (err) {
-        rejectPromise(err);
-      }
-    };
-    scheduleFrame(step);
-  });
-};
-const __helper = { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, waitForStable, run, strictErr: __strictModeErr };
-if (typeof globalThis !== "undefined") {
-  try { globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] = __helper; } catch {}
-}
-return __helper;
-};
-const __h = (typeof globalThis !== "undefined" && globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")]) || __installHelper();
-const { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, waitForStable, strictErr: __strictModeErr } = __h;
-`
+const RESOLVE_HANDLE_FULL_DECL =
+  `function(spec) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); return __h.resolveSingle(spec); }`
+
+const RESOLVE_HANDLE_CACHED_DECL =
+  `function(spec) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.resolveSingle(spec) : null; }`
+
+const buildEvaluateAllFullDecl = (fn: (...args: Array<any>) => unknown): string =>
+  `function(spec, ...extra) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); ${InternalJs.BUNDLER_NAME_GUARD} return __h.run(() => { const els = __h.resolve(document, spec); return (${fn.toString()})(els, ...extra); }); }`
+
+const buildEvaluateAllCachedDecl = (fn: (...args: Array<any>) => unknown): string =>
+  `function(spec, ...extra) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; if (!__h) return { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; ${InternalJs.BUNDLER_NAME_GUARD} return __h.run(() => { const els = __h.resolve(document, spec); return (${fn.toString()})(els, ...extra); }); }`
 
 /** @internal */
 export interface ElementHandle {
@@ -1644,30 +821,14 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     }
   }
 
-  const buildFullHelperDecl = (body: string): string =>
-    `function(spec, ...extra) { ${RESOLVE_HELPER_SOURCE}\nreturn __h.run(() => { ${body} }); }`
-
-  const buildCachedHelperDecl = (body: string): string =>
-    `function(spec, ...extra) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; if (!__h) return { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; const { resolve, isVisible, isDisabled, isFillableControl, isHitUnobscured, waitUntil, viewportOffset, waitForStable } = __h; return __h.run(() => { ${body} }); }`
-
-  const resolveHandleFullDecl =
-    `function(spec) { ${RESOLVE_HELPER_SOURCE}\ntry { const els = resolve(document, spec); return els.length === 1 ? els[0] : null; } catch (err) { if (err && err[__strictModeErr] === true) return null; throw err; } }`
-
-  const resolveHandleCachedDecl =
-    `function(spec) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; if (!__h) return null; const { resolve, strictErr: __strictModeErr } = __h; try { const els = resolve(document, spec); return els.length === 1 ? els[0] : null; } catch (err) { if (err && err[__strictModeErr] === true) return null; throw err; } }`
-
-  const runHelper = <R>(
+  const invokeHelper = <R>(
     locator: Locator.Locator,
-    body: string,
-    extraArgs: ReadonlyArray<unknown> = []
+    getDecl: (useCache: boolean) => string,
+    callArgs: ReadonlyArray<unknown>
   ): Effect.Effect<R, BrowserError.BrowserError> => {
-    const spec = getSpec(locator)
     const invoke = (useCache: boolean): Effect.Effect<R, BrowserError.BrowserError> => {
       const contextKey = driver.getContextKey?.()
-      return driver.callFunction<unknown>(
-        useCache ? buildCachedHelperDecl(body) : buildFullHelperDecl(body),
-        [spec, ...extraArgs]
-      ).pipe(
+      return driver.callFunction<unknown>(getDecl(useCache), callArgs).pipe(
         Effect.flatMap((decoded) => {
           if (!useCache) {
             markHelperPrimed(contextKey)
@@ -1678,14 +839,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
             STRICT_MODE_ENVELOPE_TAG in decoded &&
             (decoded as { readonly [STRICT_MODE_ENVELOPE_TAG]?: unknown })[STRICT_MODE_ENVELOPE_TAG] === true
           ) {
-            const envelope = decoded as
-              | { readonly [STRICT_MODE_ENVELOPE_TAG]: true; readonly miss: true }
-              | { readonly [STRICT_MODE_ENVELOPE_TAG]: true; readonly ok: true; readonly value: R }
-              | {
-                readonly [STRICT_MODE_ENVELOPE_TAG]: true
-                readonly ok: false
-                readonly strictModeCount?: unknown
-              }
+            const envelope = decoded as LocatorEnvelope<R>
             if (useCache && "miss" in envelope && envelope.miss === true) {
               helperPrimed = false
               primedContextKey = undefined
@@ -1708,6 +862,24 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     )
   }
 
+  const callOp = <K extends LocatorOpName>(
+    locator: Locator.Locator,
+    op: K,
+    args: LocatorOpMap[K]["args"]
+  ): Effect.Effect<LocatorOpMap[K]["result"], BrowserError.BrowserError> =>
+    invokeHelper<LocatorOpMap[K]["result"]>(
+      locator,
+      (useCache) => useCache ? CALL_OP_CACHED_DECL : CALL_OP_FULL_DECL,
+      [op, getSpec(locator), args]
+    )
+
+  type StrictReadOpName = {
+    readonly [K in LocatorOpName]: LocatorOpMap[K]["result"] extends StrictReadResult<any> ? K : never
+  }[LocatorOpName]
+
+  type StrictReadValue<K extends StrictReadOpName> = LocatorOpMap[K]["result"] extends StrictReadResult<infer T> ? T
+    : never
+
   const withStrictHandle = <A>(
     locator: Locator.Locator,
     operation: string,
@@ -1720,16 +892,14 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
         return yield* restore(
           InternalJs.pollOption(
             Effect.gen(function*() {
-              const probe = yield* retryTransient(
-                runHelper<{ readonly count: number }>(locator, `return { count: resolve(document, spec).length };`)
-              )
-              if (probe.count > 1) {
-                return yield* makeStrictModeError(locator, probe.count)
+              const matchedCount = yield* retryTransient(callOp(locator, "count", []))
+              if (matchedCount > 1) {
+                return yield* makeStrictModeError(locator, matchedCount)
               }
-              if (probe.count === 1) {
+              if (matchedCount === 1) {
                 const handle = yield* Effect.uninterruptible(
                   driver.resolveElementHandle(
-                    isHelperPrimed() ? resolveHandleCachedDecl : resolveHandleFullDecl,
+                    isHelperPrimed() ? RESOLVE_HANDLE_CACHED_DECL : RESOLVE_HANDLE_FULL_DECL,
                     [spec]
                   ).pipe(
                     Effect.tap((resolved) =>
@@ -1765,29 +935,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   ): Effect.Effect<void, BrowserError.BrowserError> =>
     InternalJs.pollOption(
       Effect.gen(function*() {
-        const status = yield* retryTransient(
-          runHelper<{ readonly count: number; readonly visible: boolean }>(
-            locator,
-            `const [targetState] = extra;
-             const probe = () => {
-               const els = resolve(document, spec);
-               const count = els.length;
-               const visible = count === 1 ? isVisible(els[0]) : els.some(isVisible);
-               if ((targetState === "attached" || targetState === "visible") && count > 1) return { count, visible };
-               const ok = targetState === "attached" ? count === 1
-                 : targetState === "detached" ? count === 0
-                 : targetState === "visible" ? (count === 1 && visible)
-                 : (count === 0 || !visible);
-               return ok ? { count, visible } : undefined;
-             };
-             const res = waitUntil(probe);
-             if (res && typeof res.then === "function") {
-               return res.then((v) => v ?? { count: targetState === "detached" || targetState === "hidden" ? 1 : 0, visible: targetState === "hidden" });
-             }
-             return res;`,
-            [state]
-          )
-        )
+        const status = yield* retryTransient(callOp(locator, "waitFor", [state]))
 
         if ((state === "attached" || state === "visible") && status.count > 1) {
           return yield* makeStrictModeError(locator, status.count)
@@ -1805,38 +953,30 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       })
     ).pipe(withLocatorTimeout(locator, "waitFor"))
 
-  const waitForStrictReadUntimed = <T>(
+  const waitForStrictReadUntimed = <K extends StrictReadOpName>(
     locator: Locator.Locator,
-    expr: string,
-    extraArgs: ReadonlyArray<unknown> = []
-  ): Effect.Effect<T, BrowserError.BrowserError> =>
+    op: K,
+    args: LocatorOpMap[K]["args"]
+  ): Effect.Effect<StrictReadValue<K>, BrowserError.BrowserError> =>
     InternalJs.pollOption(
       Effect.gen(function*() {
-        const result = yield* retryTransient(
-          runHelper<{ readonly status: "none" | "multiple" | "ok"; readonly count?: number; readonly value?: T }>(
-            locator,
-            `const els = resolve(document, spec);
-             if (els.length === 0) return { status: "none" };
-             if (els.length > 1) return { status: "multiple", count: els.length };
-             const el = els[0];
-             return { status: "ok", value: (${expr}) };`,
-            extraArgs
-          )
-        )
+        const result = yield* retryTransient(callOp(locator, op, args))
         if (result.status === "multiple") {
           return yield* makeStrictModeError(locator, result.count ?? 2)
         }
-        return result.status === "ok" ? Option.some(result.value as T) : Option.none<T>()
+        return result.status === "ok"
+          ? Option.some(result.value as StrictReadValue<K>)
+          : Option.none<StrictReadValue<K>>()
       })
     )
 
-  const waitForStrictRead = <T>(
+  const waitForStrictRead = <K extends StrictReadOpName>(
     locator: Locator.Locator,
     operation: string,
-    expr: string,
-    extraArgs: ReadonlyArray<unknown> = []
-  ): Effect.Effect<T, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed<T>(locator, expr, extraArgs).pipe(withLocatorTimeout(locator, operation))
+    op: K,
+    args: LocatorOpMap[K]["args"]
+  ): Effect.Effect<StrictReadValue<K>, BrowserError.BrowserError> =>
+    waitForStrictReadUntimed(locator, op, args).pipe(withLocatorTimeout(locator, operation))
 
   const waitForActionPointUntimed = (
     locator: Locator.Locator,
@@ -1853,47 +993,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     return InternalJs.pollOption(
       Effect.gen(function*() {
         const res = yield* retryTransient(
-          runHelper<{
-            readonly status: "none" | "multiple" | "not-visible" | "disabled" | "obscured" | "unstable" | "ok"
-            readonly count?: number
-            readonly point?: Locator.Point
-            readonly atTop?: boolean
-            readonly hopsAboveWindow?: number
-          }>(
-            locator,
-            `const [force, requireEnabled, pos, toTop] = extra;
-             const els = resolve(document, spec);
-             if (els.length === 0) return { status: "none" };
-             if (els.length > 1) return { status: "multiple", count: els.length };
-             const el = els[0];
-             if (!force && !isVisible(el)) return { status: "not-visible" };
-             if (!force && requireEnabled && isDisabled(el)) return { status: "disabled" };
-             if (el.scrollIntoView) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-             if (!force && !isVisible(el)) return { status: "not-visible" };
-             const finish = (didWait) => {
-               if (didWait && !force) {
-                 const curEls = resolve(document, spec);
-                 if (curEls.length === 0) return { status: "none" };
-                 if (curEls.length > 1) return { status: "multiple", count: curEls.length };
-                 if (curEls[0] !== el) return { status: "none" };
-                 if (!isVisible(el)) return { status: "not-visible" };
-                 if (requireEnabled && isDisabled(el)) return { status: "disabled" };
-               }
-               const rect = el.getBoundingClientRect();
-               if (!force && !(rect.width > 0 && rect.height > 0)) return { status: "not-visible" };
-               const localX = pos ? rect.left + pos.x : rect.left + rect.width / 2;
-               const localY = pos ? rect.top + pos.y : rect.top + rect.height / 2;
-               if (!force && !isHitUnobscured(el, localX, localY)) {
-                 return { status: "obscured" };
-               }
-               const off = viewportOffset(el, toTop);
-               const x = off.x + localX;
-               const y = off.y + localY;
-               return { status: "ok", point: { x, y }, atTop: off.atTop, hopsAboveWindow: off.hopsAboveWindow };
-             };
-             return force ? finish(false) : waitForStable(el, toTop, finish);`,
-            [force, requireEnabled, pos ?? null, toTop]
-          )
+          callOp(locator, "actionPoint", [force, requireEnabled, pos ?? null, toTop])
         )
         if (res.status === "multiple") {
           return yield* makeStrictModeError(locator, res.count ?? 2)
@@ -1928,30 +1028,25 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     waitForActionPointUntimed(locator, options).pipe(withLocatorTimeout(locator, action))
 
   const count = (locator: Locator.Locator): Effect.Effect<number, BrowserError.BrowserError> =>
-    retryTransient(runHelper<number>(locator, `return resolve(document, spec).length;`))
+    retryTransient(callOp(locator, "count", []))
 
   const all = (locator: Locator.Locator): Effect.Effect<ReadonlyArray<Locator.Locator>, BrowserError.BrowserError> =>
     Effect.map(count(locator), (n) => Array.from({ length: n }, (_, index) => nthLocator(locator, index)))
 
   const isVisible = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
-    retryTransient(
-      runHelper<boolean>(locator, `const els = resolve(document, spec); return els.length > 0 && isVisible(els[0]);`)
-    )
+    retryTransient(callOp(locator, "isVisible", []))
 
   const isHidden = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
     Effect.map(isVisible(locator), (v) => !v)
 
   const isEnabled = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
-    waitForStrictRead<boolean>(locator, "isEnabled", `!isDisabled(el)`)
+    waitForStrictRead(locator, "isEnabled", "isEnabled", [])
 
   const isDisabled = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
-    waitForStrictRead<boolean>(locator, "isDisabled", `isDisabled(el)`)
+    waitForStrictRead(locator, "isDisabled", "isDisabled", [])
 
   const isCheckedUntimed = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed<boolean>(
-      locator,
-      `Boolean(el.checked || el.getAttribute("aria-checked") === "true")`
-    )
+    waitForStrictReadUntimed(locator, "isChecked", [])
 
   const isChecked = (locator: Locator.Locator): Effect.Effect<boolean, BrowserError.BrowserError> =>
     isCheckedUntimed(locator).pipe(withLocatorTimeout(locator, "isChecked"))
@@ -1963,18 +1058,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     BrowserError.BrowserError
   > =>
     Effect.flatMap(
-      waitForStrictReadUntimed<
-        | (Locator.BoundingBox & {
-          readonly atTop?: boolean | undefined
-          readonly hopsAboveWindow?: number | undefined
-          readonly scrollX?: number | undefined
-          readonly scrollY?: number | undefined
-        })
-        | null
-      >(
-        locator,
-        `(() => { const r = el.getBoundingClientRect(); if (r.width === 0 && r.height === 0) return null; const off = viewportOffset(el, true); return { x: r.x + off.x, y: r.y + off.y, width: r.width, height: r.height, atTop: off.atTop, hopsAboveWindow: off.hopsAboveWindow, scrollX: off.scrollX, scrollY: off.scrollY }; })()`
-      ),
+      waitForStrictReadUntimed(locator, "boundingBox", []),
       (
         raw
       ): Effect.Effect<
@@ -2019,38 +1103,34 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   const textContent = (
     locator: Locator.Locator
   ): Effect.Effect<Option.Option<string>, BrowserError.BrowserError> =>
-    waitForStrictRead<string | null>(locator, "textContent", `el.textContent`).pipe(Effect.map(Option.fromNullishOr))
+    waitForStrictRead(locator, "textContent", "textContent", []).pipe(Effect.map(Option.fromNullishOr))
 
   const innerText = (locator: Locator.Locator): Effect.Effect<string, BrowserError.BrowserError> =>
-    waitForStrictRead<string>(locator, "innerText", `el.innerText ?? ""`)
+    waitForStrictRead(locator, "innerText", "innerText", [])
 
   const innerHTML = (locator: Locator.Locator): Effect.Effect<string, BrowserError.BrowserError> =>
-    waitForStrictRead<string>(locator, "innerHTML", `el.innerHTML`)
+    waitForStrictRead(locator, "innerHTML", "innerHTML", [])
 
   const inputValue = (locator: Locator.Locator): Effect.Effect<string, BrowserError.BrowserError> =>
-    waitForStrictRead<string>(locator, "inputValue", `String(el.value ?? "")`)
+    waitForStrictRead(locator, "inputValue", "inputValue", [])
 
   const getAttribute = (
     locator: Locator.Locator,
     name: string
   ): Effect.Effect<Option.Option<string>, BrowserError.BrowserError> =>
-    waitForStrictRead<string | null>(locator, "getAttribute", `el.getAttribute(extra[0])`, [name]).pipe(
+    waitForStrictRead(locator, "getAttribute", "getAttribute", [name]).pipe(
       Effect.map(Option.fromNullishOr)
     )
 
   const allTextContents = (
     locator: Locator.Locator
   ): Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError> =>
-    retryTransient(
-      runHelper<ReadonlyArray<string>>(locator, `return resolve(document, spec).map((el) => el.textContent ?? "");`)
-    )
+    retryTransient(callOp(locator, "allTextContents", []))
 
   const allInnerTexts = (
     locator: Locator.Locator
   ): Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError> =>
-    retryTransient(
-      runHelper<ReadonlyArray<string>>(locator, `return resolve(document, spec).map((el) => el.innerText ?? "");`)
-    )
+    retryTransient(callOp(locator, "allInnerTexts", []))
 
   const dispatchClick = Effect.fnUntraced(function*(
     locator: Locator.Locator,
@@ -2093,13 +1173,13 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   })
 
   const focusUntimed = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed<void>(locator, `(el.focus && el.focus(), undefined)`)
+    waitForStrictReadUntimed(locator, "focus", []).pipe(Effect.asVoid)
 
   const focus = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
     focusUntimed(locator).pipe(withLocatorTimeout(locator, "focus"))
 
   const blur = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
-    waitForStrictRead<void>(locator, "blur", `(el.blur && el.blur(), undefined)`)
+    waitForStrictRead(locator, "blur", "blur", []).pipe(Effect.asVoid)
 
   const fillAction = (
     locator: Locator.Locator,
@@ -2111,50 +1191,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     const force = options?.force === true
     return InternalJs.pollOption(
       Effect.gen(function*() {
-        const res = yield* retryTransient(
-          runHelper<{
-            readonly status: "none" | "multiple" | "not-visible" | "disabled" | "readonly" | "not-editable" | "ok"
-            readonly count?: number
-          }>(
-            locator,
-            `const [val, force] = extra;
-             const els = resolve(document, spec);
-             if (els.length === 0) return { status: "none" };
-             if (els.length > 1) return { status: "multiple", count: els.length };
-             const el = els[0];
-             if (!force && !isVisible(el)) return { status: "not-visible" };
-             if (!force && isDisabled(el)) return { status: "disabled" };
-             const tag = (el.tagName || "").toLowerCase();
-             const isTextControl = isFillableControl(el);
-             if (!isTextControl && !el.isContentEditable) {
-               return { status: "not-editable" };
-             }
-             if (!force && isTextControl && el.readOnly === true) {
-               return { status: "readonly" };
-             }
-             if (el.scrollIntoView) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-             if (el.focus) el.focus();
-             const win = el.ownerDocument && el.ownerDocument.defaultView;
-             if (isTextControl) {
-               const proto = tag === "textarea"
-                 ? win && win.HTMLTextAreaElement && win.HTMLTextAreaElement.prototype
-                 : win && win.HTMLInputElement && win.HTMLInputElement.prototype;
-               const desc = proto && Object.getOwnPropertyDescriptor(proto, "value");
-               if (desc && desc.set) {
-                 desc.set.call(el, val);
-               } else {
-                 el.value = val;
-               }
-             } else {
-               el.textContent = val;
-             }
-             const EventCtor = (win && win.Event) || Event;
-             el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }));
-             el.dispatchEvent(new EventCtor("change", { bubbles: true }));
-             return { status: "ok" };`,
-            [raw, force]
-          )
-        )
+        const res = yield* retryTransient(callOp(locator, "fill", [raw, force]))
         if (res.status === "multiple") {
           return yield* makeStrictModeError(locator, res.count ?? 2)
         }
@@ -2261,57 +1298,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
 
     return InternalJs.pollOption(
       Effect.gen(function*() {
-        const res = yield* retryTransient(
-          runHelper<{
-            readonly status:
-              | "none"
-              | "multiple"
-              | "not-visible"
-              | "disabled"
-              | "not-select"
-              | "option-not-found"
-              | "ok"
-            readonly count?: number
-            readonly selected?: ReadonlyArray<string>
-          }>(
-            locator,
-            `const [criteria] = extra;
-             const els = resolve(document, spec);
-             if (els.length === 0) return { status: "none" };
-             if (els.length > 1) return { status: "multiple", count: els.length };
-             const el = els[0];
-             if ((el.tagName || "").toLowerCase() !== "select") {
-               return { status: "not-select" };
-             }
-             if (!isVisible(el)) return { status: "not-visible" };
-             if (isDisabled(el)) return { status: "disabled" };
-             const options = Array.from(el.options || []);
-             const matched = [];
-             for (const c of criteria) {
-               const match = options.find((opt, i) =>
-                 (c.value === undefined || opt.value === c.value) &&
-                 (c.label === undefined || opt.label === c.label || opt.textContent?.trim() === c.label) &&
-                 (c.index === undefined || i === c.index)
-               );
-               if (!match) return { status: "option-not-found" };
-               matched.push(match);
-               if (!el.multiple) break;
-             }
-             if (el.scrollIntoView) el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-             for (const opt of options) opt.selected = false;
-             const selected = [];
-             for (const match of matched) {
-               match.selected = true;
-               selected.push(match.value);
-             }
-             const win = el.ownerDocument && el.ownerDocument.defaultView;
-             const EventCtor = (win && win.Event) || Event;
-             el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }));
-             el.dispatchEvent(new EventCtor("change", { bubbles: true }));
-             return { status: "ok", selected };`,
-            [normalized]
-          )
-        )
+        const res = yield* retryTransient(callOp(locator, "selectOption", [normalized]))
 
         if (res.status === "multiple") {
           return yield* makeStrictModeError(locator, res.count ?? 2)
@@ -2354,10 +1341,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   }
 
   const scrollIntoViewIfNeededUntimed = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
-    waitForStrictReadUntimed<void>(
-      locator,
-      `(el.scrollIntoView && el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }), undefined)`
-    )
+    waitForStrictReadUntimed(locator, "scrollIntoView", []).pipe(Effect.asVoid)
 
   const scrollIntoViewIfNeeded = (locator: Locator.Locator): Effect.Effect<void, BrowserError.BrowserError> =>
     scrollIntoViewIfNeededUntimed(locator).pipe(withLocatorTimeout(locator, "scrollIntoViewIfNeeded"))
@@ -2407,10 +1391,10 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     ...args: Args
   ): Effect.Effect<Awaited<R>, BrowserError.BrowserError> =>
     retryTransient(
-      runHelper<Awaited<R>>(
+      invokeHelper<Awaited<R>>(
         locator,
-        `const els = resolve(document, spec); ${InternalJs.BUNDLER_NAME_GUARD} return (${fn.toString()})(els, ...extra);`,
-        args
+        (useCache) => useCache ? buildEvaluateAllCachedDecl(fn) : buildEvaluateAllFullDecl(fn),
+        [getSpec(locator), ...args]
       )
     )
 

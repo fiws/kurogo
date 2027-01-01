@@ -1,0 +1,292 @@
+import type { LocatorSpec } from "../../src/internal/browserProtocol.ts"
+import {
+  containsComposed,
+  dedupe,
+  isAriaHiddenOrInert,
+  isDisabled,
+  isNonTextElement,
+  isVisible,
+  queryAll,
+  type QueryRoot
+} from "./dom.ts"
+import { implicitRole, matchesAccessibleName, parseAriaTriBool, resolveLabelledByText, ROLE_SELECTORS } from "./role.ts"
+import { compileMatcher, couldMatchText, cssStr, normalizeText } from "./text.ts"
+
+export const strictModeErr = Symbol()
+
+export interface StrictModeFrameError {
+  readonly [strictModeErr]: true
+  readonly count: number
+}
+
+export const isStrictModeFrameError = (err: unknown): err is StrictModeFrameError =>
+  typeof err === "object" &&
+  err !== null &&
+  (err as { readonly [strictModeErr]?: unknown })[strictModeErr] === true
+
+export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
+  const textCache = new WeakMap<Element, string>()
+
+  const getElementText = (el: Element): string => {
+    let cached = textCache.get(el)
+    if (cached === undefined) {
+      const htmlEl = el as HTMLElement
+      const raw = htmlEl.innerText !== undefined ? htmlEl.innerText : (el.textContent || "")
+      cached = normalizeText(raw)
+      textCache.set(el, cached)
+    }
+    return cached
+  }
+
+  const resolveInner = (r: QueryRoot, s: LocatorSpec): Array<Element> => {
+    const doc = r.nodeType === 9 ? (r as Document) : r.ownerDocument
+    switch (s._tag) {
+      case "Css":
+        return queryAll(r, s.selector)
+      case "Role": {
+        const opts = s.options || {}
+        const nameMatcher = opts.name ? compileMatcher(opts.name) : null
+        const hasLabels = nameMatcher
+          ? (doc && typeof doc.getElementsByTagName === "function"
+            ? doc.getElementsByTagName("label").length > 0 || Boolean((r as Element).shadowRoot)
+            : true)
+          : false
+        const sel = ROLE_SELECTORS[s.role] || (s.role ? "[role]" : "*")
+        const candidates = queryAll(r, sel)
+        const out: Array<Element> = []
+        for (let i = 0; i < candidates.length; i++) {
+          const el = candidates[i]
+          if (implicitRole(el) !== s.role) continue
+          if (opts.disabled !== undefined && isDisabled(el) !== opts.disabled) continue
+          if (
+            opts.checked !== undefined &&
+            Boolean((el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true") !== opts.checked
+          ) {
+            continue
+          }
+          if (opts.expanded !== undefined && parseAriaTriBool(el.getAttribute("aria-expanded")) !== opts.expanded) {
+            continue
+          }
+          if (opts.pressed !== undefined && parseAriaTriBool(el.getAttribute("aria-pressed")) !== opts.pressed) {
+            continue
+          }
+          if (
+            opts.selected !== undefined &&
+            Boolean((el as HTMLOptionElement).selected || el.getAttribute("aria-selected") === "true") !== opts.selected
+          ) {
+            continue
+          }
+          if (opts.level !== undefined) {
+            const ariaLevel = el.getAttribute("aria-level")
+            const tagLevel = /^h([1-6])$/i.exec(el.tagName || "")
+            const level = ariaLevel ? Number(ariaLevel) : (tagLevel ? Number(tagLevel[1]) : undefined)
+            if (level !== opts.level) continue
+          }
+          if (nameMatcher && !matchesAccessibleName(el, nameMatcher, hasLabels)) continue
+          if (!opts.includeHidden && (!isVisible(el) || isAriaHiddenOrInert(el))) continue
+          out.push(el)
+        }
+        return out
+      }
+      case "Text": {
+        const m = compileMatcher(s.matcher)
+        const nodes = queryAll(r, "*")
+        const matches: Array<Element> = []
+        const visibleFlags: Array<boolean> = []
+        const hasVisibleDesc = new Set<Node>()
+        const hasAnyDesc = new Set<Node>()
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i]
+          if (isNonTextElement(el)) continue
+          if (!couldMatchText(el, m) || !m.testNorm(getElementText(el))) continue
+          const elVisible = isVisible(el)
+          matches.push(el)
+          visibleFlags.push(elVisible)
+          let anc: Node | null = el.assignedSlot || el.parentNode || (el as unknown as ShadowRoot).host || null
+          while (anc && anc !== r) {
+            if (elVisible) {
+              if (hasVisibleDesc.has(anc)) break
+              hasVisibleDesc.add(anc)
+              hasAnyDesc.add(anc)
+            } else {
+              if (hasAnyDesc.has(anc)) break
+              hasAnyDesc.add(anc)
+            }
+            anc = (anc as Element).assignedSlot || anc.parentNode || (anc as ShadowRoot).host || null
+          }
+        }
+        const matchedVisible = new Set<Element>()
+        for (let i = 0; i < matches.length; i++) {
+          if (visibleFlags[i] && !hasVisibleDesc.has(matches[i])) {
+            matchedVisible.add(matches[i])
+          }
+        }
+        const out: Array<Element> = []
+        for (let i = 0; i < matches.length; i++) {
+          const el = matches[i]
+          if (visibleFlags[i]) {
+            if (matchedVisible.has(el)) out.push(el)
+          } else {
+            if (hasAnyDesc.has(el)) continue
+            if (matchedVisible.size > 0) {
+              let underVisible = false
+              let anc: Node | null = el.assignedSlot || el.parentNode || (el as unknown as ShadowRoot).host || null
+              while (anc && anc !== r) {
+                if (matchedVisible.has(anc as Element)) {
+                  underVisible = true
+                  break
+                }
+                anc = (anc as Element).assignedSlot || anc.parentNode || (anc as ShadowRoot).host || null
+              }
+              if (underVisible) continue
+            }
+            out.push(el)
+          }
+        }
+        return out
+      }
+      case "Label": {
+        const m = compileMatcher(s.matcher)
+        const isRootDoc = r.nodeType === 9
+        const inScope = (el: Element | null): el is Element => Boolean(el && (isRootDoc || containsComposed(r, el)))
+        const nodes = queryAll(
+          r,
+          isRootDoc
+            ? "label,[aria-label],[aria-labelledby]"
+            : "label,[aria-label],[aria-labelledby],input,textarea,select,button,meter,output,progress"
+        )
+        const out: Array<Element> = []
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i]
+          const tag = el.tagName ? el.tagName.toLowerCase() : ""
+          if (tag === "label") {
+            if (m.test(el.textContent || "")) {
+              let target: Element | null = (el as HTMLLabelElement).control || null
+              if (!target) {
+                const forId = el.getAttribute("for")
+                const rootNode = (typeof el.getRootNode === "function" ? el.getRootNode() : doc) as
+                  | Document
+                  | ShadowRoot
+                  | null
+                target = forId
+                  ? ((rootNode && typeof (rootNode as Document).getElementById === "function" &&
+                    (rootNode as Document).getElementById(forId)) ||
+                    (doc && typeof doc.getElementById === "function" && doc.getElementById(forId)) ||
+                    null)
+                  : el.querySelector("input,textarea,select")
+              }
+              if (inScope(target)) out.push(target)
+            }
+          } else {
+            const labelledByText = resolveLabelledByText(el, doc)
+            if (labelledByText) {
+              if (m.test(labelledByText)) out.push(el)
+              continue
+            }
+            const ariaLabel = typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : null
+            if (ariaLabel && ariaLabel.trim()) {
+              if (m.test(ariaLabel)) out.push(el)
+              continue
+            }
+            if (!isRootDoc) {
+              const labels = (el as HTMLInputElement).labels
+              if (labels && labels.length > 0) {
+                const labelsArr = Array.from(labels)
+                const combined = labelsArr.map((l) => l.textContent || "").join(" ").trim()
+                if (labelsArr.some((l) => m.test(l.textContent || "")) || m.test(combined)) out.push(el)
+              }
+            }
+          }
+        }
+        return dedupe(out)
+      }
+      case "Placeholder": {
+        const m = compileMatcher(s.matcher)
+        const nodes = queryAll(r, "[placeholder]")
+        const out: Array<Element> = []
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i]
+          if (m.test(el.getAttribute("placeholder"))) out.push(el)
+        }
+        return out
+      }
+      case "TestId": {
+        if (s.matcher.kind === "string" && s.matcher.exact) {
+          return queryAll(r, `[data-testid=${cssStr(s.matcher.value)}]`)
+        }
+        const m = compileMatcher(s.matcher)
+        const nodes = queryAll(r, "[data-testid]")
+        const out: Array<Element> = []
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i]
+          const attr = el.getAttribute("data-testid") || ""
+          if (s.matcher.kind === "regex" ? m.testNorm(attr) : m.test(attr)) out.push(el)
+        }
+        return out
+      }
+      case "Chain": {
+        const parents = resolveInner(r, s.parent)
+        if (parents.length === 0) return []
+        if (parents.length === 1) return resolveInner(parents[0], s.child)
+        const out: Array<Element> = []
+        for (let i = 0; i < parents.length; i++) {
+          const children = resolveInner(parents[i], s.child)
+          for (let j = 0; j < children.length; j++) out.push(children[j])
+        }
+        return dedupe(out)
+      }
+      case "Filter": {
+        const base = resolveInner(r, s.base)
+        const hasTextMatcher = s.hasText ? compileMatcher(s.hasText) : null
+        const hasNotTextMatcher = s.hasNotText ? compileMatcher(s.hasNotText) : null
+        const out: Array<Element> = []
+        for (let i = 0; i < base.length; i++) {
+          const el = base[i]
+          if (s.has && resolveInner(el, s.has).length === 0) continue
+          if (s.hasNot && resolveInner(el, s.hasNot).length > 0) continue
+          if (hasTextMatcher && (!couldMatchText(el, hasTextMatcher) || !hasTextMatcher.testNorm(getElementText(el)))) {
+            continue
+          }
+          if (
+            hasNotTextMatcher &&
+            couldMatchText(el, hasNotTextMatcher) &&
+            hasNotTextMatcher.testNorm(getElementText(el))
+          ) {
+            continue
+          }
+          out.push(el)
+        }
+        return out
+      }
+      case "And": {
+        const left = resolveInner(r, s.left)
+        if (left.length === 0) return []
+        const rightSet = new Set(resolveInner(r, s.right))
+        return left.filter((el) => rightSet.has(el))
+      }
+      case "Or":
+        return dedupe([...resolveInner(r, s.left), ...resolveInner(r, s.right)])
+      case "Nth": {
+        const all = resolveInner(r, s.base)
+        const idx = s.index < 0 ? all.length + s.index : s.index
+        return idx >= 0 && idx < all.length ? [all[idx]] : []
+      }
+      case "InFrame": {
+        let current: QueryRoot = r
+        for (let i = 0; i < s.frameChain.length; i++) {
+          const frames = resolveInner(current, s.frameChain[i])
+          if (frames.length === 0) return []
+          if (frames.length > 1) {
+            throw { [strictModeErr]: true, count: frames.length } satisfies StrictModeFrameError
+          }
+          const iframe = frames[0] as HTMLIFrameElement
+          if (!iframe || !iframe.contentDocument) return []
+          current = iframe.contentDocument
+        }
+        return resolveInner(current, s.inner)
+      }
+    }
+  }
+
+  return resolveInner(root, spec)
+}

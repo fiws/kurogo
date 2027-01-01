@@ -6,6 +6,7 @@
     { "path": "packages/kurogo" },
     { "path": "packages/tools/bidi-generator" },
     { "path": "packages/tools/cdp-generator" },
-    { "path": "packages/tools/oxc" }
+    { "path": "packages/tools/oxc" },
+    { "path": "packages/tools/script-bundler" }
   ]
 }

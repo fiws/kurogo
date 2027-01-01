@@ -1379,4 +1379,55 @@ describe("kurogo BrowserClock & Play clock integration", () => {
         })
       ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(cancelMock.layer))
     }))
+
+  it.effect("reads fresh post-navigation executionContextId for clock snapshot calls over CDP", () =>
+    Effect.gen(function*() {
+      const snapshotContexts: Array<unknown> = []
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method === "Runtime.callFunctionOn") {
+          const tag = (cmd.params?.arguments as Array<{ value?: { readonly _tag?: string } }> | undefined)?.[0]?.value
+            ?._tag
+          if (tag === "GetState") {
+            snapshotContexts.push(cmd.params?.executionContextId)
+          }
+          return {
+            result: {
+              result: {
+                type: "object",
+                value: { mode: "paused", wallTime: 2000, wallOffsetMs: 0, monotonicTime: 0, pendingTimerCount: 0 }
+              }
+            }
+          }
+        }
+        return undefined
+      })
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const page = yield* Page.Page
+          const sessionId = mock.sessionForTarget(page.id)
+          const frameId = page.mainFrame.id
+
+          // Install clock before any executionContextId is known, then simulate navigation to context 42
+          const outerScope = yield* Scope.make()
+          yield* page.clock.install({ time: 1000, mode: "paused" }).pipe(Scope.provide(outerScope))
+
+          mock.pushEvent(
+            "Runtime.executionContextCreated",
+            { context: { id: 42, origin: "https://app.test", name: "", auxData: { frameId, isDefault: true } } },
+            sessionId
+          )
+          yield* Effect.yieldNow
+
+          // Nested install triggers readLiveMainSnapshot() — must use executionContextId 42, not initial undefined
+          const innerScope = yield* Scope.make()
+          yield* page.clock.install({ time: 2000, mode: "paused" }).pipe(Scope.provide(innerScope))
+          yield* Scope.close(innerScope, Exit.void)
+          yield* Scope.close(outerScope, Exit.void)
+        })
+      ).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
+
+      assert.isAbove(snapshotContexts.length, 0)
+      assert.strictEqual(snapshotContexts[0], 42)
+    }))
 })

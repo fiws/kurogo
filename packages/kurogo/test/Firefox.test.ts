@@ -24,6 +24,7 @@ import * as Session from "kurogo/bidi-protocol/Session"
 import { Chromium, Firefox } from "kurogo/browsers"
 import {
   expectBrowserReason,
+  getLocatorOp,
   type HeldBidiReply,
   makeBidiHandshakeWebSocketLayer,
   makeControllableBidiBrowser,
@@ -494,18 +495,18 @@ describe("Firefox / BiDi backend", () => {
           const serializedArg = JSON.stringify(args ?? [])
 
           // Locator count probe
-          if (fnDecl.includes("resolve(document, spec).length")) {
+          if (getLocatorOp(cmd.params) === "count") {
             return {
               result: {
                 type: "success",
                 realm: "r1",
-                result: { type: "object", value: [["count", { type: "number", value: 1 }]] }
+                result: { type: "number", value: 1 }
               }
             }
           }
 
           // Locator resolveElementHandle
-          if (fnDecl.includes("els.length === 1 ? els[0] : null")) {
+          if (fnDecl.includes("__h.resolveSingle(spec)")) {
             if (serializedArg.includes("#not-a-frame")) {
               return {
                 result: {
@@ -1402,17 +1403,18 @@ describe("Firefox / BiDi backend", () => {
           const fnDecl = String(cmd.params.functionDeclaration ?? "")
           const target = cmd.params.target as { readonly context?: string } | undefined
           const args = cmd.params.arguments as ReadonlyArray<{ readonly value?: unknown }> | undefined
+          const op = getLocatorOp(cmd.params)
 
-          if (fnDecl.includes("resolve(document, spec).length")) {
+          if (op === "count") {
             return {
               result: {
                 type: "success",
                 realm: "r1",
-                result: { type: "object", value: [["count", { type: "number", value: 1 }]] }
+                result: { type: "number", value: 1 }
               }
             }
           }
-          if (fnDecl.includes("els.length === 1 ? els[0] : null")) {
+          if (fnDecl.includes("__h.resolveSingle(spec)")) {
             return {
               result: {
                 type: "success",
@@ -1453,9 +1455,10 @@ describe("Firefox / BiDi backend", () => {
               }
             }
           }
-          if (target?.context === "iframe-cross" && fnDecl.includes("point: { x, y }")) {
-            // BiDi must pass toTop = false (4th extra arg = args[4]) for pointer actions
-            const toTopArg = args?.[4] as { readonly value?: unknown } | undefined
+          if (target?.context === "iframe-cross" && op === "actionPoint") {
+            // BiDi must pass toTop = false (4th op arg = args[2].value[3]) for pointer actions
+            const opArgs = args?.[2]?.value as ReadonlyArray<{ readonly value?: unknown }> | undefined
+            const toTopArg = opArgs?.[3]
             capturedToTopArgs.push(toTopArg?.value)
             return {
               result: {
@@ -1476,7 +1479,7 @@ describe("Firefox / BiDi backend", () => {
               }
             }
           }
-          if (target?.context === "iframe-cross" && fnDecl.includes("r.width === 0 && r.height === 0")) {
+          if (target?.context === "iframe-cross" && op === "boundingBox") {
             return {
               result: {
                 type: "success",
@@ -1501,7 +1504,7 @@ describe("Firefox / BiDi backend", () => {
               }
             }
           }
-          if (target?.context === "iframe-cross" && fnDecl.includes("scrollIntoView")) {
+          if (target?.context === "iframe-cross" && op === "scrollIntoView") {
             return {
               result: {
                 type: "success",

@@ -1,0 +1,245 @@
+import type {
+  ActionPointResult,
+  BoundingBoxReadValue,
+  BrowserPoint,
+  FillActionResult,
+  LocatorOpMap,
+  LocatorOpName,
+  LocatorSpec,
+  LocatorWaitState,
+  SelectOptionCriterion,
+  SelectOptionResult,
+  StrictReadResult,
+  WaitForResult
+} from "../../src/internal/browserProtocol.ts"
+import { waitUntil } from "../shared/waitUntil.ts"
+import { isDisabled, isFillableControl, isHitUnobscured, isVisible } from "./dom.ts"
+import { viewportOffset, waitForStable } from "./geometry.ts"
+import { resolve } from "./resolve.ts"
+
+const strictRead = <T>(spec: LocatorSpec, read: (el: Element) => T): StrictReadResult<T> => {
+  const els = resolve(document, spec)
+  if (els.length === 0) return { status: "none" }
+  if (els.length > 1) return { status: "multiple", count: els.length }
+  return { status: "ok", value: read(els[0]) }
+}
+
+const waitForOp = (spec: LocatorSpec, targetState: LocatorWaitState): WaitForResult | Promise<WaitForResult> => {
+  const probe = (): WaitForResult | undefined => {
+    const els = resolve(document, spec)
+    const count = els.length
+    const visible = count === 1 ? isVisible(els[0]) : els.some(isVisible)
+    if ((targetState === "attached" || targetState === "visible") && count > 1) {
+      return { count, visible }
+    }
+    const ok = targetState === "attached"
+      ? count === 1
+      : targetState === "detached"
+      ? count === 0
+      : targetState === "visible"
+      ? (count === 1 && visible)
+      : (count === 0 || !visible)
+    return ok ? { count, visible } : undefined
+  }
+  const fallback = (): WaitForResult => ({
+    count: targetState === "detached" || targetState === "hidden" ? 1 : 0,
+    visible: targetState === "hidden"
+  })
+  const res = waitUntil(probe)
+  if (res && typeof (res as PromiseLike<WaitForResult | undefined>).then === "function") {
+    return (res as Promise<WaitForResult | undefined>).then((v) => v ?? fallback())
+  }
+  return (res as WaitForResult | undefined) ?? fallback()
+}
+
+const actionPointOp = (
+  spec: LocatorSpec,
+  force: boolean,
+  requireEnabled: boolean,
+  pos: BrowserPoint | null,
+  toTop: boolean
+): ActionPointResult | Promise<ActionPointResult> => {
+  const els = resolve(document, spec)
+  if (els.length === 0) return { status: "none" }
+  if (els.length > 1) return { status: "multiple", count: els.length }
+  const el = els[0]
+  if (!force && !isVisible(el)) return { status: "not-visible" }
+  if (!force && requireEnabled && isDisabled(el)) return { status: "disabled" }
+  if (typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+  }
+  if (!force && !isVisible(el)) return { status: "not-visible" }
+
+  const finish = (didWait: boolean): ActionPointResult => {
+    if (didWait && !force) {
+      const curEls = resolve(document, spec)
+      if (curEls.length === 0) return { status: "none" }
+      if (curEls.length > 1) return { status: "multiple", count: curEls.length }
+      if (curEls[0] !== el) return { status: "none" }
+      if (!isVisible(el)) return { status: "not-visible" }
+      if (requireEnabled && isDisabled(el)) return { status: "disabled" }
+    }
+    const rect = el.getBoundingClientRect()
+    if (!force && !(rect.width > 0 && rect.height > 0)) return { status: "not-visible" }
+    const localX = pos ? rect.left + pos.x : rect.left + rect.width / 2
+    const localY = pos ? rect.top + pos.y : rect.top + rect.height / 2
+    if (!force && !isHitUnobscured(el, localX, localY)) {
+      return { status: "obscured" }
+    }
+    const off = viewportOffset(el, toTop)
+    return {
+      status: "ok",
+      point: { x: off.x + localX, y: off.y + localY },
+      atTop: off.atTop,
+      hopsAboveWindow: off.hopsAboveWindow
+    }
+  }
+
+  return force ? finish(false) : waitForStable(el, toTop, finish)
+}
+
+const fillOp = (spec: LocatorSpec, value: string, force: boolean): FillActionResult => {
+  const els = resolve(document, spec)
+  if (els.length === 0) return { status: "none" }
+  if (els.length > 1) return { status: "multiple", count: els.length }
+  const el = els[0] as HTMLElement & { value?: string; readOnly?: boolean }
+  if (!force && !isVisible(el)) return { status: "not-visible" }
+  if (!force && isDisabled(el)) return { status: "disabled" }
+  const tag = (el.tagName || "").toLowerCase()
+  const isTextControl = isFillableControl(el)
+  if (!isTextControl && !el.isContentEditable) {
+    return { status: "not-editable" }
+  }
+  if (!force && isTextControl && el.readOnly === true) {
+    return { status: "readonly" }
+  }
+  if (typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+  }
+  if (typeof el.focus === "function") el.focus()
+  const win = (el.ownerDocument && el.ownerDocument.defaultView) as any
+  if (isTextControl) {
+    const proto = tag === "textarea"
+      ? win && win.HTMLTextAreaElement && win.HTMLTextAreaElement.prototype
+      : win && win.HTMLInputElement && win.HTMLInputElement.prototype
+    const desc = proto && Object.getOwnPropertyDescriptor(proto, "value")
+    if (desc && desc.set) {
+      desc.set.call(el, value)
+    } else {
+      el.value = value
+    }
+  } else {
+    el.textContent = value
+  }
+  const EventCtor = (win && win.Event) || Event
+  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
+  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
+  return { status: "ok" }
+}
+
+const selectOptionOp = (
+  spec: LocatorSpec,
+  criteria: ReadonlyArray<SelectOptionCriterion>
+): SelectOptionResult => {
+  const els = resolve(document, spec)
+  if (els.length === 0) return { status: "none" }
+  if (els.length > 1) return { status: "multiple", count: els.length }
+  const el = els[0] as HTMLSelectElement
+  if ((el.tagName || "").toLowerCase() !== "select") {
+    return { status: "not-select" }
+  }
+  if (!isVisible(el)) return { status: "not-visible" }
+  if (isDisabled(el)) return { status: "disabled" }
+  const options = Array.from(el.options || [])
+  const matched: Array<HTMLOptionElement> = []
+  for (const c of criteria) {
+    const match = options.find((opt, i) =>
+      (c.value === undefined || opt.value === c.value) &&
+      (c.label === undefined || opt.label === c.label || opt.textContent?.trim() === c.label) &&
+      (c.index === undefined || i === c.index)
+    )
+    if (!match) return { status: "option-not-found" }
+    matched.push(match)
+    if (!el.multiple) break
+  }
+  if (typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+  }
+  for (const opt of options) opt.selected = false
+  const selected: Array<string> = []
+  for (const match of matched) {
+    match.selected = true
+    selected.push(match.value)
+  }
+  const win = (el.ownerDocument && el.ownerDocument.defaultView) as any
+  const EventCtor = (win && win.Event) || Event
+  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
+  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
+  return { status: "ok", selected }
+}
+
+const readBoundingBox = (el: Element): BoundingBoxReadValue | null => {
+  const r = el.getBoundingClientRect()
+  if (r.width === 0 && r.height === 0) return null
+  const off = viewportOffset(el, true)
+  return {
+    x: r.x + off.x,
+    y: r.y + off.y,
+    width: r.width,
+    height: r.height,
+    atTop: off.atTop,
+    hopsAboveWindow: off.hopsAboveWindow,
+    scrollX: off.scrollX,
+    scrollY: off.scrollY
+  }
+}
+
+type OpHandlers = {
+  readonly [K in LocatorOpName]: (
+    spec: LocatorSpec,
+    ...args: LocatorOpMap[K]["args"]
+  ) => LocatorOpMap[K]["result"] | Promise<LocatorOpMap[K]["result"]>
+}
+
+export const locatorOps: OpHandlers = {
+  count: (spec) => resolve(document, spec).length,
+  isVisible: (spec) => {
+    const els = resolve(document, spec)
+    return els.length > 0 && isVisible(els[0])
+  },
+  allTextContents: (spec) => resolve(document, spec).map((el) => el.textContent ?? ""),
+  allInnerTexts: (spec) => resolve(document, spec).map((el) => (el as HTMLElement).innerText ?? ""),
+  waitFor: waitForOp,
+  actionPoint: actionPointOp,
+  fill: fillOp,
+  selectOption: selectOptionOp,
+  isEnabled: (spec) => strictRead(spec, (el) => !isDisabled(el)),
+  isDisabled: (spec) => strictRead(spec, (el) => isDisabled(el)),
+  isChecked: (spec) =>
+    strictRead(spec, (el) => Boolean((el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true")),
+  boundingBox: (spec) => strictRead(spec, readBoundingBox),
+  textContent: (spec) => strictRead(spec, (el) => el.textContent),
+  innerText: (spec) => strictRead(spec, (el) => (el as HTMLElement).innerText ?? ""),
+  innerHTML: (spec) => strictRead(spec, (el) => el.innerHTML),
+  inputValue: (spec) => strictRead(spec, (el) => String((el as HTMLInputElement).value ?? "")),
+  getAttribute: (spec, name) => strictRead(spec, (el) => el.getAttribute(name)),
+  focus: (spec) =>
+    strictRead(spec, (el) => {
+      const htmlEl = el as HTMLElement
+      if (typeof htmlEl.focus === "function") htmlEl.focus()
+      return undefined
+    }),
+  blur: (spec) =>
+    strictRead(spec, (el) => {
+      const htmlEl = el as HTMLElement
+      if (typeof htmlEl.blur === "function") htmlEl.blur()
+      return undefined
+    }),
+  scrollIntoView: (spec) =>
+    strictRead(spec, (el) => {
+      if (typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+      }
+      return undefined
+    })
+}

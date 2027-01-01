@@ -42,6 +42,25 @@ import * as CdpInput from "./input.ts"
 import * as CdpIntercept from "./intercept.ts"
 import * as CdpRuntime from "./runtime.ts"
 
+const syncHitTestFrames = (): Promise<void> =>
+  new Promise<void>((resolve) => {
+    const native = (globalThis as Record<
+      symbol,
+      { readonly requestAnimationFrame?: typeof requestAnimationFrame } | undefined
+    >)[
+      Symbol.for("kurogo/clock/native")
+    ]
+    const raf = (native && native.requestAnimationFrame) || requestAnimationFrame
+    raf(() => {
+      raf(() => {
+        resolve()
+      })
+    })
+  })
+
+const SYNC_HIT_TEST_FRAMES_EXPR =
+  `(() => { ${InternalJs.BUNDLER_NAME_GUARD} return (${syncHitTestFrames.toString()})(); })()`
+
 const mapConsoleEvent = (ev: Runtime.ConsoleAPICalledEvent): Page.ConsoleMessage => {
   const args = ev.args.map((arg) => arg.value !== undefined ? arg.value : (arg.description ?? arg.unserializableValue))
   const text = args.map((a) => (typeof a === "string" ? a : String(a))).join(" ")
@@ -1677,8 +1696,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
       if (frameId === mainFrameId) return { x: 0, y: 0 }
       if (options?.syncHitTest === true) {
         yield* cdp.send(Runtime.evaluate, {
-          expression:
-            `new Promise((r) => { const n = globalThis[Symbol.for("kurogo/clock/native")]; const raf = (n && n.requestAnimationFrame) || requestAnimationFrame; raf(() => raf(r)); })`,
+          expression: SYNC_HIT_TEST_FRAMES_EXPR,
           awaitPromise: true
         }).pipe(Effect.ignore)
       }

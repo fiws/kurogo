@@ -4,6 +4,8 @@ import * as TestClock from "effect/testing/TestClock"
 import { Browser, Locator, Page } from "kurogo"
 import {
   expectBrowserReason,
+  getLocatorOp,
+  getLocatorSpec,
   type HeldBidiReply,
   type HeldCdpReply,
   makeCdpFrameTree,
@@ -294,23 +296,23 @@ describe("Mid-flight fiber interruption", () => {
       const mock = yield* makeControllableCdpBrowser((cmd, { hold, reply }) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const args = (cmd.params?.arguments as Array<{ value?: { selector?: string } }>) ?? []
-          const selector = args[0]?.value?.selector
-          if (selector === ".never-appears") {
+          const op = getLocatorOp(cmd.params)
+          const selector = getLocatorSpec(cmd.params)?.selector
+          if (selector === ".never-appears" && op === "count") {
             Deferred.doneUnsafe(pollEvalStarted, Effect.void)
-            reply({ result: { type: "object", value: { count: 0 } } })
+            reply({ result: { type: "number", value: 0 } })
             return true
           }
-          if (selector === ".never-appears-files") {
+          if (selector === ".never-appears-files" && op === "count") {
             Deferred.doneUnsafe(pollFilesStarted, Effect.void)
-            reply({ result: { type: "object", value: { count: 0 } } })
+            reply({ result: { type: "number", value: 0 } })
             return true
           }
-          if (selector === ".ready-el" && decl.includes("return { count:")) {
-            reply({ result: { type: "object", value: { count: 1 } } })
+          if (selector === ".ready-el" && op === "count") {
+            reply({ result: { type: "number", value: 1 } })
             return true
           }
-          if (selector === ".ready-el" && decl.includes("els.length === 1 ? els[0] : null")) {
+          if (selector === ".ready-el" && decl.includes("__h.resolveSingle(spec)")) {
             reply({ result: { type: "object", objectId: "el-handle-1" } })
             return true
           }
@@ -381,9 +383,9 @@ describe("Mid-flight fiber interruption", () => {
             Deferred.doneUnsafe(elEvalSent, Effect.succeed(hold()))
             return true
           }
-          if (decl.includes("return { count:")) {
+          if (getLocatorOp(cmd.params) === "count") {
             const args = (cmd.params.arguments as Array<{ value?: Array<[string, { value?: string }]> }>) ?? []
-            const selectorEntry = args[0]?.value?.find(([k]) => k === "selector")
+            const selectorEntry = args[1]?.value?.find(([k]) => k === "selector")
             const count = selectorEntry?.[1]?.value === ".ready-el" ? 1 : 0
             if (selectorEntry?.[1]?.value === ".missing") {
               Deferred.doneUnsafe(pollStarted, Effect.void)
@@ -391,11 +393,11 @@ describe("Mid-flight fiber interruption", () => {
             reply({
               type: "success",
               realm: "r1",
-              result: { type: "object", value: [["count", { type: "number", value: count }]] }
+              result: { type: "number", value: count }
             })
             return true
           }
-          if (decl.includes("els.length === 1 ? els[0] : null")) {
+          if (decl.includes("__h.resolveSingle(spec)")) {
             reply({
               type: "success",
               realm: "r1",

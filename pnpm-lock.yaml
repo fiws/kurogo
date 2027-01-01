@@ -221,6 +221,9 @@ importers:
       '@kurogo/oxc':
         specifier: workspace:^
         version: link:packages/tools/oxc
+      '@kurogo/script-bundler':
+        specifier: workspace:^
+        version: link:packages/tools/script-bundler
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
@@ -336,6 +339,19 @@ importers:
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
+
+  packages/tools/script-bundler:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.2.3(effect@4.2.3)(redis@6.4.0)
+      rolldown:
+        specifier: ^1.6.0
+        version: 1.6.0
+    devDependencies:
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.3
 
 packages:
 

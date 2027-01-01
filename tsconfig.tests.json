@@ -4,6 +4,7 @@
   "references": [{ "path": "tsconfig.packages.json" }],
   "include": [
     "./vitest.*.ts",
+    "./packages/kurogo/browser-scripts/**/*.ts",
     "./packages/kurogo/test/**/*.ts",
     "./packages/kurogo/typetest/**/*.ts",
     "./packages/kurogo/examples/**/*.ts",
@@ -17,6 +18,8 @@
     "rootDir": ".",
     "tsBuildInfoFile": "./tsconfig.tests.tsbuildinfo",
     "noEmit": true,
+    "rewriteRelativeImportExtensions": false,
+    "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "types": ["node"],
     "paths": {
@@ -30,7 +33,8 @@
       "kurogo/*": ["./packages/kurogo/src/*.ts"],
       "@kurogo/bidi-generator/*": ["./packages/tools/bidi-generator/src/*.ts"],
       "@kurogo/cdp-generator/*": ["./packages/tools/cdp-generator/src/*.ts"],
-      "@kurogo/oxc/*": ["./packages/tools/oxc/src/*.ts"]
+      "@kurogo/oxc/*": ["./packages/tools/oxc/src/*.ts"],
+      "@kurogo/script-bundler/*": ["./packages/tools/script-bundler/src/*.ts"]
     },
     "plugins": [{
       "name": "@effect/language-service",
