@@ -37,6 +37,7 @@ export interface RunPlanInternal {
   readonly artifactsDir?: string | undefined
   readonly defaultArtifactPolicy: PlayFixture.ArtifactPolicy
   readonly defaultTimeout: Duration.Input
+  readonly defaultBuildTimeout: Duration.Input
   readonly defaultTeardownTimeout: Duration.Input
   readonly defaultConcurrency: number
   readonly defaultWorkers: number

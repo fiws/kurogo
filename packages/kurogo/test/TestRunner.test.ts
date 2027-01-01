@@ -23,7 +23,7 @@ describe("kurogo/testing pilot manifest", () => {
         assert.strictEqual(report.preRunFailures.length, 0)
         assert.strictEqual(report.teardownFailures.length, 0)
         assert.strictEqual(report.passed, report.total)
-        assert.strictEqual(report.total, 74)
+        assert.strictEqual(report.total, 75)
       }),
     30_000
   )

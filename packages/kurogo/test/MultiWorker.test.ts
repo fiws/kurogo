@@ -4,6 +4,7 @@ import {
   Cause,
   Context,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -2233,5 +2234,47 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
       assert.strictEqual(mwOrder[2], "a-default")
       assert.deepStrictEqual(mwOrder.slice(0, 2).sort(), ["b-medium", "c-high"])
       assert.deepStrictEqual(mwRes.report.results.map((r) => r.name), ["a-default", "b-medium", "c-high"])
+    }))
+
+  it.live("defaults Runner.plan defaultBuildTimeout to 30 seconds and enforces it in coordinator global fixture builds", () =>
+    Effect.gen(function*() {
+      const defaultPlan = Runner.plan({ specs: [] })
+      assert.strictEqual(Planner.getPlanInternal(defaultPlan).defaultBuildTimeout, "30 seconds")
+
+      const hungGlobal = Fixture.globalSetup("mw/hung-default-global", Effect.never)
+      const optOutGlobal = Fixture.globalSetup(
+        "mw/opt-out-global",
+        Effect.sleep("90 millis"),
+        { buildTimeout: Duration.infinity }
+      )
+
+      const hungSpec = Spec.suite("mw-hung-global", [
+        Spec.test("t1", () => Effect.void),
+        Spec.test("t2", () => Effect.void)
+      ]).pipe(Spec.provide(hungGlobal))
+
+      const optOutSpec = Spec.test("mw-opt-out-global", () => Effect.void).pipe(
+        Spec.provide(optOutGlobal)
+      )
+
+      const plan = Runner.plan({
+        specs: [hungSpec, optOutSpec],
+        defaultBuildTimeout: "40 millis"
+      })
+      const { report } = yield* runInMemoryMultiWorker(plan, { workers: 2, concurrency: 2 })
+
+      assert.strictEqual(report.passed, 1)
+      assert.strictEqual(report.failed, 0)
+      assert.strictEqual(report.blocked, 2)
+
+      const hungResults = report.results.filter((r) => r.path[0] === "mw-hung-global")
+      assert.strictEqual(hungResults.length, 2)
+      for (const res of hungResults) {
+        assert.strictEqual(res.status, "blocked")
+        assert.isTrue(
+          res.failure?._tag === "FixtureBuildFailure" || res.failure?._tag === "BlockedByFixture"
+        )
+        assert.include(res.failure?.message ?? "", "timed out after 40ms")
+      }
     }))
 })
