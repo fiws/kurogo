@@ -179,9 +179,10 @@ export const isHitUnobscured = (el: Element | null | undefined, cx: number, cy: 
   }
   if (containsComposed(el, hit)) return true
   const lbl = closestComposed(hit, "label") as HTMLLabelElement | null
-  const labels = (el as HTMLInputElement).labels
-  if (lbl && (lbl.control === el || (labels && Array.prototype.indexOf.call(labels, lbl) !== -1))) {
-    return true
+  if (lbl) {
+    if (lbl.control === el) return true
+    const labels = (el as HTMLInputElement).labels
+    if (labels && Array.prototype.indexOf.call(labels, lbl) !== -1) return true
   }
   return false
 }

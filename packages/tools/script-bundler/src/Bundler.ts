@@ -72,10 +72,14 @@ const IIFE_VAR_NAME = "__kurogo_script__"
 
 const formatErrorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
-const isValidExpression = (source: string): boolean => {
+const isSingleAssignmentExpression = (source: string): boolean => {
   try {
     // Parse-only validation (does not execute `source`).
-    return typeof new Function(`return (${source});`) === "function"
+    // Checking ternary consequent grammar (`void 0 ? <expr> : 0`) requires a single
+    // AssignmentExpression, rejecting top-level comma expressions / merged `var` declarators
+    // as well as multi-statement bodies.
+    return typeof new Function(`return (\n${source}\n);`) === "function" &&
+      typeof new Function(`return void 0 ? \n${source}\n : 0;`) === "function"
   } catch {
     return false
   }
@@ -89,9 +93,9 @@ const normalizeToExpression = (rawCode: string): string => {
   const match = new RegExp(`^var ${IIFE_VAR_NAME}\\s*=\\s*([\\s\\S]+?);?$`).exec(cleaned)
   if (match !== null) {
     const rest = match[1].trim()
-    // Safe to unwrap directly only when the entire bundle is a single parenthesized JS expression.
-    if (rest.startsWith("(") && isValidExpression(rest)) {
-      return rest
+    // Safe to unwrap directly only when the entire bundle is a single AssignmentExpression.
+    if (isSingleAssignmentExpression(rest)) {
+      return rest.startsWith("(") ? rest : `(${rest})`
     }
   }
 
@@ -157,7 +161,7 @@ export const bundleEntry = Effect.fnUntraced(function*(
             cause
           })
       }),
-    (bundle) => Effect.promise(() => bundle.close()).pipe(Effect.ignore)
+    (bundle) => Effect.tryPromise(() => bundle.close()).pipe(Effect.ignore)
   )
 
   const chunks = output.output.filter((item): item is Rolldown.OutputChunk => item.type === "chunk")
@@ -169,10 +173,11 @@ export const bundleEntry = Effect.fnUntraced(function*(
   }
 
   const chunk = chunks[0]
-  if (chunk.imports.length > 0) {
+  const externalImports = [...chunk.imports, ...chunk.dynamicImports]
+  if (externalImports.length > 0) {
     return yield* new ScriptBundlerError({
       message: `Browser script "${entry.name}" (${entry.input}) has unresolved or external imports: ${
-        chunk.imports.join(", ")
+        externalImports.join(", ")
       }.`
     })
   }

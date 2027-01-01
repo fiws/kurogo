@@ -102,9 +102,11 @@ describe("@kurogo/script-bundler", () => {
       Effect.gen(function*() {
         const entryFile = NodePath.join(dir, "entry.ts")
         const externalFile = NodePath.join(dir, "external.ts")
+        const dynamicFile = NodePath.join(dir, "dynamic.ts")
         const noDefaultFile = NodePath.join(dir, "nodefault.ts")
         NodeFs.writeFileSync(entryFile, `export default () => 1\n`)
         NodeFs.writeFileSync(externalFile, `import * as path from "node:path"\nexport default () => path.sep\n`)
+        NodeFs.writeFileSync(dynamicFile, `export default () => import("node:fs")\n`)
         NodeFs.writeFileSync(noDefaultFile, `export const namedOnly = () => 1\n`)
 
         const invalidExit = yield* Effect.exit(
@@ -127,10 +129,31 @@ describe("@kurogo/script-bundler", () => {
         )
         assert.include(externalErr.message, "external")
 
+        const dynamicErr = yield* Effect.flip(
+          Bundler.bundleEntry({ name: "DYN_EXPR", input: dynamicFile })
+        )
+        assert.include(dynamicErr.message, "external")
+
         const noDefaultErr = yield* Effect.flip(
           Bundler.bundleEntry({ name: "NO_DEF_EXPR", input: noDefaultFile })
         )
         assert.include(noDefaultErr.message, "default")
+      })
+    ))
+
+  it.effect("unwraps compressed arrow default exports into parenthesized single-line expressions", () =>
+    withTempDir((dir) =>
+      Effect.gen(function*() {
+        const entryFile = NodePath.join(dir, "arrow.ts")
+        NodeFs.writeFileSync(entryFile, `export default (n: number) => n + 10\n`)
+
+        const bundled = yield* Bundler.bundleEntry({ name: "ARROW_EXPR", input: entryFile })
+        assert.isTrue(bundled.expression.startsWith("("))
+        assert.isFalse(bundled.expression.includes("__kurogo_script__"))
+        assert.isFalse(bundled.expression.includes("\n"))
+
+        const fn = new Function(`return (${bundled.expression});`)() as (n: number) => number
+        assert.strictEqual(fn(32), 42)
       })
     ))
 
@@ -214,5 +237,6 @@ describe("@kurogo/script-bundler", () => {
         { tsconfig }
       )
       assert.strictEqual(rebuilt, existing)
+      assert.isFalse(rebuilt.includes("__kurogo_script__"))
     }).pipe(Effect.provide(NodeServices.layer)))
 })

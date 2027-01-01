@@ -120,8 +120,6 @@ const isPureAscii = (s: string): boolean => {
   return true
 }
 
-const isAsciiOnly = (s: string): boolean => isPureAscii(s)
-
 export const compileMatcher = (matcher: SerializedTextMatcher): CompiledMatcher => {
   if (matcher.kind === "regex") {
     const flags = (matcher.flags || "").replace(/g/g, "")
@@ -144,7 +142,7 @@ export const compileMatcher = (matcher: SerializedTextMatcher): CompiledMatcher 
     const val = matcher.value
     const valLower = val.toLowerCase()
     const stripped = valLower.replace(/\s+/g, "")
-    const needle = stripped.length >= 2 && isAsciiOnly(stripped) ? stripped : null
+    const needle = stripped.length >= 2 && isPureAscii(stripped) ? stripped : null
     return {
       needle,
       testNorm: (norm) => norm === val,
@@ -153,7 +151,7 @@ export const compileMatcher = (matcher: SerializedTextMatcher): CompiledMatcher 
   }
   const valLower = matcher.value.toLowerCase()
   const stripped = valLower.replace(/\s+/g, "")
-  const needle = stripped.length >= 2 && isAsciiOnly(stripped) ? stripped : null
+  const needle = stripped.length >= 2 && isPureAscii(stripped) ? stripped : null
   return {
     needle,
     testNorm: (norm) => norm.toLowerCase().includes(valLower),
