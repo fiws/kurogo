@@ -13,6 +13,7 @@ import type * as Page from "../../Page.ts"
 import * as InternalChannel from "../channel.ts"
 import * as InternalEncoding from "../encoding.ts"
 import type * as InternalIntercept from "../intercept.ts"
+import * as InternalLifecycle from "../lifecycle.ts"
 import * as CdpErrors from "./errors.ts"
 
 const RESOURCE_TYPE_TO_CDP: Readonly<Record<Intercept.ResourceType, Network.ResourceType>> = {
@@ -239,9 +240,11 @@ export const makeCdpInterceptDriver = (
     disable: Effect.suspend(() => {
       currentPatterns = undefined
       const oopifs = options?.getOopifSessions?.() ?? []
-      const tasks: Array<Effect.Effect<void>> = [cdp.send(Fetch.disable).pipe(Effect.ignore)]
+      const tasks: Array<Effect.Effect<void>> = [
+        InternalLifecycle.bestEffortCleanup(cdp.send(Fetch.disable))
+      ]
       for (const session of oopifs) {
-        tasks.push(session.send(Fetch.disable).pipe(Effect.ignore))
+        tasks.push(InternalLifecycle.bestEffortCleanup(session.send(Fetch.disable)))
       }
       return tasks.length === 1 ? tasks[0] : Effect.all(tasks, { concurrency: "unbounded", discard: true })
     }),
@@ -351,7 +354,7 @@ export const makeCdpInterceptDriver = (
       while (currentPatterns !== applied) {
         const target: ReadonlyArray<Fetch.RequestPattern> | undefined = currentPatterns
         if (target === undefined) {
-          yield* session.send(Fetch.disable).pipe(Effect.ignore)
+          yield* InternalLifecycle.bestEffortCleanup(session.send(Fetch.disable))
           applied = undefined
           continue
         }

@@ -34,6 +34,7 @@ import * as InternalFiles from "../files.ts"
 import * as InternalInitScripts from "../initScripts.ts"
 import * as InternalIntercept from "../intercept.ts"
 import * as InternalJs from "../js.ts"
+import * as InternalLifecycle from "../lifecycle.ts"
 import * as InternalProtos from "../protos.ts"
 import * as CdpErrors from "./errors.ts"
 import * as CdpFrame from "./frame.ts"
@@ -241,15 +242,16 @@ export const makePage = Effect.fnUntraced(function*(options: {
     }
   })
 
-  const disableFileChooserInterception: Effect.Effect<void> = Effect.gen(function*() {
-    yield* cdp.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }).pipe(Effect.ignore)
-    if (oopifSessions.size > 0) {
-      yield* Effect.forEach(
-        Array.from(oopifSessions.values()),
-        (session) => session.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }).pipe(Effect.ignore),
-        { concurrency: "unbounded", discard: true }
+  const disableFileChooserInterception: Effect.Effect<void> = Effect.suspend(() => {
+    const tasks: Array<Effect.Effect<void>> = [
+      InternalLifecycle.bestEffortCleanup(cdp.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }))
+    ]
+    for (const session of oopifSessions.values()) {
+      tasks.push(
+        InternalLifecycle.bestEffortCleanup(session.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }))
       )
     }
+    return tasks.length === 1 ? tasks[0] : Effect.all(tasks, { concurrency: "unbounded", discard: true })
   })
 
   const fileChoosers = InternalChannel.makeEventChannel<FileChooser.FileChooser>({
@@ -371,7 +373,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     return closeEventScopes.pipe(
       Effect.andThen(closeOopifScopes),
       Effect.andThen(
-        options.closeTarget ?? rootCdp.send(Cdp.Target.closeTarget, { targetId }).pipe(Effect.ignore)
+        options.closeTarget ?? InternalLifecycle.bestEffortCleanup(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
       )
     )
   })
@@ -432,9 +434,8 @@ export const makePage = Effect.fnUntraced(function*(options: {
             ? Effect.sync(() => {
               targetIds.set(frameId, { session, identifier: res.identifier })
             })
-            : session.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier: res.identifier }).pipe(
-              Effect.timeoutOption("2 seconds"),
-              Effect.ignore
+            : InternalLifecycle.bestEffortCleanup(
+              session.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier: res.identifier })
             )
         ),
         Effect.catch((error) => Effect.logDebug(logLabel, { frameId, error }))
@@ -472,13 +473,13 @@ export const makePage = Effect.fnUntraced(function*(options: {
       const record = activeCdpInitScripts.get(identifier)
       activeCdpInitScripts.delete(identifier)
       const tasks: Array<Effect.Effect<void>> = [
-        cdp.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier }).pipe(Effect.ignore)
+        InternalLifecycle.bestEffortCleanup(cdp.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier }))
       ]
       if (record !== undefined) {
         for (const entry of record.oopifIds.values()) {
           tasks.push(
-            entry.session.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier: entry.identifier }).pipe(
-              Effect.ignore
+            InternalLifecycle.bestEffortCleanup(
+              entry.session.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier: entry.identifier })
             )
           )
         }
@@ -1100,7 +1101,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
                   color: { r: 0, g: 0, b: 0, a: 0 }
                 }).pipe(CdpErrors.mapCdpError),
                 () => runCapture,
-                () => cdp.send(Emulation.setDefaultBackgroundColorOverride, {}).pipe(Effect.ignore)
+                () => InternalLifecycle.bestEffortCleanup(cdp.send(Emulation.setDefaultBackgroundColorOverride, {}))
               )
               : runCapture)
           })
@@ -1821,7 +1822,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
         })
 
         yield* Effect.addFinalizer((exit) =>
-          Exit.hasInterrupts(exit) ? cdp.send(CdpPage.stopLoading).pipe(Effect.ignore) : Effect.void
+          Exit.hasInterrupts(exit) ? InternalLifecycle.bestEffortCleanup(cdp.send(CdpPage.stopLoading)) : Effect.void
         )
         yield* trigger
         yield* awaitLifecycle

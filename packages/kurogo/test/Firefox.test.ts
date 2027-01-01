@@ -103,6 +103,8 @@ describe("Firefox / BiDi backend", () => {
     Effect.gen(function*() {
       let spawnedCommand = ""
       let spawnedArgs: ReadonlyArray<string> = []
+      let spawnedKillSignal: unknown = undefined
+      let spawnedForceKillAfter: unknown = undefined
       let writtenPrefs = ""
       let connectedUrl = ""
 
@@ -117,6 +119,8 @@ describe("Firefox / BiDi backend", () => {
         if (command._tag === "StandardCommand") {
           spawnedCommand = command.command
           spawnedArgs = command.args as ReadonlyArray<string>
+          spawnedKillSignal = command.options.killSignal
+          spawnedForceKillAfter = command.options.forceKillAfter
         }
         return Effect.succeed(mockHandle)
       })
@@ -152,6 +156,8 @@ describe("Firefox / BiDi backend", () => {
       )
 
       assert.strictEqual(spawnedCommand, "/usr/bin/firefox")
+      assert.strictEqual(spawnedKillSignal, "SIGTERM")
+      assert.strictEqual(spawnedForceKillAfter, "2 seconds")
       assert.include(spawnedArgs, "--headless")
       assert.include(spawnedArgs, "--remote-debugging-port=0")
       assert.include(spawnedArgs, "/tmp/kurogo-firefox-test-profile")

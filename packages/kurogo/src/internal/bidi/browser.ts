@@ -143,7 +143,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
     browserScope,
     Effect.suspend(() => {
       markClosed()
-      return ownsSession ? bidi.send(Session.end).pipe(Effect.ignore) : Effect.void
+      return ownsSession ? InternalLifecycle.bestEffortCleanup(bidi.send(Session.end)) : Effect.void
     })
   )
 
@@ -168,7 +168,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             Effect.uninterruptible(
               Effect.suspend(() => {
                 if (abandoned) {
-                  return bidi.send(Session.end).pipe(Effect.ignore)
+                  return InternalLifecycle.bestEffortCleanup(bidi.send(Session.end))
                 }
                 capabilities = created.capabilities
                 ownsSession = true
@@ -184,7 +184,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
           abandoned = true
           if (createdSession) {
             ownsSession = false
-            yield* bidi.send(Session.end).pipe(Effect.ignore)
+            yield* InternalLifecycle.bestEffortCleanup(bidi.send(Session.end))
           }
           return yield* Effect.failCause(exit.cause)
         }
@@ -363,7 +363,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             release: ({ userContext }) =>
               handle !== undefined
                 ? handle.driver.close.pipe(Effect.ignore)
-                : bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }).pipe(Effect.ignore)
+                : InternalLifecycle.bestEffortCleanup(bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }))
           })
 
           if (acceptDownloads === false) {

@@ -229,7 +229,9 @@ export const makeContext = Effect.fnUntraced(function*(options: {
       })
     if (isDefault) return closePopups
     return closePopups.pipe(
-      Effect.andThen(bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }).pipe(Effect.ignore))
+      Effect.andThen(
+        InternalLifecycle.bestEffortCleanup(bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }))
+      )
     )
   })
 
@@ -350,7 +352,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         Effect.suspend(() => {
           if (targetClosed) return Effect.void
           targetClosed = true
-          return bidi.send(BrowsingContext.close, { context: contextId }).pipe(Effect.ignore)
+          return InternalLifecycle.bestEffortCleanup(bidi.send(BrowsingContext.close, { context: contextId }))
         })
       const created = yield* InternalLifecycle.acquireRemote({
         ownerScope: scope,
@@ -397,7 +399,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
           const closePopupContext = Effect.suspend(() =>
             options.isContextDestroyed?.(contextId) === true
               ? Effect.void
-              : bidi.send(BrowsingContext.close, { context: contextId }).pipe(Effect.ignore)
+              : InternalLifecycle.bestEffortCleanup(bidi.send(BrowsingContext.close, { context: contextId }))
           )
           const handleExit = yield* restore(
             registerPage(contextId, closePopupContext).pipe(Scope.provide(popupScope))

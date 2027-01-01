@@ -119,10 +119,14 @@ describe("TinyBrowser", () => {
         ),
         stderr: Stream.make(encoder.encode("INFO starting\n"))
       })
+      let spawnedKillSignal: unknown = undefined
+      let spawnedForceKillAfter: unknown = undefined
       const spawner = ChildProcessSpawner.make((command) => {
         if (command._tag === "StandardCommand") {
           captured.args = command.args as ReadonlyArray<string>
           captured.env = command.options.env as Record<string, unknown> | undefined
+          spawnedKillSignal = command.options.killSignal
+          spawnedForceKillAfter = command.options.forceKillAfter
         }
         return Effect.succeed(mockHandle)
       })
@@ -146,6 +150,8 @@ describe("TinyBrowser", () => {
         )
       )
 
+      assert.strictEqual(spawnedKillSignal, "SIGTERM")
+      assert.strictEqual(spawnedForceKillAfter, "2 seconds")
       assert.deepStrictEqual(captured.args, [
         "daemon",
         "serve",

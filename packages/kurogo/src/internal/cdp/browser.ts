@@ -211,7 +211,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             release: ({ browserContextId }) =>
               handle !== undefined
                 ? handle.close.pipe(Effect.ignore)
-                : cdp.send(Target.disposeBrowserContext, { browserContextId }).pipe(Effect.ignore)
+                : InternalLifecycle.bestEffortCleanup(cdp.send(Target.disposeBrowserContext, { browserContextId }))
           })
 
           if (acceptDownloads === false) {
@@ -649,6 +649,7 @@ export const launchCdpPipeProcess: (options: {
   readonly cwd?: string | undefined
   readonly env?: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>> | undefined
   readonly cdpTimeout?: Duration.Input | undefined
+  readonly forceKillAfter?: Duration.Input | undefined
   readonly maxMessageBytes?: number | undefined
 }) => Effect.Effect<
   LaunchedCdpPipeProcess,
@@ -661,12 +662,15 @@ export const launchCdpPipeProcess: (options: {
   readonly cwd?: string | undefined
   readonly env?: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>> | undefined
   readonly cdpTimeout?: Duration.Input | undefined
+  readonly forceKillAfter?: Duration.Input | undefined
   readonly maxMessageBytes?: number | undefined
 }) {
   const command = ChildProcess.make(options.executablePath, options.argv, {
     cwd: options.cwd,
     env: options.env,
     extendEnv: true,
+    killSignal: "SIGTERM",
+    forceKillAfter: InternalLauncher.resolveForceKillAfter(options.forceKillAfter),
     additionalFds: {
       fd3: { type: "input" },
       fd4: { type: "output" }

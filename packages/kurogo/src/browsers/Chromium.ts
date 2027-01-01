@@ -68,6 +68,8 @@ export interface LaunchOptions {
   readonly cwd?: string | undefined
   readonly cdpTimeout?: Duration.Input | undefined
   readonly defaultTimeout?: Duration.Input | undefined
+  /** Grace period after sending `SIGTERM` before escalating to `SIGKILL` when closing the Chromium process. Defaults to `"2 seconds"`; pass `Duration.infinity` to disable `SIGKILL` escalation. */
+  readonly forceKillAfter?: Duration.Input | undefined
   readonly maxMessageBytes?: number | undefined
 }
 
@@ -408,6 +410,7 @@ const launchChromiumProcess = Effect.fnUntraced(function*(options?: LaunchOption
     cwd: options?.cwd,
     env: options?.env,
     cdpTimeout: options?.cdpTimeout,
+    forceKillAfter: options?.forceKillAfter,
     maxMessageBytes: options?.maxMessageBytes
   })
 })

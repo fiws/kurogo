@@ -3,6 +3,7 @@ import type * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import type * as BrowserError from "../BrowserError.ts"
 import * as InternalJs from "./js.ts"
+import * as InternalLifecycle from "./lifecycle.ts"
 
 /** @internal */
 export interface ContextInitScript {
@@ -229,7 +230,7 @@ export const makeContextInitScriptRegistry = (options: {
             const entry: ContextInitScript = { id: nextId++, source }
             // Sync before publishing so concurrent page snapshots never see an uncommitted script.
             yield* syncPages([...entries, entry]).pipe(
-              Effect.onError(() => syncPages([...entries]).pipe(Effect.ignore))
+              Effect.onError(() => InternalLifecycle.bestEffortCleanup(syncPages([...entries])))
             )
             entries.push(entry)
             version += 1
@@ -244,7 +245,7 @@ export const makeContextInitScriptRegistry = (options: {
             if (idx === -1) return Effect.void
             entries.splice(idx, 1)
             version += 1
-            return syncPages([...entries]).pipe(Effect.ignore)
+            return InternalLifecycle.bestEffortCleanup(syncPages([...entries]))
           })
         )
     ).pipe(Effect.asVoid)

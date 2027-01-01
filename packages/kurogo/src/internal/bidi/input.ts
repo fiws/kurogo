@@ -162,11 +162,13 @@ const withModifiers = <A>(
     }]),
     () => body,
     () =>
-      perform(bidi, context, [{
-        type: "key",
-        id: KEYBOARD_ID,
-        actions: keys.slice().reverse().map((value) => ({ type: "keyUp", value }))
-      }]).pipe(Effect.ignore)
+      InternalLifecycle.bestEffortCleanup(
+        perform(bidi, context, [{
+          type: "key",
+          id: KEYBOARD_ID,
+          actions: keys.slice().reverse().map((value) => ({ type: "keyUp", value }))
+        }])
+      )
   )
 }
 

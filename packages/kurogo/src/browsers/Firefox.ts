@@ -74,6 +74,8 @@ export interface LaunchOptions {
   readonly openTimeout?: Duration.Input | undefined
   readonly bidiTimeout?: Duration.Input | undefined
   readonly defaultTimeout?: Duration.Input | undefined
+  /** Grace period after sending `SIGTERM` before escalating to `SIGKILL` when closing the Firefox process. Defaults to `"2 seconds"`; pass `Duration.infinity` to disable `SIGKILL` escalation. */
+  readonly forceKillAfter?: Duration.Input | undefined
 }
 
 /**
@@ -385,7 +387,9 @@ export const launchBidi: (
     extendEnv: true,
     stdin: "ignore",
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    killSignal: "SIGTERM",
+    forceKillAfter: InternalLauncher.resolveForceKillAfter(options?.forceKillAfter)
   })
 
   const handle = yield* command.pipe(
