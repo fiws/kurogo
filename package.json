@@ -12,6 +12,7 @@
     "lint-fix": "oxlint --fix --ignore-pattern repos && dprint fmt",
     "readme:check": "node -e \"import('node:fs').then((fs)=>{if(!fs.readFileSync('README.md').equals(fs.readFileSync('packages/kurogo/README.md'))){console.error('README.md and packages/kurogo/README.md are out of sync');process.exit(1)}})\"",
     "test": "vitest",
+    "test:kurogo": "node packages/kurogo/src/bin.ts test --config packages/kurogo/test/kurogo.config.ts --workers 4",
     "test-types": "tstyche",
     "codegen:cdp": "cdpgen --input node_modules/devtools-protocol/json/browser_protocol.json --input node_modules/devtools-protocol/json/js_protocol.json --out packages/kurogo/src/cdp-protocol --import-extension ts --cdp-import ../cdp/Cdp.ts",
     "codegen:bidi": "bidigen --input packages/kurogo/spec/webdriver-bidi-remote.cddl --input packages/kurogo/spec/webdriver-bidi-local.cddl --input packages/kurogo/spec/permissions-remote.cddl --input packages/kurogo/spec/permissions-local.cddl --out packages/kurogo/src/bidi-protocol --import-extension ts --bidi-import ../bidi/Bidi.ts",

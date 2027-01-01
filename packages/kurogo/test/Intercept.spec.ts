@@ -1,12 +1,13 @@
-import { assert, describe, it } from "@effect/vitest"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, pipe, Redacted, Scope, Stream } from "effect"
 import * as Cookies from "effect/http/Cookies"
 import * as Headers from "effect/http/Headers"
 import * as HttpBody from "effect/http/HttpBody"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
+import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import { Browser, BrowserContext, BrowserError, Intercept, Page } from "kurogo"
-import * as InternalIntercept from "kurogo/internal/intercept"
+import { Fixture, Spec } from "kurogo/testing"
+import * as InternalIntercept from "../src/internal/intercept.ts"
 import { decodeBase64Utf8, expectBrowserReason, makeMockBrowser } from "./fixtures.ts"
 
 class ApiToken extends Context.Service<ApiToken, string>()("test/ApiToken") {}
@@ -46,21 +47,21 @@ const pushPaused = (
   )
 }
 
-describe("Intercept", () => {
-  it.effect("builds pipeable actions and modifiers (json, jsonUnsafe, html, text, empty, uint8Array, body, fromHttpResponse)", () =>
+export default Spec.suite("Intercept", [
+  Spec.test("builds pipeable actions and modifiers (json, jsonUnsafe, html, text, empty, uint8Array, body, fromHttpResponse)", () =>
     Effect.gen(function*() {
       // json (Effect) succeeds on serializable values and fails with HttpBodyError on circular data
       const okJson = yield* Intercept.json({ ok: true }, { status: 201 })
-      assert.isTrue(Intercept.isAction(okJson))
-      assert.strictEqual(okJson._tag, "Fulfill")
-      assert.strictEqual(okJson.status, 201)
-      assert.isTrue(HttpBody.isHttpBody(okJson.body))
+      Assert.isTrue(Intercept.isAction(okJson))
+      Assert.strictEquals(okJson._tag, "Fulfill")
+      Assert.strictEquals(okJson.status, 201)
+      Assert.isTrue(HttpBody.isHttpBody(okJson.body))
 
       const circular: Record<string, unknown> = {}
       circular.self = circular
       const jsonErr = yield* Effect.flip(Intercept.json(circular))
-      assert.isTrue(HttpBody.isHttpBodyError(jsonErr))
-      assert.strictEqual(jsonErr.reason._tag, "JsonError")
+      Assert.isTrue(HttpBody.isHttpBodyError(jsonErr))
+      Assert.strictEquals(jsonErr.reason._tag, "JsonError")
 
       // Sync builders + pipeable modifiers
       const pipedFulfill = Intercept.jsonUnsafe({ count: 1 }).pipe(
@@ -69,57 +70,57 @@ describe("Intercept", () => {
         Intercept.setHeaders({ "X-Custom": "a", "x-temp": "remove-me" }),
         Intercept.removeHeader("X-TEMP")
       )
-      assert.strictEqual(pipedFulfill._tag, "Fulfill")
-      assert.strictEqual(pipedFulfill.status, 202)
-      assert.strictEqual(pipedFulfill.statusText, "Accepted")
+      Assert.strictEquals(pipedFulfill._tag, "Fulfill")
+      Assert.strictEquals(pipedFulfill.status, 202)
+      Assert.strictEquals(pipedFulfill.statusText, "Accepted")
       const fulfillEntries = Array.from(
         pipedFulfill.headers as Iterable<readonly [string, string | Redacted.Redacted<string>]>
       )
       const tokenEntry = fulfillEntries.find(([k]) => k === "x-token")
-      assert.isDefined(tokenEntry)
-      assert.isTrue(Redacted.isRedacted(tokenEntry![1]))
-      assert.strictEqual(Redacted.value(tokenEntry![1] as Redacted.Redacted<string>), "top-secret")
-      assert.isFalse(JSON.stringify(pipedFulfill).includes("top-secret"))
-      assert.deepStrictEqual(
+      Assert.defined(tokenEntry)
+      Assert.isTrue(Redacted.isRedacted(tokenEntry![1]))
+      Assert.strictEquals(Redacted.value(tokenEntry![1] as Redacted.Redacted<string>), "top-secret")
+      Assert.isFalse(JSON.stringify(pipedFulfill).includes("top-secret"))
+      Assert.equals(
         fulfillEntries.find(([k]) => k === "x-custom"),
         ["x-custom", "a"]
       )
-      assert.isUndefined(fulfillEntries.find(([k]) => k === "x-temp"))
+      Assert.isUndefined(fulfillEntries.find(([k]) => k === "x-temp"))
 
       // setStatus without statusText clears stale statusText instead of carrying it across codes
       const statusCleared = pipedFulfill.pipe(Intercept.setStatus(404))
-      assert.strictEqual(statusCleared.status, 404)
-      assert.isUndefined(statusCleared.statusText)
+      Assert.strictEquals(statusCleared.status, 404)
+      Assert.isUndefined(statusCleared.statusText)
 
       const htmlAction = Intercept.html("<h1>Hello</h1>")
-      assert.strictEqual(htmlAction.status, 200)
-      assert.isTrue(
+      Assert.strictEquals(htmlAction.status, 200)
+      Assert.isTrue(
         HttpBody.isHttpBody(htmlAction.body) &&
           htmlAction.body._tag === "Uint8Array" &&
           htmlAction.body.contentType === "text/html; charset=utf-8"
       )
 
       const textAction = Intercept.text("plain", { contentType: "text/csv" })
-      assert.strictEqual(textAction.status, 200)
-      assert.isTrue(
+      Assert.strictEquals(textAction.status, 200)
+      Assert.isTrue(
         HttpBody.isHttpBody(textAction.body) &&
           textAction.body._tag === "Uint8Array" &&
           textAction.body.contentType === "text/csv"
       )
 
       const emptyAction = Intercept.empty()
-      assert.strictEqual(emptyAction.status, 204)
+      Assert.strictEquals(emptyAction.status, 204)
 
       const binAction = Intercept.uint8Array(new Uint8Array([1, 2, 3]), { contentType: "image/png" })
-      assert.strictEqual(binAction.status, 200)
-      assert.isTrue(
+      Assert.strictEquals(binAction.status, 200)
+      Assert.isTrue(
         HttpBody.isHttpBody(binAction.body) &&
           binAction.body._tag === "Uint8Array" &&
           binAction.body.contentType === "image/png"
       )
 
       const bodyAction = Intercept.body(HttpBody.text("raw-body"), { status: 206 })
-      assert.strictEqual(bodyAction.status, 206)
+      Assert.strictEquals(bodyAction.status, 206)
 
       // fromHttpResponse preserves status, statusText, headers, cookies, and body
       const serverResp = HttpServerResponse.text("from-server", {
@@ -129,21 +130,21 @@ describe("Intercept", () => {
         cookies: Cookies.fromIterable([Cookies.makeCookieUnsafe("sid", "abc")])
       })
       const converted = Intercept.fromHttpResponse(serverResp)
-      assert.strictEqual(converted._tag, "Fulfill")
-      assert.strictEqual(converted.status, 201)
-      assert.strictEqual(converted.statusText, "Created")
+      Assert.strictEquals(converted._tag, "Fulfill")
+      Assert.strictEquals(converted.status, 201)
+      Assert.strictEquals(converted.statusText, "Created")
       const convertedHeaders = Headers.fromInput(converted.headers as Headers.Input)
-      assert.strictEqual(convertedHeaders["x-from"], "http-server")
-      assert.include(convertedHeaders["set-cookie"] ?? "", "sid=abc")
+      Assert.strictEquals(convertedHeaders["x-from"], "http-server")
+      Assert.includes(convertedHeaders["set-cookie"] ?? "", "sid=abc")
 
       // Request override modifiers & removeHeader preserving undefined when headers unset
       const unsetProceed = Intercept.proceed().pipe(Intercept.removeHeader("x-missing"))
-      assert.strictEqual(unsetProceed._tag, "Proceed")
-      assert.isUndefined(unsetProceed.headers)
+      Assert.strictEquals(unsetProceed._tag, "Proceed")
+      Assert.isUndefined(unsetProceed.headers)
 
       const unsetFallback = Intercept.fallback().pipe(Intercept.removeHeader("x-missing"))
-      assert.strictEqual(unsetFallback._tag, "Fallback")
-      assert.isUndefined(unsetFallback.headers)
+      Assert.strictEquals(unsetFallback._tag, "Fallback")
+      Assert.isUndefined(unsetFallback.headers)
 
       const modifiedProceed = Intercept.proceed().pipe(
         Intercept.setUrl("https://override.test/v2"),
@@ -151,19 +152,19 @@ describe("Intercept", () => {
         Intercept.setPostData("payload=1"),
         Intercept.setHeader("Authorization", Redacted.make("Bearer 123"))
       )
-      assert.strictEqual(modifiedProceed.url, "https://override.test/v2")
-      assert.strictEqual(modifiedProceed.method, "POST")
-      assert.strictEqual(modifiedProceed.postData, "payload=1")
+      Assert.strictEquals(modifiedProceed.url, "https://override.test/v2")
+      Assert.strictEquals(modifiedProceed.method, "POST")
+      Assert.strictEquals(modifiedProceed.postData, "payload=1")
       const proceedAuth = Array.from(
         modifiedProceed.headers as Iterable<readonly [string, string | Redacted.Redacted<string>]>
       ).find(([k]) => k === "authorization")
-      assert.isDefined(proceedAuth)
-      assert.isTrue(Redacted.isRedacted(proceedAuth![1]))
-      assert.strictEqual(Redacted.value(proceedAuth![1] as Redacted.Redacted<string>), "Bearer 123")
-      assert.isFalse(JSON.stringify(modifiedProceed).includes("Bearer 123"))
-    }))
+      Assert.defined(proceedAuth)
+      Assert.isTrue(Redacted.isRedacted(proceedAuth![1]))
+      Assert.strictEquals(Redacted.value(proceedAuth![1] as Redacted.Redacted<string>), "Bearer 123")
+      Assert.isFalse(JSON.stringify(modifiedProceed).includes("Bearer 123"))
+    })),
 
-  it.effect("pushes static RequestPatterns across Intercept.all into Fetch.enable and disables on scope exit", () =>
+  Spec.test("pushes static RequestPatterns across Intercept.all into Fetch.enable and disables on scope exit", () =>
     Effect.gen(function*() {
       const failed = yield* Deferred.make<Record<string, unknown>>()
       const fulfilled = yield* Deferred.make<Record<string, unknown>>()
@@ -185,7 +186,7 @@ describe("Intercept", () => {
         Intercept.mockJson("https://api.example.com/users", [{ id: 1 }]),
         Intercept.modifyResponse("https://api.example.com/items", () => Intercept.proceed())
       ])
-      assert.isTrue(Intercept.isRoute(routes))
+      Assert.isTrue(Intercept.isRoute(routes))
 
       yield* Effect.scoped(
         Effect.gen(function*() {
@@ -198,7 +199,7 @@ describe("Intercept", () => {
               yield* page.addRoute(routes)
               const cmdsBefore = yield* mock.sentCommands
               const enableCmd = cmdsBefore.find((c) => c.method === "Fetch.enable")
-              assert.deepStrictEqual(enableCmd?.params?.patterns, [
+              Assert.equals(enableCmd?.params?.patterns, [
                 { resourceType: "Image", requestStage: "Request" },
                 { resourceType: "Font", requestStage: "Request" },
                 { urlPattern: "https://api.example.com/users" },
@@ -207,27 +208,27 @@ describe("Intercept", () => {
 
               pushPaused(mock, sessionId, "req-img", "https://example.com/hero.png", { resourceType: "Image" })
               const failParams = yield* Deferred.await(failed)
-              assert.deepStrictEqual(failParams, {
+              Assert.equals(failParams, {
                 requestId: "req-img",
                 errorReason: "BlockedByClient"
               })
 
               pushPaused(mock, sessionId, "req-users", "https://api.example.com/users")
               const fulfillParams = yield* Deferred.await(fulfilled)
-              assert.strictEqual(fulfillParams.requestId, "req-users")
-              assert.strictEqual(fulfillParams.responseCode, 200)
-              assert.strictEqual(decodeBase64Utf8(fulfillParams.body), "[{\"id\":1}]")
+              Assert.strictEquals(fulfillParams.requestId, "req-users")
+              Assert.strictEquals(fulfillParams.responseCode, 200)
+              Assert.strictEquals(decodeBase64Utf8(fulfillParams.body), "[{\"id\":1}]")
             })
           )
 
           // Exiting addRoute scope disables Fetch
           const cmdsAfter = yield* mock.sentCommands
-          assert.isDefined(cmdsAfter.find((c) => c.method === "Fetch.disable"))
+          Assert.defined(cmdsAfter.find((c) => c.method === "Fetch.disable"))
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("composes delay -> mockJson inside Intercept.all, mockHtml, and middleware preserving static pushdown", () =>
+  Spec.test("composes delay -> mockJson inside Intercept.all, mockHtml, and middleware preserving static pushdown", () =>
     Effect.gen(function*() {
       const fulfilledList: Array<Record<string, unknown>> = []
       const jsonDone = yield* Deferred.make<void>()
@@ -280,7 +281,7 @@ describe("Intercept", () => {
         // Middleware preserved static urlPattern pushdown across Intercept.all
         const cmds = yield* mock.sentCommands
         const enableCmd = cmds.find((c) => c.method === "Fetch.enable")
-        assert.deepStrictEqual(enableCmd?.params?.patterns, [
+        Assert.equals(enableCmd?.params?.patterns, [
           { urlPattern: "https://api.example.com/delayed" },
           { urlPattern: "https://api.example.com/delayed" },
           { urlPattern: "https://app.example.com/page" }
@@ -290,30 +291,30 @@ describe("Intercept", () => {
 
         // Not fulfilled before delay elapses
         yield* TestClock.adjust("100 millis")
-        assert.isFalse(yield* Deferred.isDone(jsonDone))
+        Assert.isFalse(yield* Deferred.isDone(jsonDone))
 
         yield* TestClock.adjust("100 millis")
         yield* Deferred.await(jsonDone)
 
         const delayedParams = fulfilledList.find((r) => r.requestId === "req-delayed")!
-        assert.strictEqual(
+        Assert.strictEquals(
           decodeBase64Utf8(delayedParams.body),
           JSON.stringify({ url: "https://api.example.com/delayed", token: "tok-1" })
         )
         const delayedHeaders = delayedParams.responseHeaders as Array<{ name: string; value: string }>
-        assert.isDefined(delayedHeaders.find((h) => h.name === "x-audited" && h.value === "audit-v1"))
-        assert.isDefined(delayedHeaders.find((h) => h.name === "content-type" && h.value === "application/json"))
+        Assert.defined(delayedHeaders.find((h) => h.name === "x-audited" && h.value === "audit-v1"))
+        Assert.defined(delayedHeaders.find((h) => h.name === "content-type" && h.value === "application/json"))
 
         // HTML mock with middleware header
         pushPaused(mock, sessionId, "req-html", "https://app.example.com/page", { resourceType: "Document" })
         yield* Deferred.await(htmlDone)
         const htmlParams = fulfilledList.find((r) => r.requestId === "req-html")!
-        assert.strictEqual(decodeBase64Utf8(htmlParams.body), "<p>GET</p>")
+        Assert.strictEquals(decodeBase64Utf8(htmlParams.body), "<p>GET</p>")
         const htmlHeaders = htmlParams.responseHeaders as Array<{ name: string; value: string }>
-        assert.isDefined(htmlHeaders.find((h) => h.name === "content-type" && h.value === "text/html; charset=utf-8"))
-        assert.isDefined(htmlHeaders.find((h) => h.name === "x-audited" && h.value === "audit-v1"))
+        Assert.defined(htmlHeaders.find((h) => h.name === "content-type" && h.value === "text/html; charset=utf-8"))
+        Assert.defined(htmlHeaders.find((h) => h.name === "x-audited" && h.value === "audit-v1"))
 
-        assert.deepStrictEqual(seenUrls, [
+        Assert.equals(seenUrls, [
           "audit-v1:https://api.example.com/delayed",
           "audit-v1:https://api.example.com/delayed",
           "audit-v1:https://app.example.com/page"
@@ -323,9 +324,9 @@ describe("Intercept", () => {
         Effect.provideService(ApiToken, "tok-1"),
         Effect.provideService(AuditTag, "audit-v1")
       )
-    }))
+    })).pipe(Spec.provide(Fixture.testClock())),
 
-  it.effect("enforces modifyRequestHeaders object merge + callback header removal and case-insensitive fallback chaining", () =>
+  Spec.test("enforces modifyRequestHeaders object merge + callback header removal and case-insensitive fallback chaining", () =>
     Effect.gen(function*() {
       const continued: Array<Record<string, unknown>> = []
       const req1Done = yield* Deferred.make<void>()
@@ -389,7 +390,7 @@ describe("Intercept", () => {
           const modHeaders = Object.fromEntries(
             (modParams.headers as Array<{ name: string; value: string }>).map((h) => [h.name, h.value])
           )
-          assert.deepStrictEqual(modHeaders, {
+          Assert.equals(modHeaders, {
             accept: "application/json",
             "x-auth": "secret-key",
             "x-shared": "v2",
@@ -403,7 +404,7 @@ describe("Intercept", () => {
           const fbHeaders = Object.fromEntries(
             (fbParams.headers as Array<{ name: string; value: string }>).map((h) => [h.name, h.value])
           )
-          assert.deepStrictEqual(fbHeaders, {
+          Assert.equals(fbHeaders, {
             "x-first": "1",
             "x-merge": "second",
             "x-second": "2"
@@ -413,9 +414,9 @@ describe("Intercept", () => {
         Effect.provideService(ApiToken, "env-99"),
         Effect.provide(mock.layer)
       )
-    }))
+    })),
 
-  it.effect("enforces explicit precedence: first-match-wins in all, inner beats outer, page beats context", () =>
+  Spec.test("enforces explicit precedence: first-match-wins in all, inner beats outer, page beats context", () =>
     Effect.gen(function*() {
       const fulfilledByReq = new Map<string, Record<string, unknown>>()
       const doneAll = yield* Deferred.make<void>()
@@ -455,7 +456,7 @@ describe("Intercept", () => {
 
           pushPaused(mock, sessionId, "req-all", "https://example.com/api/first")
           yield* Deferred.await(doneAll)
-          assert.strictEqual(decodeBase64Utf8(fulfilledByReq.get("req-all")?.body), "\"first-in-all\"")
+          Assert.strictEquals(decodeBase64Utf8(fulfilledByReq.get("req-all")?.body), "\"first-in-all\"")
 
           // Inner page registration beats outer page registration
           yield* Effect.scoped(
@@ -463,7 +464,7 @@ describe("Intercept", () => {
               yield* page.addRoute(Intercept.mockJson("**/api/first", "inner-wins"))
               pushPaused(mock, sessionId, "req-inner", "https://example.com/api/first")
               yield* Deferred.await(doneInner)
-              assert.strictEqual(decodeBase64Utf8(fulfilledByReq.get("req-inner")?.body), "\"inner-wins\"")
+              Assert.strictEquals(decodeBase64Utf8(fulfilledByReq.get("req-inner")?.body), "\"inner-wins\"")
             })
           )
 
@@ -473,14 +474,14 @@ describe("Intercept", () => {
               yield* ctx.addRoute(Intercept.mockJson("**/api/first", "context-loses"))
               pushPaused(mock, sessionId, "req-page-vs-ctx", "https://example.com/api/first")
               yield* Deferred.await(donePage)
-              assert.strictEqual(decodeBase64Utf8(fulfilledByReq.get("req-page-vs-ctx")?.body), "\"first-in-all\"")
+              Assert.strictEquals(decodeBase64Utf8(fulfilledByReq.get("req-page-vs-ctx")?.body), "\"first-in-all\"")
             })
           )
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("context-level Browser.withContextSetup applies to newly created pages and translates ErrorReason and ResourceType", () =>
+  Spec.test("context-level Browser.withContextSetup applies to newly created pages and translates ErrorReason and ResourceType", () =>
     Effect.gen(function*() {
       const aborted = yield* Deferred.make<Record<string, unknown>>()
       const seenTypes: Array<Intercept.ResourceType> = []
@@ -518,7 +519,7 @@ describe("Intercept", () => {
 
         pushPaused(mock, sessionId, "req-track", "https://a.tracker.test/pixel.js", { resourceType: "Script" })
 
-        assert.deepStrictEqual(yield* Deferred.await(aborted), {
+        Assert.equals(yield* Deferred.await(aborted), {
           requestId: "req-track",
           errorReason: "AccessDenied"
         })
@@ -528,11 +529,11 @@ describe("Intercept", () => {
         while (seenTypes.length < 2) {
           yield* Effect.yieldNow
         }
-        assert.deepStrictEqual(seenTypes, ["script", "other"])
+        Assert.equals(seenTypes, ["script", "other"])
       }).pipe(Effect.provide(envLayer))
-    }))
+    })),
 
-  it.effect("aborts paused request when fulfill HttpBody.Stream fails and surfaces invalid base64 responseBody", () =>
+  Spec.test("aborts paused request when fulfill HttpBody.Stream fails and surfaces invalid base64 responseBody", () =>
     Effect.gen(function*() {
       const failed = yield* Deferred.make<Record<string, unknown>>()
       const bodyExit = yield* Deferred.make<Exit.Exit<Uint8Array, unknown>>()
@@ -571,18 +572,18 @@ describe("Intercept", () => {
           // RegExp modifyResponse pushes { requestStage: "Response" } to CDP Fetch.enable
           const enableCmd = (yield* mock.sentCommands).find((c) => c.method === "Fetch.enable")
           const patterns = (enableCmd?.params?.patterns ?? []) as Array<{ readonly requestStage?: string }>
-          assert.isDefined(patterns.find((p) => p.requestStage === "Response"))
+          Assert.defined(patterns.find((p) => p.requestStage === "Response"))
 
           pushPaused(mock, sessionId, "req-stream-fail", "https://example.com/failing-stream")
 
           const failParams = yield* Deferred.await(failed)
-          assert.deepStrictEqual(failParams, {
+          Assert.equals(failParams, {
             requestId: "req-stream-fail",
             errorReason: "Failed"
           })
 
           const cmds = yield* mock.sentCommands
-          assert.isUndefined(cmds.find((c) => c.method === "Fetch.fulfillRequest"))
+          Assert.isUndefined(cmds.find((c) => c.method === "Fetch.fulfillRequest"))
 
           pushPaused(mock, sessionId, "req-bad-b64", "https://example.com/bad-base64", { responseStatusCode: 200 })
 
@@ -590,12 +591,12 @@ describe("Intercept", () => {
           const badBase64Reason = yield* Effect.suspend(() => badBase64Exit).pipe(
             expectBrowserReason("ProtocolError")
           )
-          assert.strictEqual(badBase64Reason.method, "Fetch.getResponseBody")
+          Assert.strictEquals(badBase64Reason.method, "Fetch.getResponseBody")
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("uses Fetch.continueResponse for modifyResponse without firing request-stage string matchers and serializes concurrent reconcile", () =>
+  Spec.test("uses Fetch.continueResponse for modifyResponse without firing request-stage string matchers and serializes concurrent reconcile", () =>
     Effect.gen(function*() {
       const continuedResponses: Array<Record<string, unknown>> = []
       const secondResponseDone = yield* Deferred.make<void>()
@@ -644,11 +645,11 @@ describe("Intercept", () => {
               pushPaused(mock, sessionId, "req-resp-2", "https://example.com/resp/headers", { responseStatusCode: 202 })
 
               yield* Deferred.await(secondResponseDone)
-              assert.strictEqual(requestRuleHits, 0)
+              Assert.strictEquals(requestRuleHits, 0)
               const plain = continuedResponses.find((r) => r.requestId === "req-resp-1")
               const modified = continuedResponses.find((r) => r.requestId === "req-resp-2")
-              assert.deepStrictEqual(plain, { requestId: "req-resp-1" })
-              assert.deepStrictEqual(modified, {
+              Assert.equals(plain, { requestId: "req-resp-1" })
+              Assert.equals(modified, {
                 requestId: "req-resp-2",
                 responseCode: 202,
                 responseHeaders: [{ name: "x-modified", value: "yes" }]
@@ -686,23 +687,23 @@ describe("Intercept", () => {
               yield* Fiber.join(fiberB)
               yield* Fiber.join(fiberC)
               yield* Effect.yieldNow
-              assert.strictEqual(concurrentHandled, 1)
+              Assert.strictEquals(concurrentHandled, 1)
             })
           )
         })
       ).pipe(Effect.provide(mock.layer))
 
       const cmds = yield* mock.sentCommands
-      assert.isUndefined(
+      Assert.isUndefined(
         cmds.find(
           (c) =>
             c.method === "Fetch.continueRequest" &&
             (c.params?.requestId === "req-resp-1" || c.params?.requestId === "req-resp-2")
         )
       )
-    }))
+    })),
 
-  it.effect("serializes HttpBody.FormData, preserves duplicate headers, matches wildcard braces consistently, and recovers from handler defects", () =>
+  Spec.test("serializes HttpBody.FormData, preserves duplicate headers, matches wildcard braces consistently, and recovers from handler defects", () =>
     Effect.gen(function*() {
       const fulfilled = yield* Deferred.make<Record<string, unknown>>()
       const aborted = yield* Deferred.make<Record<string, unknown>>()
@@ -753,23 +754,23 @@ describe("Intercept", () => {
           pushPaused(mock, sessionId, "req-form", "https://example.com/upload", { method: "POST" })
 
           const formFulfill = yield* Deferred.await(fulfilled)
-          assert.include(decodeBase64Utf8(formFulfill.body), "hello-form")
+          Assert.includes(decodeBase64Utf8(formFulfill.body), "hello-form")
           const formHeaders = formFulfill.responseHeaders as Array<{ name: string; value: string }>
           const ct = formHeaders.find((h) => h.name === "content-type")
-          assert.isDefined(ct)
-          assert.include(ct?.value ?? "", "multipart/form-data")
+          Assert.defined(ct)
+          Assert.includes(ct?.value ?? "", "multipart/form-data")
 
           pushPaused(mock, sessionId, "req-cdn", "https://cdn.test/assets/sub/app.js", { resourceType: "Script" })
           const abortParams = yield* Deferred.await(aborted)
-          assert.strictEqual(abortParams.requestId, "req-cdn")
+          Assert.strictEquals(abortParams.requestId, "req-cdn")
 
           const cmdsForPatterns = yield* mock.sentCommands
           const enableCmds = cmdsForPatterns.filter((c) => c.method === "Fetch.enable")
           const latestPatterns = enableCmds[enableCmds.length - 1]?.params?.patterns as Array<
             { readonly urlPattern?: string }
           >
-          assert.isUndefined(latestPatterns.find((p) => p.urlPattern === "https://cdn.test/*.{js,css}"))
-          assert.isDefined(latestPatterns.find((p) => p.urlPattern === "https://example.com/items/{123}"))
+          Assert.isUndefined(latestPatterns.find((p) => p.urlPattern === "https://cdn.test/*.{js,css}"))
+          Assert.defined(latestPatterns.find((p) => p.urlPattern === "https://example.com/items/{123}"))
 
           pushPaused(mock, sessionId, "req-multi", "https://example.com/multi-header", {
             responseStatusCode: 200,
@@ -778,16 +779,16 @@ describe("Intercept", () => {
               { name: "X-Multi", value: "second" }
             ]
           })
-          assert.strictEqual(yield* Deferred.await(seenMultiHeader), "first, second")
+          Assert.strictEquals(yield* Deferred.await(seenMultiHeader), "first, second")
 
           pushPaused(mock, sessionId, "req-defect", "https://example.com/defect")
           const defectContinue = yield* Deferred.await(continuedDefect)
-          assert.strictEqual(defectContinue.requestId, "req-defect")
+          Assert.strictEquals(defectContinue.requestId, "req-defect")
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("page.addRoute and context.addRoute preserve outer Scope and clean up on inner scope exit", () =>
+  Spec.test("page.addRoute and context.addRoute preserve outer Scope and clean up on inner scope exit", () =>
     Effect.gen(function*() {
       const fulfilled = yield* Deferred.make<Record<string, unknown>>()
       const ctxAborted = yield* Deferred.make<Record<string, unknown>>()
@@ -830,11 +831,11 @@ describe("Intercept", () => {
               })
             )
             const cmdsAfterRoute = yield* mock.sentCommands
-            assert.isDefined(cmdsAfterRoute.find((c) => c.method === "Fetch.disable"))
+            Assert.defined(cmdsAfterRoute.find((c) => c.method === "Fetch.disable"))
             return code
           })
         )
-        assert.strictEqual(result, 202)
+        Assert.strictEquals(result, 202)
 
         // Context-level addRoute in an inner Scope preserves caller's outer Scope and cleans up when inner Scope exits
         const outerScopeReleased = yield* Deferred.make<string>()
@@ -857,7 +858,7 @@ describe("Intercept", () => {
                   }
                 )
                 const params = yield* Deferred.await(ctxAborted)
-                assert.strictEqual(params.requestId, "req-ctx-with-routes")
+                Assert.strictEquals(params.requestId, "req-ctx-with-routes")
               })
             )
             // Outer scope is still open here
@@ -867,16 +868,16 @@ describe("Intercept", () => {
           })
         )
 
-        assert.isFalse(yield* Deferred.isDone(outerScopeReleased))
+        Assert.isFalse(yield* Deferred.isDone(outerScopeReleased))
         yield* Scope.close(outerScope, Exit.void)
-        assert.strictEqual(yield* Deferred.await(outerScopeReleased), "closed")
+        Assert.strictEquals(yield* Deferred.await(outerScopeReleased), "closed")
       }).pipe(
         Effect.provideService(ApiToken, "scoped-secret"),
         Effect.provide(mock.layer)
       )
-    }))
+    })),
 
-  it.effect("allocates fresh group IDs on repeated route registrations and fails non-JSON HttpBody.raw cleanly", () =>
+  Spec.test("allocates fresh group IDs on repeated route registrations and fails non-JSON HttpBody.raw cleanly", () =>
     Effect.gen(function*() {
       const failedIds: Array<string> = []
       const fulfilledBodies: Array<string> = []
@@ -950,12 +951,12 @@ describe("Intercept", () => {
         })
       ).pipe(Effect.provide(mock.layer))
 
-      assert.strictEqual(fulfilledBodies.length, 1)
-      assert.strictEqual(Buffer.from(fulfilledBodies[0], "base64").toString("utf8"), "from-second-rule-2")
-      assert.deepStrictEqual(failedIds.sort(), ["req-bigint", "req-circular", "req-undef"])
-    }))
+      Assert.strictEquals(fulfilledBodies.length, 1)
+      Assert.strictEquals(Buffer.from(fulfilledBodies[0], "base64").toString("utf8"), "from-second-rule-2")
+      Assert.equals(failedIds.sort(), ["req-bigint", "req-circular", "req-undef"])
+    })),
 
-  it.effect("preserves replace-headers semantics across action combinators and does not mutate RegExp.lastIndex", () =>
+  Spec.test("preserves replace-headers semantics across action combinators and does not mutate RegExp.lastIndex", () =>
     Effect.gen(function*() {
       const continued = yield* Deferred.make<Record<string, unknown>>()
       const fulfilled = yield* Deferred.make<Record<string, unknown>>()
@@ -1009,15 +1010,15 @@ describe("Intercept", () => {
                 headers: { "x-secret": "drop-me", "x-keep": "yes" }
               })
               const contParams = yield* Deferred.await(continued)
-              assert.strictEqual(contParams.url, "https://api.example.com/api/replace?v=2")
-              assert.strictEqual(contParams.method, "POST")
-              assert.strictEqual(decodeBase64Utf8(contParams.postData), "ok")
+              Assert.strictEquals(contParams.url, "https://api.example.com/api/replace?v=2")
+              Assert.strictEquals(contParams.method, "POST")
+              Assert.strictEquals(decodeBase64Utf8(contParams.postData), "ok")
               const hdrs = contParams.headers as Array<{ name: string; value: string }>
-              assert.isUndefined(hdrs.find((h) => h.name.toLowerCase() === "x-secret"))
-              assert.isUndefined(hdrs.find((h) => h.name.toLowerCase() === "x-temp"))
-              assert.isDefined(hdrs.find((h) => h.name.toLowerCase() === "x-keep" && h.value === "yes"))
-              assert.isDefined(hdrs.find((h) => h.name.toLowerCase() === "x-added" && h.value === "1"))
-              assert.isDefined(hdrs.find((h) => h.name.toLowerCase() === "x-extra" && h.value === "2"))
+              Assert.isUndefined(hdrs.find((h) => h.name.toLowerCase() === "x-secret"))
+              Assert.isUndefined(hdrs.find((h) => h.name.toLowerCase() === "x-temp"))
+              Assert.defined(hdrs.find((h) => h.name.toLowerCase() === "x-keep" && h.value === "yes"))
+              Assert.defined(hdrs.find((h) => h.name.toLowerCase() === "x-added" && h.value === "1"))
+              Assert.defined(hdrs.find((h) => h.name.toLowerCase() === "x-extra" && h.value === "2"))
 
               pushPaused(mock, sessionId, "req-resp", "https://api.example.com/api/resp", {
                 responseStatusCode: 200,
@@ -1029,11 +1030,11 @@ describe("Intercept", () => {
         })
       ).pipe(Effect.provide(mock.layer))
 
-      assert.strictEqual(statefulReqRe.lastIndex, 7)
-      assert.strictEqual(statefulRespRe.lastIndex, 5)
-    }))
+      Assert.strictEquals(statefulReqRe.lastIndex, 7)
+      Assert.strictEquals(statefulRespRe.lastIndex, 5)
+    })),
 
-  it.effect("matches withStage(withFilter(...), 'response') and wildcards inside brace expansions", () =>
+  Spec.test("matches withStage(withFilter(...), 'response') and wildcards inside brace expansions", () =>
     Effect.gen(function*() {
       const actions: Array<{ readonly method: string; readonly requestId: string }> = []
       const lastDone = yield* Deferred.make<void>()
@@ -1101,7 +1102,7 @@ describe("Intercept", () => {
         })
       ).pipe(Effect.provide(mock.layer))
 
-      assert.deepStrictEqual(actions, [
+      Assert.equals(actions, [
         { method: "Fetch.failRequest", requestId: "req-png" },
         { method: "Fetch.failRequest", requestId: "req-jpg" },
         { method: "Fetch.continueRequest", requestId: "req-js" },
@@ -1111,9 +1112,9 @@ describe("Intercept", () => {
         { method: "Fetch.continueResponse", requestId: "req-resp-get" },
         { method: "Fetch.fulfillRequest", requestId: "req-resp-post" }
       ])
-    }))
+    })),
 
-  it.effect("rolls back externalEntries on syncExternal failure and interrupts in-flight handler fibers when interception disables", () =>
+  Spec.test("rolls back externalEntries on syncExternal failure and interrupts in-flight handler fibers when interception disables", () =>
     Effect.gen(function*() {
       let failNextEnable = true
       const handlerStarted = yield* Deferred.make<void>()
@@ -1139,7 +1140,7 @@ describe("Intercept", () => {
           const ctxFail = yield* Effect.scoped(ctx.addRoute(Intercept.block("*/should-not-stick"))).pipe(
             expectBrowserReason("ProtocolError")
           )
-          assert.strictEqual(ctxFail.code, -32000)
+          Assert.strictEquals(ctxFail.code, -32000)
 
           // 2. In-flight handlePaused fiber is forked in listenerScope (not pageScope),
           //    so disabling interception interrupts the hanging handler cleanly
@@ -1163,7 +1164,7 @@ describe("Intercept", () => {
           const lastPatterns = enableCmds[enableCmds.length - 1]?.params?.patterns as
             | ReadonlyArray<{ readonly urlPattern?: string }>
             | undefined
-          assert.deepStrictEqual(lastPatterns?.map((p) => p.urlPattern), ["*/hang"])
+          Assert.equals(lastPatterns?.map((p) => p.urlPattern), ["*/hang"])
 
           pushPaused(mock, sessionId, "req-hang", "https://app.test/hang", { frameId: page.id })
           yield* Deferred.await(handlerStarted)
@@ -1173,9 +1174,9 @@ describe("Intercept", () => {
           yield* Deferred.await(handlerInterrupted)
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("applies Intercept.removeHeader on ProceedAction and FallbackAction across request and response stages", () =>
+  Spec.test("applies Intercept.removeHeader on ProceedAction and FallbackAction across request and response stages", () =>
     Effect.gen(function*() {
       const continuedReqs = new Map<string, Record<string, unknown>>()
       const continuedResps = new Map<string, Record<string, unknown>>()
@@ -1271,28 +1272,28 @@ describe("Intercept", () => {
           yield* Deferred.await(req3Done)
           yield* Deferred.await(respDone)
 
-          assert.deepStrictEqual(toRecord(continuedReqs.get("req-strip")?.headers), {
+          Assert.equals(toRecord(continuedReqs.get("req-strip")?.headers), {
             accept: "application/json"
           })
-          assert.strictEqual(seenInNextRule.length, 1)
-          assert.isUndefined(seenInNextRule[0]["x-drop"])
-          assert.strictEqual(seenInNextRule[0]["x-keep"], "stay")
-          assert.deepStrictEqual(toRecord(continuedReqs.get("req-chain")?.headers), {
+          Assert.strictEquals(seenInNextRule.length, 1)
+          Assert.isUndefined(seenInNextRule[0]["x-drop"])
+          Assert.strictEquals(seenInNextRule[0]["x-keep"], "stay")
+          Assert.equals(toRecord(continuedReqs.get("req-chain")?.headers), {
             "x-keep": "stay",
             "x-after": "ok"
           })
-          assert.deepStrictEqual(toRecord(continuedReqs.get("req-readd")?.headers), {
+          Assert.equals(toRecord(continuedReqs.get("req-readd")?.headers), {
             "x-keep": "stay",
             "x-token": "refreshed"
           })
-          assert.deepStrictEqual(toRecord(continuedResps.get("resp-strip")?.responseHeaders), {
+          Assert.equals(toRecord(continuedResps.get("resp-strip")?.responseHeaders), {
             "content-type": "application/json"
           })
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("preserves multiple Set-Cookie headers across fromHttpResponse, modifiers, fulfill, and continueResponse", () =>
+  Spec.test("preserves multiple Set-Cookie headers across fromHttpResponse, modifiers, fulfill, and continueResponse", () =>
     Effect.gen(function*() {
       const fulfilled = new Map<string, ReadonlyArray<{ readonly name: string; readonly value: string }>>()
       const continued = new Map<string, ReadonlyArray<{ readonly name: string; readonly value: string }>>()
@@ -1370,12 +1371,12 @@ describe("Intercept", () => {
           yield* Deferred.await(allDone)
 
           const httpCookies = fulfilled.get("r-http")!.filter((h) => h.name === "set-cookie").map((h) => h.value)
-          assert.strictEqual(httpCookies.length, 2)
-          assert.include(httpCookies[0], "a=1")
-          assert.include(httpCookies[1], "b=2")
-          assert.isDefined(fulfilled.get("r-http")!.find((h) => h.name === "x-extra" && h.value === "yes"))
+          Assert.strictEquals(httpCookies.length, 2)
+          Assert.includes(httpCookies[0], "a=1")
+          Assert.includes(httpCookies[1], "b=2")
+          Assert.defined(fulfilled.get("r-http")!.find((h) => h.name === "x-extra" && h.value === "yes"))
 
-          assert.deepStrictEqual(
+          Assert.equals(
             fulfilled.get("r-direct")!.filter((h) => h.name === "set-cookie"),
             [
               { name: "set-cookie", value: "c=3; Path=/" },
@@ -1383,19 +1384,19 @@ describe("Intercept", () => {
             ]
           )
 
-          assert.deepStrictEqual(
+          Assert.equals(
             continued.get("r-pass")!.filter((h) => h.name === "set-cookie"),
             [
               { name: "set-cookie", value: "e=5; Expires=Wed, 21 Oct 2030 07:28:00 GMT" },
               { name: "set-cookie", value: "f=6; HttpOnly" }
             ]
           )
-          assert.isDefined(continued.get("r-pass")!.find((h) => h.name === "x-added" && h.value === "true"))
+          Assert.defined(continued.get("r-pass")!.find((h) => h.name === "x-added" && h.value === "true"))
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("compiles nested single-branch braces, unclosed braces, and repeated wildcards without exponential blowup", () =>
+  Spec.test("compiles nested single-branch braces, unclosed braces, and repeated wildcards without exponential blowup", () =>
     Effect.gen(function*() {
       const matched: Array<string> = []
       const done = yield* Deferred.make<void>()
@@ -1455,7 +1456,7 @@ describe("Intercept", () => {
             pushPaused(mock, sessionId, requestId, url, { frameId: page.id })
           }
           yield* Deferred.await(done)
-          assert.deepStrictEqual(matched, [
+          Assert.equals(matched, [
             "brace:https://app.test/a",
             "brace:https://app.test/{b}",
             "brace-glob:https://app.test/p/sub/z",
@@ -1465,9 +1466,9 @@ describe("Intercept", () => {
           ])
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("continues CDP responseErrorReason pauses via continueRequest and falls back on settlement ProtocolError", () =>
+  Spec.test("continues CDP responseErrorReason pauses via continueRequest and falls back on settlement ProtocolError", () =>
     Effect.gen(function*() {
       const seen: Array<{ readonly method: string; readonly requestId: string; readonly hasOverrides: boolean }> = []
       const done = yield* Deferred.make<void>()
@@ -1531,22 +1532,22 @@ describe("Intercept", () => {
           }
           yield* Deferred.await(done)
 
-          assert.isUndefined(seen.find((s) => s.method === "Fetch.continueResponse" && s.requestId === "r-err"))
+          Assert.isUndefined(seen.find((s) => s.method === "Fetch.continueResponse" && s.requestId === "r-err"))
           for (const requestId of ["r-err", "r-fulfill", "r-continue"]) {
-            assert.isDefined(
+            Assert.defined(
               seen.find((s) => s.method === "Fetch.continueRequest" && s.requestId === requestId && !s.hasOverrides)
             )
           }
           for (const requestId of ["r-resp-continue", "r-resp-fulfill"]) {
-            assert.isDefined(
+            Assert.defined(
               seen.find((s) => s.method === "Fetch.continueResponse" && s.requestId === requestId && !s.hasOverrides)
             )
           }
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("removeHeader('content-type') suppresses default HttpBody content-type on FulfillAction until re-set", () =>
+  Spec.test("removeHeader('content-type') suppresses default HttpBody content-type on FulfillAction until re-set", () =>
     Effect.gen(function*() {
       const fulfilledHeaders = new Map<string, ReadonlyArray<{ readonly name: string; readonly value: string }>>()
       const done = yield* Deferred.make<void>()
@@ -1589,12 +1590,12 @@ describe("Intercept", () => {
       const redactedViaSetHeaders = Intercept.proceed().pipe(
         Intercept.setHeaders({ "X-Api-Key": Redacted.make("secret-set-headers") })
       )
-      assert.isFalse(JSON.stringify(redactedViaSetHeaders).includes("secret-set-headers"))
+      Assert.isFalse(JSON.stringify(redactedViaSetHeaders).includes("secret-set-headers"))
       const modRoute = Intercept.modifyRequestHeaders("https://app.test/**", {
         "X-Api-Key": Redacted.make("secret-modify-headers")
       })
       const modAction = modRoute.rules[0]!.handler({} as Intercept.InterceptedRequest)
-      assert.isFalse(JSON.stringify(modAction).includes("secret-modify-headers"))
+      Assert.isFalse(JSON.stringify(modAction).includes("secret-modify-headers"))
 
       yield* Effect.scoped(
         Effect.gen(function*() {
@@ -1606,16 +1607,16 @@ describe("Intercept", () => {
           pushPaused(mock, sessionId, "r-reset-ct", "https://app.test/reset-ct", { frameId: page.id })
           yield* Deferred.await(done)
 
-          assert.isUndefined(fulfilledHeaders.get("r-no-ct")?.find((h) => h.name === "content-type"))
-          assert.strictEqual(
+          Assert.isUndefined(fulfilledHeaders.get("r-no-ct")?.find((h) => h.name === "content-type"))
+          Assert.strictEquals(
             fulfilledHeaders.get("r-reset-ct")?.find((h) => h.name === "content-type")?.value,
             "text/plain"
           )
         })
       ).pipe(Effect.provide(mock.layer))
-    }))
+    })),
 
-  it.effect("does not expose uncommitted context routes in snapshot() while syncInterceptors is in flight or after failure", () =>
+  Spec.test("does not expose uncommitted context routes in snapshot() while syncInterceptors is in flight or after failure", () =>
     Effect.gen(function*() {
       const syncStarted = yield* Deferred.make<void>()
       const releaseSync = yield* Deferred.make<void>()
@@ -1648,13 +1649,13 @@ describe("Intercept", () => {
         )
       )
       yield* Deferred.await(syncStarted)
-      assert.strictEqual(registry.snapshot().entries.length, 0)
-      assert.strictEqual(registry.snapshot().version, 0)
+      Assert.strictEquals(registry.snapshot().entries.length, 0)
+      Assert.strictEquals(registry.snapshot().version, 0)
 
       yield* Deferred.succeed(releaseSync, undefined)
       yield* Fiber.join(addFiber)
-      assert.strictEqual(registry.snapshot().entries.length, 1)
-      assert.strictEqual(registry.snapshot().version, 1)
+      Assert.strictEquals(registry.snapshot().entries.length, 1)
+      Assert.strictEquals(registry.snapshot().version, 1)
 
       // Failed second addRoute never mutates snapshot and rolls back page sync to [1]
       failNext = true
@@ -1663,10 +1664,10 @@ describe("Intercept", () => {
         Scope.provide(routeScope),
         expectBrowserReason("ProtocolError")
       )
-      assert.strictEqual(registry.snapshot().entries.length, 1)
-      assert.strictEqual(registry.snapshot().version, 1)
-      assert.deepStrictEqual(syncedCounts, [2, 1])
+      Assert.strictEquals(registry.snapshot().entries.length, 1)
+      Assert.strictEquals(registry.snapshot().version, 1)
+      Assert.equals(syncedCounts, [2, 1])
 
       yield* Scope.close(routeScope, Exit.void)
     }))
-})
+])

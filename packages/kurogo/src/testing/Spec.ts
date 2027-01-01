@@ -165,6 +165,7 @@ export interface TestOptions {
   readonly allowZeroAssertions?: boolean | undefined
   readonly allowZeroAssertionsReason?: string | undefined
   readonly detectLeakedFibers?: boolean | undefined
+  readonly priority?: number | undefined
   readonly skip?: string | undefined
   readonly only?: boolean | undefined
 }
@@ -187,6 +188,7 @@ export interface SuiteOptions {
   readonly allowZeroAssertions?: boolean | undefined
   readonly allowZeroAssertionsReason?: string | undefined
   readonly detectLeakedFibers?: boolean | undefined
+  readonly priority?: number | undefined
   readonly skip?: string | undefined
   readonly only?: boolean | undefined
 }
@@ -1234,6 +1236,25 @@ export const concurrency: {
   2,
   <R, C extends Fixture.ClockMode>(self: Spec<R, C>, limit: number): Spec<R, C> =>
     wrapTransform(self, { _tag: "Concurrency", mode: limit })
+)
+
+/**
+ * Assigns a scheduling priority weight to tests in this `Spec`. Higher weights
+ * start earlier within parallel groups and multi-worker batches (default `0`),
+ * reducing tail latency for slow browser or integration suites without changing
+ * `Spec.sequential` order or deterministic report ordering.
+ *
+ * @stability experimental
+ * @category aspects
+ * @since 0.4.2
+ */
+export const priority: {
+  (weight: number): <R, C extends Fixture.ClockMode>(self: Spec<R, C>) => Spec<R, C>
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, weight: number): Spec<R, C>
+} = Function.dual(
+  2,
+  <R, C extends Fixture.ClockMode>(self: Spec<R, C>, weight: number): Spec<R, C> =>
+    wrapTransform(self, { _tag: "Priority", weight })
 )
 
 /**

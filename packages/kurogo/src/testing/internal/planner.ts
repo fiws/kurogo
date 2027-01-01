@@ -3,6 +3,7 @@ import type * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
 import type * as Schedule from "effect/Schedule"
 import type * as Scope from "effect/Scope"
+import type * as SocketServer from "effect/socket/SocketServer"
 import type * as PlayFixture from "../PlayFixture.ts"
 import type * as Reporter from "../Reporter.ts"
 import type * as Runner from "../Runner.ts"
@@ -13,6 +14,8 @@ import type * as Protocol from "./protocol.ts"
 import * as Runtime from "./runtime.ts"
 
 const RunPlanRegistry = new WeakMap<object, RunPlanInternal>()
+
+const normalizePriority = (weight: number): number => Number.isFinite(weight) ? weight : 0
 
 /** @internal */
 export const registerPlanInternal = (runPlan: object, internal: RunPlanInternal): void => {
@@ -47,6 +50,19 @@ export interface SpawnedWorkerHandle {
 }
 
 /** @internal */
+export interface PrestartedWorkerPool {
+  readonly workerCount: number
+  readonly port: number
+  readonly server: SocketServer.SocketServer["Service"]
+  readonly serverScope: Scope.Closeable
+  readonly workersProcScope: Scope.Closeable
+  readonly authToken: string
+  readonly handles: ReadonlyArray<SpawnedWorkerHandle>
+  readonly dispose: Effect.Effect<void>
+  claimed: boolean
+}
+
+/** @internal */
 export type CustomWorkerSpawner = (
   env: Protocol.WorkerEnvConfig,
   transport: Protocol.WorkerTransport
@@ -71,6 +87,8 @@ export interface RunOptionsInternal {
   readonly _workerTransport?: Protocol.WorkerTransport | undefined
   /** Internal test hook: custom spawner (e.g. in-process fibers) for multi-worker protocol testing. */
   readonly _workerSpawner?: CustomWorkerSpawner | undefined
+  /** Internal CLI hook: Effect-managed worker pool pre-started in parallel with config loading. */
+  readonly _prestartedWorkers?: PrestartedWorkerPool | undefined
 }
 
 /** @internal */
@@ -87,6 +105,7 @@ export interface EffectiveConfig {
   readonly allowZeroAssertions: boolean
   readonly allowZeroAssertionsReason?: string | undefined
   readonly detectLeakedFibers: boolean
+  readonly priority: number
 }
 
 /** @internal */
@@ -469,7 +488,8 @@ export const flattenSpecs = (
             ...(allowZeroAssertionsReason !== undefined
               ? { allowZeroAssertionsReason }
               : { allowZeroAssertionsReason: undefined }),
-            detectLeakedFibers: opts.detectLeakedFibers ?? cfg.detectLeakedFibers
+            detectLeakedFibers: opts.detectLeakedFibers ?? cfg.detectLeakedFibers,
+            priority: opts.priority !== undefined ? normalizePriority(opts.priority) : cfg.priority
           }
         }
         const childUnits = node.children.map((child) =>
@@ -695,6 +715,9 @@ export const flattenSpecs = (
           case "DetectLeakedFibers":
             nextCfg = { ...cfg, detectLeakedFibers: t.enabled }
             break
+          case "Priority":
+            nextCfg = { ...cfg, priority: normalizePriority(t.weight) }
+            break
         }
         return visit(
           node.child,
@@ -745,7 +768,8 @@ export const flattenSpecs = (
           ...(allowZeroAssertionsReason !== undefined
             ? { allowZeroAssertionsReason }
             : { allowZeroAssertionsReason: undefined }),
-          detectLeakedFibers: opts?.detectLeakedFibers ?? cfg.detectLeakedFibers
+          detectLeakedFibers: opts?.detectLeakedFibers ?? cfg.detectLeakedFibers,
+          priority: opts?.priority !== undefined ? normalizePriority(opts.priority) : cfg.priority
         }
 
         const coalesced = coalesceAdjacentPlayPresets(fixtures)
@@ -965,7 +989,8 @@ export const planTests = (
     skipForTags: [],
     artifacts: plan.defaultArtifactPolicy,
     allowZeroAssertions: true,
-    detectLeakedFibers: true
+    detectLeakedFibers: true,
+    priority: 0
   }
 
   const flattened = flattenSpecs(plan.specs, baseConfig)

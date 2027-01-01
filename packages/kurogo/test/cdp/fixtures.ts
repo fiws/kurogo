@@ -1,9 +1,9 @@
 /**
  * Shared test doubles and assertions for `kurogo/cdp` runtime tests.
  */
-import { assert } from "@effect/vitest"
 import { Cause, Deferred, Effect, Layer, Queue, Ref, Stream } from "effect"
 import * as Socket from "effect/socket/Socket"
+import * as Assert from "effect/testing/Assert"
 import { CdpError, CdpTransport } from "kurogo/cdp"
 
 export interface SentFrame {
@@ -134,9 +134,9 @@ export const wsServer = Effect.gen(function*() {
 export const expectReason =
   <Tag extends CdpError.CdpErrorReason["_tag"]>(tag: Tag) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.map(Effect.flip(effect), (error) => {
-      assert.instanceOf(error, CdpError.CdpError)
-      assert.isTrue(CdpError.isCdpError(error))
-      assert.isTrue(CdpError.isCdpErrorReason(error.reason))
-      assert.strictEqual(error.reason._tag, tag)
+      Assert.instanceOf(error, CdpError.CdpError)
+      Assert.isTrue(CdpError.isCdpError(error))
+      Assert.isTrue(CdpError.isCdpErrorReason(error.reason))
+      Assert.strictEquals(error.reason._tag, tag)
       return error.reason as Extract<CdpError.CdpErrorReason, { _tag: Tag }>
     })

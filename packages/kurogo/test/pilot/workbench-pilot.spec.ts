@@ -658,3 +658,5 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       Assert.includes(matchingWarn, "already open")
     }))
 ])
+
+export default workbenchPilotSpec

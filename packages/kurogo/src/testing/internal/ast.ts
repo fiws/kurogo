@@ -121,6 +121,7 @@ export type TransformKind =
   | { readonly _tag: "Artifacts"; readonly policy: PlayFixture.ArtifactPolicy }
   | { readonly _tag: "AllowZeroAssertions"; readonly reason: string }
   | { readonly _tag: "DetectLeakedFibers"; readonly enabled: boolean }
+  | { readonly _tag: "Priority"; readonly weight: number }
 
 /** @internal */
 export type MatrixEntryInternal =

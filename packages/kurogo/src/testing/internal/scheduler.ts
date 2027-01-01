@@ -560,13 +560,26 @@ export const compileSchedule = (
     allUnits.push(unit)
   }
 
+  const unitPriorityById = new Map<number, number>()
+  for (const ru of rawUnits) {
+    let maxPriority = Number.NEGATIVE_INFINITY
+    for (const t of ru.tests) {
+      if (t.config.priority > maxPriority) maxPriority = t.config.priority
+    }
+    unitPriorityById.set(ru.unitId, Number.isFinite(maxPriority) ? maxPriority : 0)
+  }
+
   const finalizeNode = (node: RawScheduleNode): ScheduleNode => {
     switch (node._tag) {
-      case "ParallelBatch":
+      case "ParallelBatch": {
+        const units = node.units.map((u) => finalizedById.get(u.unitId)!)
+        // Stable longest-first scheduling within parallel batches (higher priority starts first)
+        units.sort((a, b) => (unitPriorityById.get(b.unitId) ?? 0) - (unitPriorityById.get(a.unitId) ?? 0))
         return {
           _tag: "ParallelBatch",
-          units: node.units.map((u) => finalizedById.get(u.unitId)!)
+          units
         }
+      }
       case "SequentialPhases":
         return {
           _tag: "SequentialPhases",

@@ -5,9 +5,10 @@
  * to update after bumping any vendored spec file.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices"
-import { assert, describe, it } from "@effect/vitest"
 import * as Generator from "@kurogo/bidi-generator/Generator"
 import { Effect, FileSystem, Path, Result } from "effect"
+import * as Assert from "effect/testing/Assert"
+import { Spec } from "kurogo/testing"
 
 const SPEC_FILES = [
   "spec/webdriver-bidi-remote.cddl",
@@ -16,8 +17,8 @@ const SPEC_FILES = [
   "spec/permissions-local.cddl"
 ] as const
 
-describe("BiDi protocol bootstrap", () => {
-  it.effect("checked-in protocol modules match bidigen output for vendored W3C CDDL specs", () =>
+export default Spec.suite("BiDi protocol bootstrap", [
+  Spec.test("checked-in protocol modules match bidigen output for vendored W3C CDDL specs", () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -35,15 +36,15 @@ describe("BiDi protocol bootstrap", () => {
 
       const actualEntries = (yield* fs.readDirectory(srcDir)).filter((name) => name.endsWith(".ts")).sort()
       const expectedEntries = generated.map((file) => file.name).sort()
-      assert.deepStrictEqual(actualEntries, expectedEntries)
+      Assert.equals(actualEntries, expectedEntries)
 
       for (const file of generated) {
         const current = yield* fs.readFileString(path.join(srcDir, file.name))
-        assert.strictEqual(
+        Assert.strictEquals(
           current,
           file.content,
           `${file.name} is out of date; run pnpm codegen:bidi`
         )
       }
     }).pipe(Effect.provide(NodeServices.layer)))
-})
+])

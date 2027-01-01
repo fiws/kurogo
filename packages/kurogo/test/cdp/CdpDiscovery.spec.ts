@@ -1,8 +1,9 @@
-import { assert, describe, it } from "@effect/vitest"
 import { Effect, Ref } from "effect"
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http"
 import type { HttpClientRequest } from "effect/http"
+import * as Assert from "effect/testing/Assert"
 import { CdpDiscovery } from "kurogo/cdp"
+import { Spec } from "kurogo/testing"
 import { expectReason } from "./fixtures.ts"
 
 const makeMockHttpClient = (
@@ -31,8 +32,8 @@ const textResponse = (
   status = 200
 ) => HttpClientResponse.fromWeb(request, new Response(body, { status }))
 
-describe("CdpDiscovery", () => {
-  it.effect("fetches /json/version, /json/list, /json/new, /json/activate, /json/close, and /json/protocol", () =>
+export default Spec.suite("CdpDiscovery", [
+  Spec.test("fetches /json/version, /json/list, /json/new, /json/activate, /json/close, and /json/protocol", () =>
     Effect.gen(function*() {
       const seen = yield* Ref.make<ReadonlyArray<{ readonly method: string; readonly url: string }>>([])
       const httpClient = makeMockHttpClient((request) =>
@@ -86,27 +87,27 @@ describe("CdpDiscovery", () => {
       const provide = Effect.provideService(HttpClient.HttpClient, httpClient)
 
       const version = yield* CdpDiscovery.getVersion("http://127.0.0.1:9222/").pipe(provide)
-      assert.strictEqual(version.Browser, "Chrome/130.0.0.0")
-      assert.strictEqual(version["Protocol-Version"], "1.3")
-      assert.strictEqual(version.webSocketDebuggerUrl, "ws://127.0.0.1:9222/devtools/browser/abc")
+      Assert.strictEquals(version.Browser, "Chrome/130.0.0.0")
+      Assert.strictEquals(version["Protocol-Version"], "1.3")
+      Assert.strictEquals(version.webSocketDebuggerUrl, "ws://127.0.0.1:9222/devtools/browser/abc")
 
       const targets = yield* CdpDiscovery.listTargets("http://127.0.0.1:9222").pipe(provide)
-      assert.strictEqual(targets.length, 1)
-      assert.strictEqual(targets[0].id, "T1")
+      Assert.strictEquals(targets.length, 1)
+      Assert.strictEquals(targets[0].id, "T1")
 
       const created = yield* CdpDiscovery.newTarget("http://127.0.0.1:9222", "https://effect.website").pipe(provide)
-      assert.strictEqual(created.id, "T2")
+      Assert.strictEquals(created.id, "T2")
 
       yield* CdpDiscovery.activateTarget("http://127.0.0.1:9222", "T2").pipe(provide)
       yield* CdpDiscovery.closeTarget("http://127.0.0.1:9222", "T2").pipe(provide)
 
       const protocol = yield* CdpDiscovery.getProtocol("http://127.0.0.1:9222").pipe(provide)
-      assert.deepStrictEqual(protocol, { version: { major: "1", minor: "3" }, domains: [] })
+      Assert.equals(protocol, { version: { major: "1", minor: "3" }, domains: [] })
 
-      assert.strictEqual((yield* Ref.get(seen))[2].method, "PUT")
-    }))
+      Assert.strictEquals((yield* Ref.get(seen))[2].method, "PUT")
+    })),
 
-  it.effect("maps non-2xx HTTP status to CdpError(HttpError)", () =>
+  Spec.test("maps non-2xx HTTP status to CdpError(HttpError)", () =>
     Effect.gen(function*() {
       const httpClient = makeMockHttpClient((request) =>
         Effect.succeed(textResponse(request, "No such target id", 404))
@@ -116,11 +117,11 @@ describe("CdpDiscovery", () => {
           Effect.provideService(HttpClient.HttpClient, httpClient)
         )
       )
-      assert.strictEqual(reason.status, 404)
-      assert.strictEqual(reason.description, "No such target id")
-    }))
+      Assert.strictEquals(reason.status, 404)
+      Assert.strictEquals(reason.description, "No such target id")
+    })),
 
-  it.effect("maps malformed payloads to CdpError(ValidationError) and network failures to TransportError", () =>
+  Spec.test("maps malformed payloads to CdpError(ValidationError) and network failures to TransportError", () =>
     Effect.gen(function*() {
       const badJsonClient = makeMockHttpClient((request) => Effect.succeed(jsonResponse(request, { unexpected: true })))
       yield* expectReason("ValidationError")(
@@ -145,4 +146,4 @@ describe("CdpDiscovery", () => {
         )
       )
     }))
-})
+])

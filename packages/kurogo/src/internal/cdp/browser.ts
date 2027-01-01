@@ -665,12 +665,13 @@ export const launchCdpPipeProcess: (options: {
   readonly forceKillAfter?: Duration.Input | undefined
   readonly maxMessageBytes?: number | undefined
 }) {
+  const resolvedForceKill = InternalLauncher.resolveForceKillAfter(options.forceKillAfter)
   const command = ChildProcess.make(options.executablePath, options.argv, {
     cwd: options.cwd,
     env: options.env,
     extendEnv: true,
     killSignal: "SIGTERM",
-    forceKillAfter: InternalLauncher.resolveForceKillAfter(options.forceKillAfter),
+    forceKillAfter: resolvedForceKill,
     additionalFds: {
       fd3: { type: "input" },
       fd4: { type: "output" }
@@ -715,6 +716,30 @@ export const launchCdpPipeProcess: (options: {
 
   const cdp = yield* CdpClient.make({ timeout: options.cdpTimeout }).pipe(
     Effect.provideService(CdpTransport.CdpTransport, transport)
+  )
+
+  // Send Browser.close before tearing down the pipe/child process so Chromium
+  // exits cleanly in ~15ms (especially after downloads, where headless Chrome
+  // otherwise ignores SIGTERM until forceKillAfter SIGKILL).
+  const closeGraceMs = resolvedForceKill === undefined
+    ? 250
+    : Math.min(250, Math.max(0, Duration.toMillis(Duration.fromInputUnsafe(resolvedForceKill))))
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function*() {
+      const running = yield* handle.isRunning.pipe(Effect.catch(() => Effect.succeed(false)))
+      if (!running) return
+      if (closeGraceMs === 0) {
+        yield* cdp.send(CdpBrowser.close).pipe(Effect.ignore)
+        return
+      }
+      yield* Effect.raceFirst(
+        cdp.send(CdpBrowser.close).pipe(
+          Effect.ignore,
+          Effect.andThen(handle.exitCode.pipe(Effect.ignore))
+        ),
+        Effect.sleep(Duration.millis(closeGraceMs))
+      )
+    })
   )
 
   return {
