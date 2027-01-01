@@ -88,11 +88,13 @@ export const makeContext = Effect.fnUntraced(function*(options: {
   readonly defaultTimeout?: Duration.Duration | undefined
   readonly downloadDir?: string | undefined
   readonly scope: Scope.Scope
+  readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
   readonly isBrowserClosed?: (() => boolean) | undefined
   readonly isTargetDestroyed?: ((targetId: Cdp.TargetId) => boolean) | undefined
   readonly onClose?: (() => void) | undefined
 }): Effect.fn.Return<ContextHandle, BrowserError.BrowserError> {
   const { rootCdp, browserContextId, contextOptions, defaultTimeout, scope } = options
+  const cleanup = options.cleanup ?? InternalLifecycle.makeCleanupRunner()
   const isDefault = browserContextId === undefined
   let closed = false
 
@@ -174,7 +176,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
       Effect.andThen(
         browserContextId === undefined
           ? Effect.void
-          : InternalLifecycle.bestEffortCleanup(rootCdp.send(Target.disposeBrowserContext, { browserContextId }))
+          : cleanup.run(rootCdp.send(Target.disposeBrowserContext, { browserContextId }))
       )
     )
   })
@@ -203,6 +205,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
       initialInterceptors,
       initialInitScripts,
       defaultTimeout,
+      cleanup,
       getClosedTarget,
       closeTarget,
       onDocumentLoaded: (url) => markOriginHydrated !== undefined ? markOriginHydrated(url) : Effect.void,
@@ -242,7 +245,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         Effect.suspend(() => {
           if (targetClosed) return Effect.void
           targetClosed = true
-          return InternalLifecycle.bestEffortCleanup(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
+          return cleanup.run(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
         })
       const { targetId } = yield* InternalLifecycle.acquireRemote({
         ownerScope: scope,
@@ -252,6 +255,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         }).pipe(CdpErrors.mapCdpError),
         release: (created) => closeTargetOnce(created.targetId)
       })
+      cleanup.reset()
       const handle = yield* registerPage(targetId, closeTargetOnce(targetId))
       if (options.pageSetups !== undefined) {
         yield* InternalDrivers.runPageSetups(handle.page, options.pageSetups)
@@ -295,7 +299,7 @@ export const makeContext = Effect.fnUntraced(function*(options: {
         const closePopupTarget = Effect.suspend(() =>
           options.isTargetDestroyed?.(targetId) === true
             ? Effect.void
-            : InternalLifecycle.bestEffortCleanup(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
+            : cleanup.run(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
         )
         const exit = yield* restore(
           registerPage(targetId, closePopupTarget).pipe(Scope.provide(popupScope))

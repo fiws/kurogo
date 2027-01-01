@@ -469,6 +469,59 @@ export default Spec.merge([
         }
       }), { timeout: "15000 millis", priority: 50 }),
 
+    Spec.test("short-circuits remaining CDP teardown RPCs after the first cleanup timeout and recovers on new work", () =>
+      Effect.gen(function*() {
+        let holdTeardown = true
+        const teardownMethods: Array<string> = []
+
+        const ctrl = yield* makeControllableCdpBrowser((cmd, { hold, reply }) => {
+          if (cmd.method === "Target.closeTarget" || cmd.method === "Target.disposeBrowserContext") {
+            teardownMethods.push(cmd.method)
+            if (holdTeardown) {
+              hold()
+            } else {
+              reply({})
+            }
+            return true
+          }
+          return false
+        })
+
+        yield* Effect.scoped(
+          Effect.gen(function*() {
+            const browser = yield* Browser.Browser
+
+            // Open two contexts with two pages each under a nested scope, then freeze teardown.
+            const nestedScope = yield* Scope.make()
+            const ctx1 = yield* browser.newContext().pipe(Scope.provide(nestedScope))
+            yield* ctx1.newPage.pipe(Scope.provide(nestedScope))
+            yield* ctx1.newPage.pipe(Scope.provide(nestedScope))
+            const ctx2 = yield* browser.newContext().pipe(Scope.provide(nestedScope))
+            yield* ctx2.newPage.pipe(Scope.provide(nestedScope))
+            yield* ctx2.newPage.pipe(Scope.provide(nestedScope))
+
+            const closeFiber = yield* Effect.forkChild(Scope.close(nestedScope, Exit.void))
+            yield* Effect.yieldNow
+            // A single 2s cleanup timeout must unblock all 4 pages + 2 contexts (not 6 * 2s).
+            yield* TestClock.adjust("2 seconds")
+            yield* Fiber.join(closeFiber)
+
+            Assert.equals(teardownMethods, ["Target.closeTarget"])
+
+            // If the browser later responds again, normal teardown resumes cleanly.
+            holdTeardown = false
+            teardownMethods.length = 0
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                const recoveredCtx = yield* browser.newContext()
+                yield* recoveredCtx.newPage
+              })
+            )
+            Assert.equals(teardownMethods, ["Target.closeTarget", "Target.disposeBrowserContext"])
+          })
+        ).pipe(Effect.provide(ctrl.layer))
+      })).pipe(Spec.provide(Fixture.testClock())),
+
     Spec.test("enriches Chromium.launchCdp early exits and classifies shared library vs plain stderr", () =>
       Effect.gen(function*() {
         const encoder = new TextEncoder()

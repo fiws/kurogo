@@ -105,6 +105,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
   readonly downloadsPath?: string | undefined
   readonly explicitDownloadsPath?: boolean | undefined
   readonly fs?: FileSystem.FileSystem | undefined
+  readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
 }): Effect.fn.Return<Browser.Browser, BrowserError.BrowserError, Scope.Scope | BidiClient.BidiClient> {
   const bidi = yield* BidiClient.BidiClient
   const browserScope = yield* Scope.Scope
@@ -114,6 +115,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
   const browserDownloadsPath = options?.downloadsPath
   const explicitBrowserDownloadsPath = options?.explicitDownloadsPath ?? (browserDownloadsPath !== undefined)
   const fs = options?.fs
+  const cleanup = options?.cleanup ?? InternalLifecycle.makeCleanupRunner()
 
   let closed = false
   let ownsSession = false
@@ -143,7 +145,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
     browserScope,
     Effect.suspend(() => {
       markClosed()
-      return ownsSession ? InternalLifecycle.bestEffortCleanup(bidi.send(Session.end)) : Effect.void
+      return ownsSession ? cleanup.run(bidi.send(Session.end)) : Effect.void
     })
   )
 
@@ -168,7 +170,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             Effect.uninterruptible(
               Effect.suspend(() => {
                 if (abandoned) {
-                  return InternalLifecycle.bestEffortCleanup(bidi.send(Session.end))
+                  return cleanup.run(bidi.send(Session.end))
                 }
                 capabilities = created.capabilities
                 ownsSession = true
@@ -184,7 +186,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
           abandoned = true
           if (createdSession) {
             ownsSession = false
-            yield* InternalLifecycle.bestEffortCleanup(bidi.send(Session.end))
+            yield* cleanup.run(bidi.send(Session.end))
           }
           return yield* Effect.failCause(exit.cause)
         }
@@ -286,6 +288,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
     isDefault: true,
     defaultTimeout,
     scope: browserScope,
+    cleanup,
     isBrowserClosed: () => closed,
     isContextDestroyed,
     isOwnedByOtherPage: (frameId, selfPageId) => isOwnedByOtherPage(frameId, selfPageId),
@@ -363,8 +366,9 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             release: ({ userContext }) =>
               handle !== undefined
                 ? handle.driver.close.pipe(Effect.ignore)
-                : InternalLifecycle.bestEffortCleanup(bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }))
+                : cleanup.run(bidi.send(BidiBrowserProtocol.removeUserContext, { userContext }))
           })
+          cleanup.reset()
 
           if (acceptDownloads === false) {
             yield* applyDownloadBehavior(userContext, { type: "denied" }, false)
@@ -386,6 +390,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             pageSetups: config.pageSetups,
             defaultTimeout,
             scope: ctxScope,
+            cleanup,
             isBrowserClosed: () => closed,
             isContextDestroyed,
             isOwnedByOtherPage: (frameId, selfPageId) => isOwnedByOtherPage(frameId, selfPageId),

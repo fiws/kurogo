@@ -207,6 +207,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
   readonly initialInterceptors?: ReadonlyArray<InternalIntercept.InterceptorEntry> | undefined
   readonly initialInitScripts?: ReadonlyArray<InternalInitScripts.ContextInitScript> | undefined
   readonly defaultTimeout?: Duration.Duration | undefined
+  readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
   readonly getClosedTarget?: (() => "browser" | "context" | undefined) | undefined
   readonly closeContext?: Effect.Effect<void> | undefined
   readonly isOwnedByOtherPage?:
@@ -219,6 +220,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
   readonly onClose?: (() => void) | undefined
 }): Effect.fn.Return<PageHandle, BrowserError.BrowserError, Scope.Scope> {
   const { bidi, context, contextId, contextOptions, defaultTimeout } = options
+  const cleanup = options.cleanup ?? InternalLifecycle.makeCleanupRunner()
   const pageScope = yield* Scope.Scope
   const subscriptionScope = yield* Scope.fork(pageScope)
   const closedDeferred = Deferred.makeUnsafe<void>()
@@ -267,7 +269,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     const collector = responseDataCollector
     if (collector === undefined) return Effect.void
     responseDataCollector = undefined
-    return InternalLifecycle.bestEffortCleanup(bidi.send(Network.removeDataCollector, { collector }))
+    return cleanup.runSecondary(bidi.send(Network.removeDataCollector, { collector }))
   })
 
   let removePreloadsBestEffort: Effect.Effect<void> = Effect.void
@@ -299,7 +301,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
       Effect.andThen(removeCollectorBestEffort),
       Effect.andThen(
         options.closeContext ??
-          InternalLifecycle.bestEffortCleanup(bidi.send(BrowsingContext.close, { context: contextId }))
+          cleanup.run(bidi.send(BrowsingContext.close, { context: contextId }))
       )
     )
   })
@@ -657,7 +659,8 @@ export const makePage = Effect.fnUntraced(function*(options: {
       contextId,
       ownerScope: pageScope,
       belongsToPage,
-      getResponseCollector: () => responseDataCollector
+      getResponseCollector: () => responseDataCollector,
+      cleanup
     }),
     initialExternal: options.initialInterceptors,
     ensureOpen
@@ -673,7 +676,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
         BidiErrors.mapBidiError,
         Effect.map((res) => res.script)
       ),
-    removeId: (script) => InternalLifecycle.bestEffortCleanup(bidi.send(Script.removePreloadScript, { script }))
+    removeId: (script) => cleanup.runSecondary(bidi.send(Script.removePreloadScript, { script }))
   })
 
   const addInitScript = initScriptManager.addInitScript
