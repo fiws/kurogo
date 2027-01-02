@@ -159,9 +159,16 @@ export const compileMatcher = (matcher: SerializedTextMatcher): CompiledMatcher 
   }
 }
 
-export const couldMatchText = (el: Element, compiled: CompiledMatcher): boolean => {
+export const couldMatchText = (
+  el: Element,
+  compiled: CompiledMatcher,
+  shadowAncestors?: ReadonlySet<Node> | null
+): boolean => {
   const needle = compiled.needle
-  if (!needle || mayHaveShadow(el)) return true
+  if (!needle) return true
+  if (shadowAncestors !== undefined ? shadowAncestors !== null && shadowAncestors.has(el) : mayHaveShadow(el)) {
+    return true
+  }
   const tc = el.textContent || ""
   if (hasSubsequence(tc.toLowerCase(), needle)) return true
   return !isPureAscii(tc)

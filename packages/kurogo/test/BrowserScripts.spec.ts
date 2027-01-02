@@ -11,7 +11,13 @@ import {
   resolveLabelledByText,
   ROLE_SELECTORS
 } from "../browser-scripts/locator/role.ts"
-import { compileMatcher, cssStr, extractRegexNeedle, normalizeText } from "../browser-scripts/locator/text.ts"
+import {
+  compileMatcher,
+  couldMatchText,
+  cssStr,
+  extractRegexNeedle,
+  normalizeText
+} from "../browser-scripts/locator/text.ts"
 import { waitUntil } from "../browser-scripts/shared/waitUntil.ts"
 
 interface MockNode {
@@ -39,6 +45,7 @@ interface MockNode {
   control?: MockNode | null
   caption?: MockNode | null
   shadowRoot?: MockShadowRoot | null
+  assignedSlot?: MockNode | null
   selectedOptions?: Array<MockNode>
   options?: Array<MockNode>
   selectedIndex?: number
@@ -1048,5 +1055,309 @@ export default Spec.suite("kurogo/browser-scripts", [
     }
     const picked = pickEarliestDue(new Map([[1, t1]]), new Map([[2, t2]]), 100)
     Assert.strictEquals(picked?.id, 2)
-  })
+  }),
+
+  Spec.testSync("skips el.innerText on light-DOM containers and reads innerText at most once per element", () => {
+    const helper = createLocatorHelper()
+    const { doc, h } = makeMockDom()
+
+    const reads = new Map<MockNode, number>()
+    let totalReads = 0
+    const resetCounts = () => {
+      reads.clear()
+      totalReads = 0
+    }
+    const trackInnerText = (el: MockNode, value: () => string) => {
+      Object.defineProperty(el, "innerText", {
+        configurable: true,
+        get: () => {
+          totalReads += 1
+          reads.set(el, (reads.get(el) ?? 0) + 1)
+          return value()
+        }
+      })
+      return el
+    }
+
+    // Build a light-DOM tree with grandchildren and >16 direct children (both previously bypassed couldMatchText)
+    const wideChildren: Array<MockNode> = []
+    for (let i = 0; i < 20; i++) {
+      const leaf = trackInnerText(h("span", { attrs: { id: `leaf-${i}` }, children: [`Row ${i}`] }), () => `Row ${i}`)
+      const item = trackInnerText(h("div", { attrs: { id: `item-${i}` }, children: [leaf] }), () => `Row ${i}`)
+      wideChildren.push(item)
+    }
+    const wideContainer = trackInnerText(
+      h("section", { attrs: { id: "wide" }, children: wideChildren }),
+      () => wideChildren.map((c) => c.textContent).join("\n")
+    )
+    const emptyInnerEl = trackInnerText(
+      h("p", { attrs: { id: "empty-inner" }, children: ["HiddenTarget"] }),
+      () => ""
+    )
+    const root = trackInnerText(
+      h("main", { attrs: { id: "main" }, children: [wideContainer, emptyInnerEl] }),
+      () => wideContainer.textContent
+    )
+
+    // 1. Non-matching Text and Filter locators perform zero el.innerText reads on pure light-DOM
+    resetCounts()
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Text",
+        matcher: { kind: "string", value: "DoesNotExistAnywhere" }
+      }).length,
+      0
+    )
+    Assert.strictEquals(totalReads, 0)
+
+    resetCounts()
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Filter",
+        base: { _tag: "Css", selector: "div,section,main" },
+        hasText: { kind: "string", value: "DoesNotExistAnywhere" }
+      }).length,
+      0
+    )
+    Assert.strictEquals(totalReads, 0)
+
+    resetCounts()
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Filter",
+        base: { _tag: "Css", selector: "div,section,main" },
+        hasNotText: { kind: "string", value: "DoesNotExistAnywhere" }
+      }).length,
+      22
+    )
+    Assert.strictEquals(totalReads, 0)
+
+    // 2. Matching Text reads innerText at most once per matching element/ancestor and 0 times on non-matching siblings
+    resetCounts()
+    const matchedText = helper.resolve(doc as unknown as Document, {
+      _tag: "Text",
+      matcher: { kind: "string", value: "Row 12", exact: true }
+    })
+    Assert.strictEquals(matchedText.length, 1)
+    Assert.strictEquals((matchedText[0] as unknown as MockNode).getAttribute("id"), "leaf-12")
+    for (const count of reads.values()) {
+      Assert.strictEquals(count, 1)
+    }
+    Assert.strictEquals(reads.get(wideChildren[0]) ?? 0, 0)
+
+    // 3. Matching Filter reads innerText once on the matching element and 0 times on non-matching items
+    resetCounts()
+    const matchedFilter = helper.resolve(doc as unknown as Document, {
+      _tag: "Filter",
+      base: { _tag: "Css", selector: "div" },
+      hasText: { kind: "string", value: "Row 12", exact: true }
+    })
+    Assert.strictEquals(matchedFilter.length, 1)
+    Assert.strictEquals((matchedFilter[0] as unknown as MockNode).getAttribute("id"), "item-12")
+    Assert.strictEquals(totalReads, 1)
+    Assert.strictEquals(reads.get(wideChildren[12]), 1)
+
+    // 4. Empty innerText ("") does not fall back to textContent
+    resetCounts()
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Text",
+        matcher: { kind: "string", value: "HiddenTarget" }
+      }).length,
+      0
+    )
+    Assert.strictEquals(reads.get(emptyInnerEl), 1)
+
+    // 5. Non-ASCII textContent bypasses the ASCII subsequence prefilter so CSS text-transform matches
+    const nonAsciiDom = makeMockDom()
+    let nonAsciiReads = 0
+    const nonAsciiEl = nonAsciiDom.h("p", { attrs: { id: "non-ascii" }, children: ["straße"] })
+    Object.defineProperty(nonAsciiEl, "innerText", {
+      configurable: true,
+      get: () => {
+        nonAsciiReads += 1
+        return "STRASSE"
+      }
+    })
+    const nonAsciiMatches = helper.resolve(nonAsciiDom.doc as unknown as Document, {
+      _tag: "Text",
+      matcher: { kind: "string", value: "STRASSE", exact: true }
+    })
+    Assert.strictEquals(nonAsciiMatches.length, 1)
+    Assert.strictEquals((nonAsciiMatches[0] as unknown as MockNode).getAttribute("id"), "non-ascii")
+    Assert.strictEquals(nonAsciiReads, 1)
+
+    // 6. 2-argument couldMatchText preserves mayHaveShadow fallback while 3-argument respects shadowAncestors
+    const missingMatcher = compileMatcher({ kind: "string", value: "DoesNotExist" })
+    Assert.isTrue(couldMatchText(wideContainer as unknown as Element, missingMatcher))
+    Assert.isFalse(couldMatchText(wideContainer as unknown as Element, missingMatcher, null))
+    Assert.isFalse(
+      couldMatchText(wideContainer as unknown as Element, missingMatcher, new Set([root as unknown as Node]))
+    )
+    Assert.isTrue(
+      couldMatchText(wideContainer as unknown as Element, missingMatcher, new Set([wideContainer as unknown as Node]))
+    )
+  }),
+
+  Spec.testSync(
+    "indexes shadow hosts, custom elements, and slots per resolve without touching unrelated light DOM",
+    () => {
+      const helper = createLocatorHelper()
+      const { doc, h } = makeMockDom()
+
+      const reads = new Map<MockNode, number>()
+      const resetCounts = () => {
+        reads.clear()
+      }
+      const trackInnerText = (el: MockNode, value: () => string) => {
+        Object.defineProperty(el, "innerText", {
+          configurable: true,
+          get: () => {
+            reads.set(el, (reads.get(el) ?? 0) + 1)
+            return value()
+          }
+        })
+        return el
+      }
+
+      // Unrelated deep/wide light-DOM container that must NEVER have innerText read for non-matching queries
+      const unrelatedLeaves: Array<MockNode> = []
+      for (let i = 0; i < 20; i++) {
+        const leaf = trackInnerText(h("span", { children: [`Plain ${i}`] }), () => `Plain ${i}`)
+        unrelatedLeaves.push(trackInnerText(h("div", { children: [leaf] }), () => `Plain ${i}`))
+      }
+      const unrelatedSection = trackInnerText(
+        h("section", { attrs: { id: "unrelated" }, children: unrelatedLeaves }),
+        () => unrelatedLeaves.map((c) => c.textContent).join("\n")
+      )
+
+      // Open shadow host
+      const shadowLeaf = trackInnerText(
+        h("span", { attrs: { id: "shadow-leaf" }, children: ["Shadow Secret"] }),
+        () => "Shadow Secret"
+      )
+      const shadowHost = trackInnerText(
+        h("div", { attrs: { id: "shadow-host" }, shadowChildren: [shadowLeaf] }),
+        () => "Shadow Secret"
+      )
+
+      // Custom element (hyphenated tagName) without open shadowRoot (e.g. closed shadow or custom rendering)
+      const customEl = trackInnerText(
+        h("x-badge", { attrs: { id: "custom-badge" } }),
+        () => "Custom Badge"
+      )
+
+      // Shadow host with <slot> projection where slot/wrapper have empty textContent
+      const slotEl = trackInnerText(
+        h("slot", { attrs: { id: "proj-slot" }, style: { display: "contents" } }),
+        () => "Slotted Value"
+      )
+      const slotWrapper = trackInnerText(
+        h("div", { attrs: { id: "slot-wrap" }, children: [slotEl] }),
+        () => "Slotted Value"
+      )
+      const slottedSpan = trackInnerText(
+        h("span", { attrs: { id: "slotted-span" }, children: ["Slotted Value"] }),
+        () => "Slotted Value"
+      )
+      slottedSpan.assignedSlot = slotEl
+      const slotHost = trackInnerText(
+        h("div", { attrs: { id: "slot-host" }, children: [slottedSpan], shadowChildren: [slotWrapper] }),
+        () => "Slotted Value"
+      )
+
+      const hybridBranch = trackInnerText(
+        h("div", { attrs: { id: "hybrid-branch" }, children: [shadowHost, customEl, slotHost] }),
+        () => "Shadow Secret Custom Badge Slotted Value"
+      )
+      const pageRoot = trackInnerText(
+        h("main", { attrs: { id: "page-root" }, children: [unrelatedSection, hybridBranch] }),
+        () => "Plain Shadow Secret Custom Badge Slotted Value"
+      )
+
+      // Non-matching Text: unrelated light-DOM containers have 0 innerText reads; shadow sources/ancestors read at most once
+      resetCounts()
+      Assert.strictEquals(
+        helper.resolve(doc as unknown as Document, {
+          _tag: "Text",
+          matcher: { kind: "string", value: "TotallyMissing" }
+        }).length,
+        0
+      )
+      Assert.strictEquals(reads.get(unrelatedSection) ?? 0, 0)
+      for (const item of unrelatedLeaves) {
+        Assert.strictEquals(reads.get(item) ?? 0, 0)
+      }
+      Assert.strictEquals(reads.get(shadowHost), 1)
+      Assert.strictEquals(reads.get(customEl), 1)
+      Assert.strictEquals(reads.get(slotEl), 1)
+      Assert.strictEquals(reads.get(slotWrapper), 1)
+      Assert.strictEquals(reads.get(slotHost), 1)
+      Assert.strictEquals(reads.get(hybridBranch), 1)
+      Assert.strictEquals(reads.get(pageRoot), 1)
+      for (const count of reads.values()) {
+        Assert.strictEquals(count, 1)
+      }
+
+      // Matching Text finds shadow, custom-element, and slotted content without touching unrelatedSection
+      resetCounts()
+      const shadowHits = helper.resolve(doc as unknown as Document, {
+        _tag: "Text",
+        matcher: { kind: "string", value: "Shadow Secret", exact: true }
+      })
+      Assert.strictEquals(shadowHits.length, 1)
+      Assert.strictEquals((shadowHits[0] as unknown as MockNode).getAttribute("id"), "shadow-leaf")
+      Assert.strictEquals(reads.get(unrelatedSection) ?? 0, 0)
+
+      resetCounts()
+      const customHits = helper.resolve(doc as unknown as Document, {
+        _tag: "Filter",
+        base: { _tag: "Css", selector: "section,x-badge" },
+        hasText: { kind: "string", value: "Custom Badge", exact: true }
+      })
+      Assert.strictEquals(customHits.length, 1)
+      Assert.strictEquals((customHits[0] as unknown as MockNode).getAttribute("id"), "custom-badge")
+      Assert.strictEquals(reads.get(unrelatedSection) ?? 0, 0)
+      Assert.strictEquals(reads.get(customEl), 1)
+
+      resetCounts()
+      const slottedHits = helper.resolve(doc as unknown as Document, {
+        _tag: "Text",
+        matcher: { kind: "string", value: "Slotted Value", exact: true }
+      })
+      Assert.strictEquals(slottedHits.length, 1)
+      Assert.strictEquals((slottedHits[0] as unknown as MockNode).getAttribute("id"), "slotted-span")
+      Assert.strictEquals(reads.get(unrelatedSection) ?? 0, 0)
+
+      // Separate resolve calls do not cache shadow index across DOM mutations
+      const dynamic = makeMockDom()
+      const dynamicHost = dynamic.h("div", { attrs: { id: "late-host" } })
+      Assert.strictEquals(
+        helper.resolve(dynamic.doc as unknown as Document, {
+          _tag: "Text",
+          matcher: { kind: "string", value: "Late Shadow" }
+        }).length,
+        0
+      )
+      const lateLeaf = dynamic.h("span", { attrs: { id: "late-leaf" }, children: ["Late Shadow"] })
+      const lateSr = {
+        nodeType: 11 as const,
+        host: dynamicHost,
+        childNodes: [lateLeaf],
+        children: [lateLeaf],
+        getElementById: () => null,
+        querySelectorAll: () => [lateLeaf]
+      }
+      lateLeaf.parentNode = lateSr
+      lateLeaf.parentElement = null
+      lateLeaf.getRootNode = () => lateSr
+      dynamicHost.shadowRoot = lateSr
+      const lateHits = helper.resolve(dynamic.doc as unknown as Document, {
+        _tag: "Text",
+        matcher: { kind: "string", value: "Late Shadow", exact: true }
+      })
+      Assert.strictEquals(lateHits.length, 1)
+      Assert.strictEquals((lateHits[0] as unknown as MockNode).getAttribute("id"), "late-leaf")
+    }
+  )
 ])
