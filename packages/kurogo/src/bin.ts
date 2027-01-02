@@ -100,7 +100,7 @@ const extractImportArgs = (argv: ReadonlyArray<string>): ReadonlyArray<string> |
   for (let i = 3; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === undefined || arg === "--") break
-    if (arg === "--help" || arg === "-h" || arg === "--version" || (arg === "-v" && subcommand !== "test")) {
+    if (arg === "--help" || arg === "-h" || arg === "--version" || arg === "-v") {
       return undefined
     }
     if (arg === "--import") {
