@@ -677,4 +677,92 @@ describe("HtmlReporter", () => {
         assert.strictEqual(Object.keys(bundle.artifacts ?? {}).length, 3)
       }).pipe(Effect.provide(NodeServices.layer))
   )
+
+  it.effect("round-trips TestResult.ariaSnapshot, FailedAttempt.ariaSnapshot, and PlayStepFailure.failedRequests", () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const pathSvc = yield* Path.Path
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-html-aria-" })
+      const outFile = pathSvc.join(dir, "report.html")
+
+      const ariaSnapshot = "- main:\n  - heading \"Checkout\" [level=1]\n  - button \"Pay\""
+      const priorAria = "- main:\n  - heading \"Retry 1\" [level=1]"
+      const failedRequests = ["POST https://api.test/orders -> 500 Internal Server Error"]
+
+      const reporter = yield* Reporter.TestReporter.pipe(
+        Effect.provide(
+          HtmlReporter.layer({
+            outputPath: outFile,
+            cwd: dir,
+            templateHtml: minimalTemplate,
+            quiet: true
+          })
+        )
+      )
+      yield* reporter.onEvent({ _tag: "RunStarted", totalTests: 1, workers: 1 })
+      yield* reporter.onEvent({
+        _tag: "RunFinished",
+        report: {
+          passed: 0,
+          flaky: 0,
+          failed: 1,
+          skipped: 0,
+          blocked: 0,
+          total: 1,
+          durationMs: 50,
+          preRunFailures: [],
+          teardownFailures: [],
+          results: [{
+            id: "t-aria",
+            path: ["checkout", "pays"],
+            name: "pays",
+            tags: [],
+            site: "test/checkout.spec.ts:12:3",
+            status: "failed",
+            attempts: 2,
+            durationMs: 50,
+            assertionCount: 1,
+            failure: {
+              _tag: "PlayStepFailure",
+              phase: "execution",
+              stepIndex: 1,
+              stepLabel: "click Pay",
+              transcript: [],
+              pendingRequests: [],
+              failedRequests,
+              pageErrors: [],
+              consoleErrors: [],
+              message: "Play failed at step 1: click Pay"
+            },
+            ariaSnapshot,
+            priorFailures: [{
+              attempt: 1,
+              durationMs: 20,
+              failure: {
+                _tag: "AssertionFailure",
+                phase: "execution",
+                operator: "Assert.fail",
+                expected: "",
+                actual: "first",
+                message: "first"
+              },
+              ariaSnapshot: priorAria,
+              steps: [],
+              artifacts: []
+            }],
+            steps: [],
+            artifacts: []
+          }]
+        }
+      })
+
+      const bundle = extractEmbeddedBundle(yield* fs.readFileString(outFile))
+      const res = bundle.report.results[0]!
+      assert.strictEqual(res.ariaSnapshot, ariaSnapshot)
+      assert.strictEqual(res.priorFailures?.[0]?.ariaSnapshot, priorAria)
+      assert.strictEqual(res.failure?._tag, "PlayStepFailure")
+      if (res.failure?._tag === "PlayStepFailure") {
+        assert.deepStrictEqual(res.failure.failedRequests, failedRequests)
+      }
+    }).pipe(Effect.provide(NodeServices.layer)))
 })

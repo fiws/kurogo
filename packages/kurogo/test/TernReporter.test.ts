@@ -1075,4 +1075,103 @@ describe("TernReporter", () => {
       assert.strictEqual(noteLines[0]?.detail, "{\"code\":\"insufficient\"}")
       assert.strictEqual(noteLines[0]?.took, 7)
     }))
+
+  it.effect("renders failed HTTP requests and collapsible ARIA snapshot section on PlayStepFailure cards", () =>
+    Effect.gen(function*() {
+      const ariaSnapshot = "- main:\n  - heading \"Checkout\" [level=1]\n  - button \"Pay now\""
+      const failedPlay: Reporter.TestResult = {
+        id: "t-play-aria",
+        path: ["checkout", "submits payment"],
+        name: "submits payment",
+        tags: [],
+        site: "test/checkout.spec.ts:30:3",
+        status: "failed",
+        attempts: 1,
+        durationMs: 42,
+        assertionCount: 1,
+        failure: {
+          _tag: "PlayStepFailure",
+          phase: "execution",
+          stepIndex: 3,
+          stepLabel: "Expect.visible \"#receipt\"",
+          transcript: [],
+          pendingRequests: [],
+          failedRequests: [
+            "POST http://127.0.0.1:3000/api/orders -> 500 Internal Server Error",
+            "GET http://127.0.0.1:3000/api/tax -> 502 Bad Gateway"
+          ],
+          pageErrors: [],
+          consoleErrors: [],
+          message: [
+            "Play failed at step 3: Expect.visible \"#receipt\"",
+            "Artifacts:",
+            "  - aria: /tmp/play-aria.txt",
+            "Cause: timed out"
+          ].join("\n")
+        },
+        ariaSnapshot,
+        steps: [],
+        artifacts: []
+      }
+
+      const chunks: Array<string> = []
+      yield* Effect.gen(function*() {
+        const rep = yield* Reporter.TestReporter
+        yield* rep.onEvent({ _tag: "RunStarted", totalTests: 1, workers: 1 })
+        yield* rep.onEvent({ _tag: "TestStarted", id: failedPlay.id, path: failedPlay.path, attempt: 1 })
+        yield* rep.onEvent({ _tag: "TestFinished", result: failedPlay })
+        yield* rep.onEvent({
+          _tag: "RunFinished",
+          report: {
+            total: 1,
+            passed: 0,
+            failed: 1,
+            skipped: 0,
+            blocked: 0,
+            flaky: 0,
+            durationMs: 42,
+            results: [failedPlay],
+            preRunFailures: [],
+            teardownFailures: []
+          }
+        })
+      }).pipe(
+        Effect.provide(
+          TernReporter.layer({
+            surfaceId: "kurogo-play-aria",
+            programStatus: false,
+            write: (chunk) =>
+              Effect.sync(() => {
+                chunks.push(chunk)
+              })
+          })
+        )
+      )
+
+      const frames = reassemble(chunks)
+        .filter((m) => m.verb === "f")
+        .map((m) => JSON.parse(m.body) as { ops: ReadonlyArray<ReadonlyArray<unknown>> })
+      const addedNodes = frames.flatMap((f) => f.ops.filter((op) => op[0] === "add").map((op) => op[4] as TspNodeLike))
+
+      const diagKv = addedNodes.flatMap((n) => collectNodes(n, (x) => x.k === "kv" && x.id.endsWith(".diag")))[0]
+      assert.isDefined(diagKv)
+      const diagItems = (diagKv?.p?.items ?? []) as ReadonlyArray<{
+        readonly k: string
+        readonly v: ReadonlyArray<{ readonly t: string; readonly s?: string }>
+      }>
+      const httpItem = diagItems.find((item) => item.k === "Failed HTTP (2)")
+      assert.isDefined(httpItem)
+      assert.include(httpItem?.v.map((r) => r.t).join("") ?? "", "POST http://127.0.0.1:3000/api/orders -> 500")
+
+      const ariaSection = addedNodes.flatMap((n) =>
+        collectNodes(n, (x) => x.k === "section" && x.id.endsWith(".aria"))
+      )[0]
+      assert.isDefined(ariaSection)
+      const ariaHead = (ariaSection?.p?.head ?? []) as ReadonlyArray<{ readonly t: string }>
+      assert.include(ariaHead.map((r) => r.t).join(""), "ARIA snapshot")
+      const ariaCode = collectNodes(ariaSection!, (x) => x.k === "code")[0]
+      assert.isDefined(ariaCode)
+      assert.strictEqual(ariaCode?.p?.lang, "yaml")
+      assert.strictEqual(ariaCode?.p?.text, ariaSnapshot)
+    }))
 })

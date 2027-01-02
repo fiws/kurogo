@@ -1,4 +1,5 @@
 import {
+  type AriaSnapshotOptions,
   HELPER_GLOBAL_KEY,
   type InjectFilePayloadsResult,
   type LocatorEnvelope,
@@ -9,6 +10,7 @@ import {
   STRICT_MODE_ENVELOPE_TAG
 } from "../../src/internal/browserProtocol.ts"
 import { isThenable, thenOr, waitUntil } from "../shared/waitUntil.ts"
+import { captureAriaSnapshot } from "./ariaSnapshot.ts"
 import {
   checkHitTarget,
   formatElementPreview,
@@ -68,6 +70,7 @@ export interface LocatorHelper {
     spec: LocatorSpec,
     fileCount?: number | undefined
   ) => Element | string | null | Promise<Element | string | null>
+  readonly ariaSnapshot: (options?: AriaSnapshotOptions | null) => string
   readonly call: <K extends LocatorOpName>(
     op: K,
     spec: LocatorSpec,
@@ -124,6 +127,8 @@ export const createLocatorHelper = (): LocatorHelper => {
       (v) => v !== undefined ? v : null
     )
 
+  const ariaSnapshot = (options?: AriaSnapshotOptions | null): string => captureAriaSnapshot(null, options)
+
   const call = <K extends LocatorOpName>(
     op: K,
     spec: LocatorSpec,
@@ -148,6 +153,7 @@ export const createLocatorHelper = (): LocatorHelper => {
     strictErr: strictModeErr,
     strictEval,
     resolveSingle,
+    ariaSnapshot,
     call
   }
 }

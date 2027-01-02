@@ -179,8 +179,11 @@ export const renderFailureView = <M>(
       break
   }
 
+  const failedRequests = failure._tag === "PlayStepFailure" ? (failure.failedRequests ?? []) : []
+
   const hasPlayExtras = failure._tag === "PlayStepFailure" && (
     failure.pendingRequests.length > 0 ||
+    failedRequests.length > 0 ||
     failure.pageErrors.length > 0 ||
     failure.consoleErrors.length > 0 ||
     failure.transcript.length > 0
@@ -254,6 +257,7 @@ export const renderFailureView = <M>(
     hasPlayExtras && failure._tag === "PlayStepFailure"
       ? h.div.class("failure-extras").children(
         renderStringListSection(h, "Pending held requests", failure.pendingRequests, "warning"),
+        renderStringListSection(h, "Failed HTTP / network requests", failedRequests, "failed"),
         renderStringListSection(h, "Uncaught page errors", failure.pageErrors, "failed"),
         renderStringListSection(h, "Console errors", failure.consoleErrors, "failed"),
         options?.hasExecutionSteps

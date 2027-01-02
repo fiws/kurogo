@@ -581,12 +581,46 @@ export interface DialogController {
 }
 
 /** @internal */
+export interface FailedRequestRecord {
+  readonly method: string
+  readonly url: string
+  readonly status?: number | undefined
+  readonly statusText?: string | undefined
+  readonly errorText?: string | undefined
+  readonly resourceType: Intercept.ResourceType
+}
+
+const sanitizeFailedRequestPart = (value: string): string =>
+  value
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/[\r\n]+/g, " ")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+    .trim()
+
+/** @internal */
+export const formatFailedRequest = (entry: FailedRequestRecord): string => {
+  const rawMethod = sanitizeFailedRequestPart(entry.method)
+  const method = rawMethod.length > 0 ? `${rawMethod} ` : ""
+  const url = sanitizeFailedRequestPart(entry.url)
+  if (entry.status !== undefined) {
+    const rawStatusText = entry.statusText !== undefined ? sanitizeFailedRequestPart(entry.statusText) : ""
+    const statusText = rawStatusText.length > 0 ? ` ${rawStatusText}` : ""
+    return `${method}${url} -> ${entry.status}${statusText}`
+  }
+  const errorText = entry.errorText !== undefined ? sanitizeFailedRequestPart(entry.errorText) : ""
+  return `${method}${url} -> ${errorText.length > 0 ? errorText : "failed"}`
+}
+
+/** @internal */
 export interface FailureHookContext {
   readonly stepIndex: number
   readonly stepLabel: string
   readonly pageUrl: Option.Option<string>
   readonly transcript: ReadonlyArray<StepRecord>
   readonly pendingRequests: ReadonlyArray<string>
+  readonly failedRequests: ReadonlyArray<string>
   readonly pageErrors: ReadonlyArray<string>
   readonly consoleErrors: ReadonlyArray<string>
   readonly artifacts: Option.Option<Play.SavedArtifacts>
@@ -623,6 +657,7 @@ export interface PlayRuntime {
   readonly consumeFatalConsoleError: (page?: Page.Page | undefined) => Page.ConsoleMessage | undefined
   readonly getPageErrors: () => ReadonlyArray<Page.PageErrorEvent>
   readonly getConsoleErrors: () => ReadonlyArray<Page.ConsoleMessage>
+  readonly getFailedRequests: () => ReadonlyArray<FailedRequestRecord>
   readonly enterPage: (
     page: Page.Page,
     scope?: Scope.Scope | undefined

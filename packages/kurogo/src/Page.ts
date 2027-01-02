@@ -157,12 +157,32 @@ export interface NetworkRequest {
 export interface NetworkResponse {
   readonly requestId: Intercept.RequestId
   readonly url: string
+  readonly method?: HttpMethod.HttpMethod | (string & {}) | undefined
+  readonly resourceType?: Intercept.ResourceType | undefined
   readonly status: number
   readonly statusText: string
   readonly ok: boolean
   readonly headers: Headers.Headers
   readonly fromCache: boolean
   readonly body: Effect.Effect<Uint8Array, BrowserError.BrowserError>
+}
+
+/**
+ * Transport-level HTTP request failure observed on a page (such as connection
+ * refused, DNS failure, CORS block, or aborted load).
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.4
+ */
+export interface NetworkRequestFailure {
+  readonly requestId: Intercept.RequestId
+  readonly url: string
+  readonly method: HttpMethod.HttpMethod | (string & {})
+  readonly resourceType: Intercept.ResourceType
+  readonly errorText: string
+  readonly canceled: boolean
+  readonly frameId: Frame.FrameId
 }
 
 /**
@@ -192,6 +212,7 @@ export interface PageEventMap {
   readonly pageError: PageErrorEvent
   readonly request: NetworkRequest
   readonly response: NetworkResponse
+  readonly requestFailed: NetworkRequestFailure
   /** Popups opened by this page; lifetime is tied to the parent `BrowserContext`. */
   readonly popup: Page
   /** File downloads initiated by this page or its frames. */

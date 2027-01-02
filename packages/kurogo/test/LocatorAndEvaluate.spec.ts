@@ -14,7 +14,8 @@ import {
   makeControllableCdpBrowser,
   makeMockBrowser,
   okNum,
-  okObj
+  okObj,
+  okStr
 } from "./fixtures.ts"
 
 declare const __name: <T>(target: T, name: string) => T
@@ -4721,5 +4722,91 @@ export default Spec.suite("Locator & Evaluate", [
         )
         Assert.strictEquals(resolveCount, 1)
       })
-  )
+  ),
+
+  Spec.test("page.ariaSnapshot captures document or strict locator subtree and forwards options", () =>
+    Effect.gen(function*() {
+      const seenOptions: Array<unknown> = []
+      let docAriaCalls = 0
+      const mock = yield* makeMockBrowser((cmd) => {
+        if (cmd.method !== "Runtime.callFunctionOn") return undefined
+        const decl = String(cmd.params?.functionDeclaration ?? "")
+        const args = (cmd.params?.arguments ?? []) as ReadonlyArray<{ readonly value?: unknown }>
+        if (decl.includes("ariaSnapshot") && args.length <= 1) {
+          docAriaCalls += 1
+          if (docAriaCalls === 2 && decl.includes("miss: true")) {
+            return okObj({ __kurogo_locator_envelope__: true, miss: true })
+          }
+          seenOptions.push(args[0]?.value ?? null)
+          return okStr("- main:\n  - heading \"Checkout\" [level=1]\n  - button \"Pay now\"")
+        }
+        const op = getLocatorOp(cmd.params)
+        const spec = getLocatorSpec(cmd.params)
+        if (op === "ariaSnapshot") {
+          const opArgs = (args[2]?.value ?? []) as ReadonlyArray<unknown>
+          seenOptions.push(opArgs[0] ?? null)
+          if (spec?.selector === "#cart") {
+            return okObj({ status: "ok", value: "- region \"Cart\":\n  - text \"2 items\"" })
+          }
+          if (spec?.selector === ".dup") {
+            return okObj({
+              status: "multiple",
+              count: 2,
+              matches: ["<div class=\"dup\">A</div>", "<div class=\"dup\">B</div>"]
+            })
+          }
+          if (spec?.selector === ".missing") {
+            return okObj({ status: "missing" })
+          }
+        }
+        return undefined
+      })
+
+      yield* Effect.gen(function*() {
+        const page = yield* Page.Page
+        const sessionId = mock.sessionForTarget(page.id)
+        mock.pushEvent(
+          "Runtime.executionContextCreated",
+          {
+            context: {
+              id: 200,
+              origin: "https://example.com",
+              name: "",
+              auxData: { frameId: page.mainFrame.id, isDefault: true }
+            }
+          },
+          sessionId
+        )
+        yield* Effect.yieldNow
+
+        const docSnap = yield* page.ariaSnapshot({ maxNodes: 80, maxChars: 4096 })
+        Assert.strictEquals(docSnap, "- main:\n  - heading \"Checkout\" [level=1]\n  - button \"Pay now\"")
+
+        // Second call uses cached decl -> hits miss sentinel -> retries full decl once
+        const docSnapRetry = yield* page.ariaSnapshot({ maxNodes: 80, maxChars: 4096 })
+        Assert.strictEquals(docSnapRetry, docSnap)
+        Assert.strictEquals(docAriaCalls, 3)
+
+        const subSnap = yield* page.ariaSnapshot(Locator.css("#cart"), { maxDepth: 4 })
+        Assert.strictEquals(subSnap, "- region \"Cart\":\n  - text \"2 items\"")
+
+        const strictErr = yield* page.ariaSnapshot(Locator.css(".dup")).pipe(expectBrowserReason("StrictModeError"))
+        Assert.strictEquals(strictErr.count, 2)
+
+        const missingFiber = yield* page.ariaSnapshot(Locator.css(".missing")).pipe(
+          Browser.withDefaultTimeout("50 millis"),
+          Effect.forkChild
+        )
+        yield* TestClock.adjust("60 millis")
+        const missingErr = yield* Fiber.join(missingFiber).pipe(expectBrowserReason("TimeoutError"))
+        Assert.includes(missingErr.operation, "ariaSnapshot")
+
+        Assert.equals(seenOptions.slice(0, 4), [
+          { maxNodes: 80, maxChars: 4096 },
+          { maxNodes: 80, maxChars: 4096 },
+          { maxDepth: 4 },
+          null
+        ])
+      }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
+    })).pipe(Spec.provide(Fixture.testClock()))
 ])

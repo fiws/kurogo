@@ -222,4 +222,50 @@ describe("GithubActionsReporter", () => {
         assert.include(writtenSummary, "ci › flaky retry")
       }).pipe(Effect.provide(NodeServices.layer))
   )
+
+  it("includes compact failed HTTP request hint in PlayStepFailure summaries", () => {
+    const report: Reporter.RunReport = {
+      passed: 0,
+      flaky: 0,
+      failed: 1,
+      skipped: 0,
+      blocked: 0,
+      total: 1,
+      durationMs: 90,
+      preRunFailures: [],
+      teardownFailures: [],
+      results: [
+        {
+          id: "t-play",
+          path: ["checkout", "submits order"],
+          name: "submits order",
+          tags: [],
+          site: "test/checkout.spec.ts:18:5",
+          status: "failed",
+          attempts: 1,
+          durationMs: 90,
+          assertionCount: 1,
+          failure: {
+            _tag: "PlayStepFailure",
+            phase: "execution",
+            stepIndex: 2,
+            stepLabel: "Expect.visible \"#receipt\"",
+            transcript: [],
+            pendingRequests: [],
+            failedRequests: [
+              "POST https://api.test/orders -> 500 Internal Server Error",
+              "GET https://api.test/tax -> 502 Bad Gateway"
+            ],
+            pageErrors: [],
+            consoleErrors: [],
+            message: "Play failed at step 2: Expect.visible \"#receipt\""
+          },
+          steps: [],
+          artifacts: []
+        }
+      ]
+    }
+    const md = GithubActionsReporter.formatStepSummary(report, [])
+    assert.include(md, "[HTTP: POST https://api.test/orders -&gt; 500 Internal Server Error (+1 more)]")
+  })
 })

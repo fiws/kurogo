@@ -1138,6 +1138,7 @@ export default Spec.suite("Firefox / BiDi backend", [
           Assert.isUndefined(idleFiber.pollUnsafe())
 
           // req-2 finishes via fetchError, then 500ms quiet window completes waitForLoadState
+          const failedSub = yield* page.subscribe("requestFailed")
           mock.pushEvent("network.fetchError", {
             context: pageId,
             isBlocked: false,
@@ -1145,9 +1146,19 @@ export default Spec.suite("Firefox / BiDi backend", [
             redirectCount: 0,
             timestamp: 4,
             request: makeNetworkReq("req-2"),
-            errorText: "aborted"
+            errorText: "NS_ERROR_CONNECTION_REFUSED"
           })
           yield* Effect.yieldNow
+          const failedEvt = yield* Stream.runHead(failedSub)
+          Assert.isTrue(Option.isSome(failedEvt))
+          if (Option.isSome(failedEvt)) {
+            Assert.strictEquals(failedEvt.value.requestId, "req-2")
+            Assert.strictEquals(failedEvt.value.url, "https://example.com/req-2")
+            Assert.strictEquals(failedEvt.value.method, "GET")
+            Assert.strictEquals(failedEvt.value.errorText, "NS_ERROR_CONNECTION_REFUSED")
+            Assert.strictEquals(failedEvt.value.canceled, false)
+            Assert.strictEquals(failedEvt.value.frameId, pageId)
+          }
           yield* TestClock.adjust("500 millis")
           yield* Fiber.join(idleFiber)
         })

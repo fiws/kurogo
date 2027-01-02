@@ -103,7 +103,7 @@ const PROHIBITED_NAME_ROLES = new Set([
   "superscript"
 ])
 
-const NAME_FROM_CONTENT_ROLES = new Set([
+export const NAME_FROM_CONTENT_ROLES = new Set([
   "button",
   "cell",
   "checkbox",
@@ -124,7 +124,7 @@ const NAME_FROM_CONTENT_ROLES = new Set([
   "treeitem"
 ])
 
-const ACCESSIBLE_NON_TEXT_TAGS = new Set([
+export const ACCESSIBLE_NON_TEXT_TAGS = new Set([
   "script",
   "style",
   "noscript",
@@ -607,12 +607,12 @@ export const implicitRole = (el: Element, styleCache?: StyleCache): string => {
   return native
 }
 
-const isAriaHiddenSelf = (el: Element): boolean =>
+export const isAriaHiddenSelf = (el: Element): boolean =>
   (typeof el.getAttribute === "function" &&
     String(el.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true") ||
   (typeof el.hasAttribute === "function" && el.hasAttribute("inert"))
 
-const getStyle = (el: Element, styleCache?: StyleCache): CSSStyleDeclaration | null => {
+export const getStyle = (el: Element, styleCache?: StyleCache): CSSStyleDeclaration | null => {
   if (styleCache) {
     const cached = styleCache.get(el)
     if (cached !== undefined) return cached
@@ -623,12 +623,12 @@ const getStyle = (el: Element, styleCache?: StyleCache): CSSStyleDeclaration | n
   return style
 }
 
-const isDisplayNone = (el: Element, style: CSSStyleDeclaration | null): boolean => {
+export const isDisplayNone = (el: Element, style: CSSStyleDeclaration | null): boolean => {
   if (style && style.display) return style.display === "none"
   return typeof el.hasAttribute === "function" && el.hasAttribute("hidden")
 }
 
-const isVisibilityHidden = (style: CSSStyleDeclaration | null): boolean =>
+export const isVisibilityHidden = (style: CSSStyleDeclaration | null): boolean =>
   Boolean(style && (style.visibility === "hidden" || style.visibility === "collapse"))
 
 const isInlineDisplay = (el: Element, style: CSSStyleDeclaration | null): boolean => {
@@ -996,4 +996,80 @@ export const matchesAccessibleName = (
   if (hasTitle) return nameMatcher.test(title)
   if (tag === "input" && inputType === "image") return nameMatcher.test("Submit")
   return nameMatcher.test("")
+}
+
+export const getAccessibleName = (
+  el: Element,
+  resolvedRole?: string,
+  styleCache?: StyleCache
+): string => {
+  const role = resolvedRole ?? implicitRole(el, styleCache)
+  if (PROHIBITED_NAME_ROLES.has(role)) return ""
+  const doc = el.ownerDocument
+  const labelledByText = resolveLabelledByText(el, doc, styleCache)
+  if (labelledByText) return labelledByText
+  const ariaLabel = typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : null
+  if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim()
+  const labels = (el as HTMLInputElement).labels
+  if (labels && labels.length > 0) {
+    const visited = new Set<Element>([el])
+    const labelText = Array.from(labels)
+      .map((l) => getAccessibleText(l, { visited, respectSelfVisibility: true, styleCache }).trim())
+      .filter(Boolean)
+      .join(" ")
+      .trim()
+    if (labelText) return labelText
+  }
+  const tag = (el.tagName || "").toLowerCase()
+  const inputType = tag === "input"
+    ? ((typeof el.getAttribute === "function" && el.getAttribute("type")) || "text").toLowerCase()
+    : ""
+  if (tag === "img" || tag === "area" || (tag === "input" && inputType === "image")) {
+    const alt = typeof el.getAttribute === "function" ? el.getAttribute("alt") : null
+    if (alt && alt.trim()) return alt.trim()
+  }
+  if (tag === "input" && BUTTON_INPUT_TYPES.has(inputType)) {
+    const btnVal = (el as HTMLInputElement).value ||
+      (inputType === "submit" ? "Submit" : inputType === "reset" ? "Reset" : "")
+    if (btnVal && String(btnVal).trim()) return String(btnVal).trim()
+  }
+  if (tag === "fieldset") {
+    const legend = getFirstDirectChildByTag(el, "legend")
+    if (legend) {
+      const legendText = getAccessibleText(legend, { respectSelfVisibility: true, styleCache }).trim()
+      if (legendText) return legendText
+    }
+  }
+  if (tag === "table") {
+    const caption = (el as HTMLTableElement).caption || getFirstDirectChildByTag(el, "caption")
+    if (caption) {
+      const captionText = getAccessibleText(caption, { respectSelfVisibility: true, styleCache }).trim()
+      if (captionText) return captionText
+    }
+  }
+  if (tag === "figure") {
+    const figcaption = getFirstDirectChildByTag(el, "figcaption")
+    if (figcaption) {
+      const captionText = getAccessibleText(figcaption, { respectSelfVisibility: true, styleCache }).trim()
+      if (captionText) return captionText
+    }
+  }
+  if (tag === "svg") {
+    const svgTitle = getDirectSvgTitleText(el, new Set<Element>([el]), false, styleCache)
+    if (svgTitle) return svgTitle
+  }
+  const title = typeof el.getAttribute === "function" ? el.getAttribute("title") : null
+  const hasTitle = Boolean(title && title.trim())
+  const allowsNameFromContent = NAME_FROM_CONTENT_ROLES.has(role) || (role !== "" && !VALID_ROLES.has(role))
+  if (allowsNameFromContent && tag !== "input" && tag !== "textarea" && tag !== "select") {
+    const text = getAccessibleText(el, { styleCache }).trim()
+    if (text) return text
+  }
+  if (tag === "input" || tag === "textarea") {
+    const placeholder = typeof el.getAttribute === "function" ? el.getAttribute("placeholder") : null
+    if (placeholder && placeholder.trim()) return placeholder.trim()
+  }
+  if (hasTitle) return title!.trim()
+  if (tag === "input" && inputType === "image") return "Submit"
+  return ""
 }

@@ -12,6 +12,7 @@ import type * as Schema from "effect/Schema"
 import * as BrowserError from "../BrowserError.ts"
 import type * as Locator from "../Locator.ts"
 import {
+  type AriaSnapshotOptions,
   HELPER_GLOBAL_KEY,
   type LocatorEnvelope,
   type LocatorOpMap,
@@ -560,6 +561,12 @@ const CALL_OP_FULL_DECL =
 const CALL_OP_CACHED_DECL =
   `function(op, spec, args) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.call(op, spec, args) : { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; }`
 
+const ARIA_SNAPSHOT_FULL_DECL =
+  `function(opts) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); return __h.ariaSnapshot(opts); }`
+
+const ARIA_SNAPSHOT_CACHED_DECL =
+  `function(opts) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.ariaSnapshot(opts) : { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; }`
+
 const RESOLVE_HANDLE_CACHE_MISS_SENTINEL = JSON.stringify({ [RESOLVE_HANDLE_SENTINEL_KEY]: "miss" })
 
 const makeResolveHandleDecl = (useCache: boolean, withFileCount: boolean): string => {
@@ -823,6 +830,13 @@ export interface FrameLocatorOps<Handle extends ElementHandle = ElementHandle> {
     fn: (elements: ReadonlyArray<Element>, ...args: Args) => unknown,
     ...args: Args
   ) => Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, S["DecodingServices"]>
+  readonly ariaSnapshot: {
+    (options?: AriaSnapshotOptions | undefined): Effect.Effect<string, BrowserError.BrowserError>
+    (
+      locator: Locator.Locator,
+      options?: AriaSnapshotOptions | undefined
+    ): Effect.Effect<string, BrowserError.BrowserError>
+  }
 }
 
 /** @internal */
@@ -1625,6 +1639,49 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   ): Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, S["DecodingServices"]> =>
     Effect.flatMap(evaluateAll(locator, fn, ...args), InternalJs.decodeWithJsonSchema(schema))
 
+  const captureDocumentAriaSnapshot = (
+    options?: AriaSnapshotOptions | undefined
+  ): Effect.Effect<string, BrowserError.BrowserError> => {
+    const invoke = (useCache: boolean): Effect.Effect<string, BrowserError.BrowserError> => {
+      const contextKey = driver.getContextKey?.()
+      return driver.callFunction<unknown>(
+        useCache ? ARIA_SNAPSHOT_CACHED_DECL : ARIA_SNAPSHOT_FULL_DECL,
+        [options ?? null]
+      ).pipe(
+        Effect.flatMap((decoded) => {
+          if (!useCache) {
+            markHelperPrimed(contextKey)
+          }
+          if (
+            useCache &&
+            typeof decoded === "object" &&
+            decoded !== null &&
+            STRICT_MODE_ENVELOPE_TAG in decoded &&
+            (decoded as { readonly [STRICT_MODE_ENVELOPE_TAG]?: unknown })[STRICT_MODE_ENVELOPE_TAG] === true &&
+            "miss" in decoded &&
+            (decoded as { readonly miss?: unknown }).miss === true
+          ) {
+            helperPrimed = false
+            primedContextKey = undefined
+            return invoke(false)
+          }
+          return Effect.succeed(Predicate.isString(decoded) ? decoded : "")
+        })
+      )
+    }
+    return driver.ensureOpen.pipe(
+      Effect.andThen(retryTransient(Effect.suspend(() => invoke(isHelperPrimed()))))
+    )
+  }
+
+  const ariaSnapshot: FrameLocatorOps<Handle>["ariaSnapshot"] = (
+    first?: Locator.Locator | AriaSnapshotOptions | undefined,
+    second?: AriaSnapshotOptions | undefined
+  ): Effect.Effect<string, BrowserError.BrowserError> =>
+    first !== undefined && Predicate.hasProperty(first, LocatorTypeId)
+      ? waitForStrictRead(first as Locator.Locator, "ariaSnapshot", "ariaSnapshot", [second ?? null])
+      : captureDocumentAriaSnapshot(first as AriaSnapshotOptions | undefined)
+
   return {
     withStrictHandle,
     waitFor,
@@ -1661,7 +1718,8 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     evaluateElement,
     evaluateElementSchema,
     evaluateAll,
-    evaluateAllSchema
+    evaluateAllSchema,
+    ariaSnapshot
   }
 }
 
