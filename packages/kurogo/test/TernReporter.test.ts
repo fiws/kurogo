@@ -185,12 +185,14 @@ describe("TernReporter", () => {
     assert.strictEqual(joined[0]!.body, bigPayload)
   })
 
-  it("detects Tern availability from environment variables", () => {
-    assert.isTrue(TernReporter.isAvailable({ TERM_PROGRAM: "tern" }))
-    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "iTerm.app" }))
-    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", TERN_TSP: "0" }))
-    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", STY: "1234.pts-0" }))
-    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", ZELLIJ: "0" }))
+  it("detects Tern availability from environment variables and TTY state", () => {
+    assert.isTrue(TernReporter.isAvailable({ TERM_PROGRAM: "tern" }, true))
+    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern" }, false))
+    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", TERM: "dumb" }, true))
+    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "iTerm.app" }, true))
+    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", TERN_TSP: "0" }, true))
+    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", STY: "1234.pts-0" }, true))
+    assert.isFalse(TernReporter.isAvailable({ TERM_PROGRAM: "tern", ZELLIJ: "0" }, true))
   })
 
   it.effect("streams a rich live flow surface with active shimmer, suite icons, column header, native diffs, step traces, and footer rule", () =>
@@ -531,16 +533,30 @@ describe("TernReporter", () => {
             })
         })
       )
-      const prev = process.env.TERM_PROGRAM
+      const prevProgram = process.env.TERM_PROGRAM
+      const prevTerm = process.env.TERM
       try {
         process.env.TERM_PROGRAM = "xterm-256color"
         const plan = Runner.plan({ specs: [Spec.testSync("ok", () => Assert.isTrue(true))] })
         yield* Runner.run(plan).pipe(Effect.provide(TernReporter.auto({ fallback })))
+        assert.isTrue(seen.includes("RunStarted"))
+        assert.isTrue(seen.includes("TestFinished"))
+        assert.isTrue(seen.includes("RunFinished"))
+
+        seen.length = 0
+        process.env.TERM_PROGRAM = "tern"
+        process.env.TERM = "dumb"
+        yield* Runner.run(plan).pipe(Effect.provide(TernReporter.auto({ fallback })))
       } finally {
-        if (prev === undefined) {
+        if (prevProgram === undefined) {
           delete process.env.TERM_PROGRAM
         } else {
-          process.env.TERM_PROGRAM = prev
+          process.env.TERM_PROGRAM = prevProgram
+        }
+        if (prevTerm === undefined) {
+          delete process.env.TERM
+        } else {
+          process.env.TERM = prevTerm
         }
       }
       assert.isTrue(seen.includes("RunStarted"))

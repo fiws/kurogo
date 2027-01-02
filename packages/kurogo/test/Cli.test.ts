@@ -1148,6 +1148,16 @@ describe("kurogo init & kurogo test", () => {
         assert.strictEqual(corruptRecover.exitCode, 0, corruptRecover.stderr)
         assert.include(corruptRecover.stderr, "No previous run cached; running all matched tests.")
         assert.include(corruptRecover.stdout, "PASS  4 passed")
+
+        // 11. Piped non-TTY subprocess with TERM_PROGRAM=tern falls back to compact terminal output (no raw TSP APC)
+        const pipedTern = yield* runBin(projectDir, ["test"], {
+          TERM_PROGRAM: "tern",
+          TERM: "xterm-256color",
+          TERN_TSP: undefined
+        })
+        assert.strictEqual(pipedTern.exitCode, 0, pipedTern.stderr)
+        assert.include(pipedTern.stdout, "PASS  4 passed")
+        assert.notInclude(pipedTern.stdout, "\u001b_")
       }).pipe(Effect.provide(NodeServices.layer)),
     60_000
   )
