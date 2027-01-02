@@ -329,9 +329,10 @@ const captureArtifacts = Effect.fnUntraced(function*(
 
   let captureTimeout = DEFAULT_ARTIFACT_CAPTURE_TIMEOUT
   if (config.timeout !== undefined) {
-    try {
-      captureTimeout = Duration.fromInputUnsafe(config.timeout)
-    } catch {
+    const parsedTimeout = Duration.fromInput(config.timeout)
+    if (Option.isSome(parsedTimeout)) {
+      captureTimeout = parsedTimeout.value
+    } else {
       yield* Effect.logWarning("Play artifact capture timeout is invalid; using default 5 seconds")
     }
   }
