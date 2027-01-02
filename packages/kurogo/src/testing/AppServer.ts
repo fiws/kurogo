@@ -43,6 +43,7 @@ import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
+import * as HttpClient from "effect/http/HttpClient"
 import * as HttpServer from "effect/http/HttpServer"
 import * as Layer from "effect/Layer"
 import * as NetAddress from "effect/net/NetAddress"
@@ -57,6 +58,9 @@ import * as RpcGroup from "effect/rpc/RpcGroup"
 import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
+import type * as BrowserContext from "../BrowserContext.ts"
+import * as InternalHttpClient from "../internal/httpClient.ts"
+import type * as Page from "../Page.ts"
 import type * as Fixture from "./Fixture.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Runtime from "./internal/runtime.ts"
@@ -757,3 +761,146 @@ export const external = (
     { buildTimeoutGraceMs: OUTER_BUILD_TIMEOUT_GRACE_MS }
   )
 }
+
+/**
+ * Configuration options for {@link httpClient} and {@link layerHttpClient}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.3
+ */
+export interface HttpClientOptions {
+  /** Default headers merged onto every outgoing request (per-request headers take precedence). */
+  readonly extraHeaders?: Page.HeadersInput | undefined
+  /** Maximum HTTP redirects to follow. When specified, configures manual fetch redirects and follows up to `maxRedirects` hops (`0` disables following). */
+  readonly maxRedirects?: number | undefined
+}
+
+/**
+ * Builds an Effect `HttpClient.HttpClient` pre-configured to resolve relative
+ * URLs against the active {@link AppServer}'s `url` (while leaving absolute
+ * URLs untouched) and optionally merge default `extraHeaders`.
+ *
+ * **When to use**
+ *
+ * Use inside standalone API tests, `Spec.beforeAll` / `Spec.beforeEach`
+ * data-seeding hooks, or `HttpApiClient` setup so requests never hardcode
+ * ephemeral `localhost` ports.
+ *
+ * **Example** (Calling an `AppServer` endpoint with a relative path)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import * as Assert from "effect/testing/Assert"
+ * import { AppServer, Spec } from "kurogo/testing"
+ *
+ * export const healthSpec = Spec.test("checks /health", () =>
+ *   Effect.gen(function*() {
+ *     const client = yield* AppServer.httpClient()
+ *     const res = yield* client.get("/health")
+ *     Assert.strictEquals(res.status, 200)
+ *   }))
+ * ```
+ *
+ * @see {@link layerHttpClient} to provide the bound `HttpClient` as a `Layer`
+ * @see {@link captureStorageState} to authenticate via HTTP API and capture a reusable `StorageState`
+ *
+ * @stability experimental
+ * @category http client
+ * @since 0.4.3
+ */
+export const httpClient = Effect.fnUntraced(function*(
+  options?: HttpClientOptions | undefined
+): Effect.fn.Return<HttpClient.HttpClient, never, AppServer | HttpClient.HttpClient> {
+  const server = yield* AppServer
+  const base = yield* HttpClient.HttpClient
+  return InternalHttpClient.wrapBaseUrlHttpClient(base, {
+    baseUrl: server.url,
+    extraHeaders: options?.extraHeaders,
+    maxRedirects: options?.maxRedirects
+  })
+})
+
+/**
+ * Layer that provides an `HttpClient.HttpClient` pre-bound to the active
+ * {@link AppServer}'s `url`.
+ *
+ * **When to use**
+ *
+ * Provide via `Spec.provideShared(AppServer.layerHttpClient())` (alongside
+ * `Spec.provide(myAppServer)`) so `HttpClient.get("/api/...")` and
+ * `HttpApiClient.make(MyApi)` target the running server automatically.
+ *
+ * @see {@link httpClient} to obtain the client directly inside `Effect.gen`
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.4.3
+ */
+export const layerHttpClient = (
+  options?: HttpClientOptions | undefined
+): Layer.Layer<HttpClient.HttpClient, never, AppServer | HttpClient.HttpClient> =>
+  Layer.effect(HttpClient.HttpClient, httpClient(options))
+
+/**
+ * Runs `run` against a temporary cookie-jar `HttpClient` pre-bound to the
+ * active {@link AppServer}'s `url` and returns a serializable
+ * `BrowserContext.StorageState` without launching a browser.
+ *
+ * **When to use**
+ *
+ * Pair with `Fixture.worker` (or `Fixture.global` with
+ * `BrowserContext.StorageState`) to log in once via HTTP API and hydrate the
+ * resulting session into `PlayFixture.open({ storageState })`.
+ *
+ * **Example** (Authenticating once via API and reusing `StorageState`)
+ *
+ * ```ts
+ * import { Context, Effect, Layer } from "effect"
+ * import * as HttpBody from "effect/http/HttpBody"
+ * import * as HttpClientResponse from "effect/http/HttpClientResponse"
+ * import type { BrowserContext } from "kurogo"
+ * import { AppServer, Fixture, PlayFixture } from "kurogo/testing"
+ *
+ * class AdminSession extends Context.Service<AdminSession, BrowserContext.StorageState>()("app/AdminSession") {}
+ *
+ * export const adminAuth = Fixture.worker(
+ *   "auth/Admin",
+ *   Layer.effect(
+ *     AdminSession,
+ *     AppServer.captureStorageState((client) =>
+ *       client.post("/api/login", {
+ *         body: HttpBody.jsonUnsafe({ email: "admin@example.com", password: "secret" })
+ *       }).pipe(Effect.flatMap(HttpClientResponse.filterStatusOk))
+ *     )
+ *   ),
+ *   { clock: "live" }
+ * )
+ *
+ * export const adminPlay = PlayFixture.open({
+ *   url: "/dashboard",
+ *   storageState: AdminSession
+ * })
+ * ```
+ *
+ * @see {@link httpClient} for general API calls against an `AppServer`
+ *
+ * @stability experimental
+ * @category http client
+ * @since 0.4.3
+ */
+export const captureStorageState = <A, E, R>(
+  run: (client: HttpClient.HttpClient) => Effect.Effect<A, E, R>,
+  options?: {
+    readonly extraHeaders?: Page.HeadersInput | undefined
+    readonly maxRedirects?: number | undefined
+    readonly origins?: ReadonlyArray<BrowserContext.OriginStorageState> | undefined
+  } | undefined
+): Effect.Effect<BrowserContext.StorageState, E, R | AppServer | HttpClient.HttpClient> =>
+  Effect.flatMap(AppServer, (server) =>
+    InternalHttpClient.captureStorageState(run, {
+      baseUrl: server.url,
+      extraHeaders: options?.extraHeaders,
+      maxRedirects: options?.maxRedirects,
+      origins: options?.origins
+    }))

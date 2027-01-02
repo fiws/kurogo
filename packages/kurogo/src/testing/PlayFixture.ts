@@ -114,7 +114,16 @@ type ExtractFailureR<O> = "onFailure" extends keyof O
   : never
   : never
 
-type PlayOptionsR<O> = O extends unknown ? ExtractRoutesR<O> | ExtractDialogsR<O> | ExtractFailureR<O> : never
+type ExtractStorageR<O> = "storageState" extends keyof O
+  ? Exclude<O["storageState"], undefined> extends infer U
+    ? U extends Effect.Effect<BrowserContext.StorageState, unknown, infer R> ? R
+    : never
+  : never
+  : never
+
+type PlayOptionsR<O> = O extends unknown
+  ? ExtractRoutesR<O> | ExtractDialogsR<O> | ExtractFailureR<O> | ExtractStorageR<O>
+  : never
 
 /**
  * Runtime type identifier for {@link PlayPreset} fixtures.
@@ -150,9 +159,9 @@ export interface PlayPreset<out R = never>
   extends Fixture.Fixture<Play.Play, Play.PlayError, BrowserPool.BrowserPool | R, "attempt", "live">
 {
   readonly [PlayPresetTypeId]: typeof PlayPresetTypeId
-  /** Deep-merges additional `Play` preconditions into a single page checkout. */
+  /** Deep-merges additional `Play` preconditions into a single page checkout. Service requirements from base options (such as `storageState` or `dialogs`) remain unioned in `R` even when overridden at runtime. */
   readonly extend: <
-    const Opts extends Play.PlayOptions<unknown, unknown, unknown> & {
+    const Opts extends Play.PlayOptions<unknown, unknown, unknown, unknown> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     }
   >(options: Opts) => PlayPreset<R | PlayOptionsR<Opts>>
@@ -179,13 +188,13 @@ const makePlayPreset = <R>(config: Ast.PlayPresetConfig, id = "kurogo/testing/Pl
   return Object.assign(base, {
     [PlayPresetTypeId]: PlayPresetTypeId,
     extend<
-      const Opts extends Play.PlayOptions<unknown, unknown, unknown> & {
+      const Opts extends Play.PlayOptions<unknown, unknown, unknown, unknown> & {
         readonly context?: BrowserContext.ContextOptions | undefined
       }
     >(options: Opts): PlayPreset<R | PlayOptionsR<Opts>> {
       const { context, ...playOpts } = options
       const merged = Ast.mergePlayPresetConfig(config, {
-        options: playOpts as Play.PlayOptions<unknown, unknown, unknown>,
+        options: playOpts as Play.PlayOptions<unknown, unknown, unknown, unknown>,
         ...(context !== undefined ? { context } : {})
       })
       return makePlayPreset<R | PlayOptionsR<Opts>>(merged, id)
@@ -209,14 +218,14 @@ export const open: {
   (): PlayPreset<never>
   <
     const Opts extends
-      | (Play.PlayOptions<unknown, unknown, unknown> & {
+      | (Play.PlayOptions<unknown, unknown, unknown, unknown> & {
         readonly context?: BrowserContext.ContextOptions | undefined
       })
       | undefined
   >(options: Opts): PlayPreset<PlayOptionsR<Opts>>
 } = (
   options?:
-    | (Play.PlayOptions<unknown, unknown, unknown> & {
+    | (Play.PlayOptions<unknown, unknown, unknown, unknown> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     })
     | undefined
@@ -225,7 +234,7 @@ export const open: {
   const initialConfig = Ast.mergePlayPresetConfig(
     { options: {}, onFailureHooks: [] },
     {
-      options: playOpts as Play.PlayOptions<unknown, unknown, unknown>,
+      options: playOpts as Play.PlayOptions<unknown, unknown, unknown, unknown>,
       ...(context !== undefined ? { context } : {})
     }
   )
@@ -280,7 +289,7 @@ export const workbench: {
   <
     C extends Case.AnyComponent = Case.AnyComponent,
     const Opts extends
-      | (Workbench.CaseOptions<unknown, unknown, unknown> & {
+      | (Workbench.CaseOptions<unknown, unknown, unknown, unknown> & {
         readonly context?: BrowserContext.ContextOptions | undefined
       })
       | undefined = undefined
@@ -297,7 +306,7 @@ export const workbench: {
 } = <C extends Case.AnyComponent = Case.AnyComponent>(
   target: Workbench.CaseInput<C>,
   options?:
-    | (Workbench.CaseOptions<unknown, unknown, unknown> & {
+    | (Workbench.CaseOptions<unknown, unknown, unknown, unknown> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     })
     | undefined
@@ -310,7 +319,7 @@ export const workbench: {
       Play.Play,
       Effect.flatMap(
         Workbench.Workbench,
-        (wb) => wb.open(target, options as Workbench.CaseOptions<never, never, never> | undefined)
+        (wb) => wb.open(target, options as Workbench.CaseOptions<never, never, never, never> | undefined)
       )
     ),
     { clock: "live" },

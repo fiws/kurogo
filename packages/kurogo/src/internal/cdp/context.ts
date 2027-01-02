@@ -93,7 +93,13 @@ export const makeContext = Effect.fnUntraced(function*(options: {
   readonly isTargetDestroyed?: ((targetId: Cdp.TargetId) => boolean) | undefined
   readonly onClose?: (() => void) | undefined
 }): Effect.fn.Return<ContextHandle, BrowserError.BrowserError> {
-  const { rootCdp, browserContextId, contextOptions, defaultTimeout, scope } = options
+  const { rootCdp, browserContextId, contextOptions: rawContextOptions, defaultTimeout, scope } = options
+  const contextOptions: BrowserContext.ContextOptions | undefined = rawContextOptions?.extraHeaders !== undefined
+    ? {
+      ...rawContextOptions,
+      extraHeaders: InternalEncoding.rawHeaderEntriesFromInput(rawContextOptions.extraHeaders)
+    }
+    : rawContextOptions
   const cleanup = options.cleanup ?? InternalLifecycle.makeCleanupRunner()
   const isDefault = browserContextId === undefined
   let closed = false
@@ -553,6 +559,8 @@ export const makeContext = Effect.fnUntraced(function*(options: {
       return options.getBrowser()
     },
     baseUrl: contextOptions?.baseUrl,
+    extraHeaders: contextOptions?.extraHeaders,
+    userAgent: contextOptions?.userAgent,
     newPage,
     pageInfos,
     addRoute: interceptRegistry.addRoute,

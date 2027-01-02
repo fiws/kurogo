@@ -70,7 +70,7 @@ pnpm kurogo test --filter "checkout"
 Out of the box, this setup:
 
 - Keeps `test/specs.gen.ts` in sync automatically as you add, rename, or remove `*.spec.ts` files locally (and verifies freshness in CI without modifying files), while preserving full static TypeScript checking of every service requirement across all specs.
-- Wires up standard Node and WebSocket services automatically, and flags any missing custom services at compile time in `Runner.defineConfig(...)`.
+- Wires up standard Node, WebSocket, and `HttpClient` (`FetchHttpClient`) services automatically, and flags any missing custom services at compile time in `Runner.defineConfig(...)`.
 - Starts Vite on a free port once, waits until it is ready, and stops it when tests finish.
 - Shares a Chromium pool across tests while giving each test (and each retry) a clean, isolated page.
 - Resolves relative paths like `"/checkout"` against the running app server (use `Spec.provide(appServer)` instead of or alongside `PlayFixture.withAppServer(appServer)` when test bodies or setup layers also `yield* AppServer.AppServer`).
@@ -251,6 +251,83 @@ export default Spec.suite("checkout flow", [
 - **Browser pools** — `PlayFixture.chromium(options?)`, `PlayFixture.firefox(options?)`, and `PlayFixture.tinyBrowser(options?)` create per-worker browser pools. Set `max` and `maxPagesPerBrowser` to control parallelism; the runner automatically limits concurrent tests to match your pool capacity. On Linux CI containers, pass `sandbox: !process.env.CI` for Chromium and TinyBrowser.
 - **Connecting your `AppServer`** — `PlayFixture.withAppServer(server)` wires `server.url` into the browser pool's `defaultContext.baseUrl` (so relative URLs like `"/checkout"` work even when calling `pool.newPage("/...")` directly), but it does **not** expose `AppServer.AppServer` to test bodies or setup layers (`Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`). If your test bodies or layers also `yield* AppServer.AppServer` (for example to make HTTP/API requests alongside browser steps), provide the server with `Spec.provide(appServer)` instead—`PlayFixture.open` and `PlayFixture.page` automatically read `AppServer.AppServer` for `baseUrl` when it is in context, and a single server is shared across `Spec.matrix` browser branches. If you use both `PlayFixture.withAppServer(appServer)` and `Spec.provide(appServer)`, the runner deduplicates by fixture ID and starts the server only once.
 - **`effect/ui` `Workbench` cases** — `PlayFixture.workbenchFromServer(server)` (or `PlayFixture.workbenchUrl(url)`) provides `Workbench.Workbench` for component tests, and `PlayFixture.workbench(caseOrName, options?)` opens an individual case as a fresh `Play` per attempt.
+
+### API requests and authenticated sessions
+
+Every `Play` cursor exposes `play.request`—an Effect `HttpClient` backed by the ambient `HttpClient.HttpClient` service (automatically provided via `FetchHttpClient` under `kurogo test`) that stays bidirectionally synced with the active browser context's cookies, `baseUrl`, `extraHeaders`, and `userAgent`, follows redirects hop-by-hop while syncing intermediate `Set-Cookie` headers, respects `play.withTimeout(...)`, and records redacted HTTP steps in `play.transcript`.
+
+Use `play.request` to seed or assert backend state directly alongside browser steps, or pass typed Effect clients like `HttpApiClient.make(MyApi)` through `play.withHttpClient(...)`:
+
+```ts
+import { Effect } from "effect"
+import * as HttpClientRequest from "effect/http/HttpClientRequest"
+import * as HttpClientResponse from "effect/http/HttpClientResponse"
+import { Locator } from "kurogo"
+import { Play, PlayFixture, Spec } from "kurogo/testing"
+
+export default Spec.suite("account", [
+  Spec.test("signs in via API and renders authenticated UI", () =>
+    Effect.gen(function*() {
+      const play = yield* Play.Play
+
+      // Sets an HttpOnly session cookie directly into the active browser context
+      yield* HttpClientRequest.post("/api/login").pipe(
+        HttpClientRequest.bodyJsonUnsafe({ email: "alice@example.com" }),
+        play.request.execute,
+        Effect.flatMap(HttpClientResponse.filterStatusOk)
+      )
+
+      // Browser navigation immediately sends the synced HttpOnly cookie
+      yield* play.goto("/account")
+      yield* play.expect(Locator.role("heading")).toHaveText("Welcome, alice")
+    }))
+]).pipe(Spec.provide(PlayFixture.open({ failOnPageError: true })))
+```
+
+To authenticate **once** and reuse the captured `StorageState` across many tests without launching a browser during login, combine `AppServer.captureStorageState` with a `Fixture.worker` (or `Fixture.global`) and pass the service tag directly to `PlayFixture.open({ storageState })`:
+
+```ts
+import { Context, Effect, Layer } from "effect"
+import * as HttpClientRequest from "effect/http/HttpClientRequest"
+import * as HttpClientResponse from "effect/http/HttpClientResponse"
+import type { BrowserContext } from "kurogo"
+import { AppServer, Fixture, Play, PlayFixture, Spec } from "kurogo/testing"
+
+class AdminSession extends Context.Service<AdminSession, BrowserContext.StorageState>()("app/AdminSession") {}
+
+export const AdminSessionFixture = Fixture.worker(
+  "app/AdminSession",
+  Layer.effect(
+    AdminSession,
+    AppServer.captureStorageState((client) =>
+      HttpClientRequest.post("/api/login").pipe(
+        HttpClientRequest.bodyJsonUnsafe({ role: "admin" }),
+        client.execute,
+        Effect.flatMap(HttpClientResponse.filterStatusOk)
+      )
+    )
+  ),
+  { clock: "live" }
+)
+
+const AdminPlay = PlayFixture.open({
+  storageState: AdminSession,
+  failOnPageError: true
+})
+
+export default Spec.suite("admin settings", [
+  Spec.test("loads already signed in", () =>
+    Effect.gen(function*() {
+      const play = yield* Play.Play
+      yield* play.expect.url(/\/admin\/settings/)
+    }))
+]).pipe(
+  Spec.provide(AdminPlay.extend({ url: "/admin/settings" })),
+  Spec.provide(AdminSessionFixture)
+)
+```
+
+For browser-free API tests or setup hooks against `AppServer`, use `AppServer.httpClient(options?)` or `AppServer.layerHttpClient(options?)` (automatically resolving relative paths against `AppServer.url`). Outside `Play`, `context.request`, `BrowserContext.httpClient`, `BrowserContext.layerHttpClient`, `BrowserContext.wrapHttpClient`, `BrowserContext.captureStorageState`, and the Effect `Cookies` interop helpers (`cookiesToEffect`, `cookiesFromEffect`, `storageStateFromCookies`, `cookieHeader`) provide the same primitives directly on `BrowserContext`.
 
 ### Cross-browser matrices
 
@@ -619,7 +696,7 @@ See the [CI & Troubleshooting guide](/troubleshooting#linux-container-sandbox-fl
 
 ### Standalone scripts and reporters
 
-If you prefer a standalone runner script without `kurogo.config.ts`, pass your plan directly to `Runner.runCli(plan)` and run it with `node test/runner.ts`. Provide `NodeServices.layer` (plus `Socket.layerWebSocketConstructorGlobal` when using Firefox or TinyBrowser):
+If you prefer a standalone runner script without `kurogo.config.ts`, pass your plan directly to `Runner.runCli(plan)` and run it with `node test/runner.ts`. Provide `NodeServices.layer` (plus `Socket.layerWebSocketConstructorGlobal` when using Firefox or TinyBrowser, and `FetchHttpClient.layer` when tests use `HttpClient` / `play.request`):
 
 ```ts
 // test/runner.ts

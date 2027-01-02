@@ -871,8 +871,11 @@ export const makePage = Effect.fnUntraced(function*(options: {
       )
     )
 
-  let currentExtraHeaders: Readonly<Record<string, string>> | undefined = contextOptions?.extraHeaders !== undefined
-    ? InternalEncoding.headersToRecord(contextOptions.extraHeaders)
+  let currentExtraHeadersInput: Page.HeadersInput | undefined = contextOptions?.extraHeaders !== undefined
+    ? InternalEncoding.rawHeaderEntriesFromInput(contextOptions.extraHeaders)
+    : undefined
+  let currentExtraHeaders: Readonly<Record<string, string>> | undefined = currentExtraHeadersInput !== undefined
+    ? InternalEncoding.headersToRecord(currentExtraHeadersInput)
     : undefined
 
   const buildSessionEmulationTasks = (
@@ -969,11 +972,13 @@ export const makePage = Effect.fnUntraced(function*(options: {
     ensureOpen.pipe(
       Effect.andThen(
         Effect.suspend(() => {
-          const record = InternalEncoding.headersToRecord(headers)
+          const snapshot = InternalEncoding.rawHeaderEntriesFromInput(headers)
+          const record = InternalEncoding.headersToRecord(snapshot)
           return cdp.send(Network.setExtraHTTPHeaders, { headers: record }).pipe(
             CdpErrors.mapCdpError,
             Effect.tap(() =>
               Effect.sync(() => {
+                currentExtraHeadersInput = snapshot
                 currentExtraHeaders = record
               })
             ),
@@ -2053,6 +2058,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     goForward: (opts) => navigateHistory(1, opts),
     setViewport,
     setExtraHeaders,
+    getExtraHeaders: () => currentExtraHeadersInput,
     addInitScript,
     setClockInitScript: initScriptManager.setPreambleScript,
     addRoute: interceptManager.addRoute,

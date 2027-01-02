@@ -1,7 +1,10 @@
-import { DateTime, Effect, type Option, Schema, type Scope } from "effect"
+import { Context, DateTime, Effect, type Option, Schema, type Scope } from "effect"
+import * as HttpClient from "effect/http/HttpClient"
+import type * as HttpClientError from "effect/http/HttpClientError"
 import {
   type Browser,
   type BrowserClock,
+  type BrowserContext,
   type BrowserError,
   type BrowserPool,
   type Dialog,
@@ -458,6 +461,38 @@ describe("kurogo/testing types", () => {
           }
         })
       ).type.toBe<Effect.Effect<void, Play.PlayError, DialogDep>>()
+
+      // Play.request and Play.withHttpClient
+      expect(play.request).type.toBe<
+        HttpClient.HttpClient.With<HttpClientError.HttpClientError, HttpClient.HttpClient>
+      >()
+      expect(
+        play.withHttpClient(
+          Effect.gen(function*() {
+            const client = yield* HttpClient.HttpClient
+            yield* ApiToken
+            return client
+          })
+        )
+      ).type.toBe<Effect.Effect<HttpClient.HttpClient, never, ApiToken | HttpClient.HttpClient>>()
+
+      // Effectful & Context.Service storageState in Play.open, Play.make, and play.given
+      class AdminSession
+        extends Context.Service<AdminSession, BrowserContext.StorageState>()("typetest/AdminSession")
+      {}
+      const staticState: BrowserContext.StorageState = { cookies: [], origins: [] }
+      expect(Play.open(pool, { storageState: staticState })).type.toBe<
+        Effect.Effect<Play.Play, Play.PlayError, Scope.Scope>
+      >()
+      expect(Play.open(pool, { storageState: AdminSession })).type.toBe<
+        Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | AdminSession>
+      >()
+      expect(Play.make(page, { storageState: Effect.as(ApiToken, staticState) })).type.toBe<
+        Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | ApiToken>
+      >()
+      expect(play.given({ storageState: AdminSession })).type.toBe<
+        Effect.Effect<void, Play.PlayError, AdminSession>
+      >()
     }
     void checkCursor
   })

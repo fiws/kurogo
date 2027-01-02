@@ -3,8 +3,12 @@ import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as HttpClient from "effect/http/HttpClient"
+import * as HttpClientError from "effect/http/HttpClientError"
+import * as UrlParams from "effect/http/UrlParams"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Redacted from "effect/Redacted"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import * as TxRef from "effect/TxRef"
@@ -18,6 +22,7 @@ import * as Intercept from "../../Intercept.ts"
 import * as InternalClock from "../../internal/clock.ts"
 import * as InternalDrivers from "../../internal/drivers.ts"
 import * as InternalErrors from "../../internal/errors.ts"
+import * as InternalHttpClient from "../../internal/httpClient.ts"
 import * as InternalStepRecorder from "../../internal/stepRecorder.ts"
 import * as Locator from "../../Locator.ts"
 import type * as Page from "../../Page.ts"
@@ -29,6 +34,22 @@ import { formatEntries, makeNetworkController, makePlayNetwork, type RunStep } f
 import * as Runtime from "./runtime.ts"
 
 const MAX_RECORDED_LABELS = 16
+
+const PlayHttpTimeoutCellRef = Context.Reference<Runtime.TimeoutCell | undefined>(
+  "kurogo/testing/Play/HttpTimeoutCell",
+  { defaultValue: () => undefined }
+)
+
+let nextTimeoutCellOrder = 1
+const timeoutCellOrder = new WeakMap<Runtime.TimeoutCell, number>()
+const getTimeoutCellOrder = (cell: Runtime.TimeoutCell): number => {
+  let order = timeoutCellOrder.get(cell)
+  if (order === undefined) {
+    order = nextTimeoutCellOrder++
+    timeoutCellOrder.set(cell, order)
+  }
+  return order
+}
 
 /** @internal */
 export interface PlayErrorFactory {
@@ -474,13 +495,13 @@ const registerFailureHook = <R>(
       hookScope ?? rt.scope
     ))
 
-const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFailure>(
+const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFailure, RStorage>(
   rt: Runtime.PlayRuntime,
   page: Page.Page,
   frame: Frame.Frame,
   timeoutCell: Runtime.TimeoutCell,
-  options: Play.PlayOptions<RRoutes, RDialogs, RFailure>
-): Effect.fn.Return<void, BrowserError.BrowserError, RRoutes | RDialogs | RFailure> {
+  options: Play.PlayOptions<RRoutes, RDialogs, RFailure, RStorage>
+): Effect.fn.Return<void, unknown, RRoutes | RDialogs | RFailure | RStorage> {
   if (options.onFailure !== undefined) {
     yield* registerFailureHook(rt, page, frame, options.onFailure)
   }
@@ -505,7 +526,10 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
     }
 
     if (options.storageState !== undefined) {
-      yield* page.context.applyStorageState(options.storageState).pipe(
+      const resolvedState = Effect.isEffect(options.storageState)
+        ? yield* options.storageState
+        : options.storageState
+      yield* page.context.applyStorageState(resolvedState).pipe(
         Scope.provide(rt.scope)
       )
     }
@@ -588,15 +612,15 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
     : runSetupAndNav
 })
 
-const setupLabel = (options: Play.PlayOptions<any, any, any>): string => {
+const setupLabel = (options: Play.PlayOptions<any, any, any, any>): string => {
   if (options.url !== undefined) return `given.url ${JSON.stringify(options.url)}`
   if (options.html !== undefined) return "given.html"
   return "given.page"
 }
 
 const hasSetupOptions = (
-  options: Play.PlayOptions<any, any, any> | undefined
-): options is Play.PlayOptions<any, any, any> =>
+  options: Play.PlayOptions<any, any, any, any> | undefined
+): options is Play.PlayOptions<any, any, any, any> =>
   options !== undefined && Object.values(options).some((v) => v !== undefined)
 
 const checkEndOfPlay = Effect.fnUntraced(function*(
@@ -997,6 +1021,145 @@ const makeCursor = (
     return trackedOpId !== undefined ? Runtime.setPendingOpSettler(block, settleOp) : block
   }
 
+  const formatHttpStepLabel = (
+    req: { readonly method: string; readonly url: string; readonly urlParams: UrlParams.UrlParams }
+  ): string => {
+    let rawUrl = req.url
+    if (req.urlParams.params.length > 0) {
+      const safeParams = req.urlParams.params.map(
+        ([k, v]) => [k, Redacted.isRedacted(v) ? "REDACTED" : v] as const
+      )
+      const qs = UrlParams.toString(UrlParams.fromInput(safeParams))
+      if (qs.length > 0) {
+        const hashIdx = rawUrl.indexOf("#")
+        const beforeHash = hashIdx === -1 ? rawUrl : rawUrl.slice(0, hashIdx)
+        const hashPart = hashIdx === -1 ? "" : rawUrl.slice(hashIdx)
+        rawUrl = `${beforeHash}${beforeHash.includes("?") ? "&" : "?"}${qs}${hashPart}`
+      }
+    }
+    const baseUrl = page.context.baseUrl
+    if (baseUrl !== undefined) {
+      try {
+        const baseOrigin = new URL(baseUrl).origin
+        if (rawUrl.startsWith(baseOrigin)) {
+          const rest = rawUrl.slice(baseOrigin.length)
+          if (rest.length === 0 || rest.startsWith("/") || rest.startsWith("?") || rest.startsWith("#")) {
+            rawUrl = rest.length === 0 ? "/" : rest
+          }
+        }
+      } catch {
+        // keep original URL
+      }
+    }
+    const redacted = UrlParams.redactUrl(rawUrl)
+    const base = `HTTP ${req.method} ${JSON.stringify(redacted)}`
+    return prefix !== undefined ? `${prefix} > ${base}` : base
+  }
+
+  const decoratePlayHttpClient = <E, R>(
+    baseClient: HttpClient.HttpClient.With<E, R>
+  ): HttpClient.HttpClient.With<E | HttpClientError.HttpClientError, R> => {
+    const rawBase = InternalHttpClient.unwrapRawHttpClient(baseClient)
+    const cursorTimeoutOrder = getTimeoutCellOrder(timeoutCell)
+    const contextClient = InternalHttpClient.wrapContextHttpClient(rawBase, page.context, {
+      getPageExtraHeaders: () => InternalDrivers.getPageDriverOption(page)?.getExtraHeaders?.()
+    })
+    const decorated = HttpClient.makeWith(
+      (requestEffect) =>
+        Effect.flatMap(requestEffect, (req) =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function*() {
+              const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
+              const inFlightLabel = formatHttpStepLabel(req)
+              const stepHandle = activeHooks?.beginPlayStep(inFlightLabel, undefined)
+              let finished = false
+              return yield* restore(
+                Effect.gen(function*() {
+                  const inner = contextClient.postprocess(Effect.succeed(req))
+                  const scopedTimeoutCell = yield* PlayHttpTimeoutCellRef
+                  const ambientTimeout = yield* InternalErrors.DefaultTimeout
+                  const pageDefaultTimeout = InternalDrivers.getPageDriverOption(page)?.defaultTimeout
+                  const effectiveCellTimeout =
+                    scopedTimeoutCell !== undefined && getTimeoutCellOrder(scopedTimeoutCell) >= cursorTimeoutOrder
+                      ? scopedTimeoutCell.value ?? timeoutCell.value
+                      : timeoutCell.value ?? scopedTimeoutCell?.value
+                  const timeout = effectiveCellTimeout ?? ambientTimeout ?? pageDefaultTimeout
+                  const timedEffect = timeout !== undefined && Duration.isFinite(timeout)
+                    ? inner.pipe(
+                      Effect.timeoutOrElse({
+                        duration: timeout,
+                        orElse: () =>
+                          Effect.fail(
+                            new HttpClientError.HttpClientError({
+                              reason: new HttpClientError.TransportError({
+                                request: InternalHttpClient.resolveRequestWithBaseUrl(req, page.context.baseUrl),
+                                cause: new Cause.TimeoutError(
+                                  `HTTP request timed out after ${InternalClock.formatDurationLabel(timeout)}`
+                                ),
+                                description: `HTTP request timed out after ${
+                                  InternalClock.formatDurationLabel(timeout)
+                                }`
+                              })
+                            })
+                          )
+                      })
+                    )
+                    : inner
+
+                  const [duration, exit] = yield* Effect.timed(Effect.exit(timedEffect))
+                  const durationMs = Duration.toMillis(duration)
+
+                  if (Exit.isFailure(exit)) {
+                    finished = true
+                    if (Cause.hasInterruptsOnly(exit.cause)) {
+                      stepHandle?.finish("interrupted", inFlightLabel)
+                      return yield* Effect.failCause(exit.cause)
+                    }
+                    const stepIndex = rt.nextStepIndex()
+                    const record: Runtime.StepRecord = {
+                      index: stepIndex,
+                      label: inFlightLabel,
+                      durationMs,
+                      status: "failed"
+                    }
+                    rt.recordStep(record)
+                    stepHandle?.finish("failed", inFlightLabel, durationMs)
+                    return yield* Effect.failCause(exit.cause)
+                  }
+
+                  finished = true
+                  const finalLabel = `${inFlightLabel} -> ${exit.value.status}`
+                  const stepIndex = rt.nextStepIndex()
+                  const record: Runtime.StepRecord = {
+                    index: stepIndex,
+                    label: finalLabel,
+                    durationMs,
+                    status: "passed"
+                  }
+                  rt.recordStep(record)
+                  stepHandle?.finish("passed", finalLabel, durationMs)
+                  return exit.value
+                })
+              ).pipe(
+                Effect.onExit((exit) =>
+                  Effect.sync(() => {
+                    if (finished || stepHandle === undefined) return
+                    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+                      stepHandle.finish("interrupted", inFlightLabel)
+                    } else {
+                      stepHandle.cancel()
+                    }
+                  })
+                )
+              )
+            })
+          )),
+      contextClient.preprocess
+    )
+    return InternalHttpClient.markRawHttpClient(decorated, rawBase)
+  }
+
+  const request = decoratePlayHttpClient(InternalHttpClient.ambientHttpClient)
   const network = makePlayNetwork(runStep, rt, page)
   const dialogs = makePlayDialogs(runStep, rt, page)
   const expect = makePlayExpect(runStep, bindAssertion, rt, page, frame)
@@ -1100,9 +1263,17 @@ const makeCursor = (
       return rt.getConsoleErrors()
     },
     network,
+    request,
     dialogs,
     clock,
     expect,
+
+    withHttpClient(effect) {
+      return Effect.flatMap(
+        HttpClient.HttpClient,
+        (base) => Effect.provideService(effect, HttpClient.HttpClient, decoratePlayHttpClient(base))
+      )
+    },
 
     run(effect, label) {
       const site = Runtime.callSite(cursor.run)
@@ -1114,7 +1285,7 @@ const makeCursor = (
       return registerFailureHook(rt, page, frame, handler)
     },
 
-    given(options?: Play.PlayOptions<any, any, any>): any {
+    given(options?: Play.PlayOptions<any, any, any, any>): any {
       const site = Runtime.callSite(cursor.given)
       if (options === undefined) {
         return runStep(Effect.void, "given.page", site)
@@ -1323,11 +1494,15 @@ const makeCursor = (
         Effect.suspend(() => {
           const parsed = Duration.fromInputUnsafe(duration)
           const childTimeoutCell: Runtime.TimeoutCell = { value: parsed }
+          getTimeoutCellOrder(childTimeoutCell)
           return Effect.andThen(
             markEntered,
             Effect.suspend(() => {
               const child = makeCursor(rt, page, frame, childTimeoutCell, nestedPrefix, errorFactory)
-              return Effect.provideService(f(child), InternalErrors.DefaultTimeout, parsed)
+              return f(child).pipe(
+                Effect.provideService(InternalErrors.DefaultTimeout, parsed),
+                Effect.provideService(PlayHttpTimeoutCellRef, childTimeoutCell)
+              )
             })
           )
         }) as any)
@@ -1526,14 +1701,14 @@ const makeTabbedCursor = (
   return tabbed
 }
 
-const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
+const initPlayOnPage = <RRoutes, RDialogs, RFailure, RStorage>(
   playScope: Scope.Scope,
   page: Page.Page,
   frame: Frame.Frame,
   site: Error,
   errorFactory: PlayErrorFactory,
-  options?: Play.PlayOptions<RRoutes, RDialogs, RFailure> | undefined
-): Effect.Effect<Play.Play, Play.PlayError, RRoutes | RDialogs | RFailure> =>
+  options?: Play.PlayOptions<RRoutes, RDialogs, RFailure, RStorage> | undefined
+): Effect.Effect<Play.Play, Play.PlayError, RRoutes | RDialogs | RFailure | RStorage> =>
   Effect.gen(function*() {
     const resourceScope = yield* Scope.make()
     yield* Scope.addFinalizerExit(playScope, (exit) => Scope.close(resourceScope, exit))
@@ -1627,15 +1802,15 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
   })
 
 /** @internal */
-export const makePlay = <RRoutes, RDialogs, RFailure>(
+export const makePlay = <RRoutes, RDialogs, RFailure, RStorage = never>(
   page: Page.Page,
   caller: Function | Error,
   errorFactory: PlayErrorFactory,
-  options?: Play.PlayOptions<RRoutes, RDialogs, RFailure> | undefined
+  options?: Play.PlayOptions<RRoutes, RDialogs, RFailure, RStorage> | undefined
 ): Effect.Effect<
   Play.Play,
   Play.PlayError,
-  Scope.Scope | RRoutes | RDialogs | RFailure
+  Scope.Scope | RRoutes | RDialogs | RFailure | RStorage
 > => {
   const site = caller instanceof Error ? caller : Runtime.callSite(caller)
   return Effect.uninterruptibleMask((restore) =>
@@ -1656,17 +1831,19 @@ export const makePlay = <RRoutes, RDialogs, RFailure>(
 }
 
 /** @internal */
-export const openPlay = <RRoutes, RDialogs, RFailure>(
+export const openPlay = <RRoutes, RDialogs, RFailure, RStorage = never>(
   pool: BrowserPool.BrowserPool,
   caller: Function | Error,
   errorFactory: PlayErrorFactory,
   options?:
-    | (Play.PlayOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
+    | (Play.PlayOptions<RRoutes, RDialogs, RFailure, RStorage> & {
+      readonly context?: BrowserContext.ContextOptions | undefined
+    })
     | undefined
 ): Effect.Effect<
   Play.Play,
   Play.PlayError,
-  Scope.Scope | RRoutes | RDialogs | RFailure
+  Scope.Scope | RRoutes | RDialogs | RFailure | RStorage
 > => {
   const site = caller instanceof Error ? caller : Runtime.callSite(caller)
   return Effect.uninterruptibleMask((restore) =>
@@ -1697,10 +1874,11 @@ export const openPlay = <RRoutes, RDialogs, RFailure>(
               )
             )
             const frame = page.mainFrame
-            const setupOptions: Play.PlayOptions<RRoutes, RDialogs, RFailure> | undefined = options !== undefined
-              ? (({ context: _context, viewport: _viewport, ...rest }) =>
-                rest as Play.PlayOptions<RRoutes, RDialogs, RFailure>)(options)
-              : undefined
+            const setupOptions: Play.PlayOptions<RRoutes, RDialogs, RFailure, RStorage> | undefined =
+              options !== undefined
+                ? (({ context: _context, viewport: _viewport, ...rest }) =>
+                  rest as Play.PlayOptions<RRoutes, RDialogs, RFailure, RStorage>)(options)
+                : undefined
             return yield* initPlayOnPage(childScope, page, frame, site, errorFactory, setupOptions)
           })
         )

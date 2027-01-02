@@ -221,6 +221,7 @@ export interface PageDriver extends FrameDocumentOps {
 
   readonly setViewport: (viewport: Page.Viewport) => Effect.Effect<void, BrowserError.BrowserError>
   readonly setExtraHeaders: (headers: Page.HeadersInput) => Effect.Effect<void, BrowserError.BrowserError>
+  readonly getExtraHeaders?: (() => Page.HeadersInput | undefined) | undefined
 
   readonly addInitScript: <Args extends ReadonlyArray<unknown>>(
     fn: (...args: Args) => void,
@@ -328,6 +329,8 @@ export interface BrowserContextDriver {
   readonly isDefault: boolean
   readonly browser: Browser.Browser
   readonly baseUrl?: string | undefined
+  readonly extraHeaders?: Page.HeadersInput | undefined
+  readonly userAgent?: string | undefined
   readonly newPage: Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
   readonly pageInfos: Effect.Effect<ReadonlyArray<PageInfoRecord>, BrowserError.BrowserError>
 

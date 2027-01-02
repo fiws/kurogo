@@ -32,6 +32,7 @@ import * as InternalDrivers from "./drivers.ts"
 import * as InternalEncoding from "./encoding.ts"
 import * as InternalErrors from "./errors.ts"
 import * as InternalFiles from "./files.ts"
+import * as InternalHttpClient from "./httpClient.ts"
 import * as InternalJs from "./js.ts"
 import * as InternalLifecycle from "./lifecycle.ts"
 import * as InternalLocator from "./locator.ts"
@@ -1183,6 +1184,7 @@ export const makeBrowserContextHandle = (
   handle[InternalDrivers.ContextDriverSymbol] = driver
   handle.id = driver.id
   handle.isDefault = driver.isDefault
+  handle.baseUrl = driver.baseUrl
   Object.defineProperty(handle, "browser", {
     get: () => driver.browser,
     enumerable: true
@@ -1199,7 +1201,9 @@ export const makeBrowserContextHandle = (
   handle.clearPermissions = driver.clearPermissions
   handle.storageState = driver.storageState
   handle.applyStorageState = driver.applyStorageState
-  return handle as unknown as BrowserContext.BrowserContext
+  const context = handle as unknown as BrowserContext.BrowserContext
+  handle.request = InternalHttpClient.wrapContextHttpClient(InternalHttpClient.ambientHttpClient, context)
+  return context
 }
 
 const makeSessionsHandle = (

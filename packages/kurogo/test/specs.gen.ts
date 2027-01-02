@@ -8,6 +8,7 @@ import chromium from "./Chromium.spec.ts"
 import downloadsandfiles from "./DownloadsAndFiles.spec.ts"
 import expect from "./Expect.spec.ts"
 import firefox from "./Firefox.spec.ts"
+import httpclient from "./HttpClient.spec.ts"
 import intercept from "./Intercept.spec.ts"
 import interruption from "./Interruption.spec.ts"
 import locatorandevaluate from "./LocatorAndEvaluate.spec.ts"
@@ -40,6 +41,7 @@ export const specs = [
   downloadsandfiles,
   expect,
   firefox,
+  httpclient,
   intercept,
   interruption,
   locatorandevaluate,

@@ -72,18 +72,28 @@ const isLocalStorageSnapshot = (
   typeof (value as { readonly origin?: unknown }).origin === "string" &&
   Array.isArray((value as { readonly localStorage?: unknown }).localStorage)
 
-const toSetCookieInput = (cookie: BrowserContext.Cookie): BrowserContext.SetCookieInput => ({
-  name: cookie.name,
-  value: cookie.value,
-  domain: cookie.domain,
-  path: cookie.path,
-  expires: cookie.expires !== undefined && Number.isFinite(cookie.expires) && cookie.expires >= 0
-    ? cookie.expires
-    : undefined,
-  httpOnly: cookie.httpOnly,
-  secure: cookie.secure,
-  sameSite: cookie.sameSite
-})
+const formatHostForCookieUrl = (host: string): string => {
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host
+  return bare.includes(":") ? `[${bare}]` : bare
+}
+
+const toSetCookieInput = (cookie: BrowserContext.Cookie): BrowserContext.SetCookieInput => {
+  const isDomainCookie = cookie.domain.startsWith(".") || cookie.domain.length === 0
+  return {
+    name: cookie.name,
+    value: cookie.value,
+    ...(isDomainCookie
+      ? { domain: cookie.domain }
+      : { url: `${cookie.secure ? "https" : "http"}://${formatHostForCookieUrl(cookie.domain)}/` }),
+    path: cookie.path,
+    expires: cookie.expires !== undefined && Number.isFinite(cookie.expires) && cookie.expires >= 0
+      ? cookie.expires
+      : undefined,
+    httpOnly: cookie.httpOnly,
+    secure: cookie.secure,
+    sameSite: cookie.sameSite
+  }
+}
 
 // Deduplicate valid origins (skipping opaque/malformed entries) and merge localStorage entries
 const normalizeOrigins = (

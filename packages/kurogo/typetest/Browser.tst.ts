@@ -12,8 +12,10 @@ import {
   type Scope,
   type Stream
 } from "effect"
+import type * as Cookies from "effect/http/Cookies"
 import type * as HttpBody from "effect/http/HttpBody"
 import type * as HttpClient from "effect/http/HttpClient"
+import type * as HttpClientError from "effect/http/HttpClientError"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Socket from "effect/socket/Socket"
 import type { Html } from "effect/ui/html"
@@ -1309,5 +1311,63 @@ describe("kurogo types", () => {
     >()
     expect(pageHandle.expectEvent).type.not.toBeCallableWith("console", { timeout: "2 seconds" })
     expect(pageHandle.expectEvent).type.not.toBeCallableWith("console", maybeTimeoutOpts)
+  })
+
+  it("types BrowserContext cookie interop and context-synced HttpClient helpers", () => {
+    const check = (
+      ctx: BrowserContext.BrowserContext,
+      client: HttpClient.HttpClient,
+      cookies: ReadonlyArray<BrowserContext.Cookie>,
+      effectCookies: Cookies.Cookies
+    ) => {
+      expect(ctx.baseUrl).type.toBe<string | undefined>()
+      expect(ctx.request).type.toBe<
+        HttpClient.HttpClient.With<HttpClientError.HttpClientError, HttpClient.HttpClient>
+      >()
+
+      expect(BrowserContext.cookiesToEffect(cookies)).type.toBe<ReadonlyArray<Cookies.Cookie>>()
+      expect(BrowserContext.cookiesFromEffect(effectCookies, { url: "https://example.com" })).type.toBe<
+        ReadonlyArray<BrowserContext.SetCookieInput>
+      >()
+      expect(BrowserContext.storageStateFromCookies(effectCookies)).type.toBe<BrowserContext.StorageState>()
+      expect(BrowserContext.cookieHeader(ctx, "https://example.com")).type.toBe<
+        Effect.Effect<Option.Option<string>, BrowserError.BrowserError>
+      >()
+
+      // wrapHttpClient data-first & data-last
+      expect(BrowserContext.wrapHttpClient(client, ctx)).type.toBe<HttpClient.HttpClient>()
+      expect(client.pipe(BrowserContext.wrapHttpClient(ctx, { maxRedirects: 5, syncCookies: false }))).type.toBe<
+        HttpClient.HttpClient
+      >()
+
+      // httpClient & layerHttpClient overloads (explicit context vs ambient BrowserContext)
+      expect(BrowserContext.httpClient(ctx)).type.toBe<
+        Effect.Effect<HttpClient.HttpClient, never, HttpClient.HttpClient>
+      >()
+      expect(BrowserContext.httpClient()).type.toBe<
+        Effect.Effect<HttpClient.HttpClient, never, BrowserContext.BrowserContext | HttpClient.HttpClient>
+      >()
+      expect(BrowserContext.layerHttpClient(ctx)).type.toBe<
+        Layer.Layer<HttpClient.HttpClient, never, HttpClient.HttpClient>
+      >()
+      expect(BrowserContext.layerHttpClient()).type.toBe<
+        Layer.Layer<HttpClient.HttpClient, never, BrowserContext.BrowserContext | HttpClient.HttpClient>
+      >()
+
+      // captureStorageState preserves custom error & service requirements alongside HttpClient
+      expect(
+        BrowserContext.captureStorageState(
+          (c) =>
+            Effect.gen(function*() {
+              yield* LoggerTag
+              return yield* c.post("/login")
+            }),
+          { baseUrl: "https://example.com" }
+        )
+      ).type.toBe<
+        Effect.Effect<BrowserContext.StorageState, HttpClientError.HttpClientError, LoggerTag | HttpClient.HttpClient>
+      >()
+    }
+    void check
   })
 })

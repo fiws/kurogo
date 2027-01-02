@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import { Cause, Effect, Exit, FileSystem, Layer, Path, Runtime, Stdio, Stream } from "effect"
 import { CliOutput } from "effect/cli"
+import * as FetchHttpClient from "effect/http/FetchHttpClient"
 import { ChildProcess } from "effect/process"
 import * as Socket from "effect/socket/Socket"
 import { TestConsole } from "effect/testing"
@@ -58,6 +59,7 @@ const runCliInProcess = Effect.fnUntraced(function*(
           CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
           NodeServices.layer,
           Socket.layerWebSocketConstructorGlobal,
+          FetchHttpClient.layer,
           Stdio.layerTest({ args: Effect.succeed(args) })
         )
       )

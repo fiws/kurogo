@@ -75,6 +75,8 @@
 import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import type * as HttpClient from "effect/http/HttpClient"
+import type * as HttpClientError from "effect/http/HttpClientError"
 import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
@@ -343,7 +345,7 @@ export interface PendingRequest {
  * @category models
  * @since 0.1.0
  */
-export interface SetupOptions<RRoutes = never, RDialogs = never, RFailure = never> {
+export interface SetupOptions<RRoutes = never, RDialogs = never, RFailure = never, RStorage = never> {
   /**
    * Viewport dimensions and device metrics applied before navigation.
    *
@@ -357,7 +359,17 @@ export interface SetupOptions<RRoutes = never, RDialogs = never, RFailure = neve
   readonly viewport?: Page.Viewport | undefined
   readonly extraHeaders?: Page.HeadersInput | undefined
   readonly cookies?: ReadonlyArray<BrowserContext.SetCookieInput> | undefined
-  readonly storageState?: BrowserContext.StorageState | undefined
+  /**
+   * Initial cookies and `localStorage` snapshot to hydrate into the page's
+   * context before navigation. Accepts either a static
+   * {@link BrowserContext.StorageState} value or an `Effect` / `Context.Service`
+   * producing one (such as a shared auth fixture built with
+   * `AppServer.captureStorageState`).
+   */
+  readonly storageState?:
+    | BrowserContext.StorageState
+    | Effect.Effect<BrowserContext.StorageState, unknown, RStorage>
+    | undefined
   readonly clock?: boolean | BrowserClock.TimeInput | BrowserClock.ClockOptions | undefined
   readonly routes?: Intercept.Route<RRoutes> | ReadonlyArray<Intercept.Route<RRoutes>> | undefined
   readonly hold?: ReadonlyArray<Network.RequestDef<any, any, any, any>> | undefined
@@ -409,8 +421,8 @@ export type NavigationOptions =
  * @category models
  * @since 0.1.0
  */
-export type PlayOptions<RRoutes = never, RDialogs = never, RFailure = never> =
-  & SetupOptions<RRoutes, RDialogs, RFailure>
+export type PlayOptions<RRoutes = never, RDialogs = never, RFailure = never, RStorage = never> =
+  & SetupOptions<RRoutes, RDialogs, RFailure, RStorage>
   & NavigationOptions
 
 /**
@@ -810,12 +822,30 @@ export interface Play extends Pipeable.Pipeable {
   readonly consoleErrors: ReadonlyArray<Page.ConsoleMessage>
   /** Pausable network request gate and non-blocking recorder controller. */
   readonly network: PlayNetwork
+  /**
+   * Context-synced Effect `HttpClient` sharing this cursor's live browser
+   * cookies, `baseUrl`, `extraHeaders`, `userAgent`, and active timeout, while
+   * recording executed requests into {@link Play.transcript}.
+   *
+   * Sub-cursors such as `asPersona` automatically bind to that persona's
+   * isolated `BrowserContext`.
+   */
+  readonly request: HttpClient.HttpClient.With<HttpClientError.HttpClientError, HttpClient.HttpClient>
   /** Non-deadlocking JavaScript dialog expectation controller. */
   readonly dialogs: PlayDialogs
   /** Deterministic browser fake-clock controls. */
   readonly clock: PlayClock
   /** Fluent locator, page, polled, and error assertions. */
   readonly expect: PlayExpect
+
+  /**
+   * Provides this cursor's context-synced, transcript-recording `HttpClient` as
+   * the `HttpClient.HttpClient` service to `effect` (for example
+   * `HttpApiClient.make(MyApi).pipe(play.withHttpClient)`).
+   */
+  withHttpClient<A, E, R>(
+    effect: Effect.Effect<A, E, R>
+  ): Effect.Effect<A, E, Exclude<R, HttpClient.HttpClient> | HttpClient.HttpClient>
 
   /**
    * Executes an arbitrary `kurogo` or custom `Effect` through the
@@ -839,10 +869,10 @@ export interface Play extends Pipeable.Pipeable {
   ): Effect.Effect<void, never, R>
 
   /** Applies page preconditions in strict pre-navigation order and optionally navigates or loads HTML. */
-  given(options?: PlayOptions<never, never, never> | undefined): Effect.Effect<void, PlayError>
-  given<RRoutes = never, RDialogs = never, RFailure = never>(
-    options?: PlayOptions<RRoutes, RDialogs, RFailure> | undefined
-  ): Effect.Effect<void, PlayError, RRoutes | RDialogs | RFailure>
+  given(options?: PlayOptions<never, never, never, never> | undefined): Effect.Effect<void, PlayError>
+  given<RRoutes = never, RDialogs = never, RFailure = never, RStorage = never>(
+    options?: PlayOptions<RRoutes, RDialogs, RFailure, RStorage> | undefined
+  ): Effect.Effect<void, PlayError, RRoutes | RDialogs | RFailure | RStorage>
 
   /** Navigates the active page to `url`. */
   goto(
@@ -1093,14 +1123,14 @@ const errorFactory: InternalPlay.PlayErrorFactory = {
 export const make: {
   (
     page: Page.Page,
-    options?: PlayOptions<never, never, never> | undefined
+    options?: PlayOptions<never, never, never, never> | undefined
   ): Effect.Effect<Play, PlayError, Scope.Scope>
-  <RRoutes = never, RDialogs = never, RFailure = never>(
+  <RRoutes = never, RDialogs = never, RFailure = never, RStorage = never>(
     page: Page.Page,
-    options?: PlayOptions<RRoutes, RDialogs, RFailure> | undefined
-  ): Effect.Effect<Play, PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
+    options?: PlayOptions<RRoutes, RDialogs, RFailure, RStorage> | undefined
+  ): Effect.Effect<Play, PlayError, Scope.Scope | RRoutes | RDialogs | RFailure | RStorage>
 } =
-  ((page: Page.Page, options?: PlayOptions<any, any, any> | undefined) =>
+  ((page: Page.Page, options?: PlayOptions<any, any, any, any> | undefined) =>
     InternalPlay.makePlay(page, make, errorFactory, options)) as any
 
 /**
@@ -1133,13 +1163,15 @@ export const open: {
   (
     pool: BrowserPool.BrowserPool,
     options?:
-      | (PlayOptions<never, never, never> & { readonly context?: BrowserContext.ContextOptions | undefined })
+      | (PlayOptions<never, never, never, never> & { readonly context?: BrowserContext.ContextOptions | undefined })
       | undefined
   ): Effect.Effect<Play, PlayError, Scope.Scope>
-  <RRoutes = never, RDialogs = never, RFailure = never>(
+  <RRoutes = never, RDialogs = never, RFailure = never, RStorage = never>(
     pool: BrowserPool.BrowserPool,
     options?:
-      | (PlayOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
+      | (PlayOptions<RRoutes, RDialogs, RFailure, RStorage> & {
+        readonly context?: BrowserContext.ContextOptions | undefined
+      })
       | undefined
-  ): Effect.Effect<Play, PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
+  ): Effect.Effect<Play, PlayError, Scope.Scope | RRoutes | RDialogs | RFailure | RStorage>
 } = ((pool: BrowserPool.BrowserPool, options?: any) => InternalPlay.openPlay(pool, open, errorFactory, options)) as any

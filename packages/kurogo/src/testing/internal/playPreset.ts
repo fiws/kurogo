@@ -9,13 +9,13 @@ import * as Play from "../Play.ts"
 import type * as Ast from "./ast.ts"
 
 const splitNavigationOptions = (
-  options: Play.PlayOptions<unknown, unknown, unknown>
+  options: Play.PlayOptions<unknown, unknown, unknown, unknown>
 ): {
-  readonly setupOptions: Play.PlayOptions<unknown, unknown, unknown>
-  readonly navOptions: Play.PlayOptions<unknown, unknown, unknown> | undefined
+  readonly setupOptions: Play.PlayOptions<unknown, unknown, unknown, unknown>
+  readonly navOptions: Play.PlayOptions<unknown, unknown, unknown, unknown> | undefined
 } => {
   const { html, referer, url, waitUntil, ...rest } = options
-  const setupOptions = rest as Play.PlayOptions<unknown, unknown, unknown>
+  const setupOptions = rest as Play.PlayOptions<unknown, unknown, unknown, unknown>
   if (url !== undefined) {
     return {
       setupOptions,
@@ -71,7 +71,7 @@ export const buildPlayPresetLayer = (
           ? [config.options.initScript]
           : []
 
-      const playOptions: Play.PlayOptions<unknown, unknown, unknown> = {
+      const playOptions: Play.PlayOptions<unknown, unknown, unknown, unknown> = {
         ...config.options,
         ...(initScripts.length > 0 ? { initScript: initScripts[0] } : {}),
         ...(combinedOnFailure !== undefined ? { onFailure: combinedOnFailure } : {})

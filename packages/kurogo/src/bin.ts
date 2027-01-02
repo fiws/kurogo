@@ -2,6 +2,7 @@
 import type * as NodeRuntimeModule from "@effect/platform-node/NodeRuntime"
 import type * as NodeServicesModule from "@effect/platform-node/NodeServices"
 import type * as EffectModule from "effect/Effect"
+import type * as FetchHttpClientModule from "effect/http/FetchHttpClient"
 import type * as LayerModule from "effect/Layer"
 import type * as SocketModule from "effect/socket/Socket"
 import type * as LastRunModule from "./internal/cli/lastRun.ts"
@@ -251,6 +252,7 @@ const runBin = async (): Promise<void> => {
     let NodeRuntime: typeof NodeRuntimeModule
     let NodeServices: typeof NodeServicesModule
     let Effect: typeof EffectModule
+    let FetchHttpClient: typeof FetchHttpClientModule
     let Layer: typeof LayerModule
     let Socket: typeof SocketModule
     let CliRuntime: typeof CliRuntimeModule
@@ -269,6 +271,7 @@ const runBin = async (): Promise<void> => {
         NodeRuntime,
         NodeServices,
         Effect,
+        FetchHttpClient,
         Layer,
         Socket,
         CliRuntime,
@@ -282,6 +285,7 @@ const runBin = async (): Promise<void> => {
         import("@effect/platform-node/NodeRuntime"),
         import("@effect/platform-node/NodeServices"),
         import("effect/Effect"),
+        import("effect/http/FetchHttpClient"),
         import("effect/Layer"),
         import("effect/socket/Socket"),
         import("./internal/cli/runtime.ts"),
@@ -308,7 +312,11 @@ const runBin = async (): Promise<void> => {
       // Clear worker env vars before building config.layer or running tests so child
       // processes spawned during layer setup or test execution do not inherit them.
       Protocol.clearWorkerEnv(proc?.env)
-      const platformLayer = Layer.merge(NodeServices.layer, Socket.layerWebSocketConstructorGlobal)
+      const platformLayer = Layer.mergeAll(
+        NodeServices.layer,
+        Socket.layerWebSocketConstructorGlobal,
+        FetchHttpClient.layer
+      )
       const workerProgram = Effect.gen(function*() {
         if (!configModResult.ok) {
           return yield* new CliRuntime.KurogoCliError({
@@ -371,22 +379,26 @@ const runBin = async (): Promise<void> => {
   let NodeRuntime: typeof NodeRuntimeModule
   let NodeServices: typeof NodeServicesModule
   let Effect: typeof EffectModule
+  let FetchHttpClient: typeof FetchHttpClientModule
   let Layer: typeof LayerModule
   let Socket: typeof SocketModule
   let LastRun: typeof LastRunModule
   let Main: typeof MainModule
   let CliRuntime: typeof CliRuntimeModule
   try {
-    ;[NodeRuntime, NodeServices, Effect, Layer, Socket, LastRun, Main, CliRuntime] = await Promise.all([
-      import("@effect/platform-node/NodeRuntime"),
-      import("@effect/platform-node/NodeServices"),
-      import("effect/Effect"),
-      import("effect/Layer"),
-      import("effect/socket/Socket"),
-      import("./internal/cli/lastRun.ts"),
-      import("./internal/cli/main.ts"),
-      import("./internal/cli/runtime.ts")
-    ])
+    ;[NodeRuntime, NodeServices, Effect, FetchHttpClient, Layer, Socket, LastRun, Main, CliRuntime] = await Promise.all(
+      [
+        import("@effect/platform-node/NodeRuntime"),
+        import("@effect/platform-node/NodeServices"),
+        import("effect/Effect"),
+        import("effect/http/FetchHttpClient"),
+        import("effect/Layer"),
+        import("effect/socket/Socket"),
+        import("./internal/cli/lastRun.ts"),
+        import("./internal/cli/main.ts"),
+        import("./internal/cli/runtime.ts")
+      ]
+    )
   } catch (error) {
     if (isMissingModuleError(error)) {
       writeMissingPlatformNodeHint()
@@ -398,9 +410,10 @@ const runBin = async (): Promise<void> => {
   const binPath = CliRuntime.fileUrlToPath(import.meta.url)
   const appLayer = Layer.provideMerge(
     LastRun.LastRunStore.layer,
-    Layer.merge(
+    Layer.mergeAll(
       NodeServices.layer,
-      Socket.layerWebSocketConstructorGlobal
+      Socket.layerWebSocketConstructorGlobal,
+      FetchHttpClient.layer
     )
   )
 

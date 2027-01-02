@@ -69,7 +69,7 @@ export type PlayInitScript = NonNullable<Play.SetupOptions["initScript"]>
 
 /** @internal */
 export interface PlayPresetConfig {
-  readonly options: Play.PlayOptions<unknown, unknown, unknown>
+  readonly options: Play.PlayOptions<unknown, unknown, unknown, unknown>
   readonly context?: BrowserContext.ContextOptions | undefined
   readonly onFailureHooks: ReadonlyArray<PlayFailureHook>
   readonly initScripts?: ReadonlyArray<PlayInitScript> | undefined
@@ -218,7 +218,7 @@ const mergeHeadersInput = (
 export const mergePlayPresetConfig = (
   base: PlayPresetConfig,
   override: {
-    readonly options?: Play.PlayOptions<unknown, unknown, unknown> | undefined
+    readonly options?: Play.PlayOptions<unknown, unknown, unknown, unknown> | undefined
     readonly context?: BrowserContext.ContextOptions | undefined
     readonly onFailureHooks?: ReadonlyArray<PlayFailureHook> | undefined
     readonly initScripts?: ReadonlyArray<PlayInitScript> | undefined
@@ -293,7 +293,7 @@ export const mergePlayPresetConfig = (
     ? undefined
     : b.viewport
 
-  const mergedOptions: Play.PlayOptions<unknown, unknown, unknown> = {
+  const mergedOptions: Play.PlayOptions<unknown, unknown, unknown, unknown> = {
     ...(mergedViewport !== undefined ? { viewport: mergedViewport } : {}),
     ...(mergedExtraHeaders !== undefined ? { extraHeaders: mergedExtraHeaders } : {}),
     ...(mergedCookies.length > 0 ? { cookies: mergedCookies } : {}),

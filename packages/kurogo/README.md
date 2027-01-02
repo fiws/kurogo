@@ -262,6 +262,35 @@ const run = Effect.scoped(
 
 Use `Intercept.route` when a response depends on request details or Effect services, or `context.addRoute` to intercept across every tab in a `BrowserContext`. Static matchers are pushed down to the browser protocol when supported so unrelated traffic isn't paused.
 
+### API requests and shared cookies
+
+Make Effect `HttpClient` requests that stay bidirectionally synced with a browser context's cookies, `baseUrl`, `extraHeaders`, and `userAgent` via `context.request` (or `play.request` / `play.withHttpClient` inside `kurogo/testing`, which also records redacted HTTP steps in `play.transcript` and respects `play.withTimeout`):
+
+```ts
+import { Effect } from "effect"
+import * as HttpClientRequest from "effect/http/HttpClientRequest"
+import * as HttpClientResponse from "effect/http/HttpClientResponse"
+import { Locator } from "kurogo"
+import { Play, Spec } from "kurogo/testing"
+
+export const accountSpec = Spec.test("signs in via API then verifies UI", () =>
+  Effect.gen(function*() {
+    const play = yield* Play.Play
+
+    // Persists Set-Cookie (including HttpOnly) into the active browser context
+    yield* HttpClientRequest.post("/api/login").pipe(
+      HttpClientRequest.bodyJsonUnsafe({ email: "alice@example.com" }),
+      play.request.execute,
+      Effect.flatMap(HttpClientResponse.filterStatusOk)
+    )
+
+    yield* play.goto("/account")
+    yield* play.expect(Locator.role("heading")).toHaveText("Welcome, alice")
+  }))
+```
+
+To authenticate once without a browser and reuse cookies across tests, capture a `StorageState` with `BrowserContext.captureStorageState` or `AppServer.captureStorageState` and pass a `Context.Service` tag directly to `PlayFixture.open({ storageState })` (see [API requests and authenticated sessions](https://fiws.github.io/kurogo/test-runner#api-requests-and-authenticated-sessions)). For lower-level interop with `effect/http/Cookies`, `BrowserContext` also exports `cookiesToEffect`, `cookiesFromEffect`, `storageStateFromCookies`, `cookieHeader`, `wrapHttpClient`, `httpClient`, and `layerHttpClient`.
+
 ## Browsers and raw protocol access
 
 Concrete browser launchers and connectors live under `kurogo/browsers` (or individual subpaths such as `kurogo/browsers/Chromium`):
@@ -311,21 +340,21 @@ See [HTML reports & GitHub Actions](https://fiws.github.io/kurogo/test-runner#ht
 
 ### `kurogo`
 
-| Module               | Purpose                                                                   |
-| -------------------- | ------------------------------------------------------------------------- |
-| `Browser`            | Browser service, default timeouts, and multi-persona sessions             |
-| `BrowserClock`       | Fake and paused browser clock handle (`page.clock`)                       |
-| `BrowserContext`     | Isolated incognito contexts, cookies, storage state, and init scripts     |
-| `BrowserPool`        | Bounded pools of browsers and isolated concurrent pages                   |
-| `Page`               | Tabs, navigation, screenshots, PDFs, events, popups, and named tabs       |
-| `Frame`              | Document evaluation and resolving nested iframes                          |
-| `Locator`            | Pure selectors and bound auto-waiting element actions and queries         |
-| `Intercept`          | Declarative network routing, mocking, blocking, and header/response edits |
-| `Dialog`             | Handlers for `alert`, `confirm`, `prompt`, and `beforeunload` dialogs     |
-| `Download`           | Capturing and saving file downloads (`page.withDownload`)                 |
-| `FileChooser`        | Supplying files to native file chooser dialogs (`page.withFileChooser`)   |
-| `Keyboard` / `Mouse` | Low-level keyboard and pointer input (`page.keyboard` / `page.mouse`)     |
-| `BrowserError`       | Structured error wrapper and typed failure reasons                        |
+| Module               | Purpose                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------- |
+| `Browser`            | Browser service, default timeouts, and multi-persona sessions                                      |
+| `BrowserClock`       | Fake and paused browser clock handle (`page.clock`)                                                |
+| `BrowserContext`     | Isolated incognito contexts, cookies, storage state, init scripts, and context-synced `HttpClient` |
+| `BrowserPool`        | Bounded pools of browsers and isolated concurrent pages                                            |
+| `Page`               | Tabs, navigation, screenshots, PDFs, events, popups, and named tabs                                |
+| `Frame`              | Document evaluation and resolving nested iframes                                                   |
+| `Locator`            | Pure selectors and bound auto-waiting element actions and queries                                  |
+| `Intercept`          | Declarative network routing, mocking, blocking, and header/response edits                          |
+| `Dialog`             | Handlers for `alert`, `confirm`, `prompt`, and `beforeunload` dialogs                              |
+| `Download`           | Capturing and saving file downloads (`page.withDownload`)                                          |
+| `FileChooser`        | Supplying files to native file chooser dialogs (`page.withFileChooser`)                            |
+| `Keyboard` / `Mouse` | Low-level keyboard and pointer input (`page.keyboard` / `page.mouse`)                              |
+| `BrowserError`       | Structured error wrapper and typed failure reasons                                                 |
 
 ### `kurogo/browsers`
 
@@ -343,9 +372,9 @@ See [HTML reports & GitHub Actions](https://fiws.github.io/kurogo/test-runner#ht
 | `Runner`                | Config (`Runner.defineConfig`), test plans (`Runner.plan`), CLI entrypoint, and programmatic execution                                        |
 | `Spec`                  | Tests, suites, property tests (`prop`), plain `Layer`/Effect lifecycles (`provideShared`, `provideEach`, `beforeAll`, `beforeEach`), `matrix` |
 | `Fixture`               | Runner-aware fixtures with explicit lifetimes, slot limits, `override`, and `TestClock`/`TestConsole`                                         |
-| `AppServer`             | Managed app servers (`command`, `inProcess`, `external`) with readiness checks and log capture                                                |
-| `PlayFixture`           | Reusable `Play` presets, `Workbench` fixtures, and Chromium/Firefox/TinyBrowser pools                                                         |
-| `Play`                  | Scoped test cursor with transcripts, failure snapshots, and end-checks                                                                        |
+| `AppServer`             | Managed app servers (`command`, `inProcess`, `external`), readiness checks, log capture, `httpClient`, and `captureStorageState`              |
+| `PlayFixture`           | Reusable `Play` presets (including effectful `storageState`), `Workbench` fixtures, and Chromium/Firefox/TinyBrowser pools                    |
+| `Play`                  | Scoped test cursor with `request` / `withHttpClient`, transcripts, failure snapshots, and end-checks                                          |
 | `Expect`                | Standalone auto-retrying web assertions and `Effect`-aware `poll`                                                                             |
 | `Network`               | `Schema`-typed request definitions and `HeldRequest` handles                                                                                  |
 | `Dialogs`               | Dialog matchers and actions for test expectations                                                                                             |

@@ -235,11 +235,22 @@ const matchesUrl = (matcher: string | RegExp | ((url: URL) => boolean), urlStr: 
   }
 }
 
+const stripIpv6Brackets = (host: string): string =>
+  host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host
+
+const isIpAddress = (host: string): boolean => {
+  const bare = stripIpv6Brackets(host)
+  return bare.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(bare)
+}
+
 const cookieMatchesUrl = (cookie: BrowserContext.Cookie, url: URL): boolean => {
   const host = url.hostname.toLowerCase()
-  const domain = cookie.domain.toLowerCase()
+  const rawDomain = cookie.domain.toLowerCase()
+  const domain = rawDomain.includes(":") && !rawDomain.startsWith("[") && !rawDomain.startsWith(".")
+    ? `[${rawDomain}]`
+    : rawDomain
   const domainMatch = domain.startsWith(".")
-    ? host === domain.slice(1) || host.endsWith(domain)
+    ? host === domain.slice(1) || (!isIpAddress(host) && host.endsWith(domain))
     : host === domain
   if (!domainMatch) return false
   const cookiePath = cookie.path
@@ -390,6 +401,21 @@ export const filterCookiesByUrls = (
   return cookies.filter((cookie) => parsedUrls.some((u) => cookieMatchesUrl(cookie, u)))
 }
 
+const matchesCookieDomainFilter = (
+  filterDomain: string | RegExp | undefined,
+  cookieDomain: string
+): boolean => {
+  if (filterDomain === undefined) return true
+  if (typeof filterDomain === "string") {
+    if (cookieDomain === filterDomain) return true
+    if (cookieDomain.includes(":") || filterDomain.includes(":")) {
+      return stripIpv6Brackets(cookieDomain.toLowerCase()) === stripIpv6Brackets(filterDomain.toLowerCase())
+    }
+    return false
+  }
+  return filterDomain.test(cookieDomain)
+}
+
 /** @internal */
 export const matchesCookieFilter = (
   cookie: { readonly name: string; readonly domain: string; readonly path: string },
@@ -400,5 +426,5 @@ export const matchesCookieFilter = (
   }
 ): boolean =>
   matchesStringOrRegExp(filter.name, cookie.name) &&
-  matchesStringOrRegExp(filter.domain, cookie.domain) &&
+  matchesCookieDomainFilter(filter.domain, cookie.domain) &&
   matchesStringOrRegExp(filter.path, cookie.path)

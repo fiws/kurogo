@@ -54,6 +54,7 @@ import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
+import type * as HttpClient from "effect/http/HttpClient"
 import * as Inspectable from "effect/Inspectable"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
@@ -110,7 +111,8 @@ export const RunnerConfigTypeId = "~kurogo/testing/Runner/RunnerConfig" as const
 
 /**
  * Standard Effect platform services provided automatically by `kurogo test`
- * (`NodeServices.layer` + `Socket.layerWebSocketConstructorGlobal`).
+ * (`NodeServices.layer` + `Socket.layerWebSocketConstructorGlobal` +
+ * `FetchHttpClient.layer`).
  *
  * @stability experimental
  * @category models
@@ -123,6 +125,7 @@ export type DefaultCliPlatformServices =
   | Stdio.Stdio
   | Terminal.Terminal
   | Socket.WebSocketConstructor
+  | HttpClient.HttpClient
 
 /**
  * Configuration for a deterministic generated spec manifest managed by

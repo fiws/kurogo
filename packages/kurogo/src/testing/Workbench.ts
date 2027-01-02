@@ -116,8 +116,8 @@ export type CaseInput<C extends Case.AnyComponent = Case.AnyComponent> =
  * @category models
  * @since 0.1.0
  */
-export interface CaseOptions<RRoutes = never, RDialogs = never, RFailure = never>
-  extends Play.SetupOptions<RRoutes, RDialogs, RFailure>
+export interface CaseOptions<RRoutes = never, RDialogs = never, RFailure = never, RStorage = never>
+  extends Play.SetupOptions<RRoutes, RDialogs, RFailure, RStorage>
 {
   /** Base URL of the running workbench server. Overrides the configured {@link Workbench.url} when calling methods on a {@link Workbench} handle. */
   readonly url?: string | undefined
@@ -156,19 +156,33 @@ export interface Workbench {
   ) => string
 
   /** Navigates `page` to `target` using this workbench's defaults, waits for {@link readyLocator}, and returns a scoped {@link Play.Play} cursor. */
-  readonly make: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+  readonly make: <
+    C extends Case.AnyComponent,
+    RRoutes = never,
+    RDialogs = never,
+    RFailure = never,
+    RStorage = never
+  >(
     page: Page.Page,
     target: CaseInput<C>,
-    options?: CaseOptions<RRoutes, RDialogs, RFailure> | undefined
-  ) => Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
+    options?: CaseOptions<RRoutes, RDialogs, RFailure, RStorage> | undefined
+  ) => Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RRoutes | RDialogs | RFailure | RStorage>
 
   /** Acquires a fresh isolated page from this workbench's bound {@link BrowserPool.BrowserPool}, navigates to `target` using this workbench's defaults, waits for {@link readyLocator}, and returns a scoped {@link Play.Play} cursor. */
-  readonly open: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+  readonly open: <
+    C extends Case.AnyComponent,
+    RRoutes = never,
+    RDialogs = never,
+    RFailure = never,
+    RStorage = never
+  >(
     target: CaseInput<C>,
     options?:
-      | (CaseOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
+      | (CaseOptions<RRoutes, RDialogs, RFailure, RStorage> & {
+        readonly context?: BrowserContext.ContextOptions | undefined
+      })
       | undefined
-  ) => Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RRoutes | RDialogs | RFailure>
+  ) => Effect.Effect<Play.Play, Play.PlayError, Scope.Scope | RRoutes | RDialogs | RFailure | RStorage>
 }
 
 /**
@@ -270,7 +284,7 @@ interface WorkbenchDefaults {
 }
 
 const resolveCaseLaunch = <
-  O extends CaseOptions<any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined }
+  O extends CaseOptions<any, any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined }
 >(
   target: CaseInput<any>,
   site: Error,
@@ -278,7 +292,7 @@ const resolveCaseLaunch = <
   defaults?: WorkbenchDefaults | undefined
 ): Effect.Effect<
   {
-    readonly playOptions: Play.PlayOptions<any, any, any> & {
+    readonly playOptions: Play.PlayOptions<any, any, any, any> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     }
     readonly waitForReady: boolean
@@ -329,12 +343,14 @@ const readWorkbenchRootDiagnostic = (page: Page.Page): Effect.Effect<string | un
 const launchInScopedPlay = <R>(
   site: Error,
   create: (
-    playOptions: Play.PlayOptions<any, any, any> & {
+    playOptions: Play.PlayOptions<any, any, any, any> & {
       readonly context?: BrowserContext.ContextOptions | undefined
     }
   ) => Effect.Effect<Play.Play, Play.PlayError, R | Scope.Scope>,
   target: CaseInput<any>,
-  options: (CaseOptions<any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined }) | undefined,
+  options:
+    | (CaseOptions<any, any, any, any> & { readonly context?: BrowserContext.ContextOptions | undefined })
+    | undefined,
   defaults?: WorkbenchDefaults | undefined
 ): Effect.Effect<Play.Play, Play.PlayError, R | Scope.Scope> =>
   Effect.uninterruptibleMask((restore) =>
@@ -420,10 +436,10 @@ export const fromPool = (
     bare: defaults.bare,
     waitForReady: defaults.waitForReady,
     caseUrl: (target, opts) => url(target, defaults.url, { bare: opts?.bare ?? defaults.bare }),
-    make: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+    make: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never, RStorage = never>(
       page: Page.Page,
       target: CaseInput<C>,
-      opts?: CaseOptions<RRoutes, RDialogs, RFailure> | undefined
+      opts?: CaseOptions<RRoutes, RDialogs, RFailure, RStorage> | undefined
     ) => {
       const site = Runtime.callSite(service.make)
       return launchInScopedPlay(
@@ -434,10 +450,12 @@ export const fromPool = (
         defaults
       )
     },
-    open: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+    open: <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never, RStorage = never>(
       target: CaseInput<C>,
       opts?:
-        | (CaseOptions<RRoutes, RDialogs, RFailure> & { readonly context?: BrowserContext.ContextOptions | undefined })
+        | (CaseOptions<RRoutes, RDialogs, RFailure, RStorage> & {
+          readonly context?: BrowserContext.ContextOptions | undefined
+        })
         | undefined
     ) => {
       const site = Runtime.callSite(service.open)
@@ -524,14 +542,20 @@ export const layer = (
  * @category constructors
  * @since 0.1.0
  */
-export const make = <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+export const make = <
+  C extends Case.AnyComponent,
+  RRoutes = never,
+  RDialogs = never,
+  RFailure = never,
+  RStorage = never
+>(
   page: Page.Page,
   target: CaseInput<C>,
-  options: CaseOptions<RRoutes, RDialogs, RFailure> & { readonly url: string }
+  options: CaseOptions<RRoutes, RDialogs, RFailure, RStorage> & { readonly url: string }
 ): Effect.Effect<
   Play.Play,
   Play.PlayError,
-  Scope.Scope | RRoutes | RDialogs | RFailure
+  Scope.Scope | RRoutes | RDialogs | RFailure | RStorage
 > => {
   const site = Runtime.callSite(make)
   return launchInScopedPlay(
@@ -582,17 +606,23 @@ export const make = <C extends Case.AnyComponent, RRoutes = never, RDialogs = ne
  * @category constructors
  * @since 0.1.0
  */
-export const open = <C extends Case.AnyComponent, RRoutes = never, RDialogs = never, RFailure = never>(
+export const open = <
+  C extends Case.AnyComponent,
+  RRoutes = never,
+  RDialogs = never,
+  RFailure = never,
+  RStorage = never
+>(
   pool: BrowserPool.BrowserPool,
   target: CaseInput<C>,
-  options: CaseOptions<RRoutes, RDialogs, RFailure> & {
+  options: CaseOptions<RRoutes, RDialogs, RFailure, RStorage> & {
     readonly url: string
     readonly context?: BrowserContext.ContextOptions | undefined
   }
 ): Effect.Effect<
   Play.Play,
   Play.PlayError,
-  Scope.Scope | RRoutes | RDialogs | RFailure
+  Scope.Scope | RRoutes | RDialogs | RFailure | RStorage
 > => {
   const site = Runtime.callSite(open)
   return launchInScopedPlay(

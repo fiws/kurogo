@@ -1,4 +1,5 @@
 import { Context, Duration, Effect, Layer, pipe, Schedule, Schema } from "effect"
+import type * as HttpClient from "effect/http/HttpClient"
 import type * as HttpServer from "effect/http/HttpServer"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import { Rpc, type RpcClient, type RpcClientError, RpcGroup, RpcMiddleware } from "effect/rpc"
@@ -7,7 +8,7 @@ import * as Assert from "effect/testing/Assert"
 import type * as TestClock from "effect/testing/TestClock"
 import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
-import { BrowserPool, type Page } from "kurogo"
+import { type BrowserContext, BrowserPool, type Page } from "kurogo"
 import {
   AppServer,
   Fixture,
@@ -1002,5 +1003,54 @@ describe("kurogo/testing compile-time guarantees", () => {
     expect(nativePage).type.toBeAssignableTo<
       Fixture.Fixture<Page.Page, any, BrowserPool.BrowserPool, "attempt", "live">
     >()
+  })
+
+  it("checks AppServer HttpClient helpers, effectful storageState fixtures, and DefaultCliPlatformServices HttpClient", () => {
+    class AdminSession extends Context.Service<AdminSession, BrowserContext.StorageState>()("typetest/AdminSession") {}
+    class MemberSession
+      extends Context.Service<MemberSession, BrowserContext.StorageState>()("typetest/MemberSession")
+    {}
+
+    expect(AppServer.httpClient()).type.toBe<
+      Effect.Effect<HttpClient.HttpClient, never, AppServer.AppServer | HttpClient.HttpClient>
+    >()
+    expect(AppServer.layerHttpClient()).type.toBe<
+      Layer.Layer<HttpClient.HttpClient, never, AppServer.AppServer | HttpClient.HttpClient>
+    >()
+    expect(
+      AppServer.captureStorageState((client) =>
+        Effect.gen(function*() {
+          yield* Db
+          return yield* client.post("/login")
+        })
+      )
+    ).type.toBeAssignableTo<
+      Effect.Effect<BrowserContext.StorageState, unknown, AppServer.AppServer | HttpClient.HttpClient | Db>
+    >()
+
+    // PlayFixture.open & .extend extract storageState service requirements
+    const adminPlay = PlayFixture.open({ storageState: AdminSession })
+    expect(adminPlay).type.toBe<PlayFixture.PlayPreset<AdminSession>>()
+
+    const extendedPlay = adminPlay.extend({ storageState: MemberSession })
+    expect(extendedPlay).type.toBe<PlayFixture.PlayPreset<AdminSession | MemberSession>>()
+
+    const wbWithSession = PlayFixture.workbench("Todo/saved", { storageState: AdminSession })
+    expect(wbWithSession).type.toBe<
+      Fixture.Fixture<Play.Play, Play.PlayError, Workbench.Workbench | AdminSession, "attempt", "live">
+    >()
+
+    // Runner.defineConfig satisfies HttpClient.HttpClient out of the box via DefaultCliPlatformServices
+    const httpSpec = Spec.test("uses HttpClient directly", () =>
+      Effect.gen(function*() {
+        const play = yield* Play.Play
+        yield* play.request.get("/health")
+      })).pipe(
+        Spec.provide(PlayFixture.open()),
+        Spec.provide(PlayFixture.chromium())
+      )
+    const httpPlan = Runner.plan({ specs: [httpSpec] })
+    const httpCfg = Runner.defineConfig({ plan: httpPlan })
+    expect(httpCfg).type.toBeAssignableTo<Runner.RunnerConfig<Runner.DefaultCliPlatformServices, never, never>>()
   })
 })

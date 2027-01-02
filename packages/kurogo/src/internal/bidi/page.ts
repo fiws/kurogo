@@ -635,13 +635,27 @@ export const makePage = Effect.fnUntraced(function*(options: {
     }
   })
 
+  let currentExtraHeadersInput: Page.HeadersInput | undefined = contextOptions?.extraHeaders !== undefined
+    ? InternalEncoding.rawHeaderEntriesFromInput(contextOptions.extraHeaders)
+    : undefined
+
   const setExtraHeaders = (headers: Page.HeadersInput): Effect.Effect<void, BrowserError.BrowserError> =>
     ensureOpen.pipe(
       Effect.andThen(
-        bidi.send(Network.setExtraHeaders, {
-          contexts: [contextId],
-          headers: BidiIntercept.headersToBidi(headers) ?? []
-        }).pipe(BidiErrors.mapBidiError)
+        Effect.suspend(() => {
+          const snapshot = InternalEncoding.rawHeaderEntriesFromInput(headers)
+          return bidi.send(Network.setExtraHeaders, {
+            contexts: [contextId],
+            headers: BidiIntercept.headersToBidi(snapshot) ?? []
+          }).pipe(
+            BidiErrors.mapBidiError,
+            Effect.tap(() =>
+              Effect.sync(() => {
+                currentExtraHeadersInput = snapshot
+              })
+            )
+          )
+        })
       )
     )
 
@@ -650,8 +664,8 @@ export const makePage = Effect.fnUntraced(function*(options: {
   if (Predicate.isNotNullish(initialViewport)) {
     yield* setViewport(initialViewport)
   }
-  if (contextOptions?.extraHeaders !== undefined) {
-    yield* setExtraHeaders(contextOptions.extraHeaders)
+  if (currentExtraHeadersInput !== undefined) {
+    yield* setExtraHeaders(currentExtraHeadersInput)
   }
 
   // Scoped network interception manager backed by BiDi Network
@@ -1003,6 +1017,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     goForward: (opts) => navigateHistory(1, opts),
     setViewport,
     setExtraHeaders,
+    getExtraHeaders: () => currentExtraHeadersInput,
     addInitScript,
     setClockInitScript: initScriptManager.setPreambleScript,
     addRoute: interceptManager.addRoute,
