@@ -3071,6 +3071,74 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const failRes = report.results[1]
         Assert.strictEquals(failRes?.failure?._tag, "FixtureBuildFailure")
         Assert.contains((failRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
+      })),
+
+    Spec.test("builds ReadinessProbe values with AppServer ready helpers and starts command servers", () =>
+      Effect.gen(function*() {
+        const logUrlPattern = /READY\s+(http:\/\/127\.0\.0\.1:\d+)/
+        const logMatchPattern = /LISTENING/
+        const statusPredicate = (status: number) => status === 204
+
+        Assert.equals(AppServer.readyLogUrl(logUrlPattern), {
+          _tag: "LogUrl",
+          pattern: logUrlPattern
+        })
+        Assert.equals(AppServer.readyLogMatch(logMatchPattern, "http://127.0.0.1:3000"), {
+          _tag: "LogMatch",
+          pattern: logMatchPattern,
+          url: "http://127.0.0.1:3000"
+        })
+        Assert.equals(AppServer.readyHttp("http://127.0.0.1:3000/health"), {
+          _tag: "Http",
+          url: "http://127.0.0.1:3000/health"
+        })
+        Assert.equals(
+          AppServer.readyHttp("http://127.0.0.1:3000/health", {
+            expectedStatus: statusPredicate,
+            interval: "50 millis"
+          }),
+          {
+            _tag: "Http",
+            url: "http://127.0.0.1:3000/health",
+            expectedStatus: statusPredicate,
+            interval: "50 millis"
+          }
+        )
+        // Optional undefined properties are omitted cleanly
+        Assert.equals(
+          Object.keys(
+            AppServer.readyHttp("http://127.0.0.1:3000/health", {
+              expectedStatus: undefined,
+              interval: undefined
+            })
+          ),
+          ["_tag", "url"]
+        )
+
+        const okScript = [
+          "const http = require('node:http');",
+          "const srv = http.createServer((req, res) => { res.end('ready-helper:' + req.url); });",
+          "srv.listen(0, '127.0.0.1', () => { console.log('READY http://127.0.0.1:' + srv.address().port); });",
+          "process.on('SIGTERM', () => { srv.close(() => process.exit(0)); });"
+        ].join(" ")
+
+        const cmdServer = AppServer.command("test/ready-helper-server", {
+          command: process.execPath,
+          args: ["-e", okScript],
+          ready: AppServer.readyLogUrl(logUrlPattern),
+          buildTimeout: "10 seconds",
+          teardownTimeout: "5 seconds"
+        })
+
+        const inner = Spec.test("connects via AppServer.readyLogUrl", () =>
+          Effect.gen(function*() {
+            const app = yield* AppServer.AppServer
+            const body = yield* Effect.tryPromise(() => fetch(`${app.url}/ping`).then((r) => r.text()))
+            Assert.strictEquals(body, "ready-helper:/ping")
+          })).pipe(Spec.provide(cmdServer))
+
+        const report = yield* runNodeSubPlan([inner])
+        Assert.strictEquals(report.passed, 1)
       }))
   ]),
 
