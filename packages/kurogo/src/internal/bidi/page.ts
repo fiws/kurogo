@@ -1043,6 +1043,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     bringToFront: ensureOpen.pipe(
       Effect.andThen(bidi.send(BrowsingContext.activate, { context: contextId }).pipe(BidiErrors.mapBidiError))
     ),
+    isClosed: isPageClosed,
     close
   }
 

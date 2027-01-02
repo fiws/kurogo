@@ -214,6 +214,12 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
         Effect.map(probe, Option.some),
         Effect.as(liveClock.sleep(boundedBudget), Option.none<A>())
       )
+    ).pipe(
+      Effect.flatMap((exit) =>
+        Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+          ? Effect.failCause(exit.cause as Cause.Cause<never>)
+          : Effect.succeed(exit)
+      )
     )
 
   const [shotExit, domExit, ariaExit] = yield* Effect.all(
@@ -224,12 +230,6 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
     ],
     { concurrency: "unbounded" }
   )
-
-  for (const exit of [shotExit, domExit, ariaExit] as ReadonlyArray<Exit.Exit<unknown, unknown>>) {
-    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
-      return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
-    }
-  }
 
   let screenshotTimedOut = false
   if (Exit.isSuccess(shotExit)) {

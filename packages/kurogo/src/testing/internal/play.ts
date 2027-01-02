@@ -378,28 +378,23 @@ const captureArtifacts = Effect.fnUntraced(function*(
   const uniqueId = `${now.toString(36)}-${++artifactSequence}-${rand.toString(16).padStart(6, "0")}`
   const stem = `${prefix}-${stepPart}-${uniqueId}`
 
+  const runCapture = <A, E>(effect: Effect.Effect<A, E>) =>
+    Effect.exit(effect.pipe(Effect.timeoutOption(captureTimeout))).pipe(
+      Effect.flatMap((exit) =>
+        Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+          ? Effect.failCause(exit.cause as Cause.Cause<never>)
+          : Effect.succeed(exit)
+      )
+    )
+
   const [shotExit, ariaExit, htmlExit] = yield* Effect.all(
     [
-      wantScreenshot
-        ? Effect.exit(targetPage.screenshot({ format: "png" }).pipe(Effect.timeoutOption(captureTimeout)))
-        : Effect.succeed(undefined),
-      wantAria
-        ? Effect.exit(targetFrame.ariaSnapshot().pipe(Effect.timeoutOption(captureTimeout)))
-        : Effect.succeed(undefined),
-      wantHtml
-        ? Effect.exit(targetFrame.content.pipe(Effect.timeoutOption(captureTimeout)))
-        : Effect.succeed(undefined)
+      wantScreenshot ? runCapture(targetPage.screenshot({ format: "png" })) : Effect.succeed(undefined),
+      wantAria ? runCapture(targetFrame.ariaSnapshot()) : Effect.succeed(undefined),
+      wantHtml ? runCapture(targetFrame.content) : Effect.succeed(undefined)
     ],
     { concurrency: "unbounded" }
   )
-
-  for (
-    const exit of [shotExit, ariaExit, htmlExit] as ReadonlyArray<Exit.Exit<unknown, unknown> | undefined>
-  ) {
-    if (exit !== undefined && Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
-      return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
-    }
-  }
 
   let screenshotPath: string | undefined = undefined
   if (shotExit !== undefined) {
@@ -813,7 +808,7 @@ const makePlayRuntime = Effect.fnUntraced(function*(
     getPageErrors: () => pageErrors.slice(),
     getConsoleErrors: () => consoleErrors.slice(),
     getFailedRequests: () => failedRequests.slice(),
-    isPageClosed: (page) => closedPages.has(page),
+    isPageClosed: (page) => closedPages.has(page) || (InternalDrivers.getPageDriverOption(page)?.isClosed?.() ?? false),
     enterPage: Effect.fnUntraced(function*(
       page: Page.Page,
       scope?: Scope.Scope | undefined
