@@ -5,8 +5,10 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type * as Fiber from "effect/Fiber"
+import * as Formatter from "effect/Formatter"
 import * as Inspectable from "effect/Inspectable"
 import type * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import type * as Scope from "effect/Scope"
 import type * as BrowserError from "../../BrowserError.ts"
 import * as Dialog from "../../Dialog.ts"
@@ -19,6 +21,140 @@ export const MatcherResolverSymbol = Symbol.for("kurogo/testing/Network/matcherR
 
 /** @internal */
 export const stableTestKey = (path: ReadonlyArray<string>): string => path.join("\0")
+
+/** @internal */
+export const MAX_ANNOTATIONS = 64
+
+/** @internal */
+export const MAX_ANNOTATION_KEY_LENGTH = 128
+
+/** @internal */
+export const MAX_ANNOTATION_VALUE_LENGTH = 512
+
+/** @internal */
+export const MAX_NOTES = 50
+
+/** @internal */
+export const MAX_NOTE_MESSAGE_LENGTH = 512
+
+/** @internal */
+export const MAX_PENDING_ATTACHMENTS = 20
+
+const hasControlChars = (value: string): boolean => {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+/** @internal */
+export const sanitizeControlChars = (value: string): string => {
+  if (!hasControlChars(value)) return value
+  let out = ""
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code === 0x0a) {
+      out += "\\n"
+    } else if (code === 0x0d) {
+      out += "\\r"
+    } else if (code === 0x09) {
+      out += "\\t"
+    } else if (code < 0x20 || code === 0x7f) {
+      out += `\\u${code.toString(16).padStart(4, "0")}`
+    } else {
+      out += value[i]
+    }
+  }
+  return out
+}
+
+/** @internal */
+export const truncateDiagnosticText = (text: string, maxLength: number): string =>
+  text.length > maxLength ? `${text.slice(0, Math.max(0, maxLength - 1))}…` : text
+
+/** @internal */
+export const normalizeAnnotationKey = (key: string): string | undefined => {
+  const trimmed = sanitizeControlChars(key.trim())
+  if (trimmed.length === 0) return undefined
+  return truncateDiagnosticText(trimmed, MAX_ANNOTATION_KEY_LENGTH)
+}
+
+/** @internal */
+export const sanitizeNoteMessage = (message: string): string =>
+  truncateDiagnosticText(sanitizeControlChars(message), MAX_NOTE_MESSAGE_LENGTH)
+
+/** @internal */
+export const formatDiagnosticValue = (value: unknown, maxLength: number = MAX_ANNOTATION_VALUE_LENGTH): string => {
+  if (Predicate.isString(value)) {
+    if (value.length === 0) return "\"\""
+    const raw = hasControlChars(value) || value.trim() !== value ? JSON.stringify(value) : value
+    return truncateDiagnosticText(raw, maxLength)
+  }
+  const formatted = Formatter.formatDiagnostic(value, {
+    maxDepth: 4,
+    maxValues: 40,
+    maxLength
+  })
+  return truncateDiagnosticText(sanitizeControlChars(formatted), maxLength)
+}
+
+/** @internal */
+export const toSafeRecord = <V>(
+  entries: Iterable<readonly [key: string, value: V]>
+): Record<string, V> => {
+  const out: Record<string, V> = {}
+  for (const [k, v] of entries) {
+    Object.defineProperty(out, k, {
+      value: v,
+      writable: true,
+      enumerable: true,
+      configurable: true
+    })
+  }
+  return out
+}
+
+/** @internal */
+export const writeFormattedAnnotations = (
+  target: Map<string, string>,
+  entries: ReadonlyArray<readonly [key: string, value: unknown]>,
+  onOverflow?: () => void
+): void => {
+  for (const [rawKey, value] of entries) {
+    const key = normalizeAnnotationKey(rawKey)
+    if (key === undefined) continue
+    if (!target.has(key) && target.size >= MAX_ANNOTATIONS) {
+      onOverflow?.()
+      continue
+    }
+    target.set(key, formatDiagnosticValue(value))
+  }
+}
+
+/** @internal */
+export const formatAttachmentPayload = (
+  data: unknown,
+  mediaType?: string | undefined
+): { readonly payload: Uint8Array | string; readonly mediaType: string } => {
+  if (data instanceof Uint8Array) {
+    return { payload: data.slice(), mediaType: mediaType ?? "application/octet-stream" }
+  }
+  if (Predicate.isString(data)) {
+    return { payload: data, mediaType: mediaType ?? "text/plain" }
+  }
+  try {
+    return {
+      payload: Formatter.formatJson(data, { space: 2 }),
+      mediaType: mediaType ?? "application/json"
+    }
+  } catch {
+    return {
+      payload: Formatter.format(data, { space: 2 }),
+      mediaType: mediaType ?? "text/plain"
+    }
+  }
+}
 
 const StepLabelRegistry = new WeakMap<object, string>()
 
@@ -180,10 +316,69 @@ export interface RunnerHooks {
   readonly trackPendingOp: (kind: "play-step", label: string, callSite: string) => number
   readonly settlePendingOp: (id: number) => void
   readonly recordCheck: (label: string) => void
+  readonly annotate: (entries: ReadonlyArray<readonly [key: string, value: unknown]>) => void
+  readonly withAnnotations: <A, E, R>(
+    entries: ReadonlyArray<readonly [key: string, value: unknown]>,
+    effect: Effect.Effect<A, E, R>
+  ) => Effect.Effect<A, E, R>
+  readonly commitActiveScope: () => void
+  readonly note: (message: string, data: unknown, hasData: boolean) => void
+  readonly attach: (name: string, data: unknown, mediaType: string | undefined) => void
   readonly onPlayFailure: (
     ctx: FailureHookContext,
     page: Page.Page
   ) => Effect.Effect<void>
+}
+
+const noopPlayStepHandle: ActivePlayStepHandle = {
+  setLabel: () => {},
+  finish: () => {},
+  cancel: () => {}
+}
+
+/**
+ * Lightweight {@link RunnerHooks} used during shared/test fixture builds so
+ * `Spec.annotate` and `Spec.withAnnotations` work inside `Fixture.global`,
+ * `Fixture.worker`, `Fixture.suite`, `Fixture.test`, `Spec.provideShared`, and
+ * `Spec.beforeAll`, propagating collected annotations into every dependent test.
+ *
+ * @internal
+ */
+export const makeFixtureAnnotationHooks = (target: Map<string, string>): RunnerHooks => {
+  const makeForMap = (current: Map<string, string>): RunnerHooks => ({
+    withStep: (_meta, effect) => effect,
+    beginPlayStep: () => noopPlayStepHandle,
+    onPlayStep: () => {},
+    trackPendingOp: () => 0,
+    settlePendingOp: () => {},
+    recordCheck: () => {},
+    annotate: (entries) => {
+      writeFormattedAnnotations(current, entries)
+    },
+    withAnnotations: (entries, effect) => {
+      const rawRecord = toSafeRecord(entries)
+      const scoped = new Map<string, string>()
+      writeFormattedAnnotations(scoped, entries)
+      const childHooks = makeForMap(scoped)
+      return Effect.provideService(Effect.annotateLogs(effect, rawRecord), RunnerHooksRef, childHooks).pipe(
+        Effect.tapCause((cause) => {
+          if (!Cause.hasInterruptsOnly(cause)) {
+            for (const [k, v] of scoped) {
+              if (current.has(k) || current.size < MAX_ANNOTATIONS) {
+                current.set(k, v)
+              }
+            }
+          }
+          return Effect.void
+        })
+      )
+    },
+    commitActiveScope: () => {},
+    note: () => {},
+    attach: () => {},
+    onPlayFailure: () => Effect.void
+  })
+  return makeForMap(target)
 }
 
 /** @internal */

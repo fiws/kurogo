@@ -29,6 +29,7 @@ import type * as Runner from "../Runner.ts"
 import type * as Ast from "./ast.ts"
 import * as Planner from "./planner.ts"
 import * as Protocol from "./protocol.ts"
+import * as Runtime from "./runtime.ts"
 import * as Scheduler from "./scheduler.ts"
 import * as Stores from "./stores.ts"
 import * as TerminalReporter from "./terminalReporter.ts"
@@ -679,10 +680,12 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       readonly descriptor: Scheduler.GlobalFixtureDescriptor
       readonly store: Stores.TierStore
       readonly baseCoordinatorServices: Context.Context<unknown>
+      readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
     }
     | {
       readonly _tag: "Setup"
       readonly fixtureScope: Scope.Closeable
+      readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
     }
     | {
       readonly _tag: "Rpc"
@@ -691,10 +694,12 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       readonly descriptor: Scheduler.GlobalFixtureDescriptor
       readonly store: Stores.TierStore
       readonly baseCoordinatorServices: Context.Context<unknown>
+      readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
     }
     | {
       readonly _tag: "Failed"
       readonly failure: Reporter.TestFailure
+      readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
     }
 
   interface CoordinatorGlobalEntry {
@@ -1000,11 +1005,18 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             }
 
             const depContext = Context.merge(ambientContext, upstreamContext)
+            const globalAnnotations = new Map<string, string>()
             const baseCoordinatorServices = Context.add(
-              Context.merge(platformContext as Context.Context<unknown>, depContext),
-              Fixture.WorkerInfo,
-              defaultCoordinatorWorkerInfo
+              Context.add(
+                Context.merge(platformContext as Context.Context<unknown>, depContext),
+                Fixture.WorkerInfo,
+                defaultCoordinatorWorkerInfo
+              ),
+              Runtime.RunnerHooksRef,
+              Runtime.makeFixtureAnnotationHooks(globalAnnotations)
             )
+            const getCollectedAnnotations = (): ReadonlyArray<readonly [string, string]> | undefined =>
+              globalAnnotations.size > 0 ? Array.from(globalAnnotations.entries()) : undefined
 
             const fixtureScope = Scope.forkUnsafe(store.scope, "sequential")
             const buildStartMs = liveClock.currentTimeMillisUnsafe()
@@ -1024,7 +1036,14 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 case "Setup":
                   return globalKind.effect.pipe(
                     Effect.provideContext(Context.add(baseCoordinatorServices, Scope.Scope, fixtureScope)),
-                    Effect.as({ _tag: "Setup" as const, fixtureScope })
+                    Effect.map(() => {
+                      const annotations = getCollectedAnnotations()
+                      return {
+                        _tag: "Setup" as const,
+                        fixtureScope,
+                        ...(annotations !== undefined ? { annotations } : {})
+                      }
+                    })
                   )
                 case "Value":
                   return Effect.gen(function*() {
@@ -1036,13 +1055,15 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                       Effect.provideContext(baseCoordinatorServices)
                     )
                     const wirePayload = encoded === undefined ? undefined : JSON.parse(JSON.stringify(encoded))
+                    const annotations = getCollectedAnnotations()
                     return {
                       _tag: "Value" as const,
                       wirePayload,
                       fixtureScope,
                       descriptor,
                       store,
-                      baseCoordinatorServices
+                      baseCoordinatorServices,
+                      ...(annotations !== undefined ? { annotations } : {})
                     }
                   })
                 case "Rpc":
@@ -1146,13 +1167,15 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                       Effect.forkIn(fixtureScope, { startImmediately: true })
                     )
 
+                    const annotations = getCollectedAnnotations()
                     return {
                       _tag: "Rpc" as const,
                       endpointKey,
                       fixtureScope,
                       descriptor,
                       store,
-                      baseCoordinatorServices
+                      baseCoordinatorServices,
+                      ...(annotations !== undefined ? { annotations } : {})
                     }
                   })
               }
@@ -1216,7 +1239,12 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 failure,
                 ...branchMeta
               })
-              return { _tag: "Failed" as const, failure }
+              const annotations = getCollectedAnnotations()
+              return {
+                _tag: "Failed" as const,
+                failure,
+                ...(annotations !== undefined ? { annotations } : {})
+              }
             }
 
             if (Exit.isFailure(buildExit)) {
@@ -1239,7 +1267,12 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 failure,
                 ...branchMeta
               })
-              return { _tag: "Failed" as const, failure }
+              const annotations = getCollectedAnnotations()
+              return {
+                _tag: "Failed" as const,
+                failure,
+                ...(annotations !== undefined ? { annotations } : {})
+              }
             }
 
             yield* emit({
@@ -1310,18 +1343,30 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
     const { built, entry } = exit.value
     switch (built._tag) {
       case "Value":
-        return { _tag: "Value", payload: built.wirePayload }
+        return {
+          _tag: "Value",
+          payload: built.wirePayload,
+          ...(built.annotations !== undefined ? { annotations: built.annotations } : {})
+        }
       case "Setup":
-        return { _tag: "Setup" }
+        return {
+          _tag: "Setup",
+          ...(built.annotations !== undefined ? { annotations: built.annotations } : {})
+        }
       case "Rpc":
-        return { _tag: "Rpc", endpointKey: built.endpointKey }
+        return {
+          _tag: "Rpc",
+          endpointKey: built.endpointKey,
+          ...(built.annotations !== undefined ? { annotations: built.annotations } : {})
+        }
       case "Failed": {
+        const failedAnns = built.annotations !== undefined ? { annotations: built.annotations } : {}
         if (!entry.firstFailureClaimed) {
           entry.firstFailureClaimed = true
-          return { _tag: "Failed", failure: built.failure, blocked: true }
+          return { _tag: "Failed", failure: built.failure, blocked: true, ...failedAnns }
         }
         if (built.failure._tag === "BlockedByFixture") {
-          return { _tag: "Failed", failure: built.failure, blocked: true }
+          return { _tag: "Failed", failure: built.failure, blocked: true, ...failedAnns }
         }
         const desc = indexed.globalFixturesByKey.get(fixtureKey)
         const fixtureId = desc?.fixture.id ?? fixtureKey
@@ -1333,7 +1378,8 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             fixtureId,
             message: `Blocked by failed global fixture "${fixtureId}": ${firstLineOf(built.failure.message)}`
           },
-          blocked: true
+          blocked: true,
+          ...failedAnns
         }
       }
     }

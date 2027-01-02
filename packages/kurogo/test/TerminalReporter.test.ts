@@ -954,4 +954,215 @@ describe("Reporter.terminal", () => {
         assert.isTrue(plain.errText.includes("suite › orphan blocked — db unavailable"))
       })
   )
+
+  it.effect(
+    "renders test context annotations and notes on failures and flaky retries (compact & verbose), and omits them on passing tests",
+    () =>
+      Effect.gen(function*() {
+        const passingWithCtx: Reporter.TestResult = {
+          id: "t-pass",
+          path: ["checkout", "ok"],
+          name: "checkout > ok",
+          tags: [],
+          site: "/repo/test/checkout.spec.ts:5:3",
+          status: "passed",
+          attempts: 1,
+          durationMs: 4,
+          assertionCount: 1,
+          annotations: { hiddenOnPass: "secret-pass-val" },
+          notes: [{ atMs: 1, message: "hidden pass note" }],
+          steps: [],
+          artifacts: []
+        }
+        const flakyWithCtx: Reporter.TestResult = {
+          id: "t-flaky",
+          path: ["checkout", "flaky"],
+          name: "checkout > flaky",
+          tags: [],
+          site: "/repo/test/checkout.spec.ts:10:3",
+          status: "passed",
+          flaky: true,
+          attempts: 2,
+          durationMs: 12,
+          assertionCount: 1,
+          priorFailures: [
+            {
+              attempt: 1,
+              durationMs: 5,
+              failure: {
+                _tag: "AssertionFailure",
+                phase: "execution",
+                operator: "Assert.fail",
+                expected: "",
+                actual: "transient",
+                message: "transient"
+              },
+              steps: [],
+              artifacts: [],
+              annotations: { userId: "123", tenant: "acme" }
+            }
+          ],
+          steps: [],
+          artifacts: []
+        }
+        const failedWithCtx: Reporter.TestResult = {
+          id: "t-fail",
+          path: ["checkout", "charges card"],
+          name: "checkout > charges card",
+          tags: [],
+          site: "/repo/test/checkout.spec.ts:20:3",
+          status: "failed",
+          attempts: 1,
+          durationMs: 18,
+          assertionCount: 1,
+          failure: {
+            _tag: "AssertionFailure",
+            phase: "execution",
+            operator: "Assert.strictEquals",
+            expected: "200",
+            actual: "402",
+            message: "expected 200"
+          },
+          annotations: { userId: "123", orderId: "ord_42" },
+          notes: [
+            { atMs: 4, message: "seeded cart", data: "{\"items\":3}" },
+            { atMs: 11, message: "submitted payment" }
+          ],
+          steps: [],
+          artifacts: []
+        }
+
+        const events: ReadonlyArray<Reporter.RunnerEvent> = [
+          { _tag: "RunStarted", totalTests: 3 },
+          { _tag: "TestFinished", result: passingWithCtx },
+          { _tag: "TestFinished", result: flakyWithCtx },
+          { _tag: "TestFinished", result: failedWithCtx },
+          {
+            _tag: "RunFinished",
+            report: {
+              passed: 2,
+              flaky: 1,
+              failed: 1,
+              skipped: 0,
+              blocked: 0,
+              total: 3,
+              durationMs: 34,
+              preRunFailures: [],
+              teardownFailures: [],
+              results: [passingWithCtx, flakyWithCtx, failedWithCtx]
+            }
+          }
+        ]
+
+        const compactPlain = yield* runEvents(events, { color: false, cwd: "/repo" })
+        const compactColored = yield* runEvents(events, { color: true, cwd: "/repo" })
+        assert.strictEqual(stripAnsi(compactColored.logText), compactPlain.logText)
+        assert.strictEqual(stripAnsi(compactColored.errText), compactPlain.errText)
+
+        // Passing test's context/notes are NOT printed
+        assert.isFalse(compactPlain.logText.includes("hiddenOnPass"))
+        assert.isFalse(compactPlain.logText.includes("hidden pass note"))
+        assert.isFalse(compactPlain.errText.includes("hiddenOnPass"))
+
+        // Flaky prior attempt includes inline annotations
+        assert.isTrue(compactPlain.logText.includes("[userId=123, tenant=acme]"))
+
+        // Compact failure prints context and notes
+        assert.isTrue(compactPlain.errText.includes("context:"))
+        assert.isTrue(compactPlain.errText.includes("userId: 123"))
+        assert.isTrue(compactPlain.errText.includes("orderId: ord_42"))
+        assert.isTrue(compactPlain.errText.includes("notes:"))
+        assert.isTrue(compactPlain.errText.includes("+4ms seeded cart  {\"items\":3}"))
+        assert.isTrue(compactPlain.errText.includes("+11ms submitted payment"))
+
+        // Verbose failure box renders boxed context and notes sections with ANSI strip parity
+        const verbosePlain = yield* runEvents(events, { color: false, cwd: "/repo", verbosity: "verbose" })
+        const verboseColored = yield* runEvents(events, { color: true, cwd: "/repo", verbosity: "verbose" })
+        assert.strictEqual(stripAnsi(verboseColored.errText), verbosePlain.errText)
+        assert.isTrue(verbosePlain.errText.includes("├─ context"))
+        assert.isTrue(verbosePlain.errText.includes("userId:"))
+        assert.isTrue(verbosePlain.errText.includes("123"))
+        assert.isTrue(verbosePlain.errText.includes("├─ notes"))
+        assert.isTrue(verbosePlain.errText.includes("+4ms seeded cart"))
+      })
+  )
+
+  it.effect(
+    "preserves box borders, ANSI strip parity, and failed prior-attempt context with multiline/ANSI values",
+    () =>
+      Effect.gen(function*() {
+        const failedRes: Reporter.TestResult = {
+          id: "t-ansi",
+          path: ["ctx", "sanitized"],
+          name: "ctx > sanitized",
+          tags: [],
+          site: "/repo/test/ctx.spec.ts:8:3",
+          status: "failed",
+          attempts: 2,
+          durationMs: 14,
+          assertionCount: 1,
+          failure: {
+            _tag: "AssertionFailure",
+            phase: "execution",
+            operator: "Assert.fail",
+            expected: "",
+            actual: "boom",
+            message: "boom"
+          },
+          priorFailures: [
+            {
+              attempt: 1,
+              durationMs: 6,
+              failure: {
+                _tag: "AssertionFailure",
+                phase: "execution",
+                operator: "Assert.fail",
+                expected: "",
+                actual: "first fail",
+                message: "first fail"
+              },
+              steps: [],
+              artifacts: [],
+              annotations: { attemptSeed: "seed-1" }
+            }
+          ],
+          annotations: { err: "Error: line1\\nline2", keyEsc: "val\\u001b[31mred" },
+          notes: [{ atMs: 3, message: "note1\\nnote2", data: "Error: a\\nb" }],
+          steps: [],
+          artifacts: []
+        }
+
+        const events: ReadonlyArray<Reporter.RunnerEvent> = [
+          { _tag: "RunStarted", totalTests: 1 },
+          { _tag: "TestFinished", result: failedRes },
+          {
+            _tag: "RunFinished",
+            report: {
+              passed: 0,
+              flaky: 0,
+              failed: 1,
+              skipped: 0,
+              blocked: 0,
+              total: 1,
+              durationMs: 14,
+              preRunFailures: [],
+              teardownFailures: [],
+              results: [failedRes]
+            }
+          }
+        ]
+
+        const compactPlain = yield* runEvents(events, { color: false, cwd: "/repo" })
+        const compactColored = yield* runEvents(events, { color: true, cwd: "/repo" })
+        assert.strictEqual(stripAnsi(compactColored.errText), compactPlain.errText)
+        assert.isTrue(compactPlain.errText.includes("[attemptSeed=seed-1]"))
+
+        const verbosePlain = yield* runEvents(events, { color: false, cwd: "/repo", verbosity: "verbose" })
+        const verboseColored = yield* runEvents(events, { color: true, cwd: "/repo", verbosity: "verbose" })
+        assert.strictEqual(stripAnsi(verboseColored.errText), verbosePlain.errText)
+        assert.isTrue(verbosePlain.errText.includes("[attemptSeed=seed-1]"))
+        assert.isTrue(verbosePlain.errText.includes("│  err:"))
+        assert.isTrue(verbosePlain.errText.includes("│  +3ms note1\\nnote2"))
+      })
+  )
 })

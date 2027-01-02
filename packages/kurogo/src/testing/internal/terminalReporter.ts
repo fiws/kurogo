@@ -1028,6 +1028,25 @@ const renderFailureBox = (
     }
   }
 
+  const annotationEntries = r.annotations !== undefined ? Object.entries(r.annotations) : []
+  if (annotationEntries.length > 0) {
+    out.push(border)
+    out.push(tee("context"))
+    const maxKeyLen = Math.min(24, Math.max(...annotationEntries.map(([k]) => visLen(k))))
+    for (const [k, v] of annotationEntries) {
+      out.push(`${border}  ${c.dim(padRightVis(`${k}:`, maxKeyLen + 1))} ${v}`)
+    }
+  }
+
+  if (r.notes !== undefined && r.notes.length > 0) {
+    out.push(border)
+    out.push(tee("notes"))
+    for (const note of r.notes) {
+      const dataPart = note.data !== undefined ? `  ${c.dim(note.data)}` : ""
+      out.push(`${border}  ${c.dim(`+${fmtMs(note.atMs)}`)} ${note.message}${dataPart}`)
+    }
+  }
+
   if (r.steps.length > 0) {
     const flat: Array<FlatStep> = []
     flattenSteps(r.steps, 0, flat)
@@ -1061,8 +1080,11 @@ const renderFailureBox = (
     out.push(tee("prior attempts"))
     for (const pf of r.priorFailures) {
       const msg = firstLineOf(pf.failure.message) || pf.failure._tag
+      const ctx = formatInlineAnnotations(pf.annotations)
       out.push(
-        `${border}  ${c.dim(`#${pf.attempt}`)} ${c.dim(`(${fmtMs(pf.durationMs)})`)} ${c.red(pf.failure._tag)}  ${msg}`
+        `${border}  ${c.dim(`#${pf.attempt}`)} ${c.dim(`(${fmtMs(pf.durationMs)})`)} ${c.red(pf.failure._tag)}  ${msg}${
+          ctx.length > 0 ? c.dim(ctx) : ""
+        }`
       )
     }
   }
@@ -1386,6 +1408,22 @@ const renderCompactFailure = (
     }
   }
 
+  const annotationEntries = r.annotations !== undefined ? Object.entries(r.annotations) : []
+  if (annotationEntries.length > 0) {
+    out.push(`  ${c.dim("context:")}`)
+    for (const [k, v] of annotationEntries) {
+      out.push(`    ${c.dim(`${k}:`)} ${v}`)
+    }
+  }
+
+  if (r.notes !== undefined && r.notes.length > 0) {
+    out.push(`  ${c.dim("notes:")}`)
+    for (const note of r.notes) {
+      const dataPart = note.data !== undefined ? `  ${c.dim(note.data)}` : ""
+      out.push(`    ${c.dim(`+${fmtMs(note.atMs)}`)} ${note.message}${dataPart}`)
+    }
+  }
+
   if (r.steps.length > 0) {
     const flat: Array<FlatStep> = []
     flattenSteps(r.steps, 0, flat)
@@ -1417,7 +1455,12 @@ const renderCompactFailure = (
     out.push(`  ${c.dim("prior attempts:")}`)
     for (const pf of r.priorFailures) {
       const msg = firstLineOf(pf.failure.message) || pf.failure._tag
-      out.push(`    ${c.dim(`#${pf.attempt} (${fmtMs(pf.durationMs)})`)} ${c.red(pf.failure._tag)}: ${msg}`)
+      const ctx = formatInlineAnnotations(pf.annotations)
+      out.push(
+        `    ${c.dim(`#${pf.attempt} (${fmtMs(pf.durationMs)})`)} ${c.red(pf.failure._tag)}: ${msg}${
+          ctx.length > 0 ? c.dim(ctx) : ""
+        }`
+      )
     }
   }
 
@@ -1451,10 +1494,20 @@ const pushCompactSection = <T>(
   out.push("")
 }
 
+const formatInlineAnnotations = (annotations: Readonly<Record<string, string>> | undefined): string => {
+  if (annotations === undefined) return ""
+  const entries = Object.entries(annotations)
+  if (entries.length === 0) return ""
+  const shown = entries.slice(0, 4).map(([k, v]) => `${k}=${v}`)
+  const more = entries.length > 4 ? `, +${entries.length - 4} more` : ""
+  return ` [${shown.join(", ")}${more}]`
+}
+
 const renderCompactPriorFailures = (c: Palette, r: Reporter.TestResult, out: Array<string>): void => {
   for (const pf of r.priorFailures ?? []) {
     const rawMsg = firstLineOf(pf.failure.message) || pf.failure._tag
-    out.push(`    ${c.dim(`#${pf.attempt} failed (${fmtMs(pf.durationMs)}): ${rawMsg}`)}`)
+    const ctx = formatInlineAnnotations(pf.annotations)
+    out.push(`    ${c.dim(`#${pf.attempt} failed (${fmtMs(pf.durationMs)}): ${rawMsg}${ctx}`)}`)
   }
 }
 

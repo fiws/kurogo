@@ -10,6 +10,7 @@ import * as Fiber from "effect/Fiber"
 import type * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
+import * as References from "effect/References"
 import * as Scope from "effect/Scope"
 import type * as Supervisor from "effect/Supervisor"
 import * as EffectAssert from "effect/testing/Assert"
@@ -49,6 +50,8 @@ export interface AttemptOutcome {
   readonly failure?: Reporter.TestFailure | undefined
   readonly steps: Array<Reporter.StepNode>
   readonly artifacts: Array<Reporter.ArtifactRef>
+  readonly annotations?: Readonly<Record<string, string>> | undefined
+  readonly notes?: ReadonlyArray<Reporter.TestNote> | undefined
   readonly assertionCount: number
 }
 
@@ -68,6 +71,14 @@ export interface ExecuteAttemptParams {
   readonly onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
 }
 
+const appendDedupSuffix = (name: string, index: number): string => {
+  const dot = name.lastIndexOf(".")
+  if (dot > 0 && dot < name.length - 1) {
+    return `${name.slice(0, dot)}-${index}${name.slice(dot)}`
+  }
+  return `${name}-${index}`
+}
+
 const makeWriteArtifact = (
   fsOption: Option.Option<FileSystem.FileSystem>,
   artifactsRoot: string | undefined,
@@ -75,12 +86,35 @@ const makeWriteArtifact = (
   attemptNumber: number,
   artifacts: Array<Reporter.ArtifactRef>,
   onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
-) =>
-  Effect.fnUntraced(function*(
+) => {
+  const usedDiskNames = new Set<string>()
+  const usedRefNames = new Set<string>()
+
+  const allocateArtifactNames = (
+    rawName: string
+  ): { readonly refName: string; readonly diskName: string } => {
+    const trimmed = rawName.trim()
+    const baseRef = trimmed.length > 0 ? trimmed : "attachment"
+    const baseDisk = sanitizePathSegment(baseRef)
+    let refName = baseRef
+    let diskName = baseDisk
+    let suffix = 2
+    while (usedDiskNames.has(diskName) || usedRefNames.has(refName)) {
+      refName = appendDedupSuffix(baseRef, suffix)
+      diskName = sanitizePathSegment(appendDedupSuffix(baseDisk, suffix))
+      suffix += 1
+    }
+    usedDiskNames.add(diskName)
+    usedRefNames.add(refName)
+    return { refName, diskName }
+  }
+
+  return Effect.fnUntraced(function*(
     name: string,
     mediaType: string,
     data: Uint8Array | string
   ): Effect.fn.Return<void> {
+    const { diskName, refName } = allocateArtifactNames(name)
     const bytes = Predicate.isString(data) ? textEncoder.encode(data) : data
     let writtenPath: string | undefined = undefined
     if (artifactsRoot !== undefined && Option.isSome(fsOption)) {
@@ -91,7 +125,7 @@ const makeWriteArtifact = (
         sanitizePathSegment(planned.id),
         `attempt-${attemptNumber}`
       )
-      const filePath = joinFsPath(dir, sanitizePathSegment(name))
+      const filePath = joinFsPath(dir, diskName)
       const mkExit = yield* Effect.exit(fs.makeDirectory(dir, { recursive: true }))
       if (Exit.isFailure(mkExit)) {
         if (Cause.hasInterruptsOnly(mkExit.cause)) {
@@ -111,7 +145,7 @@ const makeWriteArtifact = (
       }
     }
     const ref: Reporter.ArtifactRef = {
-      name,
+      name: refName,
       mediaType,
       ...(writtenPath !== undefined ? { path: writtenPath } : {}),
       bytes: bytes.byteLength
@@ -128,11 +162,12 @@ const makeWriteArtifact = (
       ).pipe(
         Effect.catchCauseIf(
           (cause) => !Cause.hasInterruptsOnly(cause),
-          (cause) => Effect.logWarning(`Reporter onArtifact hook failed for "${name}"`, cause)
+          (cause) => Effect.logWarning(`Reporter onArtifact hook failed for "${refName}"`, cause)
         )
       )
     }
   })
+}
 
 const collectServerLogs = Effect.fnUntraced(function*(
   appServers: ReadonlyArray<AppServer.AppServer["Service"]>
@@ -218,10 +253,93 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
   yield* writeArtifact(`${prefix}-diagnostics.json`, "application/json", JSON.stringify(payload, null, 2))
 })
 
+interface AnnotationScope {
+  readonly parent: AnnotationScope | undefined
+  readonly entries: Map<string, string>
+  overflowCount: number
+  finished: boolean
+}
+
+interface PendingAttachment {
+  readonly name: string
+  readonly mediaType: string
+  readonly data: Uint8Array | string
+}
+
+interface FailureContextSnapshot {
+  readonly scope: AnnotationScope | undefined
+  readonly entries: Map<string, string>
+  readonly overflowCount: number
+  readonly logAnnotations: Map<string, string>
+}
+
+interface ContextBucket {
+  readonly baseAnnotations: Map<string, string>
+  baseOverflowCount: number
+  readonly capturedLogAnnotations: Map<string, string>
+  readonly notes: Array<Reporter.TestNote>
+  readonly pendingAttachments: Array<PendingAttachment>
+  readonly inFlightScopes: Set<AnnotationScope>
+  failureSnapshot: FailureContextSnapshot | undefined
+}
+
+const makeContextBucket = (): ContextBucket => ({
+  baseAnnotations: new Map(),
+  baseOverflowCount: 0,
+  capturedLogAnnotations: new Map(),
+  notes: [],
+  pendingAttachments: [],
+  inFlightScopes: new Set(),
+  failureSnapshot: undefined
+})
+
+const isScopeDescendant = (
+  candidate: AnnotationScope | undefined,
+  ancestor: AnnotationScope
+): boolean => {
+  let cursor = candidate
+  while (cursor !== undefined) {
+    if (cursor === ancestor) return true
+    cursor = cursor.parent
+  }
+  return false
+}
+
+const flattenAnnotationChain = (
+  scope: AnnotationScope
+): { readonly entries: Map<string, string>; readonly overflowCount: number } => {
+  const chain: Array<AnnotationScope> = []
+  let cursor: AnnotationScope | undefined = scope
+  while (cursor !== undefined) {
+    chain.push(cursor)
+    cursor = cursor.parent
+  }
+  const entries = new Map<string, string>()
+  let overflowCount = 0
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const item = chain[i]!
+    overflowCount += item.overflowCount
+    for (const [k, v] of item.entries) {
+      if (entries.has(k) || entries.size < Runtime.MAX_ANNOTATIONS) {
+        entries.set(k, v)
+      } else {
+        overflowCount += 1
+      }
+    }
+  }
+  return { entries, overflowCount }
+}
+
 const runPropertyBody = Effect.fnUntraced(function*(
   planned: Planner.PlannedTest,
   cliSeed: number | undefined,
-  cliReplay: string | undefined
+  cliReplay: string | undefined,
+  createIterationContext: () => {
+    readonly bucket: ContextBucket
+    readonly hooks: Runtime.RunnerHooks
+  },
+  onActiveIteration: (bucket: ContextBucket | undefined) => void,
+  onFalsifiedIteration: (bucket: ContextBucket) => void
 ): Effect.fn.Return<void, unknown, unknown> {
   const compiled = (planned.propInputs ?? []).map(compileArbitraryInput)
   const combined = Arbitrary.all(compiled)
@@ -240,21 +358,51 @@ const runPropertyBody = Effect.fnUntraced(function*(
     ...(replay !== undefined ? { replay } : {})
   }
 
+  let lastFailingBucket: ContextBucket | undefined = undefined
+
   const result = yield* Arbitrary.checkEffect(
     combined,
     (values) =>
-      Effect.scoped(Effect.suspend(() => planned.propRun!(values))).pipe(
-        Effect.catchDefect((defect) =>
-          defect instanceof EffectAssert.AssertionError
-            ? Effect.fail(defect)
-            : Effect.die(defect)
-        ),
-        Effect.as(true)
-      ),
+      Effect.suspend(() => {
+        const iter = createIterationContext()
+        onActiveIteration(iter.bucket)
+        return Effect.scoped(
+          Effect.suspend(() => planned.propRun!(values)).pipe(
+            Effect.onExit(() =>
+              Effect.withFiber<void>((fiber) => {
+                const logAnns = fiber.getRef(References.CurrentLogAnnotations)
+                const entries = Object.entries(logAnns)
+                if (entries.length > 0) {
+                  Runtime.writeFormattedAnnotations(iter.bucket.capturedLogAnnotations, entries)
+                }
+                return Effect.void
+              })
+            )
+          )
+        ).pipe(
+          Effect.provideService(Runtime.RunnerHooksRef, iter.hooks),
+          Effect.catchDefect((defect) =>
+            defect instanceof EffectAssert.AssertionError
+              ? Effect.fail(defect)
+              : Effect.die(defect)
+          ),
+          Effect.tapCause((cause) => {
+            if (!Cause.hasInterruptsOnly(cause)) {
+              lastFailingBucket = iter.bucket
+            }
+            return Effect.void
+          }),
+          Effect.ensuring(Effect.sync(() => onActiveIteration(undefined))),
+          Effect.as(true)
+        )
+      }),
     checkOptions
   )
 
   if (result._tag === "Falsified") {
+    if (lastFailingBucket !== undefined) {
+      onFalsifiedIteration(lastFailingBucket)
+    }
     return yield* new Classify.PropertyFalsifiedError({
       runs: result.runs,
       shrinks: result.shrinks,
@@ -298,8 +446,124 @@ export const executeAttempt = Effect.fnUntraced(function*(
   } = params
   const liveClock = baseBuildEnv.liveClock
 
+  const attemptStartMs = liveClock.currentTimeMillisUnsafe()
   const rootSteps: Array<Reporter.StepNode> = []
   const artifacts: Array<Reporter.ArtifactRef> = []
+  const fixtureAnnotations = new Map<string, string>()
+  const appliedFixtureAnnotationKeys = new Set<string>()
+  let fixtureOverflowCount = 0
+  const attemptCtx = makeContextBucket()
+
+  const captureLogAnnotationsRecord = (
+    target: Map<string, string>,
+    record: Readonly<Record<string, unknown>>
+  ): void => {
+    const entries = Object.entries(record)
+    if (entries.length === 0) return
+    Runtime.writeFormattedAnnotations(target, entries)
+  }
+
+  const captureInFlightAnnotationScopes = (ctx: ContextBucket): void => {
+    if (ctx.inFlightScopes.size === 0) return
+    const merged = new Map<string, string>()
+    let overflowCount = 0
+    for (const scope of ctx.inFlightScopes) {
+      if (scope.finished) continue
+      const flat = flattenAnnotationChain(scope)
+      overflowCount += flat.overflowCount
+      for (const [k, v] of flat.entries) {
+        if (merged.has(k) || merged.size < Runtime.MAX_ANNOTATIONS) {
+          merged.set(k, v)
+        } else {
+          overflowCount += 1
+        }
+      }
+    }
+    if (merged.size > 0 || overflowCount > 0) {
+      ctx.failureSnapshot = {
+        scope: undefined,
+        entries: merged,
+        overflowCount,
+        logAnnotations: new Map()
+      }
+    }
+  }
+
+  const commitPropertyBucket = (iter: ContextBucket): void => {
+    attemptCtx.baseOverflowCount += iter.baseOverflowCount
+    for (const [k, v] of iter.capturedLogAnnotations) {
+      if (
+        attemptCtx.capturedLogAnnotations.has(k) || attemptCtx.capturedLogAnnotations.size < Runtime.MAX_ANNOTATIONS
+      ) {
+        attemptCtx.capturedLogAnnotations.set(k, v)
+      }
+    }
+    for (const [k, v] of iter.baseAnnotations) {
+      if (attemptCtx.baseAnnotations.has(k) || attemptCtx.baseAnnotations.size < Runtime.MAX_ANNOTATIONS) {
+        attemptCtx.baseAnnotations.set(k, v)
+      } else {
+        attemptCtx.baseOverflowCount += 1
+      }
+    }
+    if (iter.failureSnapshot !== undefined) {
+      attemptCtx.failureSnapshot = iter.failureSnapshot
+    }
+    for (const note of iter.notes) {
+      attemptCtx.notes.push(note)
+      if (attemptCtx.notes.length > Runtime.MAX_NOTES) {
+        attemptCtx.notes.shift()
+      }
+    }
+    for (const att of iter.pendingAttachments) {
+      if (attemptCtx.pendingAttachments.length >= Runtime.MAX_PENDING_ATTACHMENTS) break
+      attemptCtx.pendingAttachments.push(att)
+    }
+  }
+
+  const buildFinalAnnotations = (failed: boolean): Readonly<Record<string, string>> | undefined => {
+    const merged = new Map<string, string>()
+    let extraOverflow = fixtureOverflowCount + attemptCtx.baseOverflowCount
+    const mergeMap = (src: ReadonlyMap<string, string>): void => {
+      for (const [k, v] of src) {
+        if (merged.has(k) || merged.size < Runtime.MAX_ANNOTATIONS) {
+          merged.set(k, v)
+        } else {
+          extraOverflow += 1
+        }
+      }
+    }
+    mergeMap(fixtureAnnotations)
+    mergeMap(attemptCtx.capturedLogAnnotations)
+    if (failed && attemptCtx.failureSnapshot !== undefined) {
+      mergeMap(attemptCtx.failureSnapshot.logAnnotations)
+    }
+    mergeMap(attemptCtx.baseAnnotations)
+    if (failed) {
+      if (attemptCtx.failureSnapshot !== undefined) {
+        extraOverflow += attemptCtx.failureSnapshot.overflowCount
+        mergeMap(attemptCtx.failureSnapshot.entries)
+      } else if (attemptCtx.inFlightScopes.size > 0) {
+        for (const scope of attemptCtx.inFlightScopes) {
+          if (scope.finished) continue
+          const flat = flattenAnnotationChain(scope)
+          extraOverflow += flat.overflowCount
+          mergeMap(flat.entries)
+        }
+      }
+    }
+    if (merged.size === 0) return undefined
+    const out = Runtime.toSafeRecord(merged)
+    if (extraOverflow > 0) {
+      Object.defineProperty(out, "…", {
+        value: `${extraOverflow} more annotation${extraOverflow === 1 ? "" : "s"} omitted`,
+        writable: true,
+        enumerable: true,
+        configurable: true
+      })
+    }
+    return out
+  }
+
   let assertionCount = 0
   let nextOpId = 0
   const pendingOps = new Map<
@@ -376,6 +640,14 @@ export const executeAttempt = Effect.fnUntraced(function*(
   }
 
   const writeArtifact = makeWriteArtifact(fsOption, artifactsRoot, planned, attemptNumber, artifacts, onArtifact)
+  const flushPendingAttachments = Effect.fnUntraced(function*(failed: boolean) {
+    if (attemptCtx.pendingAttachments.length === 0) return
+    if (failed ? !shouldCaptureOnFailure() : planned.config.artifacts !== "always") return
+    const items = attemptCtx.pendingAttachments.splice(0)
+    for (const item of items) {
+      yield* writeArtifact(item.name, item.mediaType, item.data)
+    }
+  })
   const probeBudgetMs = Math.min(DIAGNOSTIC_PROBE_MAX_MS, Math.max(250, Math.floor(teardownMs / 3)))
   let diagnosticsCaptured = false
   let abortedActiveSteps: ReadonlyArray<string> | undefined = undefined
@@ -387,9 +659,41 @@ export const executeAttempt = Effect.fnUntraced(function*(
       (policy === "on-retry" && attemptNumber > 1)
   }
 
-  // Fiber-local scoped RunnerHooks: every concurrent `Spec.step` receives its own
-  // bucket via `Effect.provideService(RunnerHooksRef, ...)` with zero shared mutable stack.
-  const makeScopedHooks = (bucket: Array<Reporter.StepNode>): Runtime.RunnerHooks => {
+  // Fiber-local scoped RunnerHooks: every concurrent `Spec.step` and `Spec.withAnnotations`
+  // receives its own bucket / annotation overlay via `Effect.provideService(RunnerHooksRef, ...)`
+  // with zero shared mutable stack.
+  const makeScopedHooks = (
+    bucket: Array<Reporter.StepNode>,
+    ctxBucket: ContextBucket,
+    annotationScope?: AnnotationScope | undefined
+  ): Runtime.RunnerHooks => {
+    const recordFailureSnapshot = (
+      scope: AnnotationScope | undefined,
+      logRecord: Readonly<Record<string, unknown>>
+    ): void => {
+      if (
+        scope !== undefined &&
+        ctxBucket.failureSnapshot !== undefined &&
+        isScopeDescendant(ctxBucket.failureSnapshot.scope, scope)
+      ) {
+        return
+      }
+      const flat = scope !== undefined
+        ? flattenAnnotationChain(scope)
+        : { entries: new Map<string, string>(), overflowCount: 0 }
+      const logAnns = new Map<string, string>()
+      captureLogAnnotationsRecord(logAnns, logRecord)
+      if (flat.entries.size === 0 && flat.overflowCount === 0 && logAnns.size === 0) {
+        return
+      }
+      ctxBucket.failureSnapshot = {
+        scope,
+        entries: flat.entries,
+        overflowCount: flat.overflowCount,
+        logAnnotations: logAnns
+      }
+    }
+
     const hooks: Runtime.RunnerHooks = {
       withStep: <A, E, R>(
         meta: { readonly kind: Runtime.RunnerStepKind; readonly label: string; readonly callSite?: string | undefined },
@@ -398,7 +702,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         Effect.uninterruptibleMask((restore) =>
           Effect.suspend(() => {
             const children: Array<Reporter.StepNode> = []
-            const childHooks = makeScopedHooks(children)
+            const childHooks = makeScopedHooks(children, ctxBucket, annotationScope)
             const entry: InFlightStep = {
               kind: meta.kind,
               label: meta.label,
@@ -411,8 +715,11 @@ export const executeAttempt = Effect.fnUntraced(function*(
             inFlightSteps.add(entry)
             return Effect.provideService(restore(effect), Runtime.RunnerHooksRef, childHooks).pipe(
               Effect.onExit((exit) =>
-                Effect.sync(() => {
-                  if (entry.finished) return
+                Effect.withFiber<void>((fiber) => {
+                  if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
+                    recordFailureSnapshot(annotationScope, fiber.getRef(References.CurrentLogAnnotations))
+                  }
+                  if (entry.finished) return Effect.void
                   entry.finished = true
                   inFlightSteps.delete(entry)
                   const durationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - entry.startMs)
@@ -429,6 +736,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
                     ...(entry.callSite !== undefined ? { callSite: entry.callSite } : {}),
                     children
                   })
+                  return Effect.void
                 })
               )
             )
@@ -496,10 +804,97 @@ export const executeAttempt = Effect.fnUntraced(function*(
       recordCheck: () => {
         assertionCount += 1
       },
+      annotate: (entries) => {
+        if (annotationScope !== undefined) {
+          Runtime.writeFormattedAnnotations(annotationScope.entries, entries, () => {
+            annotationScope.overflowCount += 1
+          })
+        } else {
+          Runtime.writeFormattedAnnotations(ctxBucket.baseAnnotations, entries, () => {
+            ctxBucket.baseOverflowCount += 1
+          })
+        }
+      },
+      withAnnotations: <A, E, R>(
+        entries: ReadonlyArray<readonly [key: string, value: unknown]>,
+        effect: Effect.Effect<A, E, R>
+      ): Effect.Effect<A, E, R> =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.suspend(() => {
+            const childScope: AnnotationScope = {
+              parent: annotationScope,
+              entries: new Map(),
+              overflowCount: 0,
+              finished: false
+            }
+            Runtime.writeFormattedAnnotations(childScope.entries, entries, () => {
+              childScope.overflowCount += 1
+            })
+            const rawRecord = Runtime.toSafeRecord(entries)
+            const childHooks = makeScopedHooks(bucket, ctxBucket, childScope)
+            ctxBucket.inFlightScopes.add(childScope)
+            return Effect.provideService(
+              Effect.annotateLogs(restore(effect), rawRecord),
+              Runtime.RunnerHooksRef,
+              childHooks
+            ).pipe(
+              Effect.onExit((exit) =>
+                Effect.withFiber<void>((fiber) => {
+                  childScope.finished = true
+                  ctxBucket.inFlightScopes.delete(childScope)
+                  if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
+                    recordFailureSnapshot(childScope, fiber.getRef(References.CurrentLogAnnotations))
+                  }
+                  return Effect.void
+                })
+              )
+            )
+          })
+        ),
+      commitActiveScope: () => {
+        if (annotationScope === undefined) return
+        const flat = flattenAnnotationChain(annotationScope)
+        ctxBucket.baseOverflowCount += flat.overflowCount
+        for (const [k, v] of flat.entries) {
+          if (ctxBucket.baseAnnotations.has(k) || ctxBucket.baseAnnotations.size < Runtime.MAX_ANNOTATIONS) {
+            ctxBucket.baseAnnotations.set(k, v)
+          } else {
+            ctxBucket.baseOverflowCount += 1
+          }
+        }
+      },
+      note: (message, data, hasData) => {
+        const sanitized = Runtime.sanitizeNoteMessage(message)
+        const formattedData = hasData ? Runtime.formatDiagnosticValue(data) : undefined
+        const entry: Reporter.TestNote = {
+          atMs: Math.max(0, liveClock.currentTimeMillisUnsafe() - attemptStartMs),
+          message: sanitized,
+          ...(formattedData !== undefined ? { data: formattedData } : {})
+        }
+        ctxBucket.notes.push(entry)
+        if (ctxBucket.notes.length > Runtime.MAX_NOTES) {
+          ctxBucket.notes.shift()
+        }
+      },
+      attach: (name, data, mediaType) => {
+        if (
+          planned.config.artifacts === "off" ||
+          ctxBucket.pendingAttachments.length >= Runtime.MAX_PENDING_ATTACHMENTS
+        ) {
+          return
+        }
+        const formatted = Runtime.formatAttachmentPayload(data, mediaType)
+        ctxBucket.pendingAttachments.push({
+          name,
+          mediaType: formatted.mediaType,
+          data: formatted.payload
+        })
+      },
       onPlayFailure: Effect.fnUntraced(function*(ctx, page: Page.Page) {
         if (!shouldCaptureOnFailure() || diagnosticsCaptured) return
         diagnosticsCaptured = true
         const activeSteps = collectActiveStepLabels() ?? abortedActiveSteps
+        const currentAnnotations = buildFinalAnnotations(true)
         yield* capturePageDiagnostics(
           page,
           "failure",
@@ -507,6 +902,8 @@ export const executeAttempt = Effect.fnUntraced(function*(
             stepIndex: ctx.stepIndex,
             stepLabel: ctx.stepLabel,
             ...(activeSteps !== undefined && activeSteps.length > 0 ? { activeSteps } : {}),
+            ...(currentAnnotations !== undefined ? { annotations: currentAnnotations } : {}),
+            ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {}),
             transcript: ctx.transcript,
             pendingRequests: ctx.pendingRequests,
             pageErrors: ctx.pageErrors,
@@ -522,7 +919,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     return hooks
   }
 
-  const rootHooks = makeScopedHooks(rootSteps)
+  const rootHooks = makeScopedHooks(rootSteps, attemptCtx)
   const attemptHooksContext = Context.make(Runtime.RunnerHooksRef, rootHooks) as Context.Context<never>
   const bodyScope = Scope.makeUnsafe()
 
@@ -599,6 +996,19 @@ export const executeAttempt = Effect.fnUntraced(function*(
         break
       }
       const res = buildRace.result
+      if (res.annotations !== undefined) {
+        for (const group of res.annotations) {
+          if (appliedFixtureAnnotationKeys.has(group.key)) continue
+          appliedFixtureAnnotationKeys.add(group.key)
+          for (const [k, v] of group.entries) {
+            if (fixtureAnnotations.has(k) || fixtureAnnotations.size < Runtime.MAX_ANNOTATIONS) {
+              fixtureAnnotations.set(k, v)
+            } else {
+              fixtureOverflowCount += 1
+            }
+          }
+        }
+      }
       if (res.failure !== undefined) {
         buildFailure = res.failure
         isBlocked = res.blocked === true
@@ -623,6 +1033,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       const attemptTd = yield* closeAttemptScopeOnce(Exit.fail(buildFailure))
       if (attemptTd !== undefined) onSecondaryTeardownFailure(attemptTd)
       const allServers = Array.from(appServerSet)
+      yield* flushPendingAttachments(true)
       if (
         shouldCaptureOnFailure() &&
         !diagnosticsCaptured &&
@@ -634,11 +1045,14 @@ export const executeAttempt = Effect.fnUntraced(function*(
           Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
         )
       }
+      const finalAnnotations = buildFinalAnnotations(true)
       return {
         status: (isBlocked ? "blocked" : "failed") as Reporter.TestResult["status"],
         failure: buildFailure,
         steps: rootSteps,
         artifacts,
+        ...(finalAnnotations !== undefined ? { annotations: finalAnnotations } : {}),
+        ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {}),
         assertionCount
       }
     }
@@ -697,9 +1111,47 @@ export const executeAttempt = Effect.fnUntraced(function*(
       )
     )
 
-    let runBodyEffect: Effect.Effect<unknown, unknown, unknown> = planned.kind === "test"
-      ? Effect.suspend(() => planned.runTest!())
-      : runPropertyBody(planned, cliSeed, cliReplay)
+    let activePropBucket: ContextBucket | undefined = undefined
+    let falsifiedPropBucket: ContextBucket | undefined = undefined
+
+    let runBodyEffect: Effect.Effect<unknown, unknown, unknown> = (
+      planned.kind === "test"
+        ? Effect.suspend(() => planned.runTest!())
+        : runPropertyBody(
+          planned,
+          cliSeed,
+          cliReplay,
+          () => {
+            const bucket = makeContextBucket()
+            const hooks = makeScopedHooks(rootSteps, bucket)
+            return { bucket, hooks }
+          },
+          (bucket) => {
+            activePropBucket = bucket
+          },
+          (bucket) => {
+            falsifiedPropBucket = bucket
+          }
+        )
+    ).pipe(
+      Effect.onExit(() =>
+        Effect.withFiber<void>((fiber) => {
+          captureLogAnnotationsRecord(
+            attemptCtx.capturedLogAnnotations,
+            fiber.getRef(References.CurrentLogAnnotations)
+          )
+          const activeHooks = fiber.getRef(Runtime.RunnerHooksRef)
+          if (activeHooks !== undefined) {
+            activeHooks.commitActiveScope()
+          }
+          if (falsifiedPropBucket !== undefined) {
+            commitPropertyBucket(falsifiedPropBucket)
+            falsifiedPropBucket = undefined
+          }
+          return Effect.void
+        })
+      )
+    )
 
     // Fold Spec.forEach wrappers from innermost to outermost so outer wrappers enclose inner ones
     for (let i = planned.wrappers.length - 1; i >= 0; i--) {
@@ -795,11 +1247,26 @@ export const executeAttempt = Effect.fnUntraced(function*(
     let closeExit: Exit.Exit<unknown, unknown> = Exit.void
     let bodyTimedOutOrAborted = false
 
+    const snapshotLiveContextBeforeAbort = (): void => {
+      for (const f of liveFibers) {
+        captureLogAnnotationsRecord(
+          attemptCtx.capturedLogAnnotations,
+          f.getRef(References.CurrentLogAnnotations)
+        )
+      }
+      if (activePropBucket !== undefined) {
+        captureInFlightAnnotationScopes(activePropBucket)
+        commitPropertyBucket(activePropBucket)
+      }
+      captureInFlightAnnotationScopes(attemptCtx)
+    }
+
     if (outcome._tag === "Timeout") {
       bodyTimedOutOrAborted = true
       const abortAtMs = liveClock.currentTimeMillisUnsafe()
       const liveIds = Array.from(liveFibers).map((f) => String(f.id))
       abortedActiveSteps = collectActiveStepLabels()
+      snapshotLiveContextBeforeAbort()
       const activeStep = abortedActiveSteps !== undefined ? abortedActiveSteps.join(", ") : undefined
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
       flushRemainingInFlightSteps(abortAtMs)
@@ -817,6 +1284,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       bodyTimedOutOrAborted = true
       const abortAtMs = liveClock.currentTimeMillisUnsafe()
       abortedActiveSteps = collectActiveStepLabels()
+      snapshotLiveContextBeforeAbort()
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
       flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
@@ -826,6 +1294,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       bodyTimedOutOrAborted = true
       const abortAtMs = liveClock.currentTimeMillisUnsafe()
       abortedActiveSteps = collectActiveStepLabels()
+      snapshotLiveContextBeforeAbort()
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
       flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
@@ -857,6 +1326,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     if (attemptFailure !== undefined && shouldCaptureOnFailure() && !diagnosticsCaptured && Option.isNone(playOpt)) {
       if (Option.isSome(pageOpt)) {
         diagnosticsCaptured = true
+        const currentAnnotations = buildFinalAnnotations(true)
         yield* capturePageDiagnostics(
           pageOpt.value,
           "failure",
@@ -866,7 +1336,9 @@ export const executeAttempt = Effect.fnUntraced(function*(
             message: attemptFailure.message,
             ...(abortedActiveSteps !== undefined && abortedActiveSteps.length > 0
               ? { activeSteps: abortedActiveSteps }
-              : {})
+              : {}),
+            ...(currentAnnotations !== undefined ? { annotations: currentAnnotations } : {}),
+            ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {})
           },
           allServers,
           liveClock,
@@ -1010,11 +1482,16 @@ export const executeAttempt = Effect.fnUntraced(function*(
       }
     }
 
+    yield* flushPendingAttachments(attemptFailure !== undefined)
+
+    const finalAnnotations = buildFinalAnnotations(attemptFailure !== undefined)
     return {
       status: (attemptFailure === undefined ? "passed" : "failed") as Reporter.TestResult["status"],
       failure: attemptFailure,
       steps: rootSteps,
       artifacts,
+      ...(finalAnnotations !== undefined ? { annotations: finalAnnotations } : {}),
+      ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {}),
       assertionCount
     } satisfies AttemptOutcome
   })

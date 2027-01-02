@@ -2277,4 +2277,118 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
         assert.include(res.failure?.message ?? "", "timed out after 40ms")
       }
     }))
+
+  it.live("propagates Fixture.global annotations, Spec.annotate, Spec.note, and Spec.attach across multi-worker IPC", () =>
+    Effect.gen(function*() {
+      const globalSeed = Fixture.globalSetup(
+        "mw/annotated-global",
+        Spec.annotate({ clusterEnv: "mw-test", dbSchema: "s_42" })
+      )
+
+      const mwCtxSuite = Spec.suite("mw-ctx", [
+        Spec.test("fails with global + local context and attachment", () =>
+          Effect.gen(function*() {
+            yield* Spec.annotate("userId", 909)
+            yield* Spec.note("worker breadcrumb", { step: "verify" })
+            yield* Spec.attach("worker-state.json", { userId: 909, ok: false })
+            Assert.strictEquals(1, 2)
+          })),
+        Spec.test("passes with inherited global annotations", () =>
+          Effect.gen(function*() {
+            yield* Spec.annotate("userId", 101)
+            Assert.strictEquals(1, 1)
+          }))
+      ]).pipe(Spec.provide(globalSeed))
+
+      const artifacts: Array<Reporter.CapturedArtifact> = []
+      const { report } = yield* runInMemoryMultiWorker(Runner.plan({ specs: [mwCtxSuite] }), {
+        workers: 2,
+        concurrency: 2,
+        reporter: {
+          onEvent: () => Effect.void,
+          onArtifact: (art) =>
+            Effect.sync(() => {
+              artifacts.push(art)
+            })
+        }
+      })
+
+      assert.strictEqual(report.passed, 1)
+      assert.strictEqual(report.failed, 1)
+
+      const failed = report.results.find((r) => r.status === "failed")!
+      assert.strictEqual(failed.annotations?.clusterEnv, "mw-test")
+      assert.strictEqual(failed.annotations?.dbSchema, "s_42")
+      assert.strictEqual(failed.annotations?.userId, "909")
+      assert.strictEqual(failed.notes?.length, 1)
+      assert.strictEqual(failed.notes?.[0]?.message, "worker breadcrumb")
+      assert.strictEqual(failed.notes?.[0]?.data, "{\"step\":\"verify\"}")
+      assert.strictEqual(failed.artifacts.length, 1)
+      assert.strictEqual(failed.artifacts[0]?.name, "worker-state.json")
+      assert.isTrue(artifacts.some((a) => a.artifact.name === "worker-state.json"))
+
+      const passed = report.results.find((r) => r.status === "passed")!
+      assert.strictEqual(passed.annotations?.clusterEnv, "mw-test")
+      assert.strictEqual(passed.annotations?.userId, "101")
+
+      // Verify multi-worker global annotation precedence: worker fixture overrides earlier ambient global,
+      // hydrate overrides setup, and failed global build annotations propagate to blocked tests.
+      class GlobalValTag extends Context.Service<GlobalValTag, { readonly url: string }>()("mw/GlobalValTag") {}
+      const globalA = Fixture.global("mw/global-a", {
+        schema: Schema.Struct({ url: Schema.String }),
+        setup: Effect.gen(function*() {
+          yield* Spec.annotate({ env: "global-a", urlSource: "setup" })
+          return { url: "http://a.local" }
+        }),
+        layer: ({ url }) =>
+          Layer.effect(
+            GlobalValTag,
+            Effect.gen(function*() {
+              yield* Spec.annotate("urlSource", "hydrated")
+              return { url }
+            })
+          )
+      })
+      const midWorker = Fixture.worker("mw/mid-worker", Layer.effectDiscard(Spec.annotate("env", "worker")))
+      const globalB = Fixture.globalSetup("mw/global-b", Spec.annotate("svc", "b")).pipe(
+        Fixture.provide(globalA)
+      )
+      const brokenGlobal = Fixture.globalSetup(
+        "mw/broken-global",
+        Effect.gen(function*() {
+          yield* Spec.annotate("brokenGlobalKey", "seen-before-fail")
+          return yield* Effect.fail(new Error("global kaboom"))
+        })
+      )
+
+      const precSuite = Spec.merge([
+        Spec.suite("mw-prec", [
+          Spec.test("keeps worker override and hydrated global annotation", () =>
+            Effect.map(GlobalValTag, (g) => {
+              Assert.strictEquals(g.url, "http://a.local")
+            }))
+        ]).pipe(Spec.provide(globalB), Spec.provide(midWorker), Spec.provide(globalA)),
+        Spec.suite("mw-broken-global", [
+          Spec.test("blocked a", () => Effect.sync(() => Assert.isTrue(true))),
+          Spec.test("blocked b", () => Effect.sync(() => Assert.isTrue(true)))
+        ]).pipe(Spec.provide(brokenGlobal))
+      ])
+
+      const { report: precReport } = yield* runInMemoryMultiWorker(Runner.plan({ specs: [precSuite] }), {
+        workers: 2,
+        concurrency: 2
+      })
+      const precPass = precReport.results.find((r) =>
+        r.name === "keeps worker override and hydrated global annotation"
+      )!
+      assert.strictEqual(precPass.status, "passed")
+      assert.strictEqual(precPass.annotations?.env, "worker")
+      assert.strictEqual(precPass.annotations?.urlSource, "hydrated")
+      assert.strictEqual(precPass.annotations?.svc, "b")
+
+      const blockedA = precReport.results.find((r) => r.name === "blocked a")!
+      const blockedB = precReport.results.find((r) => r.name === "blocked b")!
+      assert.strictEqual(blockedA.annotations?.brokenGlobalKey, "seen-before-fail")
+      assert.strictEqual(blockedB.annotations?.brokenGlobalKey, "seen-before-fail")
+    }))
 })

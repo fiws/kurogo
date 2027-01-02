@@ -21,6 +21,7 @@ import type * as Reporter from "../Reporter.ts"
 import * as Ast from "./ast.ts"
 import * as Classify from "./classify.ts"
 import type * as Protocol from "./protocol.ts"
+import * as Runtime from "./runtime.ts"
 
 const defaultCoordinatorWorkerInfo: Fixture.WorkerInfo = { index: 0, count: 1 }
 const rpcTextDecoder = new TextDecoder()
@@ -46,9 +47,16 @@ const loadRpcModules = () =>
   )
 
 /** @internal */
+export interface FixtureAnnotationGroup {
+  readonly key: string
+  readonly entries: ReadonlyArray<readonly [string, string]>
+}
+
+/** @internal */
 export interface TierBuildRecord {
   readonly tierContexts?: TierContexts | undefined
   readonly appServers?: ReadonlyArray<AppServer.AppServer["Service"]> | undefined
+  readonly annotations?: ReadonlyArray<FixtureAnnotationGroup> | undefined
   readonly failure?: Reporter.TestFailure | undefined
 }
 
@@ -283,6 +291,7 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
 export interface FixtureContextResult {
   readonly tierContexts: TierContexts
   readonly appServers: ReadonlyArray<AppServer.AppServer["Service"]>
+  readonly annotations?: ReadonlyArray<FixtureAnnotationGroup> | undefined
   readonly failure?: Reporter.TestFailure | undefined
   readonly blocked?: boolean | undefined
 }
@@ -727,6 +736,9 @@ export const buildFixtureInStores = (
           if (existing !== undefined) {
             const record = yield* restore(Deferred.await(existing))
             if (record.failure !== undefined) {
+              const cachedAnns = record.annotations !== undefined && record.annotations.length > 0
+                ? { annotations: record.annotations }
+                : {}
               if (isSharedTier) {
                 const rootFixtureId = "fixtureId" in record.failure && record.failure.fixtureId !== undefined
                   ? record.failure.fixtureId
@@ -744,6 +756,7 @@ export const buildFixtureInStores = (
                 return {
                   tierContexts: emptyTierContexts,
                   appServers: [],
+                  ...cachedAnns,
                   failure: blockedFailure,
                   blocked: true
                 } satisfies FixtureContextResult
@@ -751,6 +764,7 @@ export const buildFixtureInStores = (
               return {
                 tierContexts: emptyTierContexts,
                 appServers: [],
+                ...cachedAnns,
                 failure: record.failure,
                 blocked: false
               } satisfies FixtureContextResult
@@ -761,7 +775,10 @@ export const buildFixtureInStores = (
             }
             return {
               tierContexts: record.tierContexts ?? emptyTierContexts,
-              appServers: cachedServers
+              appServers: cachedServers,
+              ...(record.annotations !== undefined && record.annotations.length > 0
+                ? { annotations: record.annotations }
+                : {})
             } satisfies FixtureContextResult
           }
           deferred = Deferred.makeUnsafe<TierBuildRecord>()
@@ -775,6 +792,17 @@ export const buildFixtureInStores = (
           let declaredUpstreamsContext = Context.empty()
           let buildTierContexts = tierContexts
           const collectedServers: Array<AppServer.AppServer["Service"]> = []
+          const upstreamAnnotationGroups: Array<FixtureAnnotationGroup> = []
+          const ownAnnotations = new Map<string, string>()
+
+          const buildAnnotationGroups = (): ReadonlyArray<FixtureAnnotationGroup> | undefined => {
+            if (upstreamAnnotationGroups.length === 0 && ownAnnotations.size === 0) return undefined
+            const groups = [...upstreamAnnotationGroups]
+            if (ownAnnotations.size > 0) {
+              groups.push({ key: cacheKey, entries: Array.from(ownAnnotations.entries()) })
+            }
+            return groups
+          }
 
           for (const up of fixture.upstreams) {
             const upResolved = env.overridesById.get(up.fixture.id)?.fixture ?? up.fixture
@@ -803,6 +831,9 @@ export const buildFixtureInStores = (
               mergedUpstreamTierContexts = mergeTierContexts(mergedUpstreamTierContexts, upResult.tierContexts)
             }
             for (const srv of upResult.appServers) collectedServers.push(srv)
+            if (upResult.annotations !== undefined) {
+              for (const group of upResult.annotations) upstreamAnnotationGroups.push(group)
+            }
           }
 
           const buildStartMs = env.liveClock.currentTimeMillisUnsafe()
@@ -822,10 +853,15 @@ export const buildFixtureInStores = (
             declaredUpstreamsContext
           )
 
-          // Only attempt-tier layers receive per-attempt RunnerHooksRef.
+          // Attempt-tier layers receive full per-attempt RunnerHooksRef; wider/test tiers
+          // receive an annotation-collecting RunnerHooksRef cached on TierBuildRecord.
           const effectiveServices = fixture.tier === "attempt"
             ? Context.merge(env.platformContext, Context.merge(attemptHooksContext, ambientForTier))
-            : Context.merge(env.platformContext, ambientForTier)
+            : Context.add(
+              Context.merge(env.platformContext, ambientForTier),
+              Runtime.RunnerHooksRef,
+              Runtime.makeFixtureAnnotationHooks(ownAnnotations)
+            )
 
           const isRemoteGlobal = fixture.globalKind !== undefined && env.remoteGlobal !== undefined
           let remoteAcquireOutcome: Protocol.GlobalAcquireOutcome | undefined = undefined
@@ -838,13 +874,29 @@ export const buildFixtureInStores = (
             }
             remoteAcquireOutcome = yield* env.remoteGlobal!.acquire(cacheKey, ambientGlobalKeys)
             if (remoteAcquireOutcome._tag === "Failed") {
+              if (remoteAcquireOutcome.annotations !== undefined) {
+                for (const [k, v] of remoteAcquireOutcome.annotations) {
+                  if (ownAnnotations.has(k) || ownAnnotations.size < Runtime.MAX_ANNOTATIONS) {
+                    ownAnnotations.set(k, v)
+                  }
+                }
+              }
+              const annotations = buildAnnotationGroups()
               // Coordinator already emitted FixtureFailed for this global build failure
               return {
                 tierContexts: emptyTierContexts,
                 appServers: collectedServers,
+                ...(annotations !== undefined ? { annotations } : {}),
                 failure: remoteAcquireOutcome.failure,
                 blocked: remoteAcquireOutcome.blocked
               } satisfies FixtureContextResult
+            }
+            if (remoteAcquireOutcome.annotations !== undefined) {
+              for (const [k, v] of remoteAcquireOutcome.annotations) {
+                if (ownAnnotations.has(k) || ownAnnotations.size < Runtime.MAX_ANNOTATIONS) {
+                  ownAnnotations.set(k, v)
+                }
+              }
             }
           }
 
@@ -913,9 +965,11 @@ export const buildFixtureInStores = (
               ...branchMeta,
               ...workerMeta
             })
+            const annotations = buildAnnotationGroups()
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
+              ...(annotations !== undefined ? { annotations } : {}),
               failure,
               blocked: isSharedTier
             } satisfies FixtureContextResult
@@ -941,9 +995,11 @@ export const buildFixtureInStores = (
               ...branchMeta,
               ...workerMeta
             })
+            const annotations = buildAnnotationGroups()
             return {
               tierContexts: emptyTierContexts,
               appServers: collectedServers,
+              ...(annotations !== undefined ? { annotations } : {}),
               failure,
               blocked: isSharedTier
             } satisfies FixtureContextResult
@@ -974,9 +1030,11 @@ export const buildFixtureInStores = (
               ...(services.length > 0 ? { services } : {})
             })
           }
+          const annotations = buildAnnotationGroups()
           return {
             tierContexts: resultTierContexts,
-            appServers: collectedServers
+            appServers: collectedServers,
+            ...(annotations !== undefined ? { annotations } : {})
           } satisfies FixtureContextResult
         })
 
@@ -1003,11 +1061,18 @@ export const buildFixtureInStores = (
 
         const result = workExit.value
         if (deferred !== undefined) {
+          const cachedAnns = result.annotations !== undefined && result.annotations.length > 0
+            ? { annotations: result.annotations }
+            : {}
           yield* Deferred.succeed(
             deferred,
             result.failure !== undefined
-              ? { failure: result.failure }
-              : { tierContexts: result.tierContexts, appServers: result.appServers }
+              ? { failure: result.failure, ...cachedAnns }
+              : {
+                tierContexts: result.tierContexts,
+                appServers: result.appServers,
+                ...cachedAnns
+              }
           )
         }
         if (newlyBuiltAppServer !== undefined) {

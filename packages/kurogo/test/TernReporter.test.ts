@@ -985,4 +985,94 @@ describe("TernReporter", () => {
       assert.strictEqual(last?.status, "pending")
       assert.strictEqual(last?.took, 59_800)
     }))
+
+  it.effect("renders test context annotations as a kv grid and notes as a rail trace on failure cards", () =>
+    Effect.gen(function*() {
+      const failedWithCtx: Reporter.TestResult = {
+        id: "t-ctx",
+        path: ["checkout", "charges card"],
+        name: "charges card",
+        tags: [],
+        site: "test/checkout.spec.ts:12:3",
+        status: "failed",
+        attempts: 1,
+        durationMs: 25,
+        assertionCount: 1,
+        failure: {
+          _tag: "AssertionFailure",
+          phase: "execution",
+          operator: "Assert.strictEquals",
+          expected: "200",
+          actual: "402",
+          message: "expected 200"
+        },
+        annotations: { userId: "123", orderId: "ord_42" },
+        notes: [{ atMs: 7, message: "payment declined", data: "{\"code\":\"insufficient\"}" }],
+        steps: [],
+        artifacts: []
+      }
+
+      const chunks: Array<string> = []
+      yield* Effect.gen(function*() {
+        const rep = yield* Reporter.TestReporter
+        yield* rep.onEvent({ _tag: "RunStarted", totalTests: 1, workers: 1 })
+        yield* rep.onEvent({ _tag: "TestStarted", id: failedWithCtx.id, path: failedWithCtx.path, attempt: 1 })
+        yield* rep.onEvent({ _tag: "TestFinished", result: failedWithCtx })
+        yield* rep.onEvent({
+          _tag: "RunFinished",
+          report: {
+            total: 1,
+            passed: 0,
+            failed: 1,
+            skipped: 0,
+            blocked: 0,
+            flaky: 0,
+            durationMs: 25,
+            results: [failedWithCtx],
+            preRunFailures: [],
+            teardownFailures: []
+          }
+        })
+      }).pipe(
+        Effect.provide(
+          TernReporter.layer({
+            surfaceId: "kurogo-ctx-card",
+            programStatus: false,
+            write: (chunk) =>
+              Effect.sync(() => {
+                chunks.push(chunk)
+              })
+          })
+        )
+      )
+
+      const frames = reassemble(chunks)
+        .filter((m) => m.verb === "f")
+        .map((m) => JSON.parse(m.body) as { ops: ReadonlyArray<ReadonlyArray<unknown>> })
+      const addedNodes = frames.flatMap((f) => f.ops.filter((op) => op[0] === "add").map((op) => op[4] as TspNodeLike))
+      const kvNode = addedNodes.flatMap((n) => collectNodes(n, (x) => x.k === "kv" && x.id.endsWith(".context")))[0]
+      assert.isDefined(kvNode)
+      const items = (kvNode?.p?.items ?? []) as ReadonlyArray<{
+        readonly k: string
+        readonly v: ReadonlyArray<{ readonly t: string; readonly s?: string }>
+      }>
+      assert.deepStrictEqual(
+        items,
+        [
+          { k: "userId", v: [{ t: "123", s: "mono" }] },
+          { k: "orderId", v: [{ t: "ord_42", s: "mono" }] }
+        ]
+      )
+      const notesNode = addedNodes.flatMap((n) => collectNodes(n, (x) => x.k === "trace" && x.p?.title === "Notes"))[0]
+      assert.isDefined(notesNode)
+      const noteLines = (notesNode?.p?.lines ?? []) as ReadonlyArray<{
+        readonly title?: string
+        readonly detail?: string
+        readonly took?: number
+      }>
+      assert.strictEqual(noteLines.length, 1)
+      assert.strictEqual(noteLines[0]?.title, "payment declined")
+      assert.strictEqual(noteLines[0]?.detail, "{\"code\":\"insufficient\"}")
+      assert.strictEqual(noteLines[0]?.took, 7)
+    }))
 })

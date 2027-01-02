@@ -334,6 +334,127 @@ describe("ReportTree URL hash routing", () => {
       yield* play.click(Locator.text("smoke allowed zero"))
       yield* play.expect(Locator.text("0 assertions")).toExist()
     }))
+
+  it.effect("renders Context annotations and Notes tables in TestDetail", () =>
+    Effect.gen(function*() {
+      const base = getMockReportBundle("all-passed")
+      const failedWithCtx = {
+        ...base.report.results[0]!,
+        id: "t-ctx-detail",
+        path: ["checkout", "charges card"],
+        name: "charges card",
+        status: "failed" as const,
+        failure: {
+          _tag: "AssertionFailure" as const,
+          phase: "execution" as const,
+          operator: "Assert.strictEquals",
+          expected: "200",
+          actual: "402",
+          message: "expected HTTP 200"
+        },
+        annotations: { userId: "123", orderId: "ord_42" },
+        notes: [
+          { atMs: 5, message: "seeded checkout cart", data: "{\"items\":3}" }
+        ]
+      }
+      const customBundle: ReportBundle = {
+        ...base,
+        report: {
+          ...base.report,
+          passed: 0,
+          failed: 1,
+          total: 1,
+          results: [failedWithCtx]
+        }
+      }
+
+      const play = yield* HtmlPlay.make(ReportApp, {}).pipe(
+        Effect.provide(
+          ReportDataSource.layerBundle(customBundle).pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(FetchHttpClient.layer, KeyValueStore.layerMemory, TestHost.layer())
+            )
+          )
+        )
+      )
+
+      yield* play.expect(Locator.text("Context")).toExist()
+      yield* play.expect(Locator.text("userId")).toExist()
+      yield* play.expect(Locator.text("ord_42")).toExist()
+      yield* play.expect(Locator.text("Notes")).toExist()
+      yield* play.expect(Locator.text("seeded checkout cart")).toExist()
+
+      // Round-trip ReportBundle containing annotations and notes through Schema
+      const codec = Schema.fromJsonString(ReportBundle)
+      const roundTripped = Schema.decodeUnknownSync(codec)(Schema.encodeSync(codec)(customBundle))
+      assert.deepStrictEqual(roundTripped.report.results[0]?.annotations, { userId: "123", orderId: "ord_42" })
+      assert.strictEqual(roundTripped.report.results[0]?.notes?.[0]?.message, "seeded checkout cart")
+    }))
+
+  it.effect("updates Context and Notes tables when switching attempts on a flaky test", () =>
+    Effect.gen(function*() {
+      const base = getMockReportBundle("all-passed")
+      const flakyWithCtx = {
+        ...base.report.results[0]!,
+        id: "t-flaky-ctx",
+        path: ["checkout", "flaky ctx"],
+        name: "flaky ctx",
+        status: "passed" as const,
+        flaky: true,
+        attempts: 2,
+        annotations: { attemptVal: "pass-attempt-2" },
+        notes: [{ atMs: 2, message: "attempt 2 succeeded" }],
+        priorFailures: [
+          {
+            attempt: 1,
+            durationMs: 10,
+            failure: {
+              _tag: "AssertionFailure" as const,
+              phase: "execution" as const,
+              operator: "Assert.fail",
+              expected: "",
+              actual: "flake",
+              message: "flake"
+            },
+            steps: [],
+            artifacts: [],
+            annotations: { attemptVal: "fail-attempt-1" },
+            notes: [{ atMs: 4, message: "attempt 1 failed" }]
+          }
+        ]
+      }
+      const customBundle: ReportBundle = {
+        ...base,
+        report: {
+          ...base.report,
+          passed: 1,
+          flaky: 1,
+          failed: 0,
+          total: 1,
+          results: [flakyWithCtx]
+        }
+      }
+
+      const play = yield* HtmlPlay.make(ReportApp, {}).pipe(
+        Effect.provide(
+          ReportDataSource.layerBundle(customBundle).pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(FetchHttpClient.layer, KeyValueStore.layerMemory, TestHost.layer())
+            )
+          )
+        )
+      )
+
+      // Flaky tests default to the failing attempt (#1)
+      yield* play.expect(Locator.text("fail-attempt-1")).toExist()
+      yield* play.expect(Locator.text("attempt 1 failed")).toExist()
+
+      // Switch to attempt #2
+      yield* play.click(HtmlLocator.role("combobox", { name: "Test attempts" }))
+      yield* play.click(HtmlLocator.role("option", { name: /Attempt 2/ }))
+      yield* play.expect(Locator.text("pass-attempt-2")).toExist()
+      yield* play.expect(Locator.text("attempt 2 succeeded")).toExist()
+    }))
 })
 
 describe("ReportDataSource.layerEmbedded", () => {

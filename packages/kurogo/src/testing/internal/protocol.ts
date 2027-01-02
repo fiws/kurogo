@@ -146,10 +146,26 @@ export const serializeRunOptions = (options: Planner.RunOptionsInternal): Serial
 
 /** @internal */
 export type GlobalAcquireOutcome =
-  | { readonly _tag: "Value"; readonly payload: unknown }
-  | { readonly _tag: "Setup" }
-  | { readonly _tag: "Rpc"; readonly endpointKey: string }
-  | { readonly _tag: "Failed"; readonly failure: Reporter.TestFailure; readonly blocked: boolean }
+  | {
+    readonly _tag: "Value"
+    readonly payload: unknown
+    readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
+  }
+  | {
+    readonly _tag: "Setup"
+    readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
+  }
+  | {
+    readonly _tag: "Rpc"
+    readonly endpointKey: string
+    readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
+  }
+  | {
+    readonly _tag: "Failed"
+    readonly failure: Reporter.TestFailure
+    readonly blocked: boolean
+    readonly annotations?: ReadonlyArray<readonly [string, string]> | undefined
+  }
 
 /** @internal */
 export type WorkerToCoordinator =

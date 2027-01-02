@@ -1337,6 +1337,211 @@ export const step: {
   <A, E, R>(label: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R>
 }
 
+const toAnnotationEntries = (
+  first: string | Readonly<Record<string, unknown>>,
+  second?: unknown
+): ReadonlyArray<readonly [key: string, value: unknown]> =>
+  Predicate.isString(first) ? [[first, second]] : Object.entries(first)
+
+/**
+ * Records structured key-value debugging context on the current test attempt
+ * (or enclosing {@link withAnnotations} / fixture build scope).
+ *
+ * Annotations are formatted safely (with cycle, depth, length, and
+ * `Redacted` protection) and surfaced on test failures, flaky retries, JSON
+ * reports, Tern failure cards, GitHub Actions annotations, and HTML reports—
+ * without printing anything on passing terminal runs.
+ *
+ * Re-annotating an existing key overwrites its value, making `Spec.annotate`
+ * safe inside loops. Outside a test run, this effect is a no-op.
+ *
+ * **Example** (Annotating dynamic test state for failure diagnostics)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import * as Assert from "effect/testing/Assert"
+ * import { Spec } from "kurogo/testing"
+ *
+ * export const checkoutSpec = Spec.test("charges card", () =>
+ *   Effect.gen(function*() {
+ *     yield* Spec.annotate("userId", 123)
+ *     yield* Spec.annotate({ orderId: "ord_42", role: "viewer" })
+ *     Assert.strictEquals(1, 1)
+ *   }))
+ * ```
+ *
+ * @stability experimental
+ * @category execution
+ * @since 0.4.3
+ */
+export const annotate: {
+  (key: string, value: unknown): Effect.Effect<void>
+  (annotations: Readonly<Record<string, unknown>>): Effect.Effect<void>
+} = function annotateImpl(
+  first: string | Readonly<Record<string, unknown>>,
+  second?: unknown
+): Effect.Effect<void> {
+  const entries = toAnnotationEntries(first, second)
+  return Effect.flatMap(Runtime.RunnerHooksRef, (hooks) => {
+    if (hooks !== undefined) {
+      hooks.annotate(entries)
+    }
+    return Effect.void
+  })
+} as {
+  (key: string, value: unknown): Effect.Effect<void>
+  (annotations: Readonly<Record<string, unknown>>): Effect.Effect<void>
+}
+
+/**
+ * Attaches fiber-scoped key-value debugging annotations to `effect` (and
+ * forwards them to `Effect.annotateLogs` so Effect logs inside carry the same
+ * context).
+ *
+ * Unlike imperative {@link annotate}, annotations added inside
+ * `withAnnotations` stay isolated to that fiber—making it safe across
+ * concurrent branches (`Effect.all`, `Effect.raceFirst`) and composable with
+ * {@link forEach}. When `effect` succeeds, its scoped overlay pops off cleanly;
+ * when `effect` fails or times out while in flight, its annotations are
+ * preserved on the failure report.
+ *
+ * **Example** (Isolating annotations across concurrent fibers)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import * as Assert from "effect/testing/Assert"
+ * import { Spec } from "kurogo/testing"
+ *
+ * export const multiTenantSpec = Spec.test("checks tenants concurrently", () =>
+ *   Effect.all([
+ *     Effect.sync(() => Assert.strictEquals(1, 1)).pipe(
+ *       Spec.withAnnotations({ tenant: "acme", userId: 1 })
+ *     ),
+ *     Effect.sync(() => Assert.strictEquals(2, 2)).pipe(
+ *       Spec.withAnnotations("tenant", "globex")
+ *     )
+ *   ], { concurrency: "unbounded" }).pipe(Effect.asVoid))
+ * ```
+ *
+ * @stability experimental
+ * @category execution
+ * @since 0.4.3
+ */
+export const withAnnotations: {
+  (key: string, value: unknown): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  (annotations: Readonly<Record<string, unknown>>): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  <A, E, R>(effect: Effect.Effect<A, E, R>, key: string, value: unknown): Effect.Effect<A, E, R>
+  <A, E, R>(effect: Effect.Effect<A, E, R>, annotations: Readonly<Record<string, unknown>>): Effect.Effect<A, E, R>
+} = function withAnnotationsImpl(...args: ReadonlyArray<unknown>) {
+  const apply = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    entries: ReadonlyArray<readonly [key: string, value: unknown]>
+  ): Effect.Effect<A, E, R> =>
+    Effect.flatMap(Runtime.RunnerHooksRef, (hooks) =>
+      hooks !== undefined
+        ? hooks.withAnnotations(entries, effect)
+        : Effect.annotateLogs(effect, Runtime.toSafeRecord(entries)))
+
+  if (args.length === 1) {
+    const entries = toAnnotationEntries(args[0] as Readonly<Record<string, unknown>>)
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) => apply(effect, entries)
+  }
+  if (args.length === 2) {
+    if (Effect.isEffect(args[0])) {
+      return apply(
+        args[0] as Effect.Effect<unknown, unknown, unknown>,
+        toAnnotationEntries(args[1] as Readonly<Record<string, unknown>>)
+      )
+    }
+    const entries = toAnnotationEntries(args[0] as string, args[1])
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) => apply(effect, entries)
+  }
+  return apply(
+    args[0] as Effect.Effect<unknown, unknown, unknown>,
+    toAnnotationEntries(args[1] as string, args[2])
+  )
+} as {
+  (key: string, value: unknown): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  (annotations: Readonly<Record<string, unknown>>): <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  <A, E, R>(effect: Effect.Effect<A, E, R>, key: string, value: unknown): Effect.Effect<A, E, R>
+  <A, E, R>(effect: Effect.Effect<A, E, R>, annotations: Readonly<Record<string, unknown>>): Effect.Effect<A, E, R>
+}
+
+/**
+ * Records a timestamped breadcrumb note on the current test attempt, surfaced
+ * in chronological order on failure (retaining the most recent 50 notes).
+ *
+ * Optionally accepts structured `data` formatted safely alongside `message`.
+ * Outside a test run, this effect is a no-op.
+ *
+ * **Example** (Recording chronological breadcrumbs)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import * as Assert from "effect/testing/Assert"
+ * import { Spec } from "kurogo/testing"
+ *
+ * export const webhookSpec = Spec.test("processes webhook", () =>
+ *   Effect.gen(function*() {
+ *     yield* Spec.note("seeded checkout cart", { items: 3 })
+ *     yield* Spec.note("delivered payment webhook")
+ *     Assert.strictEquals(1, 1)
+ *   }))
+ * ```
+ *
+ * @stability experimental
+ * @category execution
+ * @since 0.4.3
+ */
+export function note(message: string, data?: unknown): Effect.Effect<void> {
+  const hasData = arguments.length >= 2
+  return Effect.flatMap(Runtime.RunnerHooksRef, (hooks) => {
+    if (hooks !== undefined) {
+      hooks.note(message, data, hasData)
+    }
+    return Effect.void
+  })
+}
+
+/**
+ * Buffers a custom text, JSON, or binary artifact on the current test attempt.
+ *
+ * Payloads are snapshot-serialized at call time and flushed to `--artifacts-dir`,
+ * `HtmlReporter`, `TernReporter`, and `TerminalReporter` according to the test's
+ * `ArtifactPolicy` (`"on-failure"` flushes on failure, `"on-retry"` flushes on
+ * retry failures, `"always"` flushes on every attempt, `"off"` suppresses
+ * attachment capture), with zero disk I/O on passing runs under `"on-failure"`.
+ *
+ * **Example** (Attaching a response body for failure debugging)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import * as Assert from "effect/testing/Assert"
+ * import { Spec } from "kurogo/testing"
+ *
+ * export const apiSpec = Spec.test("attaches payload on failure", () =>
+ *   Effect.gen(function*() {
+ *     yield* Spec.attach("response.json", { status: 200, ok: true })
+ *     Assert.strictEquals(1, 1)
+ *   }))
+ * ```
+ *
+ * @stability experimental
+ * @category execution
+ * @since 0.4.3
+ */
+export const attach = (
+  name: string,
+  data: unknown,
+  options?: { readonly mediaType?: string | undefined } | undefined
+): Effect.Effect<void> =>
+  Effect.flatMap(Runtime.RunnerHooksRef, (hooks) => {
+    if (hooks !== undefined) {
+      hooks.attach(name, data, options?.mediaType)
+    }
+    return Effect.void
+  })
+
 /**
  * Compile-time boundary helper asserting that a `Spec` has zero remaining
  * unsatisfied service requirements (`R = never`).

@@ -112,6 +112,39 @@ export default Spec.merge([arithmetic, rounding]).pipe(Spec.tag("unit"))
 - **`Spec.step(label, effect)`** — labels a logical group of actions inside a test body so failures pinpoint which step failed.
 - **Assertions (`effect/testing/Assert`)** — use Effect's built-in `Assert` module (`import { Assert } from "effect/testing"` or `import * as Assert from "effect/testing/Assert"`) for value, `Option`, `Result`, `Cause`, `Exit`, collection, ordering, and error assertions. Failures are automatically formatted with unified diffs and source locations in terminal output.
 
+### Debugging context (`Spec.annotate`, `Spec.withAnnotations`, `Spec.note`, `Spec.attach`)
+
+Attach dynamic test inputs and state so failures immediately show _which_ user, order, tenant, or payload failed—without adding `console.log` statements and re-running:
+
+```ts
+import { Effect } from "effect"
+import * as Assert from "effect/testing/Assert"
+import { Spec } from "kurogo/testing"
+
+export default Spec.test("charges card", () =>
+  Effect.gen(function*() {
+    const userId = 123
+    yield* Spec.annotate("userId", userId)
+    yield* Spec.annotate({ orderId: "ord_42", role: "viewer" })
+    yield* Spec.note("seeded cart", { items: 3 })
+    yield* Spec.attach("payment-response.json", { status: 402, code: "declined" })
+
+    // Fiber-scoped annotations stay isolated across concurrent branches
+    yield* Effect.all([
+      Effect.sync(() => Assert.strictEquals(1, 1)).pipe(Spec.withAnnotations({ tenant: "acme" })),
+      Effect.sync(() => Assert.strictEquals(2, 2)).pipe(Spec.withAnnotations({ tenant: "globex" }))
+    ], { concurrency: "unbounded" })
+  }))
+```
+
+- **`Spec.annotate(key, value)` / `Spec.annotate(record)`** — records structured key-value context on the current attempt (or enclosing `Spec.withAnnotations` / fixture build scope). Values are formatted safely with cycle, depth, length, and `Redacted` protection; re-annotating a key updates it cleanly in loops. Works inside `Spec.beforeEach`, `Spec.provideEach`, `Spec.beforeAll`, `Spec.provideShared`, and `Fixture.*` (shared fixture annotations propagate to every dependent test, including across `--workers`).
+- **`Spec.withAnnotations(...)`** — fiber-scoped dual helper (`effect.pipe(Spec.withAnnotations({ tenant }))`) that isolates concurrent branches (`Effect.all`, `Effect.raceFirst`), composes with `Spec.forEach`, and forwards annotations to `Effect.annotateLogs`. On success the overlay pops off; on failure or timeout it is captured onto the failure report.
+- **`Spec.note(message, data?)`** — records a timestamped chronological breadcrumb (retaining the latest 50 notes).
+- **`Spec.attach(name, data, { mediaType }?)`** — snapshots text, JSON, or `Uint8Array` payloads and flushes them according to `ArtifactPolicy` (`"on-failure"`, `"on-retry"`, `"always"`, or `"off"`), deduplicating colliding names automatically with zero disk I/O on passing runs under `"on-failure"`.
+- **Native Effect log annotations** — `Effect.annotateLogsScoped(...)` inside a test and `Spec.forEach(Effect.annotateLogs(...))` are captured automatically alongside `Spec.annotate`.
+
+Terminal reporters omit `context` and `notes` on passing tests (zero token overhead on green runs) and surface them on failures, flaky prior attempts, JSON reports, Tern failure cards, GitHub Actions annotations, and HTML reports.
+
 ### Retries, timeouts, tags, and skipping
 
 Pipe any test or suite through `Spec` modifiers, or pass the same fields as an options object on `Spec.suite`, `Spec.each`, or `Spec.test`:

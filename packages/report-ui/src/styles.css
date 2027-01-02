@@ -1916,6 +1916,7 @@ html[data-theme="dark"] .sb-tab.is-all.is-active {
   border-radius: 5px;
   background: var(--bg-inline-code);
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .replay-bar {

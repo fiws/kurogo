@@ -345,6 +345,28 @@ const summarizeFailureMessage = (failure: Reporter.TestFailure | undefined): str
   }
 }
 
+const formatAnnotationsSuffix = (
+  annotations: Readonly<Record<string, string>> | undefined,
+  maxLen = 160
+): string => {
+  if (annotations === undefined) return ""
+  const entries = Object.entries(annotations)
+  if (entries.length === 0) return ""
+  const parts: Array<string> = []
+  let used = 0
+  for (let i = 0; i < entries.length; i++) {
+    const [k, v] = entries[i]!
+    const item = `${k}=${v}`
+    if (parts.length > 0 && used + item.length + 2 > maxLen) {
+      parts.push(`+${entries.length - i} more`)
+      break
+    }
+    parts.push(item.length > maxLen ? `${item.slice(0, maxLen - 1)}…` : item)
+    used += item.length + 2
+  }
+  return ` [${parts.join(", ")}]`
+}
+
 /**
  * Formats a GitHub-Flavored Markdown Job Step Summary for a completed
  * {@link Reporter.RunReport} and its recorded fixture lifecycle events.
@@ -418,7 +440,9 @@ export const formatStepSummary = (
       const testLabel = res.path.join(" › ") || res.name
       const testCell = linkToReport(testLabel, baseUrl, `#test=${encodeURIComponent(res.id)}`)
       const statusTag = res.failure?._tag ?? res.status
-      const summary = escapeMarkdownCell(summarizeFailureMessage(res.failure))
+      const summary = escapeMarkdownCell(
+        `${summarizeFailureMessage(res.failure)}${formatAnnotationsSuffix(res.annotations)}`
+      )
       lines.push(`| ${testCell} | \`${escapeMarkdownCell(statusTag)}\` | ${summary} |`)
     }
     if (failedTests.length > shown.length) {
@@ -610,7 +634,7 @@ export const layer = (
               yield* tryEmitErrorAnnotation({
                 ...loc,
                 title: testTitle,
-                message: summarizeFailureMessage(r.failure)
+                message: `${summarizeFailureMessage(r.failure)}${formatAnnotationsSuffix(r.annotations)}`
               })
             } else if (r.status === "passed" && r.flaky === true) {
               const loc = parseAnnotationLocation(r.site, cwd)

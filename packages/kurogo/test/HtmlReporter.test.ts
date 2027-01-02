@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { ConfigProvider, Deferred, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { ConfigProvider, Deferred, Effect, FileSystem, Layer, Path, Redacted, Schema } from "effect"
 import { TestConsole } from "effect/testing"
 import * as Assert from "effect/testing/Assert"
 import { AppServer, Fixture, HtmlReporter, Reporter, Runner, Spec } from "kurogo/testing"
@@ -624,4 +624,57 @@ describe("HtmlReporter", () => {
         "packages/kurogo/test/b.spec.ts:22:7"
       )
     }).pipe(Effect.provide(NodeServices.layer)))
+
+  it.effect(
+    "deduplicates colliding/empty Spec.attach filenames on disk and round-trips annotations, notes, and attachments in HtmlReporter",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const pathSvc = yield* Path.Path
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-html-attach-" })
+        const artifactsDir = pathSvc.join(dir, "artifacts")
+        const outFile = pathSvc.join(dir, "report.html")
+
+        const mutableBytes = new Uint8Array([10, 20, 30])
+        const spec = Spec.suite("attach", [
+          Spec.test("deduplicates names and snapshots bytes", () =>
+            Effect.gen(function*() {
+              yield* Spec.annotate({ userId: 42, secret: Redacted.make("pw") })
+              yield* Spec.note("step one", { ok: true })
+              yield* Spec.attach("response.json", { seq: 1 })
+              yield* Spec.attach("response.json", { seq: 2 })
+              yield* Spec.attach("   ", mutableBytes)
+              mutableBytes[0] = 99
+              Assert.strictEquals(1, 2)
+            }))
+        ])
+
+        const report = yield* Runner.run(Runner.plan({ specs: [spec] }), { artifactsDir }).pipe(
+          Effect.provide(HtmlReporter.layer({ outputPath: outFile, cwd: dir }))
+        )
+
+        const res = report.results[0]!
+        assert.strictEqual(res.status, "failed")
+        assert.deepStrictEqual(
+          res.artifacts.map((a) => a.name),
+          ["response.json", "response-2.json", "attachment"]
+        )
+        const paths = res.artifacts.map((a) => a.path)
+        assert.strictEqual(new Set(paths).size, 3)
+
+        const firstContent = JSON.parse(yield* fs.readFileString(paths[0]!)) as { readonly seq: number }
+        const secondContent = JSON.parse(yield* fs.readFileString(paths[1]!)) as { readonly seq: number }
+        const binContent = yield* fs.readFile(paths[2]!)
+        assert.strictEqual(firstContent.seq, 1)
+        assert.strictEqual(secondContent.seq, 2)
+        assert.deepStrictEqual(Array.from(binContent), [10, 20, 30])
+
+        const bundle = extractEmbeddedBundle(yield* fs.readFileString(outFile))
+        const bundledRes = bundle.report.results[0]!
+        assert.strictEqual(bundledRes.annotations?.userId, "42")
+        assert.strictEqual(bundledRes.annotations?.secret, "<redacted>")
+        assert.strictEqual(bundledRes.notes?.[0]?.message, "step one")
+        assert.strictEqual(Object.keys(bundle.artifacts ?? {}).length, 3)
+      }).pipe(Effect.provide(NodeServices.layer))
+  )
 })
