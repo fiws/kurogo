@@ -594,7 +594,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
 .run-summary {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 7px;
 }
 
 .run-summary-head {
@@ -607,28 +607,18 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
 .run-summary-rate {
   display: inline-flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 5px;
 }
 
 .run-summary-pct {
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.03em;
-  line-height: 1;
+  font-size: 13px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  color: var(--text);
 }
 
-.run-summary-pct.is-passed {
-  color: var(--status-passed-fg);
-}
 
-.run-summary-pct.is-flaky {
-  color: var(--status-flaky-fg);
-}
 
-.run-summary-pct.is-failed {
-  color: var(--status-failed-fg);
-}
 
 .run-summary-caption {
   font-size: 12px;
@@ -642,15 +632,15 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
 }
 
 .run-summary-count .is-strong {
-  color: var(--text);
-  font-weight: 600;
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .progress-track {
   flex-shrink: 0;
   display: flex;
   width: 100%;
-  height: 8px;
+  height: 6px;
   gap: 2px;
 }
 
@@ -1055,24 +1045,9 @@ html[data-theme="dark"] .seg-btn.is-active {
   color: var(--text);
 }
 
-.sb-tab-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
 
-.sb-tab.is-failed .sb-tab-dot {
-  background: var(--status-failed-bar);
-}
 
-.sb-tab.is-passed .sb-tab-dot {
-  background: var(--status-passed-bar);
-}
 
-.sb-tab.is-skipped .sb-tab-dot {
-  background: var(--status-skipped-bar);
-}
 
 .sb-tab-count {
   font-size: 11px;
@@ -1392,16 +1367,6 @@ html[data-theme="dark"] .sb-tab.is-active {
   color: var(--text);
 }
 
-.test-row-btn.is-selected::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
-}
 
 .test-row-btn.is-selected .test-row-name {
   font-weight: 500;
@@ -2006,33 +1971,21 @@ html[data-theme="dark"] .sb-tab.is-active {
   box-shadow: var(--shadow-xs);
 }
 
-.failure-panel::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  background: var(--status-failed-bar);
-}
 
 .failure-panel.is-blocked {
   border-style: dashed;
   border-color: var(--status-blocked-border);
 }
 
-.failure-panel.is-blocked::before {
-  background: var(--status-failed-hatch);
-}
 
 .failure-panel-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 12px 12px 16px;
+  padding: 12px 12px 12px 14px;
   border-bottom: 1px solid var(--border-subtle);
-  background: linear-gradient(to right, var(--status-failed-bg), transparent 70%);
+  background: var(--status-failed-bg);
 }
 
 .failure-panel-heading {
@@ -2224,13 +2177,6 @@ html[data-theme="dark"] .sb-tab.is-active {
   letter-spacing: 0.06em;
 }
 
-.compare-box-label::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-}
 
 .compare-box-label.is-expected {
   color: var(--status-passed-fg);
@@ -2344,27 +2290,12 @@ html[data-theme="dark"] .sb-tab.is-active {
 /* ── Overview Dashboard ────────────────────────────────────────────────── */
 
 .overview-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 20px;
-  padding: 22px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--bg);
-  box-shadow: var(--shadow-xs);
+  display: flex;
+  padding: 4px 0;
 }
 
-.overview-hero.is-failed {
-  background: linear-gradient(135deg, var(--status-failed-bg), transparent 55%), var(--bg);
-}
 
-.overview-hero.is-flaky {
-  background: linear-gradient(135deg, var(--status-flaky-bg), transparent 55%), var(--bg);
-}
 
-.overview-hero.is-passed {
-  background: linear-gradient(135deg, var(--status-passed-bg), transparent 55%), var(--bg);
-}
 
 .overview-hero-main {
   display: flex;
@@ -2437,6 +2368,7 @@ html[data-theme="dark"] .pass-ring-track {
   gap: 8px;
   min-width: 0;
   flex: 1;
+  max-width: 560px;
 }
 
 .overview-verdict {
@@ -2506,28 +2438,23 @@ html[data-theme="dark"] .pass-ring-track {
   border-bottom-right-radius: 999px;
 }
 
-.dist-seg.is-passed,
-.dist-legend-item.is-passed .dist-legend-dot {
+.dist-seg.is-passed {
   background: var(--status-passed-bar);
 }
 
-.dist-seg.is-flaky,
-.dist-legend-item.is-flaky .dist-legend-dot {
+.dist-seg.is-flaky {
   background: var(--status-flaky-bar);
 }
 
-.dist-seg.is-failed,
-.dist-legend-item.is-failed .dist-legend-dot {
+.dist-seg.is-failed {
   background: var(--status-failed-bar);
 }
 
-.dist-seg.is-blocked,
-.dist-legend-item.is-blocked .dist-legend-dot {
+.dist-seg.is-blocked {
   background: var(--status-failed-hatch);
 }
 
-.dist-seg.is-skipped,
-.dist-legend-item.is-skipped .dist-legend-dot {
+.dist-seg.is-skipped {
   background: var(--status-skipped-bar);
 }
 
@@ -2542,17 +2469,12 @@ html[data-theme="dark"] .pass-ring-track {
 
 .dist-legend-item {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  align-items: baseline;
+  gap: 4px;
   font-size: 12px;
   color: var(--text-muted);
 }
 
-.dist-legend-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-}
 
 .dist-legend-count {
   color: var(--text);
@@ -2560,77 +2482,31 @@ html[data-theme="dark"] .pass-ring-track {
   font-variant-numeric: tabular-nums;
 }
 
-.stat-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.stat-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 11px 13px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-}
-
-.stat-card-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.stat-card-icon {
-  display: inline-flex;
-}
-
-.stat-card.is-passed .stat-card-icon {
+.dist-legend-item.is-passed .dist-legend-count {
   color: var(--status-passed-fg);
 }
 
-.stat-card.is-failed .stat-card-icon,
-.stat-card.is-blocked .stat-card-icon {
-  color: var(--status-failed-fg);
-}
-
-.stat-card.is-flaky .stat-card-icon {
+.dist-legend-item.is-flaky .dist-legend-count {
   color: var(--status-flaky-fg);
 }
 
-.stat-card.is-skipped .stat-card-icon {
-  color: var(--text-faint);
+.dist-legend-item.is-failed .dist-legend-count,
+.dist-legend-item.is-blocked .dist-legend-count {
+  color: var(--status-failed-fg);
 }
 
-.stat-card-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-}
 
-.stat-card-value {
-  font-size: 24px;
-  font-weight: 650;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
 
-.stat-card-sub {
-  font-size: 11.5px;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
 
-.stat-card.is-zero .stat-card-value {
-  color: var(--text-faint);
-}
 
-.stat-card.is-zero .stat-card-icon {
-  color: var(--text-faint);
-}
+
+
+
+
+
+
+
+
 
 .attention-list {
   list-style: none;
@@ -3371,14 +3247,6 @@ html[data-theme="dark"] .artifact-tab.is-active {
 /* ── Responsive ────────────────────────────────────────────────────────── */
 
 @media (max-width: 1180px) {
-  .overview-hero {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .stat-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
   .topbar-title {
     max-width: 280px;
   }
@@ -3444,18 +3312,10 @@ html[data-theme="dark"] .artifact-tab.is-active {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .overview-hero {
-    padding: 16px;
-  }
-
   .overview-hero-main {
     flex-direction: column;
     align-items: flex-start;
     gap: 14px;
-  }
-
-  .stat-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .slow-item-btn {

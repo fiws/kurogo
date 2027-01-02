@@ -58,24 +58,6 @@ const renderPassRateRing = <M>(h: Html.H<M>, pct: number, tone: "passed" | "flak
     )
   )
 
-const renderStatCard = <M>(
-  h: Html.H<M>,
-  tone: EffectiveStatus,
-  label: string,
-  value: number,
-  total: number
-) =>
-  h.div.class(value > 0 ? `stat-card is-${tone}` : `stat-card is-${tone} is-zero`).children(
-    h.div.class("stat-card-head").children(
-      h.span.class("stat-card-icon").children(renderStatusGlyph(h, tone, 13)),
-      h.span.class("stat-card-label").children(label)
-    ),
-    h.div.class("stat-card-value").children(String(value)),
-    h.div.class("stat-card-sub").children(
-      total > 0 ? `${Math.round((value / total) * 100)}% of tests` : "—"
-    )
-  )
-
 const renderAttentionItem = <M>(
   h: Html.H<M>,
   result: Reporter.TestResult,
@@ -226,11 +208,7 @@ export const renderOverviewPanel = <M>(
               h.span.class("overview-hero-dur").children(
                 ClockIcon(h, 13),
                 h.span.children(formatDuration(report.durationMs))
-              ),
-              report.skipped > 0
-                ? h.span.class("dot-sep").attr("aria-hidden", "true").children("·")
-                : null,
-              report.skipped > 0 ? h.span.children(`${report.skipped} skipped`) : null
+              )
             ),
             h.div.class("dist-bar").attr("aria-hidden", "true").children(
               distribution.filter((d) => d.count > 0).map((d) =>
@@ -243,19 +221,12 @@ export const renderOverviewPanel = <M>(
             h.ul.class("dist-legend").children(
               distribution.filter((d) => d.count > 0).map((d) =>
                 h.li.key(`legend-${d.status}`).class(`dist-legend-item is-${d.status}`).children(
-                  h.span.class("dist-legend-dot").attr("aria-hidden", "true"),
-                  h.span.children(d.label),
-                  h.span.class("dist-legend-count").children(String(d.count))
+                  h.span.class("dist-legend-count").children(String(d.count)),
+                  h.span.children(d.label.toLowerCase())
                 )
               )
             )
           )
-        ),
-        h.div.class("stat-grid").children(
-          renderStatCard(h, "passed", "Passed", cleanPassed, total),
-          renderStatCard(h, "failed", "Failed", report.failed, total),
-          renderStatCard(h, "flaky", "Flaky", report.flaky, total),
-          renderStatCard(h, "blocked", "Blocked", report.blocked, total)
         )
       )
       : null,

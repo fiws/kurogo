@@ -613,7 +613,6 @@ const ReportAppNoDeps = Html.component({
                             }),
                           value: "failed"
                         }).children(
-                          h.span.class("sb-tab-dot").attr("aria-hidden", "true"),
                           h.span.children("Failed"),
                           h.span.class("sb-tab-count").children(String(failedTotal))
                         ),
@@ -627,7 +626,6 @@ const ReportAppNoDeps = Html.component({
                             }),
                           value: "passed"
                         }).children(
-                          h.span.class("sb-tab-dot").attr("aria-hidden", "true"),
                           h.span.children("Passed"),
                           h.span.class("sb-tab-count").children(String(report.passed))
                         ),
@@ -640,7 +638,6 @@ const ReportAppNoDeps = Html.component({
                             .attr("type", "button"),
                           value: "skipped"
                         }).children(
-                          h.span.class("sb-tab-dot").attr("aria-hidden", "true"),
                           h.span.children("Skipped"),
                           h.span.class("sb-tab-count").children(String(report.skipped))
                         )
