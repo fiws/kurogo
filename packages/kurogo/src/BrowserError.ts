@@ -212,14 +212,23 @@ export class StrictModeError extends Schema.Error<StrictModeError>("kurogo/Brows
   selector: Schema.String,
   /** Number of DOM elements matched by the locator. */
   count: Schema.Int,
+  /** Truncated outer HTML previews of matched elements (up to 5), when available. */
+  matches: Schema.optional(Schema.Array(Schema.String)),
   /** Optional custom description of the strict-mode violation. */
   description: Schema.optional(Schema.String)
 }) {
   readonly [ReasonTypeId] = ReasonTypeId
 
-  /** Formatted strict-mode violation message including `selector` and `count`. */
+  /** Formatted strict-mode violation message including `selector`, `count`, and matched element previews when present. */
   override get message(): string {
-    return this.description ?? `Strict mode violation: locator "${this.selector}" resolved to ${this.count} elements`
+    const base = this.description ??
+      `Strict mode violation: locator "${this.selector}" resolved to ${this.count} elements`
+    if (this.matches === undefined || this.matches.length === 0) return base
+    const lines = this.matches.map((match, index) => `  ${index + 1}) ${match}`)
+    if (this.count > this.matches.length) {
+      lines.push(`  ... and ${this.count - this.matches.length} more`)
+    }
+    return `${base}:\n${lines.join("\n")}`
   }
 }
 

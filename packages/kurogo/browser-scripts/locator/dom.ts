@@ -169,26 +169,151 @@ export const isFillableControl = (el: Element | null | undefined): boolean => {
   return !NON_FILLABLE_INPUT_TYPES.has(inputType)
 }
 
-export const isHitUnobscured = (el: Element | null | undefined, cx: number, cy: number): boolean => {
+const MAX_PREVIEW_LENGTH = 160
+const MAX_ATTR_VALUE_LENGTH = 40
+const MAX_STRICT_PREVIEWS = 5
+
+const PREVIEW_VALUE_ATTRS = [
+  "id",
+  "name",
+  "type",
+  "role",
+  "aria-label",
+  "data-testid",
+  "placeholder",
+  "href",
+  "title",
+  "class"
+] as const
+
+const PREVIEW_BOOL_ATTRS = ["disabled", "readonly", "hidden"] as const
+
+const NO_TEXT_PREVIEW_TAGS = new Set(["select", "textarea"])
+
+const VOID_ELEMENTS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr"
+])
+
+const safe = <T>(fn: () => T, fallback: T): T => {
+  try {
+    return fn()
+  } catch {
+    return fallback
+  }
+}
+
+const collapseWhitespace = (value: string): string => value.replace(/\s+/g, " ").trim()
+
+const truncatePreview = (value: string, maxLength: number): string =>
+  value.length <= maxLength
+    ? value
+    : maxLength <= 3
+    ? value.slice(0, Math.max(0, maxLength))
+    : `${value.slice(0, maxLength - 3)}...`
+
+export const formatElementPreview = (el: Element | null | undefined, maxLength = MAX_PREVIEW_LENGTH): string => {
+  if (!el) return ""
+  const rawTag = safe(() => el.tagName, "")
+  const tag = typeof rawTag === "string" && rawTag.length > 0 ? rawTag.toLowerCase() : "element"
+  const isVoid = VOID_ELEMENTS.has(tag)
+  const closeTag = isVoid ? "" : `</${tag}>`
+
+  let boolAttrs = ""
+  if (typeof el.hasAttribute === "function") {
+    for (let i = 0; i < PREVIEW_BOOL_ATTRS.length; i++) {
+      const attr = PREVIEW_BOOL_ATTRS[i]
+      if (safe(() => el.hasAttribute(attr), false)) {
+        boolAttrs += ` ${attr}`
+      }
+    }
+  }
+
+  let openTag = `<${tag}`
+  const attrBudget = maxLength - boolAttrs.length - 1 - closeTag.length
+  if (typeof el.getAttribute === "function") {
+    for (let i = 0; i < PREVIEW_VALUE_ATTRS.length; i++) {
+      const attr = PREVIEW_VALUE_ATTRS[i]
+      const raw = safe(() => el.getAttribute(attr), null)
+      if (raw === null) continue
+      const normalized = collapseWhitespace(raw)
+      if (normalized.length === 0) continue
+      const escaped = truncatePreview(normalized, MAX_ATTR_VALUE_LENGTH).replace(/"/g, "&quot;")
+      const candidate = `${openTag} ${attr}="${escaped}"`
+      if (candidate.length <= attrBudget) {
+        openTag = candidate
+      }
+    }
+  }
+  openTag += `${boolAttrs}>`
+
+  if (isVoid) {
+    return truncatePreview(openTag, maxLength)
+  }
+
+  const skipText = NO_TEXT_PREVIEW_TAGS.has(tag) || safe(() => Boolean((el as HTMLElement).isContentEditable), false)
+  const rawText = skipText ? "" : safe(() => el.textContent, "")
+  const text = typeof rawText === "string" ? collapseWhitespace(rawText) : ""
+  const availableForText = maxLength - openTag.length - closeTag.length
+  if (text.length === 0 || availableForText <= 3) {
+    return truncatePreview(`${openTag}${closeTag}`, maxLength)
+  }
+  return `${openTag}${truncatePreview(text, availableForText)}${closeTag}`
+}
+
+export const formatElementPreviews = (
+  els: ReadonlyArray<Element>,
+  limit = MAX_STRICT_PREVIEWS
+): Array<string> => {
+  const out: Array<string> = []
+  const count = Math.min(els.length, limit)
+  for (let i = 0; i < count; i++) {
+    const preview = formatElementPreview(els[i])
+    if (preview.length > 0) out.push(preview)
+  }
+  return out
+}
+
+export type HitTargetResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly blocker?: string | undefined }
+
+export const checkHitTarget = (el: Element | null | undefined, cx: number, cy: number): HitTargetResult => {
   const doc = el && el.ownerDocument
-  if (!doc || typeof doc.elementFromPoint !== "function") return true
+  if (!doc || typeof doc.elementFromPoint !== "function") return { ok: true }
   let hit: Element | null | undefined = doc.elementFromPoint(cx, cy)
-  if (hit === undefined) return true
-  if (hit === null) return false
+  if (hit === undefined) return { ok: true }
+  if (hit === null) return { ok: false }
   while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
     const inner = hit.shadowRoot.elementFromPoint(cx, cy)
     if (!inner || inner === hit) break
     hit = inner
   }
-  if (containsComposed(el, hit)) return true
+  if (containsComposed(el, hit)) return { ok: true }
   const lbl = closestComposed(hit, "label") as HTMLLabelElement | null
   if (lbl) {
-    if (lbl.control === el) return true
+    if (lbl.control === el) return { ok: true }
     const labels = (el as HTMLInputElement).labels
-    if (labels && Array.prototype.indexOf.call(labels, lbl) !== -1) return true
+    if (labels && Array.prototype.indexOf.call(labels, lbl) !== -1) return { ok: true }
   }
-  return false
+  const blocker = formatElementPreview(hit)
+  return blocker.length > 0 ? { ok: false, blocker } : { ok: false }
 }
+
+export const isHitUnobscured = (el: Element | null | undefined, cx: number, cy: number): boolean =>
+  checkHitTarget(el, cx, cy).ok
 
 export const dedupe = (els: ReadonlyArray<Element>): Array<Element> => {
   if (els.length <= 1) return els.slice()

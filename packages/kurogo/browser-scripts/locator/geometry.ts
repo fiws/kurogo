@@ -1,5 +1,6 @@
 import type { ActionPointResult } from "../../src/internal/browserProtocol.ts"
 import { getNativeClock } from "../shared/waitUntil.ts"
+import { formatElementPreview } from "./dom.ts"
 
 export interface ViewportOffset {
   readonly x: number
@@ -143,7 +144,7 @@ export const waitForStable = (
         }
         const box = measureBox()
         if (!box) {
-          resolvePromise({ status: "not-visible" })
+          resolvePromise({ status: "not-visible", preview: formatElementPreview(el) })
           return
         }
         if (
@@ -157,7 +158,7 @@ export const waitForStable = (
           return
         }
         if (lastBox !== null && nowMs() >= deadline) {
-          resolvePromise({ status: "unstable" })
+          resolvePromise({ status: "unstable", preview: formatElementPreview(el) })
           return
         }
         lastBox = box

@@ -2,6 +2,7 @@ import type { LocatorSpec } from "../../src/internal/browserProtocol.ts"
 import {
   containsComposed,
   dedupe,
+  formatElementPreviews,
   isAriaHiddenOrInert,
   isDisabled,
   isNonTextElement,
@@ -25,6 +26,7 @@ export const strictModeErr = Symbol()
 export interface StrictModeFrameError {
   readonly [strictModeErr]: true
   readonly count: number
+  readonly matches?: ReadonlyArray<string> | undefined
 }
 
 export const isStrictModeFrameError = (err: unknown): err is StrictModeFrameError =>
@@ -307,7 +309,11 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
           const frames = resolveInner(current, s.frameChain[i])
           if (frames.length === 0) return []
           if (frames.length > 1) {
-            throw { [strictModeErr]: true, count: frames.length } satisfies StrictModeFrameError
+            throw {
+              [strictModeErr]: true,
+              count: frames.length,
+              matches: formatElementPreviews(frames)
+            } satisfies StrictModeFrameError
           }
           const iframe = frames[0] as HTMLIFrameElement
           if (!iframe || !iframe.contentDocument) return []

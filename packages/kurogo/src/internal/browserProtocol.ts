@@ -10,7 +10,7 @@
 export const STRICT_MODE_ENVELOPE_TAG = "__kurogo_locator_envelope__" as const
 
 /** @internal */
-export const HELPER_GLOBAL_KEY = "__kurogo_locator_v3" as const
+export const HELPER_GLOBAL_KEY = "__kurogo_locator_v4" as const
 
 /** @internal */
 export interface SerializedTextMatcher {
@@ -83,6 +83,7 @@ export interface BoundingBoxReadValue extends BrowserBoundingBox {
 export interface StrictReadResult<T> {
   readonly status: "none" | "multiple" | "ok"
   readonly count?: number | undefined
+  readonly matches?: ReadonlyArray<string> | undefined
   readonly value?: T | undefined
 }
 
@@ -90,12 +91,18 @@ export interface StrictReadResult<T> {
 export interface WaitForResult {
   readonly count: number
   readonly visible: boolean
+  readonly visibleCount?: number | undefined
+  readonly matches?: ReadonlyArray<string> | undefined
+  readonly preview?: string | undefined
 }
 
 /** @internal */
 export interface ActionPointResult {
   readonly status: "none" | "multiple" | "not-visible" | "disabled" | "obscured" | "unstable" | "ok"
   readonly count?: number | undefined
+  readonly matches?: ReadonlyArray<string> | undefined
+  readonly preview?: string | undefined
+  readonly blocker?: string | undefined
   readonly point?: BrowserPoint | undefined
   readonly atTop?: boolean | undefined
   readonly hopsAboveWindow?: number | undefined
@@ -105,6 +112,8 @@ export interface ActionPointResult {
 export interface FillActionResult {
   readonly status: "none" | "multiple" | "not-visible" | "disabled" | "readonly" | "not-editable" | "ok"
   readonly count?: number | undefined
+  readonly matches?: ReadonlyArray<string> | undefined
+  readonly preview?: string | undefined
 }
 
 /** @internal */
@@ -125,6 +134,8 @@ export interface SelectOptionResult {
     | "option-not-found"
     | "ok"
   readonly count?: number | undefined
+  readonly matches?: ReadonlyArray<string> | undefined
+  readonly preview?: string | undefined
   readonly selected?: ReadonlyArray<string> | undefined
 }
 
@@ -133,6 +144,10 @@ export interface LocatorOpMap {
   readonly count: {
     readonly args: readonly []
     readonly result: number
+  }
+  readonly previews: {
+    readonly args: readonly []
+    readonly result: ReadonlyArray<string>
   }
   readonly isVisible: {
     readonly args: readonly []
@@ -223,6 +238,7 @@ export type LocatorEnvelope<R> =
     readonly [STRICT_MODE_ENVELOPE_TAG]: true
     readonly ok: false
     readonly strictModeCount?: unknown
+    readonly strictModeMatches?: ReadonlyArray<string> | undefined
   }
 
 /** @internal */

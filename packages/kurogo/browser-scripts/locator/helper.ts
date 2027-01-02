@@ -7,7 +7,14 @@ import {
   STRICT_MODE_ENVELOPE_TAG
 } from "../../src/internal/browserProtocol.ts"
 import { waitUntil } from "../shared/waitUntil.ts"
-import { isDisabled, isFillableControl, isHitUnobscured, isVisible } from "./dom.ts"
+import {
+  checkHitTarget,
+  formatElementPreview,
+  isDisabled,
+  isFillableControl,
+  isHitUnobscured,
+  isVisible
+} from "./dom.ts"
 import { viewportOffset, waitForStable } from "./geometry.ts"
 import { locatorOps } from "./ops.ts"
 import { isStrictModeFrameError, resolve, strictModeErr } from "./resolve.ts"
@@ -19,7 +26,12 @@ const wrapValue = <T>(value: T): T | LocatorEnvelope<T> =>
 
 const handleStrictError = (err: unknown): LocatorEnvelope<never> => {
   if (isStrictModeFrameError(err)) {
-    return { [STRICT_MODE_ENVELOPE_TAG]: true, ok: false, strictModeCount: err.count }
+    return {
+      [STRICT_MODE_ENVELOPE_TAG]: true,
+      ok: false,
+      strictModeCount: err.count,
+      ...(err.matches !== undefined ? { strictModeMatches: err.matches } : {})
+    }
   }
   throw err
 }
@@ -46,6 +58,8 @@ export interface LocatorHelper {
   readonly isDisabled: typeof isDisabled
   readonly isFillableControl: typeof isFillableControl
   readonly isHitUnobscured: typeof isHitUnobscured
+  readonly checkHitTarget: typeof checkHitTarget
+  readonly formatElementPreview: typeof formatElementPreview
   readonly waitUntil: typeof waitUntil
   readonly viewportOffset: typeof viewportOffset
   readonly waitForStable: typeof waitForStable
@@ -85,6 +99,8 @@ export const createLocatorHelper = (): LocatorHelper => {
     isDisabled,
     isFillableControl,
     isHitUnobscured,
+    checkHitTarget,
+    formatElementPreview,
     waitUntil,
     viewportOffset,
     waitForStable,
