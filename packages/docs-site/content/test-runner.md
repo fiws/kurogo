@@ -519,7 +519,7 @@ Prefer `--import tsx` over `NODE_OPTIONS='--import tsx'` in `package.json` scrip
 Other ways to configure loaders or avoid them altogether:
 
 - **Standalone runner scripts:** When running a custom `Runner.runCli(plan)` script directly with `node`, pass `--import` straight to Node (`node --import tsx test/runner.ts`); `Runner.runCli` forwards `process.execArgv` to `--workers` automatically.
-- **Other Node flags (`NODE_OPTIONS`):** For additional Node runtime flags (such as `--experimental-transform-types` or `--conditions=development`), set `NODE_OPTIONS`—for example `NODE_OPTIONS='--import tsx' pnpm kurogo test`. Note that child processes spawned by `AppServer.command` inherit `NODE_OPTIONS`.
+- **Other Node flags (`NODE_OPTIONS`):** For additional Node runtime flags (such as `--conditions=development` or `--max-old-space-size=4096`), set `NODE_OPTIONS`—for example `NODE_OPTIONS='--import tsx' pnpm kurogo test`. Note that child processes spawned by `AppServer.command` inherit `NODE_OPTIONS`.
 - **Zero-loader native Node setup:** For the fastest cold start and full V8 compile-cache speed without `tsx`, use explicit `.ts` relative imports (with `"rewriteRelativeImportExtensions": true` in `tsconfig.json`) and Node's native `package.json` `"imports"` (`#app/*`) instead of `tsconfig.json` `paths`.
 
 ### Parallel workers
