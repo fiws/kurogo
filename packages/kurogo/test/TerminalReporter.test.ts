@@ -154,7 +154,9 @@ describe("Reporter.terminal", () => {
           errs: (yield* TestConsole.errorLines).map(String).join("\n")
         }
       }).pipe(
-        Effect.provide(Reporter.terminalWith({ color: false, width: 90, cwd: "/repo", programStatus: false })),
+        Effect.provide(
+          Reporter.terminalWith({ color: false, width: 90, cwd: "/repo", programStatus: false, verbosity: "verbose" })
+        ),
         Effect.provide(TestConsole.layer)
       )
 
@@ -306,8 +308,8 @@ describe("Reporter.terminal", () => {
         }
       ]
 
-      const plain = yield* runEvents(events, { color: false, width: 90, cwd: "/repo" })
-      const colored = yield* runEvents(events, { color: true, width: 90, cwd: "/repo" })
+      const plain = yield* runEvents(events, { color: false, width: 90, cwd: "/repo", verbosity: "verbose" })
+      const colored = yield* runEvents(events, { color: true, width: 90, cwd: "/repo", verbosity: "verbose" })
 
       // Colored output carries ANSI codes and strips to exact plain text
       assert.isTrue(colored.logText.includes("\u001b["))
@@ -366,7 +368,7 @@ describe("Reporter.terminal", () => {
           errText: (yield* TestConsole.errorLines).map(String).join("\n")
         }
       }).pipe(
-        Effect.provide(Reporter.terminalWith({ color: false, width: 80, programStatus: false })),
+        Effect.provide(Reporter.terminalWith({ color: false, width: 80, programStatus: false, verbosity: "verbose" })),
         Effect.provide(TestConsole.layer)
       )
 
@@ -419,7 +421,7 @@ describe("Reporter.terminal", () => {
           errText: (yield* TestConsole.errorLines).map(String).join("\n")
         }
       }).pipe(
-        Effect.provide(Reporter.terminalWith({ color: false, width: 90, programStatus: false })),
+        Effect.provide(Reporter.terminalWith({ color: false, width: 90, programStatus: false, verbosity: "verbose" })),
         Effect.provide(Layer.fresh(TestConsole.layer))
       )
 
@@ -460,7 +462,7 @@ describe("Reporter.terminal", () => {
             }
           }
         ],
-        { color: false, width: 60 }
+        { color: false, width: 60, verbosity: "verbose" }
       )
       for (const line of narrow.logText.split("\n")) {
         assert.isTrue(line.length <= 60, `Line exceeded 60 columns (${line.length}): ${line}`)
@@ -500,7 +502,7 @@ describe("Reporter.terminal", () => {
         yield* reporter.onEvent({ _tag: "TestFinished", result: makeResult("t3", "c", 16_000) })
         return (yield* TestConsole.logLines).map(String).join("\n")
       }).pipe(
-        Effect.provide(Reporter.terminalWith({ color: false, width: 100, programStatus: false })),
+        Effect.provide(Reporter.terminalWith({ color: false, width: 100, programStatus: false, verbosity: "verbose" })),
         Effect.provide(Layer.fresh(TestConsole.layer))
       )
 
@@ -521,11 +523,435 @@ describe("Reporter.terminal", () => {
         yield* reporter.onEvent({ _tag: "TestFinished", result: makeResult("i2", "b", 2_000) })
         return (yield* TestConsole.logLines).map(String).join("\n")
       }).pipe(
-        Effect.provide(Reporter.terminalWith({ color: false, width: 100, programStatus: false })),
+        Effect.provide(Reporter.terminalWith({ color: false, width: 100, programStatus: false, verbosity: "verbose" })),
         Effect.provide(Layer.fresh(TestConsole.layer))
       )
 
       const interleavedHeader = interleaved.split("\n").find((l) => l.includes(suite)) ?? ""
       assert.isTrue(interleavedHeader.includes("2/2  4.00s"), `Expected 4.00s in header: ${interleavedHeader}`)
     }))
+
+  it.effect("defaults to compact output with a single summary line for clean passing runs", () =>
+    Effect.gen(function*() {
+      const results: Array<Reporter.TestResult> = Array.from({ length: 50 }, (_, i) => ({
+        id: `t${i + 1}`,
+        path: [i < 25 ? "alpha" : "beta", `case ${i + 1}`],
+        name: `${i < 25 ? "alpha" : "beta"} > case ${i + 1}`,
+        tags: [],
+        site: "/repo/test/suite.spec.ts:10:3",
+        status: "passed",
+        attempts: 1,
+        durationMs: 12,
+        assertionCount: 2,
+        steps: [],
+        artifacts: []
+      }))
+
+      const events: Array<Reporter.RunnerEvent> = [
+        { _tag: "RunStarted", totalTests: 50, workers: 4 },
+        { _tag: "FixtureBuilt", fixtureId: "app/Vite", tier: "global", durationMs: 200 },
+        ...results.map((result): Reporter.RunnerEvent => ({ _tag: "TestFinished", result })),
+        {
+          _tag: "RunFinished",
+          report: {
+            passed: 50,
+            flaky: 0,
+            failed: 0,
+            skipped: 0,
+            blocked: 0,
+            total: 50,
+            durationMs: 420,
+            preRunFailures: [],
+            teardownFailures: [],
+            results
+          }
+        }
+      ]
+
+      const res = yield* runEvents(events, { color: false, cwd: "/repo" })
+      assert.strictEqual(res.errText, "")
+      assert.strictEqual(res.logText, "PASS  50 passed · 100 assertions · 2 suites  in 420ms")
+    }))
+
+  it.effect("surfaces fixed, new, changed, flaky, and capped delta sections against previousRun in compact mode", () =>
+    Effect.gen(function*() {
+      const fixedResult: Reporter.TestResult = {
+        id: "t1",
+        path: ["checkout", "rejects expired card"],
+        name: "checkout > rejects expired card",
+        tags: [],
+        site: "/repo/test/checkout.spec.ts:10:3",
+        status: "passed",
+        attempts: 1,
+        durationMs: 42,
+        assertionCount: 3,
+        steps: [],
+        artifacts: []
+      }
+      const unchangedResult: Reporter.TestResult = {
+        id: "t2",
+        path: ["checkout", "loads cart"],
+        name: "checkout > loads cart",
+        tags: [],
+        site: "/repo/test/checkout.spec.ts:20:3",
+        status: "passed",
+        attempts: 1,
+        durationMs: 18,
+        assertionCount: 2,
+        steps: [],
+        artifacts: []
+      }
+      const unskippedResult: Reporter.TestResult = {
+        id: "t3",
+        path: ["checkout", "applies tax"],
+        name: "checkout > applies tax",
+        tags: [],
+        site: "/repo/test/checkout.spec.ts:30:3",
+        status: "passed",
+        attempts: 1,
+        durationMs: 15,
+        assertionCount: 1,
+        steps: [],
+        artifacts: []
+      }
+      const expandedAssertions: Reporter.TestResult = {
+        id: "t4",
+        path: ["checkout", "validates address"],
+        name: "checkout > validates address",
+        tags: [],
+        site: "/repo/test/checkout.spec.ts:40:3",
+        status: "passed",
+        attempts: 1,
+        durationMs: 25,
+        assertionCount: 5,
+        steps: [],
+        artifacts: []
+      }
+      const newTests: Array<Reporter.TestResult> = Array.from({ length: 23 }, (_, i) => ({
+        id: `n${i + 1}`,
+        path: ["coupon", `case ${i + 1}`],
+        name: `coupon > case ${i + 1}`,
+        tags: [],
+        site: "/repo/test/coupon.spec.ts:10:3",
+        status: "passed",
+        attempts: 1,
+        durationMs: 10,
+        assertionCount: 1,
+        steps: [],
+        artifacts: []
+      }))
+
+      const allResults = [fixedResult, unchangedResult, unskippedResult, expandedAssertions, ...newTests]
+      const previousRun: Record<string, Reporter.PreviousTestOutcome> = {
+        [Reporter.stableTestKey(fixedResult.path)]: {
+          status: "failed",
+          failureTag: "AssertionFailure",
+          assertionCount: 2
+        },
+        [Reporter.stableTestKey(unchangedResult.path)]: {
+          status: "passed",
+          assertionCount: 2
+        },
+        [Reporter.stableTestKey(unskippedResult.path)]: {
+          status: "skipped",
+          assertionCount: 0
+        },
+        [Reporter.stableTestKey(expandedAssertions.path)]: {
+          status: "passed",
+          assertionCount: 2
+        }
+      }
+
+      const events: Array<Reporter.RunnerEvent> = [
+        { _tag: "RunStarted", totalTests: allResults.length },
+        ...allResults.map((result): Reporter.RunnerEvent => ({ _tag: "TestFinished", result })),
+        {
+          _tag: "RunFinished",
+          report: {
+            passed: allResults.length,
+            flaky: 0,
+            failed: 0,
+            skipped: 0,
+            blocked: 0,
+            total: allResults.length,
+            durationMs: 310,
+            preRunFailures: [],
+            teardownFailures: [],
+            results: allResults
+          }
+        }
+      ]
+
+      const res = yield* runEvents(events, { color: false, previousRun })
+      assert.strictEqual(res.errText, "")
+      assert.isTrue(res.logText.includes("fixed (1)"))
+      assert.isTrue(
+        res.logText.includes("✓ checkout › rejects expired card  42ms · 3 assertions (was AssertionFailure)")
+      )
+      assert.isTrue(res.logText.includes("new (23)"))
+      assert.isTrue(res.logText.includes("✓ coupon › case 1  10ms · 1 assertion"))
+      assert.isTrue(res.logText.includes("✓ coupon › case 20  10ms · 1 assertion"))
+      assert.isFalse(res.logText.includes("coupon › case 21"))
+      assert.isTrue(res.logText.includes("… (+3 more)"))
+      assert.isTrue(res.logText.includes("changed (2)"))
+      assert.isTrue(res.logText.includes("✓ checkout › applies tax  15ms (was skipped)"))
+      assert.isTrue(res.logText.includes("✓ checkout › validates address  25ms (2 → 5 assertions)"))
+      assert.isFalse(res.logText.includes("loads cart"))
+      assert.isTrue(res.logText.includes("PASS  27 passed · 34 assertions · 2 suites  in 310ms"))
+
+      // showMatched lists unchanged matched tests without duplicating already-shown delta rows
+      const matched = yield* runEvents(events, { color: false, previousRun, showMatched: true })
+      assert.isTrue(matched.logText.includes("passed (1)"))
+      assert.isTrue(matched.logText.includes("✓ checkout › loads cart  18ms"))
+      assert.strictEqual(matched.logText.split("rejects expired card").length - 1, 1)
+    }))
+
+  it.effect("orders regressions ahead of existing failures in compact mode and preserves ANSI strip parity", () =>
+    Effect.gen(function*() {
+      const stillFailing: Reporter.TestResult = {
+        id: "t1",
+        path: ["auth", "expired token"],
+        name: "auth > expired token",
+        tags: [],
+        site: "/repo/test/auth.spec.ts:10:3",
+        status: "failed",
+        attempts: 1,
+        durationMs: 20,
+        assertionCount: 1,
+        failure: {
+          _tag: "AssertionFailure",
+          phase: "execution",
+          operator: "Assert.strictEquals",
+          expected: "401",
+          actual: "200",
+          message: "Expected 401"
+        },
+        steps: [],
+        artifacts: []
+      }
+      const regressed: Reporter.TestResult = {
+        id: "t2",
+        path: ["auth", "valid login"],
+        name: "auth > valid login",
+        tags: [],
+        site: "/repo/test/auth.spec.ts:20:3",
+        status: "failed",
+        attempts: 1,
+        durationMs: 35,
+        assertionCount: 1,
+        failure: {
+          _tag: "DefectFailure",
+          phase: "execution",
+          message: [
+            "TypeError: boom",
+            "    at login (/repo/src/auth.ts:12:5)",
+            "    at internal (node:internal/process/task_queues:105:5)"
+          ].join("\n")
+        },
+        steps: [],
+        artifacts: []
+      }
+      const newFail: Reporter.TestResult = {
+        id: "t3",
+        path: ["auth", "new sso flow"],
+        name: "auth > new sso flow",
+        tags: [],
+        site: "/repo/test/auth.spec.ts:30:3",
+        status: "failed",
+        attempts: 1,
+        durationMs: 15,
+        assertionCount: 1,
+        failure: {
+          _tag: "AssertionFailure",
+          phase: "execution",
+          operator: "Assert.fail",
+          label: "not wired",
+          expected: "",
+          actual: "not wired",
+          message: "not wired"
+        },
+        steps: [],
+        artifacts: []
+      }
+
+      const previousRun = new Map<string, Reporter.PreviousTestOutcome>([
+        [Reporter.stableTestKey(stillFailing.path), { status: "failed", failureTag: "AssertionFailure" }],
+        [Reporter.stableTestKey(regressed.path), { status: "passed", assertionCount: 1 }]
+      ])
+
+      const events: ReadonlyArray<Reporter.RunnerEvent> = [
+        { _tag: "RunStarted", totalTests: 3 },
+        { _tag: "TestFinished", result: stillFailing },
+        { _tag: "TestFinished", result: regressed },
+        { _tag: "TestFinished", result: newFail },
+        {
+          _tag: "RunFinished",
+          report: {
+            passed: 0,
+            flaky: 0,
+            failed: 3,
+            skipped: 0,
+            blocked: 0,
+            total: 3,
+            durationMs: 70,
+            preRunFailures: [],
+            teardownFailures: [],
+            results: [stillFailing, regressed, newFail]
+          }
+        }
+      ]
+
+      const plain = yield* runEvents(events, { color: false, cwd: "/repo", previousRun })
+      const colored = yield* runEvents(events, { color: true, cwd: "/repo", previousRun })
+
+      assert.strictEqual(plain.logText, "")
+      assert.isTrue(colored.errText.includes("\u001b["))
+      assert.strictEqual(stripAnsi(colored.errText), plain.errText)
+
+      assert.isTrue(plain.errText.includes("FAIL [1/3] auth › valid login [regression]"))
+      assert.isTrue(plain.errText.includes("❯ login  src/auth.ts:12:5"))
+      assert.isTrue(plain.errText.includes("⋯ 1 library frame"))
+      assert.isTrue(plain.errText.includes("FAIL [2/3] auth › new sso flow [new]"))
+      assert.isTrue(plain.errText.includes("FAIL [3/3] auth › expired token"))
+      assert.isTrue(plain.errText.includes("FAIL  3 failed  in 70ms"))
+      assert.isFalse(plain.errText.includes("╭─"))
+    }))
+
+  it.effect(
+    "compact mode surfaces failed/blocked→skipped, orphan BLOCKED, flaky+fixed non-duplication, and deterministic plan order",
+    () =>
+      Effect.gen(function*() {
+        const fixedFlaky: Reporter.TestResult = {
+          id: "t1",
+          path: ["suite", "flaky fixed"],
+          name: "suite > flaky fixed",
+          tags: [],
+          site: "/repo/test/suite.spec.ts:10:3",
+          status: "passed",
+          flaky: true,
+          attempts: 2,
+          durationMs: 20,
+          assertionCount: 1,
+          priorFailures: [
+            {
+              attempt: 1,
+              durationMs: 8,
+              failure: {
+                _tag: "AssertionFailure",
+                phase: "execution",
+                operator: "Assert.fail",
+                expected: "",
+                actual: "first attempt flake",
+                message: "first attempt flake"
+              },
+              steps: [],
+              artifacts: []
+            }
+          ],
+          steps: [],
+          artifacts: []
+        }
+        const failToSkip: Reporter.TestResult = {
+          id: "t2",
+          path: ["suite", "silenced fail"],
+          name: "suite > silenced fail",
+          tags: [],
+          site: "/repo/test/suite.spec.ts:20:3",
+          status: "skipped",
+          skipReason: "known bug",
+          attempts: 0,
+          durationMs: 0,
+          assertionCount: 0,
+          steps: [],
+          artifacts: []
+        }
+        const blockedToSkip: Reporter.TestResult = {
+          id: "t3",
+          path: ["suite", "silenced blocked"],
+          name: "suite > silenced blocked",
+          tags: [],
+          site: "/repo/test/suite.spec.ts:25:3",
+          status: "skipped",
+          attempts: 0,
+          durationMs: 0,
+          assertionCount: 0,
+          steps: [],
+          artifacts: []
+        }
+        const orphanBlocked: Reporter.TestResult = {
+          id: "t4",
+          path: ["suite", "orphan blocked"],
+          name: "suite > orphan blocked",
+          tags: [],
+          site: "/repo/test/suite.spec.ts:30:3",
+          status: "blocked",
+          attempts: 0,
+          durationMs: 0,
+          assertionCount: 0,
+          failure: {
+            _tag: "BlockedByFixture",
+            phase: "fixture-build",
+            fixtureId: "fx-missing",
+            message: "db unavailable"
+          },
+          steps: [],
+          artifacts: []
+        }
+
+        const previousRun = new Map<string, Reporter.PreviousTestOutcome>([
+          [Reporter.stableTestKey(fixedFlaky.path), { status: "failed", failureTag: "TimeoutFailure" }],
+          [Reporter.stableTestKey(failToSkip.path), { status: "failed", failureTag: "AssertionFailure" }],
+          [Reporter.stableTestKey(blockedToSkip.path), { status: "blocked" }],
+          [Reporter.stableTestKey(orphanBlocked.path), { status: "passed", assertionCount: 1 }]
+        ])
+
+        // Emit TestFinished out of order to verify compact output follows deterministic `report.results` plan order
+        const events: ReadonlyArray<Reporter.RunnerEvent> = [
+          { _tag: "RunStarted", totalTests: 4 },
+          { _tag: "TestFinished", result: blockedToSkip },
+          { _tag: "TestFinished", result: failToSkip },
+          { _tag: "TestFinished", result: orphanBlocked },
+          { _tag: "TestFinished", result: fixedFlaky },
+          {
+            _tag: "RunFinished",
+            report: {
+              passed: 1,
+              flaky: 1,
+              failed: 0,
+              skipped: 2,
+              blocked: 1,
+              total: 4,
+              durationMs: 40,
+              preRunFailures: [],
+              teardownFailures: [],
+              results: [fixedFlaky, failToSkip, blockedToSkip, orphanBlocked]
+            }
+          }
+        ]
+
+        const plain = yield* runEvents(events, { color: false, cwd: "/repo", previousRun })
+        const colored = yield* runEvents(events, { color: true, cwd: "/repo", previousRun })
+        assert.strictEqual(stripAnsi(colored.logText), plain.logText)
+        assert.strictEqual(stripAnsi(colored.errText), plain.errText)
+
+        // fixedFlaky appears once in `fixed (1)` with flaky note and prior failure, not duplicated under `flaky (`
+        assert.isTrue(plain.logText.includes("fixed (1)"))
+        assert.isTrue(plain.logText.includes("flaky (attempt 2)"))
+        assert.isTrue(plain.logText.includes("#1 failed (8ms): first attempt flake"))
+        assert.isFalse(plain.logText.includes("flaky (1)"))
+
+        // Both failed→skipped and blocked→skipped appear in `changed (2)` in deterministic plan order
+        assert.isTrue(plain.logText.includes("changed (2)"))
+        const failSkipIdx = plain.logText.indexOf("silenced fail")
+        const blockSkipIdx = plain.logText.indexOf("silenced blocked")
+        assert.isAbove(failSkipIdx, -1)
+        assert.isAbove(blockSkipIdx, failSkipIdx)
+        assert.isTrue(plain.logText.includes("(was AssertionFailure)"))
+        assert.isTrue(plain.logText.includes("(was blocked)"))
+
+        // Orphan blocked test renders under BLOCKED (1) on stderr
+        assert.isTrue(plain.errText.includes("BLOCKED (1)"))
+        assert.isTrue(plain.errText.includes("suite › orphan blocked — db unavailable"))
+      })
+  )
 })

@@ -17,6 +17,9 @@ import type * as Page from "../../Page.ts"
 /** @internal */
 export const MatcherResolverSymbol = Symbol.for("kurogo/testing/Network/matcherResolver")
 
+/** @internal */
+export const stableTestKey = (path: ReadonlyArray<string>): string => path.join("\0")
+
 const StepLabelRegistry = new WeakMap<object, string>()
 
 /** @internal */

@@ -327,7 +327,10 @@ export const encodeClose = (
 
 interface RuntimeProcess {
   readonly env?: Readonly<Record<string, string | undefined>> | undefined
-  readonly stdout?: { readonly write?: ((chunk: string) => unknown) | undefined } | undefined
+  readonly stdout?: {
+    readonly isTTY?: boolean | undefined
+    readonly write?: ((chunk: string) => unknown) | undefined
+  } | undefined
   readonly cwd?: (() => string) | undefined
 }
 
@@ -343,17 +346,24 @@ const getCwd = (): string | undefined => {
 }
 
 /**
- * Checks whether the current environment looks like a Tern pane where TSP
- * APC strings are safe to emit without blocking on a handshake.
+ * Checks whether the current environment looks like an interactive Tern pane
+ * where TSP APC strings are safe to emit without blocking on a handshake.
+ *
+ * Returns `false` when stdout is not a TTY, when `TERN_TSP=0` or `TERM=dumb`,
+ * inside GNU Screen (`STY`) or Zellij (`ZELLIJ`), or when `TERM_PROGRAM` is
+ * not `"tern"`.
  *
  * @stability experimental
  * @category detection
  * @since 0.4.0
  */
 export const isAvailable = (
-  env: Readonly<Record<string, string | undefined>> = getRuntimeProcess()?.env ?? {}
+  env: Readonly<Record<string, string | undefined>> = getRuntimeProcess()?.env ?? {},
+  isTTY: boolean = getRuntimeProcess()?.stdout?.isTTY === true
 ): boolean => {
+  if (!isTTY) return false
   if (env.TERN_TSP === "0") return false
+  if (env.TERM === "dumb") return false
   if (env.STY !== undefined && env.STY.length > 0) return false
   if (env.ZELLIJ !== undefined && env.ZELLIJ.length > 0) return false
   return env.TERM_PROGRAM === "tern"

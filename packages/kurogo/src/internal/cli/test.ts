@@ -17,6 +17,7 @@ import * as Planner from "../../testing/internal/planner.ts"
 import * as Protocol from "../../testing/internal/protocol.ts"
 import * as Reporter from "../../testing/Reporter.ts"
 import * as Runner from "../../testing/Runner.ts"
+import * as LastRun from "./lastRun.ts"
 import * as Manifest from "./manifest.ts"
 import * as CliRuntime from "./runtime.ts"
 
@@ -123,6 +124,17 @@ const jsonFlag = Flag.Boolean("json").pipe(
   Flag.withDefault(false)
 )
 
+const verboseFlag = Flag.Boolean("verbose").pipe(
+  Flag.withAlias("v"),
+  Flag.withDescription("Show full suite trees, ready fixtures, and banner in terminal output"),
+  Flag.withDefault(false)
+)
+
+const failedFlag = Flag.Boolean("failed").pipe(
+  Flag.withDescription("Run only tests that failed or were blocked in the previous run"),
+  Flag.withDefault(false)
+)
+
 const syncFlag = Flag.Boolean("sync").pipe(
   Flag.withDescription("Sync generated manifests before running (default: true locally, false in CI)"),
   Flag.optional
@@ -154,6 +166,7 @@ interface LoadedConfig {
 
 const encodeListReportJson = Schema.encodeSync(Schema.fromJsonString(Runner.ListReport, { space: 2 }))
 const encodeCheckReportJson = Schema.encodeSync(Schema.fromJsonString(Manifest.CheckReport, { space: 2 }))
+const encodeRunReportJson = Schema.encodeSync(Schema.fromJsonString(Reporter.RunReport))
 
 const formatListTerminal = (listed: Runner.ListReport): string => {
   if (listed.tests.length === 0) {
@@ -428,6 +441,8 @@ const buildReexecArgs = (
     readonly bail: boolean
     readonly list: boolean
     readonly json: boolean
+    readonly verbose: boolean
+    readonly failed: boolean
     readonly import: ReadonlyArray<string>
   }
 ): ReadonlyArray<string> => {
@@ -447,6 +462,8 @@ const buildReexecArgs = (
   if (flags.bail) args.push("--bail")
   if (flags.list) args.push("--list")
   if (flags.json) args.push("--json")
+  if (flags.verbose) args.push("--verbose")
+  if (flags.failed) args.push("--failed")
   for (const file of flags.files) args.push(file)
   return args
 }
@@ -466,6 +483,8 @@ const formatDisplayCommand = (flags: {
   readonly forbidOnly: boolean
   readonly bail: boolean
   readonly json: boolean
+  readonly verbose: boolean
+  readonly failed: boolean
   readonly import: ReadonlyArray<string>
 }): string => {
   const parts: Array<string> = ["kurogo", "test"]
@@ -483,6 +502,8 @@ const formatDisplayCommand = (flags: {
   if (flags.forbidOnly) parts.push("--forbid-only")
   if (flags.bail) parts.push("--bail")
   if (flags.json) parts.push("--json")
+  if (flags.verbose) parts.push("--verbose")
+  if (flags.failed) parts.push("--failed")
   for (const file of flags.files) parts.push(CliRuntime.quoteCliArg(file))
   return parts.join(" ")
 }
@@ -495,7 +516,8 @@ const resolveReporterLayer = Effect.fnUntraced(function*(
   cwd: string,
   command: string,
   env: Readonly<Record<string, string | undefined>>,
-  configReporter: Layer.Layer<Reporter.TestReporter, unknown, any> | undefined
+  configReporter: Layer.Layer<Reporter.TestReporter, unknown, any> | undefined,
+  terminalOptions: Reporter.TerminalOptions
 ): Effect.fn.Return<Layer.Layer<Reporter.TestReporter, unknown, any>> {
   const layers: Array<Layer.Layer<Reporter.TestReporter, unknown, any>> = []
 
@@ -507,6 +529,7 @@ const resolveReporterLayer = Effect.fnUntraced(function*(
   const loadHtml = () => Effect.promise(() => import("../../testing/HtmlReporter.ts"))
   const loadGithub = () => Effect.promise(() => import("../../testing/GithubActionsReporter.ts"))
   const loadTern = () => Effect.promise(() => import("../../testing/TernReporter.ts"))
+  const terminalLayer = Reporter.terminalWith(terminalOptions)
 
   if (isHtmlOnly) {
     const HtmlReporter = yield* loadHtml()
@@ -541,12 +564,12 @@ const resolveReporterLayer = Effect.fnUntraced(function*(
     if (Option.isSome(reporterOpt)) {
       if (reporterOpt.value === "auto") {
         const TernReporter = yield* loadTern()
-        base = TernReporter.auto()
+        base = TernReporter.auto({ fallback: terminalLayer })
       } else if (reporterOpt.value === "tern") {
         const TernReporter = yield* loadTern()
         base = TernReporter.layer()
       } else if (reporterOpt.value === "terminal") {
-        base = Reporter.terminal
+        base = terminalLayer
       } else if (reporterOpt.value === "json") {
         base = Reporter.json
       } else {
@@ -558,7 +581,7 @@ const resolveReporterLayer = Effect.fnUntraced(function*(
       base = configReporter
     } else {
       const TernReporter = yield* loadTern()
-      base = TernReporter.auto()
+      base = TernReporter.auto({ fallback: terminalLayer })
     }
 
     layers.push(base)
@@ -627,6 +650,8 @@ export const testCommand = Command.make("test", {
   bail: bailFlag,
   list: listFlag,
   json: jsonFlag,
+  verbose: verboseFlag,
+  failed: failedFlag,
   sync: syncFlag,
   check: checkFlag,
   syncOnly: syncOnlyFlag,
@@ -668,8 +693,17 @@ export const testCommand = Command.make("test", {
       return
     }
 
-    const shouldSync = Option.getOrElse(flags.sync, () => !CliRuntime.isCiEnv(runtime.env))
+    const isCi = CliRuntime.isCiEnv(runtime.env)
+    const shouldSync = Option.getOrElse(flags.sync, () => !isCi)
     const allowRecovery = !flags.check && (flags.syncOnly || shouldSync)
+
+    const lastRunStore = yield* LastRun.LastRunStore
+    const needLastRun = !flags.check && !flags.syncOnly && (!isCi || flags.failed)
+    const lastRun = needLastRun ? yield* lastRunStore.load(configPath) : undefined
+    const failedKeys = flags.failed && lastRun !== undefined
+      ? LastRun.extractFailedTestKeys(lastRun)
+      : undefined
+    const skipForZeroFailed = flags.failed && failedKeys !== undefined && failedKeys.length === 0
 
     const workerEntry: Runner.WorkerEntry | undefined = runtime.binPath !== undefined
       ? {
@@ -686,6 +720,7 @@ export const testCommand = Command.make("test", {
       !flags.list &&
       !flags.check &&
       !flags.syncOnly &&
+      !skipForZeroFailed &&
       workerEntry !== undefined
 
     yield* Effect.scoped(
@@ -855,12 +890,17 @@ export const testCommand = Command.make("test", {
         const filter = collapseList(flags.filter)
         const tag = collapseList(flags.tag)
         const files = collapseList(flags.files)
+        const isNarrowed = flags.files.length > 0 ||
+          flags.filter.length > 0 ||
+          flags.tag.length > 0 ||
+          failedKeys !== undefined
 
         const runOpts: Planner.RunOptionsInternal = {
           cwd: runtime.cwd,
           ...(filter !== undefined ? { filter } : {}),
           ...(tag !== undefined ? { tag } : {}),
           ...(files !== undefined ? { files } : {}),
+          ...(failedKeys !== undefined ? { testKeys: failedKeys } : {}),
           ...(Option.isSome(flags.seed) ? { seed: flags.seed.value } : {}),
           ...(Option.isSome(flags.replay) ? { replay: flags.replay.value } : {}),
           ...(flags.forbidOnly ? { forbidOnly: true } : {}),
@@ -876,6 +916,9 @@ export const testCommand = Command.make("test", {
         const planInternal = Planner.getPlanInternal(config.plan)
 
         if (flags.list) {
+          if (flags.failed && lastRun === undefined && !flags.json) {
+            yield* Console.error("No previous run cached; listing all matched tests.")
+          }
           const planned = Planner.planTests(planInternal, runOpts)
           const listed: Runner.ListReport = planned.preRunFailures.length > 0
             ? {
@@ -907,6 +950,64 @@ export const testCommand = Command.make("test", {
           return
         }
 
+        const isJsonOut = flags.json || (Option.isSome(flags.reporter) && flags.reporter.value === "json")
+        const isSilentOut = Option.isSome(flags.reporter) && flags.reporter.value === "silent"
+
+        let precomputedPlan: Planner.PlannedRun | undefined = undefined
+        if (skipForZeroFailed && preRunErrors.length === 0) {
+          if (flags.forbidOnly) {
+            precomputedPlan = Planner.planTests(planInternal, runOpts)
+          }
+          if (precomputedPlan === undefined || precomputedPlan.preRunFailures.length === 0) {
+            if (isJsonOut && Option.isNone(flags.html)) {
+              yield* Console.log(
+                encodeRunReportJson({
+                  passed: 0,
+                  flaky: 0,
+                  failed: 0,
+                  skipped: 0,
+                  blocked: 0,
+                  total: 0,
+                  durationMs: 0,
+                  ...(Option.isSome(flags.seed) ? { seed: flags.seed.value } : {}),
+                  preRunFailures: [],
+                  teardownFailures: [],
+                  results: []
+                })
+              )
+              return
+            }
+            if (isSilentOut && Option.isNone(flags.html)) {
+              return
+            }
+            if (
+              Option.isNone(flags.html) &&
+              config.reporter === undefined &&
+              (Option.isNone(flags.reporter) ||
+                flags.reporter.value === "auto" ||
+                flags.reporter.value === "terminal")
+            ) {
+              yield* Console.log("No previously failed tests to run.")
+              return
+            }
+          }
+        }
+
+        if (flags.failed && lastRun === undefined && !isJsonOut && !isSilentOut) {
+          yield* Console.error("No previous run cached; running all matched tests.")
+        }
+
+        const plannedRun = precomputedPlan ?? Planner.planTests(planInternal, runOpts)
+        const execOpts: Planner.RunOptionsInternal = { ...runOpts, _plannedRun: plannedRun }
+
+        const previousRun = lastRun !== undefined ? LastRun.toPreviousRunMap(lastRun) : undefined
+        const terminalOptions: Reporter.TerminalOptions = {
+          cwd: runtime.cwd,
+          verbosity: flags.verbose ? "verbose" : "compact",
+          ...(previousRun !== undefined ? { previousRun } : {}),
+          showMatched: isNarrowed
+        }
+
         const command = formatDisplayCommand(flags)
         const reporterLayer = yield* resolveReporterLayer(
           flags.reporter,
@@ -916,13 +1017,14 @@ export const testCommand = Command.make("test", {
           runtime.cwd,
           command,
           runtime.env,
-          config.reporter
+          config.reporter,
+          terminalOptions
         )
 
         const executeEffect = Effect.flatMap(Reporter.TestReporter, (reporter) =>
           Engine.executePlan<unknown>(
             planInternal,
-            runOpts,
+            execOpts,
             (event) => reporter.onEvent(event),
             reporter.onArtifact
           )).pipe(Effect.provide(reporterLayer))
@@ -944,6 +1046,14 @@ export const testCommand = Command.make("test", {
             })
           )
         )
+
+        if (!isCi && report.preRunFailures.length === 0 && !skipForZeroFailed) {
+          const isFullRun = !isNarrowed &&
+            !(flags.bail && (report.failed > 0 || report.blocked > 0)) &&
+            !plannedRun.hasActiveOnly &&
+            report.total >= plannedRun.totalTests
+          yield* lastRunStore.save(configPath, lastRun, report, isFullRun)
+        }
 
         const hasFailure = report.failed > 0 ||
           report.blocked > 0 ||

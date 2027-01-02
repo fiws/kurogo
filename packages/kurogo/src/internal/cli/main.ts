@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect"
 import * as Runtime from "effect/Runtime"
 import type * as Runner from "../../testing/Runner.ts"
 import { initCommand } from "./init.ts"
+import type * as LastRun from "./lastRun.ts"
 import type * as CliRuntime from "./runtime.ts"
 import { testCommand } from "./test.ts"
 
@@ -33,7 +34,7 @@ export const root = Command.make("kurogo").pipe(
 export const run: Effect.Effect<
   void,
   CliError.CliError | CliRuntime.KurogoCliError,
-  Command.Environment | Runner.DefaultCliPlatformServices
+  Command.Environment | Runner.DefaultCliPlatformServices | LastRun.LastRunStore
 > = Command.run(root, { version: CLI_VERSION }).pipe(
   Effect.mapError((error) =>
     CliError.isCliError(error) && Runtime.getErrorExitCode(error) !== 0

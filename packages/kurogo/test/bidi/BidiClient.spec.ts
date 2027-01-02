@@ -348,7 +348,7 @@ export default Spec.suite("BidiClient & Bidi", [
       yield* Scope.close(subBScope, Exit.void)
     })),
 
-  Spec.test("dispatches events without linear scaling across 500 unrelated method subscribers", () =>
+  Spec.test("dispatches events without linear scaling across 3000 unrelated method subscribers", () =>
     Effect.gen(function*() {
       const eventCount = 5_000
       const frames = Array.from(
@@ -356,7 +356,7 @@ export default Spec.suite("BidiClient & Bidi", [
         (_, i) => JSON.stringify({ type: "event", method: "custom.event.0", params: { index: i } })
       )
 
-      const measure = (subscriberCount: number) =>
+      const measureMin = (subscriberCount: number) =>
         Effect.scoped(
           Effect.gen(function*() {
             const incoming = yield* Queue.unbounded<string, never>()
@@ -373,34 +373,49 @@ export default Spec.suite("BidiClient & Bidi", [
               if (i === 0) targetStream = stream
             }
 
-            const start = performance.now()
-            for (let i = 0; i < eventCount; i++) {
-              Queue.offerUnsafe(incoming, frames[i])
+            const runBatch = Effect.gen(function*() {
+              const cpuStart = process.cpuUsage()
+              const wallStart = performance.now()
+              for (let i = 0; i < eventCount; i++) {
+                Queue.offerUnsafe(incoming, frames[i])
+              }
+              yield* Stream.runDrain(Stream.take(targetStream, eventCount))
+              const cpu = process.cpuUsage(cpuStart)
+              return {
+                cpuMs: (cpu.user + cpu.system) / 1_000,
+                wallMs: performance.now() - wallStart
+              }
+            })
+
+            // Warm up steady-state dispatch within this scope before timing.
+            yield* runBatch
+
+            let minCpuMs = Number.POSITIVE_INFINITY
+            let minWallMs = Number.POSITIVE_INFINITY
+            for (let r = 0; r < 5; r++) {
+              const sample = yield* runBatch
+              if (sample.cpuMs < minCpuMs) minCpuMs = sample.cpuMs
+              if (sample.wallMs < minWallMs) minWallMs = sample.wallMs
             }
-            yield* Stream.runDrain(Stream.take(targetStream, eventCount))
-            return performance.now() - start
+            return { cpuMs: minCpuMs, wallMs: minWallMs }
           })
         )
 
-      // Warmup JIT.
-      yield* measure(10)
+      // Warm up V8 tiers once before comparing baseline vs large fan-out.
+      yield* measureMin(10)
 
-      const samples10: Array<number> = []
-      const samples500: Array<number> = []
-      for (let r = 0; r < 3; r++) {
-        samples10.push(yield* measure(10))
-        samples500.push(yield* measure(500))
-      }
-      samples10.sort((a, b) => a - b)
-      samples500.sort((a, b) => a - b)
-
-      const ratio = samples500[1] / samples10[1]
+      const baseline = yield* measureMin(10)
+      const scaled = yield* measureMin(3_000)
+      const useCpu = baseline.cpuMs >= 1 && scaled.cpuMs >= 1
+      const baseMs = useCpu ? baseline.cpuMs : baseline.wallMs
+      const scaledMs = useCpu ? scaled.cpuMs : scaled.wallMs
+      const ratio = scaledMs / baseMs
       Assert.lessThan(
         ratio,
-        2.0,
-        `Expected O(1) BiDi event dispatch at 500 vs 10 subscribers, got ${ratio.toFixed(2)}x (${
-          samples500[1].toFixed(1)
-        }ms vs ${samples10[1].toFixed(1)}ms)`
+        3.0,
+        `Expected O(1) BiDi event dispatch at 3000 vs 10 subscribers, got ${ratio.toFixed(2)}x (${
+          scaledMs.toFixed(1)
+        }ms vs ${baseMs.toFixed(1)}ms)`
       )
     }))
 ])

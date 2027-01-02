@@ -5,6 +5,7 @@ import { CliOutput } from "effect/cli"
 import { ChildProcess } from "effect/process"
 import * as Socket from "effect/socket/Socket"
 import { TestConsole } from "effect/testing"
+import * as LastRun from "kurogo/internal/cli/lastRun"
 import * as Main from "kurogo/internal/cli/main"
 import * as Manifest from "kurogo/internal/cli/manifest"
 import * as CliRuntime from "kurogo/internal/cli/runtime"
@@ -40,7 +41,8 @@ const makeTempProject = Effect.fnUntraced(function*(prefix = "kurogo-cli-") {
 const runCliInProcess = Effect.fnUntraced(function*(
   cwd: string,
   args: ReadonlyArray<string>,
-  env: Readonly<Record<string, string | undefined>> = {}
+  env: Readonly<Record<string, string | undefined>> = {},
+  lastRunLayer: Layer.Layer<LastRun.LastRunStore, never, FileSystem.FileSystem | Path.Path> = LastRun.LastRunStore.layer
 ) {
   return yield* Effect.gen(function*() {
     const exit = yield* Effect.exit(Main.run)
@@ -49,12 +51,15 @@ const runCliInProcess = Effect.fnUntraced(function*(
     return { exit, exitCode: exitCodeOf(exit), stdout, stderr } as const
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(
-        Layer.fresh(TestConsole.layer),
-        CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
-        NodeServices.layer,
-        Socket.layerWebSocketConstructorGlobal,
-        Stdio.layerTest({ args: Effect.succeed(args) })
+      Layer.provideMerge(
+        lastRunLayer,
+        Layer.mergeAll(
+          Layer.fresh(TestConsole.layer),
+          CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
+          NodeServices.layer,
+          Socket.layerWebSocketConstructorGlobal,
+          Stdio.layerTest({ args: Effect.succeed(args) })
+        )
       )
     ),
     Effect.provideService(CliRuntime.CliRuntimeRef, {
@@ -75,6 +80,7 @@ const runBin = Effect.fnUntraced(function*(
   const env: Record<string, string | undefined> = {
     ...process.env,
     CI: undefined,
+    FORCE_COLOR: undefined,
     GITHUB_ACTIONS: undefined,
     GITHUB_STEP_SUMMARY: undefined,
     TERN_TSP: "0",
@@ -767,6 +773,16 @@ describe("kurogo init & kurogo test", () => {
         const workerReport = JSON.parse(workerRun.stdout) as { readonly passed: number; readonly total: number }
         assert.strictEqual(workerReport.total, 2)
         assert.strictEqual(workerReport.passed, 2)
+
+        // 5. `-v` (--verbose) on `kurogo test` does not suppress `--import` preload re-exec
+        const verboseImportRun = yield* runBin(
+          projectDir,
+          ["test", "--import", "./loader.mjs", "-v"],
+          { NODE_OPTIONS: undefined }
+        )
+        assert.strictEqual(verboseImportRun.exitCode, 0, `${verboseImportRun.stderr}\n${verboseImportRun.stdout}`)
+        assert.include(verboseImportRun.stdout, "◆ kurogo test")
+        assert.include(verboseImportRun.stdout, "✓ resolves @/ alias")
       }).pipe(Effect.provide(NodeServices.layer)),
     60_000
   )
@@ -895,5 +911,422 @@ describe("kurogo init & kurogo test", () => {
         assert.strictEqual((JSON.parse(filterEqFlag.stdout) as { readonly total: number }).total, 0)
       }).pipe(Effect.provide(NodeServices.layer)),
     60_000
+  )
+
+  it.effect(
+    "defaults to compact terminal output, surfaces last-run deltas, supports --verbose and --failed, and skips cache in CI",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const pathSvc = yield* Path.Path
+        const projectDir = yield* makeTempProject("kurogo-compact-lastrun-")
+
+        const initRes = yield* runCliInProcess(projectDir, ["init", "--browser", "none"])
+        assert.strictEqual(initRes.exitCode, 0, initRes.stderr)
+
+        const specA = pathSvc.join(projectDir, "test/alpha.spec.ts")
+        const specB = pathSvc.join(projectDir, "test/beta.spec.ts")
+        yield* fs.remove(pathSvc.join(projectDir, "test/example.spec.ts"))
+
+        yield* fs.writeFileString(
+          specA,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("alpha", [`,
+            `  Spec.testSync("one", () => Assert.strictEquals(1, 1)),`,
+            `  Spec.testSync("two", () => Assert.strictEquals(2, 2))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        yield* fs.writeFileString(
+          specB,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("beta", [`,
+            `  Spec.testSync("three", () => Assert.strictEquals(3, 3))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+
+        // 0. Sync manifests, and confirm CI=true does not write last-run cache
+        const syncRes = yield* runBin(projectDir, ["test", "--sync-only"])
+        assert.strictEqual(syncRes.exitCode, 0, syncRes.stderr)
+        const cacheDir = pathSvc.join(projectDir, "node_modules/.cache/kurogo")
+
+        const ciRun = yield* runBin(projectDir, ["test"], { CI: "true" })
+        assert.strictEqual(ciRun.exitCode, 0, ciRun.stderr)
+        assert.isFalse(yield* fs.exists(cacheDir))
+        assert.include(ciRun.stdout, "PASS  3 passed")
+        assert.notInclude(ciRun.stdout, "◆ kurogo test")
+        assert.notInclude(ciRun.stdout, "✓ one")
+
+        // 1. `--failed --list` and `--failed` with no cache warn on stderr and do not treat cold run as narrowed
+        const coldFailedList = yield* runBin(projectDir, ["test", "--failed", "--list"])
+        assert.strictEqual(coldFailedList.exitCode, 0, coldFailedList.stderr)
+        assert.include(coldFailedList.stderr, "No previous run cached; listing all matched tests.")
+        assert.include(coldFailedList.stdout, "Listed 3 test(s)")
+
+        const coldFailed = yield* runBin(projectDir, ["test", "--failed"])
+        assert.strictEqual(coldFailed.exitCode, 0, coldFailed.stderr)
+        assert.include(coldFailed.stderr, "No previous run cached; running all matched tests.")
+        assert.include(coldFailed.stdout, "PASS  3 passed")
+        assert.notInclude(coldFailed.stdout, "passed (")
+        assert.isTrue(yield* fs.exists(cacheDir))
+
+        // 2. Clean repeat run emits a single compact PASS line with no deltas; `--verbose` prints full suite trees
+        const cleanRepeat = yield* runBin(projectDir, ["test"])
+        assert.strictEqual(cleanRepeat.exitCode, 0, cleanRepeat.stderr)
+        assert.strictEqual(cleanRepeat.stdout.trim().split("\n").length, 1)
+        assert.include(cleanRepeat.stdout, "PASS  3 passed")
+        assert.notInclude(cleanRepeat.stdout, "new (")
+
+        const verboseRun = yield* runBin(projectDir, ["test", "--verbose"])
+        assert.strictEqual(verboseRun.exitCode, 0, verboseRun.stderr)
+        assert.include(verboseRun.stdout, "◆ kurogo test")
+        assert.include(verboseRun.stdout, "✓ one")
+        assert.include(verboseRun.stdout, "✓ three")
+
+        // 3. `--failed` after a clean run skips execution cleanly (both terminal and JSON)
+        const zeroFailed = yield* runBin(projectDir, ["test", "--failed"])
+        assert.strictEqual(zeroFailed.exitCode, 0, zeroFailed.stderr)
+        assert.include(zeroFailed.stdout, "No previously failed tests to run.")
+
+        const zeroFailedJson = yield* runBin(projectDir, ["test", "--failed", "--json"])
+        assert.strictEqual(zeroFailedJson.exitCode, 0, zeroFailedJson.stderr)
+        const emptyReport = JSON.parse(zeroFailedJson.stdout) as { readonly total: number }
+        assert.strictEqual(emptyReport.total, 0)
+
+        // 4. Filtered run shows matched passing rows and merges into cache without forgetting other specs
+        const filteredRun = yield* runBin(projectDir, ["test", "test/alpha.spec.ts"])
+        assert.strictEqual(filteredRun.exitCode, 0, filteredRun.stderr)
+        assert.include(filteredRun.stdout, "passed (2)")
+        assert.include(filteredRun.stdout, "alpha › one")
+        assert.include(filteredRun.stdout, "PASS  2 passed")
+
+        const fullAfterFilter = yield* runBin(projectDir, ["test"])
+        assert.strictEqual(fullAfterFilter.exitCode, 0, fullAfterFilter.stderr)
+        assert.notInclude(fullAfterFilter.stdout, "new (")
+        assert.strictEqual(fullAfterFilter.stdout.trim().split("\n").length, 1)
+
+        // 5. Add a test & break 2 parallel tests across both suites -> surfaces `new (1)` and `[regression]`
+        yield* fs.writeFileString(
+          specA,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("alpha", [`,
+            `  Spec.testSync("one", () => Assert.strictEquals(1, 2)),`,
+            `  Spec.testSync("two", () => Assert.strictEquals(2, 2)),`,
+            `  Spec.testSync("added", () => Assert.strictEquals(4, 4))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        yield* fs.writeFileString(
+          specB,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("beta", [`,
+            `  Spec.testSync("three", () => Assert.strictEquals(3, 9))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        const regressedRun = yield* runBin(projectDir, ["test"])
+        assert.strictEqual(regressedRun.exitCode, 1)
+        assert.include(regressedRun.stdout, "new (1)")
+        assert.include(regressedRun.stdout, "alpha › added")
+        assert.include(regressedRun.stderr, "FAIL [1/2] alpha › one [regression]")
+        assert.include(regressedRun.stderr, "FAIL [2/2] beta › three [regression]")
+        assert.include(regressedRun.stderr, "FAIL  2 passed · 2 failed")
+
+        // 6. `--failed --workers 2` spawns worker processes (`maxParallelUnits > 1`) and runs only the 2 failed tests
+        const failedWorkerRun = yield* runBin(projectDir, ["test", "--failed", "--workers", "2", "--json"])
+        assert.strictEqual(failedWorkerRun.exitCode, 1)
+        assert.strictEqual(failedWorkerRun.stdout.trim().split("\n").length, 1)
+        const failedReport = JSON.parse(failedWorkerRun.stdout) as {
+          readonly total: number
+          readonly failed: number
+        }
+        assert.strictEqual(failedReport.total, 2)
+        assert.strictEqual(failedReport.failed, 2)
+
+        // 7. `--bail` preserves unexecuted tests in cache without pruning them
+        const bailRun = yield* runBin(projectDir, ["test", "--bail"])
+        assert.strictEqual(bailRun.exitCode, 1)
+
+        // 8. Fix both failing tests and run `--failed` -> surfaces `fixed (2)` and updates cache
+        yield* fs.writeFileString(
+          specA,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("alpha", [`,
+            `  Spec.testSync("one", () => Assert.strictEquals(1, 1)),`,
+            `  Spec.testSync("two", () => Assert.strictEquals(2, 2)),`,
+            `  Spec.testSync("added", () => Assert.strictEquals(4, 4))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        yield* fs.writeFileString(
+          specB,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("beta", [`,
+            `  Spec.testSync("three", () => Assert.strictEquals(3, 3))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        const fixedRun = yield* runBin(projectDir, ["test", "--failed"])
+        assert.strictEqual(fixedRun.exitCode, 0, fixedRun.stderr)
+        assert.include(fixedRun.stdout, "fixed (2)")
+        assert.include(fixedRun.stdout, "alpha › one")
+        assert.include(fixedRun.stdout, "beta › three")
+        assert.include(fixedRun.stdout, "(was AssertionFailure)")
+        assert.include(fixedRun.stdout, "PASS  2 passed")
+
+        // Subsequent `--failed` sees 0 remaining failures; full run stays clean 1-line PASS (cache preserved all 4 tests)
+        const afterFixFailed = yield* runBin(projectDir, ["test", "--failed"])
+        assert.strictEqual(afterFixFailed.exitCode, 0, afterFixFailed.stderr)
+        assert.include(afterFixFailed.stdout, "No previously failed tests to run.")
+
+        const finalFull = yield* runBin(projectDir, ["test"])
+        assert.strictEqual(finalFull.exitCode, 0, finalFull.stderr)
+        assert.strictEqual(finalFull.stdout.trim().split("\n").length, 1)
+        assert.include(finalFull.stdout, "PASS  4 passed")
+
+        // 9. `Spec.only` does not prune untouched tests from cache, and `--failed --forbid-only` still catches `Spec.only`
+        yield* fs.writeFileString(
+          specA,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("alpha", [`,
+            `  Spec.testSync("one", () => Assert.strictEquals(1, 1)).pipe(Spec.only),`,
+            `  Spec.testSync("two", () => Assert.strictEquals(2, 2)),`,
+            `  Spec.testSync("added", () => Assert.strictEquals(4, 4))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        const forbidOnlyFailed = yield* runBin(projectDir, ["test", "--failed", "--forbid-only"])
+        assert.strictEqual(forbidOnlyFailed.exitCode, 1)
+        assert.include(forbidOnlyFailed.stderr, "PRE-RUN")
+
+        const onlyRun = yield* runBin(projectDir, ["test"])
+        assert.strictEqual(onlyRun.exitCode, 0, onlyRun.stderr)
+        assert.include(onlyRun.stdout, "PASS  1 passed")
+
+        // Restore specA without Spec.only -> full run has no false `new (3)` because `Spec.only` merged rather than pruned
+        yield* fs.writeFileString(
+          specA,
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("alpha", [`,
+            `  Spec.testSync("one", () => Assert.strictEquals(1, 1)),`,
+            `  Spec.testSync("two", () => Assert.strictEquals(2, 2)),`,
+            `  Spec.testSync("added", () => Assert.strictEquals(4, 4))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        const afterOnlyFull = yield* runBin(projectDir, ["test"])
+        assert.strictEqual(afterOnlyFull.exitCode, 0, afterOnlyFull.stderr)
+        assert.notInclude(afterOnlyFull.stdout, "new (")
+        assert.strictEqual(afterOnlyFull.stdout.trim().split("\n").length, 1)
+
+        // 10. Corrupt cache file fails open cleanly
+        const cacheFiles = yield* fs.readDirectory(cacheDir)
+        for (const f of cacheFiles) {
+          yield* fs.writeFileString(pathSvc.join(cacheDir, f), "{corrupt json")
+        }
+        const corruptRecover = yield* runBin(projectDir, ["test", "--failed"])
+        assert.strictEqual(corruptRecover.exitCode, 0, corruptRecover.stderr)
+        assert.include(corruptRecover.stderr, "No previous run cached; running all matched tests.")
+        assert.include(corruptRecover.stdout, "PASS  4 passed")
+
+        // 11. Piped non-TTY subprocess with TERM_PROGRAM=tern falls back to compact terminal output (no raw TSP APC)
+        const pipedTern = yield* runBin(projectDir, ["test"], {
+          TERM_PROGRAM: "tern",
+          TERM: "xterm-256color",
+          TERN_TSP: undefined
+        })
+        assert.strictEqual(pipedTern.exitCode, 0, pipedTern.stderr)
+        assert.include(pipedTern.stdout, "PASS  4 passed")
+        assert.notInclude(pipedTern.stdout, "\u001b_")
+      }).pipe(Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.effect("LastRun.mergeLastRunState preserves the more severe outcome on duplicate test paths", () =>
+    Effect.sync(() => {
+      const merged = LastRun.mergeLastRunState(
+        undefined,
+        {
+          passed: 2,
+          flaky: 1,
+          failed: 1,
+          skipped: 0,
+          blocked: 1,
+          total: 5,
+          durationMs: 25,
+          preRunFailures: [],
+          teardownFailures: [],
+          results: [
+            {
+              id: "t1",
+              path: ["dup", "case"],
+              name: "dup > case",
+              tags: [],
+              site: "a.spec.ts:1:1",
+              status: "failed",
+              attempts: 1,
+              durationMs: 5,
+              assertionCount: 1,
+              failure: {
+                _tag: "AssertionFailure",
+                phase: "execution",
+                operator: "Assert.fail",
+                expected: "",
+                actual: "boom",
+                message: "boom"
+              },
+              steps: [],
+              artifacts: []
+            },
+            {
+              id: "t2",
+              path: ["dup", "case"],
+              name: "dup > case",
+              tags: [],
+              site: "b.spec.ts:1:1",
+              status: "passed",
+              attempts: 1,
+              durationMs: 2,
+              assertionCount: 1,
+              steps: [],
+              artifacts: []
+            },
+            {
+              id: "t3",
+              path: ["dup", "blocked-vs-pass"],
+              name: "dup > blocked-vs-pass",
+              tags: [],
+              site: "a.spec.ts:5:1",
+              status: "blocked",
+              attempts: 0,
+              durationMs: 0,
+              assertionCount: 0,
+              steps: [],
+              artifacts: []
+            },
+            {
+              id: "t4",
+              path: ["dup", "blocked-vs-pass"],
+              name: "dup > blocked-vs-pass",
+              tags: [],
+              site: "b.spec.ts:5:1",
+              status: "passed",
+              attempts: 2,
+              flaky: true,
+              durationMs: 4,
+              assertionCount: 1,
+              steps: [],
+              artifacts: []
+            }
+          ]
+        },
+        { isFullRun: true, updatedAt: 1_000 }
+      )
+      const failedKeys = LastRun.extractFailedTestKeys(merged)
+      assert.strictEqual(failedKeys.length, 2)
+      assert.strictEqual(merged.tests["dup\0case"]?.status, "failed")
+      assert.strictEqual(merged.tests["dup\0case"]?.failureTag, "AssertionFailure")
+      assert.strictEqual(merged.tests["dup\0blocked-vs-pass"]?.status, "blocked")
+    }))
+
+  it.effect(
+    "LastRunStore service can be mocked with layerMemory for isolated in-process CLI runs",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const pathSvc = yield* Path.Path
+        const projectDir = yield* makeTempProject("kurogo-lastrun-svc-")
+        const configPath = pathSvc.join(projectDir, "kurogo.config.ts")
+        const cacheDir = pathSvc.join(projectDir, "node_modules/.cache/kurogo")
+
+        yield* fs.makeDirectory(pathSvc.join(projectDir, "test"), { recursive: true })
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "test/sample.spec.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("svc", [`,
+            `  Spec.testSync("a", () => Assert.strictEquals(1, 1)),`,
+            `  Spec.testSync("b", () => Assert.strictEquals(2, 2))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "test/specs.gen.ts"),
+          [
+            `import sample from "./sample.spec.ts"`,
+            `export const specs = [sample]`,
+            ""
+          ].join("\n")
+        )
+        yield* fs.writeFileString(
+          configPath,
+          [
+            `import { Runner } from "kurogo/testing"`,
+            `import { specs } from "./test/specs.gen.ts"`,
+            `export default Runner.defineConfig({ plan: Runner.plan({ specs }) })`,
+            ""
+          ].join("\n")
+        )
+
+        const memoryStore = LastRun.LastRunStore.layerMemory({
+          [configPath]: {
+            version: 1,
+            updatedAt: 1_000,
+            tests: {
+              "svc\0a": {
+                status: "failed",
+                failureTag: "AssertionFailure",
+                assertionCount: 1,
+                durationMs: 4,
+                site: "test/sample.spec.ts:4:3"
+              },
+              "svc\0b": {
+                status: "passed",
+                assertionCount: 1,
+                durationMs: 2,
+                site: "test/sample.spec.ts:5:3"
+              }
+            }
+          }
+        })
+
+        // `--failed` consults the mocked LastRunStore and runs only `svc > a` without writing to disk
+        const res = yield* runCliInProcess(projectDir, ["test", "--failed", "--reporter", "terminal"], {}, memoryStore)
+        assert.strictEqual(res.exitCode, 0, res.stderr)
+        const plain = res.stdout.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g"), "")
+        assert.include(plain, "fixed (1)")
+        assert.include(plain, "svc › a")
+        assert.include(plain, "(was AssertionFailure)")
+        assert.include(plain, "PASS  1 passed")
+        assert.isFalse(yield* fs.exists(cacheDir))
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
   )
 })

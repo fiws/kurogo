@@ -1,6 +1,7 @@
 import * as Data from "effect/Data"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
+import * as Fnv1a from "effect/encoding/Fnv1a"
 import * as Predicate from "effect/Predicate"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
@@ -94,36 +95,21 @@ export const generateAuthToken = (): string => {
 const stripQueryFromSite = (site: string): string => site.replace(/\?[^:)\s]+/g, "")
 
 /**
- * Computes a deterministic 64-bit hex fingerprint (pair of FNV-1a 32-bit hashes)
- * across planned tests so the coordinator detects non-deterministic spec modules
- * across worker processes immediately during handshake.
+ * Computes a deterministic 64-bit FNV-1a hex fingerprint across planned tests
+ * so the coordinator detects non-deterministic spec modules across worker
+ * processes immediately during handshake.
  *
  * @internal
  */
 export const computePlanFingerprint = (plannedTests: ReadonlyArray<Planner.PlannedTest>): string => {
-  let h1 = 0x811c9dc5
-  let h2 = 0x01000193
-  const feed = (str: string): void => {
-    for (let i = 0; i < str.length; i++) {
-      const code = str.charCodeAt(i)
-      h1 ^= code
-      h1 = Math.imul(h1, 0x01000193)
-      h2 ^= code ^ ((i + 1) & 0xff)
-      h2 = Math.imul(h2, 0x85ebca6b)
-    }
-  }
-  feed(String(plannedTests.length))
+  let h = Fnv1a.hash64(String(plannedTests.length))
   for (const t of plannedTests) {
-    feed("\x1e")
-    feed(t.id)
-    feed("\x1f")
-    feed(t.path.join("\0"))
-    feed("\x1f")
-    feed(stripQueryFromSite(t.site))
-    feed("\x1f")
-    feed(t.config.skipReason ?? "")
+    h = Fnv1a.hash64(
+      `\x1e${t.id}\x1f${t.path.join("\0")}\x1f${stripQueryFromSite(t.site)}\x1f${t.config.skipReason ?? ""}`,
+      h
+    )
   }
-  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`
+  return h.toString(16).padStart(16, "0")
 }
 
 type StringOrArray = string | ReadonlyArray<string>
@@ -133,6 +119,7 @@ export interface SerializedRunOptions {
   readonly filter?: StringOrArray | undefined
   readonly tag?: StringOrArray | undefined
   readonly files?: StringOrArray | undefined
+  readonly testKeys?: ReadonlyArray<string> | undefined
   readonly cwd?: string | undefined
   readonly seed?: number | undefined
   readonly replay?: string | undefined
@@ -147,6 +134,7 @@ export const serializeRunOptions = (options: Planner.RunOptionsInternal): Serial
   ...(options.filter !== undefined ? { filter: options.filter } : {}),
   ...(options.tag !== undefined ? { tag: options.tag } : {}),
   ...(options.files !== undefined ? { files: options.files } : {}),
+  ...(options.testKeys !== undefined ? { testKeys: options.testKeys } : {}),
   ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
   ...(options.seed !== undefined ? { seed: options.seed } : {}),
   ...(options.replay !== undefined ? { replay: options.replay } : {}),

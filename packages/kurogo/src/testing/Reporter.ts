@@ -46,6 +46,7 @@ import * as Layer from "effect/Layer"
 import * as Ref from "effect/Ref"
 import * as Schema from "effect/Schema"
 import type * as Fixture from "./Fixture.ts"
+import * as TestingRuntime from "./internal/runtime.ts"
 import * as TerminalReporter from "./internal/terminalReporter.ts"
 import * as Play from "./Play.ts"
 
@@ -786,6 +787,47 @@ export const programStatus = (
   )
 
 /**
+ * Output density mode for {@link terminalWith}.
+ *
+ * - `"compact"` (default): minimizes token/line volume by omitting unchanged
+ *   passing suites and ready fixtures while surfacing failures, flaky tests,
+ *   outcome deltas against `previousRun`, and a concise summary.
+ * - `"verbose"`: emits the full progressive suite tree, ready fixtures,
+ *   banner, box-framed diagnostics, and proportional meter bar.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.3
+ */
+export type TerminalVerbosity = "compact" | "verbose"
+
+/**
+ * Minimal outcome snapshot of a test from a previous run, used by
+ * {@link terminalWith} in `"compact"` mode to highlight fixed, newly added,
+ * regressed, and status-changed tests.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.3
+ */
+export interface PreviousTestOutcome {
+  readonly status: TestResult["status"]
+  readonly flaky?: boolean | undefined
+  readonly failureTag?: string | undefined
+  readonly assertionCount?: number | undefined
+}
+
+/**
+ * Computes a stable lookup key for a test's hierarchical {@link TestResult.path}
+ * across filtered, reordered, and incremental runs.
+ *
+ * @stability experimental
+ * @category utilities
+ * @since 0.4.3
+ */
+export const stableTestKey: (path: ReadonlyArray<string>) => string = TestingRuntime.stableTestKey
+
+/**
  * Configuration options for {@link terminalWith}.
  *
  * @stability experimental
@@ -800,8 +842,8 @@ export interface TerminalOptions {
   readonly color?: boolean | undefined
   /**
    * Target column width for right-aligned durations, diagnostic boxes, and the
-   * summary meter bar. Defaults to `process.stdout.columns` clamped to `76..100`
-   * (or `92` when unavailable).
+   * summary meter bar in `"verbose"` mode. Defaults to `process.stdout.columns`
+   * clamped to `76..100` (or `92` when unavailable).
    */
   readonly width?: number | undefined
   /**
@@ -814,12 +856,30 @@ export interface TerminalOptions {
    * terminal output. Defaults to `true`.
    */
   readonly programStatus?: boolean | undefined
+  /**
+   * Output density mode. Defaults to `"compact"`.
+   */
+  readonly verbosity?: TerminalVerbosity | undefined
+  /**
+   * Previous run outcomes keyed by {@link stableTestKey}, used in `"compact"`
+   * mode to surface fixed, newly added, regressed, and changed tests.
+   */
+  readonly previousRun?:
+    | ReadonlyMap<string, PreviousTestOutcome>
+    | Readonly<Record<string, PreviousTestOutcome>>
+    | undefined
+  /**
+   * When `true` in `"compact"` mode (such as explicitly filtered or file-scoped
+   * runs), lists compact rows for executed passing and skipped tests not
+   * already shown in delta sections. Defaults to `false`.
+   */
+  readonly showMatched?: boolean | undefined
 }
 
 /**
- * Configurable human-readable static terminal reporter printing suite-grouped
- * progress trees, box-framed failure diagnostics, captured artifacts, and a
- * proportional meter summary via Effect `Console`, alongside optional
+ * Configurable static terminal reporter printing compact failure-first output
+ * by default (with optional outcome deltas against a previous run) or full
+ * suite-grouped progress trees when `verbosity: "verbose"`, alongside optional
  * TTY-gated OSC 7501 Program Status sequences.
  *
  * @stability experimental
@@ -845,9 +905,9 @@ export const terminalWith = (
   )
 
 /**
- * Human-readable static terminal reporter printing suite-grouped progress
- * trees, box-framed failure diagnostics, captured artifacts, and a
- * proportional meter summary via Effect `Console`, alongside TTY-gated
+ * Compact static terminal reporter printing failures, flaky tests, and a
+ * concise summary by default (use {@link terminalWith} with
+ * `verbosity: "verbose"` for full suite trees), alongside TTY-gated
  * OSC 7501 Program Status sequences for terminals such as Rex, Tern, and Ghostty.
  *
  * @stability experimental
@@ -856,7 +916,7 @@ export const terminalWith = (
  */
 export const terminal: Layer.Layer<TestReporter> = terminalWith()
 
-const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(RunReport, { space: 2 }))
+const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(RunReport))
 
 /**
  * Machine-readable JSON reporter emitting the `Schema`-encoded {@link RunReport}
