@@ -698,6 +698,26 @@ export default Spec.suite("Firefox / BiDi backend", [
       Assert.equals(vpCmd?.params.viewport, { width: 1280, height: 720 })
     })),
 
+  Spec.test("Browser.withDefaultContext allows disabling viewport emulation with null on BiDi", () =>
+    Effect.gen(function*() {
+      const mock = yield* makeMockBidiBrowser()
+      const configuredBrowser = mock.layer.pipe(
+        Browser.withDefaultContext({ viewport: { width: 1280, height: 720 }, userAgent: "ConfiguredFF/1.0" })
+      )
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          yield* browser.newPage({ viewport: null })
+        })
+      ).pipe(Effect.provide(configuredBrowser))
+
+      const uaCmd = mock.sent.find((c) => c.method === "emulation.setUserAgentOverride")
+      const vpCmd = mock.sent.find((c) => c.method === "browsingContext.setViewport")
+      Assert.strictEquals(uaCmd?.params.userAgent, "ConfiguredFF/1.0")
+      Assert.strictEquals(vpCmd, undefined)
+    })),
+
   Spec.test("fails with UnsupportedError when calling Firefox escape hatches on a Chromium browser", () =>
     Effect.gen(function*() {
       const mockCdp = yield* makeMockBrowser()

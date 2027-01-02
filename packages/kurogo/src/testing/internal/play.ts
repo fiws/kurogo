@@ -1589,7 +1589,10 @@ export const openPlay = <RRoutes, RDialogs, RFailure>(
       const setupExit = yield* Effect.exit(
         restore(
           Effect.gen(function*() {
-            const page = yield* pool.newPage(options?.context).pipe(
+            const openContext: BrowserContext.ContextOptions | undefined = options?.viewport !== undefined
+              ? { ...options.context, viewport: options.viewport }
+              : options?.context
+            const page = yield* pool.newPage(openContext).pipe(
               Scope.provide(childScope),
               Effect.mapError((err) =>
                 Runtime.pinStack(
@@ -1608,7 +1611,8 @@ export const openPlay = <RRoutes, RDialogs, RFailure>(
             )
             const frame = page.mainFrame
             const setupOptions: Play.PlayOptions<RRoutes, RDialogs, RFailure> | undefined = options !== undefined
-              ? (({ context: _context, ...rest }) => rest as Play.PlayOptions<RRoutes, RDialogs, RFailure>)(options)
+              ? (({ context: _context, viewport: _viewport, ...rest }) =>
+                rest as Play.PlayOptions<RRoutes, RDialogs, RFailure>)(options)
               : undefined
             return yield* initPlayOnPage(childScope, page, frame, site, errorFactory, setupOptions)
           })

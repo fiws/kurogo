@@ -19,7 +19,7 @@ import * as TestClock from "effect/testing/TestClock"
 import { Browser, BrowserError, BrowserPool, Dialog, Intercept, Locator, Page } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 import { CdpClient, CdpTransport } from "kurogo/cdp"
-import { Dialogs, Expect, Fixture, Network, Play, Spec } from "kurogo/testing"
+import { Dialogs, Expect, Fixture, Network, Play, PlayFixture, Spec } from "kurogo/testing"
 import {
   decodeBase64Utf8,
   expectAssertionError,
@@ -3764,6 +3764,36 @@ export default Spec.merge([
                   c.params?.width === 900 &&
                   c.params?.height === 600
               )
+            )
+          }).pipe(Effect.provide(Layer.merge(mock.layer, poolLayer)))
+        })),
+
+      Spec.test("Play.open folds top-level viewport into pool.newPage without duplicate RPCs and honors context viewport: null", () =>
+        Effect.gen(function*() {
+          const mock = yield* makeMockBrowser()
+          const poolLayer = BrowserPool.layerFromBrowser({
+            defaultContext: { viewport: PlayFixture.defaultViewport }
+          }).pipe(Layer.provide(mock.layer))
+
+          yield* Effect.gen(function*() {
+            const pool = yield* BrowserPool.BrowserPool
+
+            // 1. Omitted viewport inherits pool default (1280x720)
+            yield* Effect.scoped(Play.open(pool))
+            // 2. Top-level viewport folds into pool.newPage (single Emulation.setDeviceMetricsOverride, no 1280x720 then 390x844)
+            yield* Effect.scoped(Play.open(pool, { viewport: { width: 390, height: 844 } }))
+            // 3. context.viewport: null suppresses viewport emulation completely
+            yield* Effect.scoped(Play.open(pool, { context: { viewport: null } }))
+
+            const cmds = yield* mock.sentCommands
+            const vpCmds = cmds.filter((c) => c.method === "Emulation.setDeviceMetricsOverride")
+            Assert.strictEquals(vpCmds.length, 2)
+            Assert.equals(
+              vpCmds.map((c) => ({ width: c.params?.width, height: c.params?.height })),
+              [
+                { width: 1280, height: 720 },
+                { width: 390, height: 844 }
+              ]
             )
           }).pipe(Effect.provide(Layer.merge(mock.layer, poolLayer)))
         })),

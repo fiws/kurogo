@@ -7,7 +7,7 @@ import * as Assert from "effect/testing/Assert"
 import type * as TestClock from "effect/testing/TestClock"
 import type { Component, View } from "effect/ui"
 import type { Case } from "effect/ui/testing"
-import { BrowserPool } from "kurogo"
+import { BrowserPool, type Page } from "kurogo"
 import {
   AppServer,
   Fixture,
@@ -978,5 +978,29 @@ describe("kurogo/testing compile-time guarantees", () => {
       )
     })
     expect(ghCfg).type.toBe<Runner.RunnerConfig<never, never, HtmlReporter.HtmlReportError>>()
+  })
+
+  it("checks PlayFixture.defaultViewport and viewport: null opt-out on pools, open, and page", () => {
+    expect(PlayFixture.defaultViewport).type.toBe<Page.Viewport>()
+
+    const nativeChromium = PlayFixture.chromium({ defaultContext: { viewport: null } })
+    const nativeFirefox = PlayFixture.firefox({ defaultContext: { viewport: null } })
+    const nativeTiny = PlayFixture.tinyBrowser({ defaultContext: { viewport: null } })
+    const nativePlay = PlayFixture.open({ context: { viewport: null } })
+    const nativePage = PlayFixture.page({ viewport: null })
+
+    expect(nativeChromium).type.toBeAssignableTo<
+      Fixture.Fixture<BrowserPool.BrowserPool, never, any, "worker", "live">
+    >()
+    expect(nativeFirefox).type.toBeAssignableTo<
+      Fixture.Fixture<BrowserPool.BrowserPool, never, any, "worker", "live">
+    >()
+    expect(nativeTiny).type.toBeAssignableTo<
+      Fixture.Fixture<BrowserPool.BrowserPool, never, any, "worker", "live">
+    >()
+    expect(nativePlay).type.toBe<PlayFixture.PlayPreset<never>>()
+    expect(nativePage).type.toBeAssignableTo<
+      Fixture.Fixture<Page.Page, any, BrowserPool.BrowserPool, "attempt", "live">
+    >()
   })
 })

@@ -223,7 +223,15 @@ export interface ContextOptions {
   readonly baseUrl?: string | undefined
   /** Initial cookies and per-origin `localStorage` to hydrate into the context. */
   readonly storageState?: StorageState | undefined
-  readonly viewport?: Page.Viewport | undefined
+  /**
+   * Viewport dimensions and device metrics applied to pages in this context.
+   *
+   * When omitted (`undefined`), inherits any pool or browser default (or leaves
+   * the browser's native window size unchanged when no default is configured).
+   * Pass `null` to explicitly disable viewport emulation and clear an inherited
+   * default (for example in headed debugging).
+   */
+  readonly viewport?: Page.Viewport | null | undefined
   readonly userAgent?: string | undefined
   readonly locale?: string | undefined
   readonly timezoneId?: string | undefined

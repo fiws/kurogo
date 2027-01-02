@@ -344,6 +344,11 @@ export interface PendingRequest {
  * @since 0.1.0
  */
 export interface SetupOptions<RRoutes = never, RDialogs = never, RFailure = never> {
+  /**
+   * Viewport dimensions and device metrics applied before navigation. When
+   * omitted, pages inherit the pool's `defaultContext.viewport` (`1280×720` on
+   * `PlayFixture` pools; the browser's native window size on raw `BrowserPool`s).
+   */
   readonly viewport?: Page.Viewport | undefined
   readonly extraHeaders?: Page.HeadersInput | undefined
   readonly cookies?: ReadonlyArray<BrowserContext.SetCookieInput> | undefined

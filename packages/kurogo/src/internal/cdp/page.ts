@@ -1018,7 +1018,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     )
   ]
 
-  if (contextOptions?.viewport !== undefined) {
+  if (contextOptions?.viewport != null) {
     setupTasks.push(
       cdp.send(Emulation.setDeviceMetricsOverride, {
         width: contextOptions.viewport.width,
