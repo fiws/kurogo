@@ -21,22 +21,37 @@ To update the vendored Effect subtree:
 git subtree pull --prefix=repos/effect https://github.com/Effect-TS/effect.git main --squash
 ```
 
+## Workspace Layout
+
+- `packages/kurogo` — main `kurogo` library, browser drivers (CDP / WebDriver BiDi), CLI, and `kurogo/testing` runner
+- `packages/docs-site` — documentation site (reads generated API docs from `pnpm docgen`)
+- `packages/report-ui` — HTML test report UI (builds `packages/kurogo/dist/report-template.html`)
+- `packages/tools/*` — internal workspace tooling (`cdp-generator`, `bidi-generator`, `script-bundler`, `oxc`)
+
 ## Verification
+
+Use the fast static check during iteration:
+
+```bash
+pnpm verify:fast
+```
+
+This runs `lint`, `knip`, `check`, `docs:check`, `report-ui:check`, `readme:check`, and `codegen:check`.
 
 Before opening or updating a pull request, run the full verification suite locally to match `.github/workflows/ci.yml`:
 
 ```bash
-pnpm lint
-pnpm knip
-pnpm check
-pnpm docs:check
-pnpm build
-pnpm readme:check
-pnpm codegen:check
-pnpm test-types
-pnpm docgen
-pnpm docs:build
-pnpm test --run
+pnpm verify
 ```
 
-Run `pnpm docgen` before `pnpm docs:build` and `pnpm test --run` so generated API docs are present for the docs site build and tests.
+This runs `verify:fast`, `build`, `test-types`, `docgen`, `docs:build`, `report-ui:build`, `test --run`, and `test:kurogo --forbid-only` in dependency order.
+
+If you run individual steps directly, run `pnpm docgen` before `pnpm docs:build` and `pnpm test --run` so generated API docs are present.
+
+## Common Commands
+
+- `pnpm lint-fix` — auto-fix oxlint issues and format with `dprint`
+- `pnpm codegen` — regenerate CDP/BiDi protocol modules and bundled browser scripts (if `codegen:check` fails)
+- `pnpm test --run <path>` — run targeted Vitest tests
+- `pnpm test:kurogo <path>` — run targeted `*.spec.ts` suites with the kurogo test runner
+- `pnpm test-types` — run `tstyche` type tests
