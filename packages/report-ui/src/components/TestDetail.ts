@@ -4,7 +4,6 @@ import type * as Reporter from "kurogo/testing/Reporter"
 import type { FixtureRecord } from "../domain/ReportModels.ts"
 import {
   artifactLookupKey,
-  type EffectiveStatus,
   effectiveStatus,
   formatDuration,
   type InfrastructureIssue,
@@ -15,13 +14,14 @@ import { renderFailureView } from "./FailureView.ts"
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   ClockIcon,
-  StatusBlockedIcon,
-  StatusFailIcon,
-  StatusFlakyIcon,
-  StatusPassIcon,
-  StatusSkippedIcon
+  CpuIcon,
+  FileIcon,
+  ListChecksIcon,
+  RepeatIcon
 } from "./Icons.ts"
+import { renderStatusBadge } from "./Status.ts"
 import { StepTree } from "./StepTree.ts"
 
 interface AttemptSnapshot {
@@ -76,21 +76,6 @@ const toArtifactEntries = (
     bytes: art.bytes
   }))
 
-const renderStatusIcon = <M>(h: Html.H<M>, status: EffectiveStatus) => {
-  switch (status) {
-    case "passed":
-      return StatusPassIcon(h, 20)
-    case "failed":
-      return StatusFailIcon(h, 20)
-    case "flaky":
-      return StatusFlakyIcon(h, 20)
-    case "blocked":
-      return StatusBlockedIcon(h, 20)
-    case "skipped":
-      return StatusSkippedIcon(h, 20)
-  }
-}
-
 export const renderTestDetail = <M>(
   h: Html.H<M>,
   result: Reporter.TestResult,
@@ -108,7 +93,7 @@ export const renderTestDetail = <M>(
 ) => {
   const st = effectiveStatus(result)
   const key = testSelectionKey(result)
-  const suiteBreadcrumb = result.path.length > 1 ? result.path.slice(0, -1).join(" › ") : "root"
+  const suitePath = result.path.length > 1 ? result.path.slice(0, -1) : []
   const attempts = buildAttemptSnapshots(result)
   const isFlaky = st === "flaky" && attempts.length > 1
   const defaultAttemptIdx = isFlaky ? attempts.length - 2 : attempts.length - 1
@@ -135,13 +120,20 @@ export const renderTestDetail = <M>(
 
   return h.div.class("detail-content").children(
     h.header.class("detail-header").children(
-      h.div.class("detail-breadcrumb").children(suiteBreadcrumb),
+      h.nav.class("detail-breadcrumb").attr("aria-label", "Suite path").children(
+        suitePath.length > 0
+          ? suitePath.flatMap((segment, idx) => [
+            idx > 0
+              ? h.span.key(`bc-sep-${idx}`).class("breadcrumb-sep").attr("aria-hidden", "true").children(
+                ChevronRightIcon(h, 11)
+              )
+              : null,
+            h.span.key(`bc-${idx}`).class("breadcrumb-item").children(segment)
+          ])
+          : h.span.class("breadcrumb-item").children("Root suite")
+      ),
       h.div.class("detail-title-row").children(
         h.div.class("detail-title-group").children(
-          h.span
-            .class(`detail-status-icon is-${st}`)
-            .attrs({ role: "img", "aria-label": st, title: st })
-            .children(renderStatusIcon(h, st)),
           h.h1.class("detail-title").children(result.name)
         ),
         attempts.length > 1
@@ -205,7 +197,8 @@ export const renderTestDetail = <M>(
           : null
       ),
       h.div.class("detail-meta-row").children(
-        h.span.class("meta-item is-mono").children(
+        renderStatusBadge(h, st),
+        h.span.class("meta-item").attr("title", "Duration").children(
           ClockIcon(h, 13),
           h.span.children(
             result.status === "skipped" || result.status === "blocked" ? "—" : formatDuration(result.durationMs)
@@ -215,18 +208,28 @@ export const renderTestDetail = <M>(
           result.zeroAssertionsReason !== undefined ||
           (activeAttempt.failure?._tag === "InvariantViolation" &&
             activeAttempt.failure.reasons.some((r) => r._tag === "VacuousTest"))
-          ? h.span.class("meta-item is-mono").children(
-            `${result.assertionCount} assertion${result.assertionCount === 1 ? "" : "s"}`
+          ? h.span.class("meta-item").attr("title", "Assertions").children(
+            ListChecksIcon(h, 13),
+            h.span.children(`${result.assertionCount} assertion${result.assertionCount === 1 ? "" : "s"}`)
           )
           : null,
         result.attempts > 1
-          ? h.span.class("meta-item is-mono").children(`${result.attempts} attempts`)
+          ? h.span.class("meta-item").attr("title", "Attempts").children(
+            RepeatIcon(h, 13),
+            h.span.children(`${result.attempts} attempts`)
+          )
           : null,
         result.workerId !== undefined
-          ? h.span.class("mono-pill").children(`worker #${result.workerId}`)
+          ? h.span.class("meta-item").attr("title", "Worker").children(
+            CpuIcon(h, 13),
+            h.span.children(`worker #${result.workerId}`)
+          )
           : null,
         result.site.length > 0
-          ? h.span.class("site-meta").children(result.site)
+          ? h.span.class("meta-item is-site").attr("title", result.site).children(
+            FileIcon(h, 13),
+            h.span.class("is-mono").children(result.site)
+          )
           : null
       ),
       result.tags.length > 0
@@ -235,7 +238,7 @@ export const renderTestDetail = <M>(
             h.button
               .key(`tag-${tag}`)
               .class("tag-chip")
-              .attr("type", "button")
+              .attrs({ type: "button", title: `Filter by #${tag}` })
               .on("click", options.onSelectTag(tag))
               .children(`#${tag}`)
           )
@@ -255,10 +258,13 @@ export const renderTestDetail = <M>(
       )
       : null,
     isFlaky
-      ? h.span.class("attempt-context-note").children(
-        activeAttempt.status === "failed"
-          ? `Passed on Attempt ${finalAttempt.attemptNumber} — showing Attempt ${activeAttempt.attemptNumber} failure`
-          : `Flaked on earlier attempt — passed on Attempt ${activeAttempt.attemptNumber}`
+      ? h.div.class("attempt-context-note").children(
+        RepeatIcon(h, 14),
+        h.span.children(
+          activeAttempt.status === "failed"
+            ? `Passed on Attempt ${finalAttempt.attemptNumber} — showing Attempt ${activeAttempt.attemptNumber} failure`
+            : `Flaked on earlier attempt — passed on Attempt ${activeAttempt.attemptNumber}`
+        )
       )
       : null,
     activeAttempt.failure !== undefined
@@ -279,7 +285,7 @@ export const renderTestDetail = <M>(
       ? h.section.class("detail-section").children(
         h.h2.class("section-heading").children(
           h.span.children("Context"),
-          h.span.class("mono-pill").children(String(annotationEntries.length))
+          h.span.class("section-count").children(String(annotationEntries.length))
         ),
         h.div.class("table-wrap").children(
           h.table.class("data-table").children(
@@ -305,7 +311,7 @@ export const renderTestDetail = <M>(
       ? h.section.class("detail-section").children(
         h.h2.class("section-heading").children(
           h.span.children("Notes"),
-          h.span.class("mono-pill").children(String(noteEntries.length))
+          h.span.class("section-count").children(String(noteEntries.length))
         ),
         h.div.class("table-wrap").children(
           h.table.class("data-table").children(
@@ -333,7 +339,7 @@ export const renderTestDetail = <M>(
       ? h.section.class("detail-section").children(
         h.h2.class("section-heading").children(
           h.span.children("Execution steps"),
-          h.span.class("mono-pill").children(String(activeAttempt.steps.length))
+          h.span.class("section-count").children(String(activeAttempt.steps.length))
         ),
         StepTree(h, {
           key: `steps-${key}-a${activeAttempt.attemptNumber}`,
@@ -347,7 +353,7 @@ export const renderTestDetail = <M>(
       ? h.section.class("detail-section").children(
         h.h2.class("section-heading").children(
           h.span.children("Artifacts"),
-          h.span.class("mono-pill").children(String(artifactEntries.length))
+          h.span.class("section-count").children(String(artifactEntries.length))
         ),
         ArtifactViewer(h, {
           key: `artifacts-${key}-a${activeAttempt.attemptNumber}`,
