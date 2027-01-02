@@ -11,6 +11,7 @@ import {
   testSelectionKey
 } from "../domain/ReportTree.ts"
 import { type ArtifactEntry, ArtifactViewer } from "./ArtifactViewer.ts"
+import { CopyButton } from "./CopyButton.ts"
 import { renderFailureView } from "./FailureView.ts"
 import {
   CheckIcon,
@@ -33,6 +34,7 @@ interface AttemptSnapshot {
   readonly artifacts: ReadonlyArray<Reporter.ArtifactRef>
   readonly annotations: Readonly<Record<string, string>> | undefined
   readonly notes: ReadonlyArray<Reporter.TestNote> | undefined
+  readonly ariaSnapshot: string | undefined
 }
 
 const buildAttemptSnapshots = (result: Reporter.TestResult): Array<AttemptSnapshot> => {
@@ -46,7 +48,8 @@ const buildAttemptSnapshots = (result: Reporter.TestResult): Array<AttemptSnapsh
       steps: prior.steps,
       artifacts: prior.artifacts,
       annotations: prior.annotations,
-      notes: prior.notes
+      notes: prior.notes,
+      ariaSnapshot: prior.ariaSnapshot
     })
   }
   const finalAttemptNumber = result.attempts > 0 ? result.attempts : snapshots.length + 1
@@ -58,7 +61,8 @@ const buildAttemptSnapshots = (result: Reporter.TestResult): Array<AttemptSnapsh
     steps: result.steps,
     artifacts: result.artifacts,
     annotations: result.annotations,
-    notes: result.notes
+    notes: result.notes,
+    ariaSnapshot: result.ariaSnapshot
   })
   return snapshots
 }
@@ -328,6 +332,27 @@ export const renderTestDetail = <M>(
           )
         )
       )
+      : null,
+    activeAttempt.ariaSnapshot !== undefined && activeAttempt.ariaSnapshot.length > 0
+      ? (() => {
+        const ariaLineCount = activeAttempt.ariaSnapshot.split(/\r?\n/).length
+        return h.section.class("detail-section").children(
+          h.h2.class("section-heading").children(
+            h.span.children("ARIA Snapshot"),
+            h.span.class("mono-pill").children(`${ariaLineCount} ${ariaLineCount === 1 ? "line" : "lines"}`),
+            CopyButton(h, {
+              key: `aria-copy-${key}-a${activeAttempt.attemptNumber}`,
+              props: {
+                text: activeAttempt.ariaSnapshot,
+                label: "Copy ARIA snapshot"
+              }
+            })
+          ),
+          h.pre.class("code-pre").children(
+            h.code.class("code-content").children(activeAttempt.ariaSnapshot)
+          )
+        )
+      })()
       : null,
     activeAttempt.steps.length > 0
       ? h.section.class("detail-section").children(

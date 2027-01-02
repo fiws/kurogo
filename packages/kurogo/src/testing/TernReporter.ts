@@ -447,8 +447,10 @@ const extractPlayDetails = (
     if (/^\s+[✓✗]\s+\d+\.\s+/.test(line)) continue
     if (
       line === "Pending held requests:" ||
+      line === "Failed HTTP/network requests:" ||
       line === "Uncaught page errors:" ||
-      line === "Console errors:"
+      line === "Console errors:" ||
+      line === "Artifacts:"
     ) {
       inBoilerplate = true
       continue
@@ -1239,6 +1241,7 @@ const buildFailureCard = (
     readonly artifacts?: ReadonlyArray<Reporter.ArtifactRef> | undefined
     readonly annotations?: Readonly<Record<string, string>> | undefined
     readonly notes?: ReadonlyArray<Reporter.TestNote> | undefined
+    readonly ariaSnapshot?: string | undefined
   }
 ): TspNode => {
   const children: Array<TspNode> = []
@@ -1430,6 +1433,17 @@ const buildFailureCard = (
             v: [{ t: `${shown}${more}`, s: "warning mono" }]
           })
         }
+        const failedReqs = failure.failedRequests ?? []
+        if (failedReqs.length > 0) {
+          const shown = failedReqs.slice(0, MAX_LIST_ITEMS).join("\n")
+          const more = failedReqs.length > MAX_LIST_ITEMS
+            ? `\n… (+${failedReqs.length - MAX_LIST_ITEMS} more)`
+            : ""
+          diagItems.push({
+            k: `Failed HTTP (${failedReqs.length})`,
+            v: [{ t: `${shown}${more}`, s: "error mono" }]
+          })
+        }
         if (failure.pageErrors.length > 0) {
           const shown = failure.pageErrors.slice(0, MAX_LIST_ITEMS).join("\n")
           const more = failure.pageErrors.length > MAX_LIST_ITEMS
@@ -1603,6 +1617,31 @@ const buildFailureCard = (
         status: "done",
         lines: noteLines
       }
+    })
+  }
+
+  // Bounded accessibility tree snapshot inside a compact section.
+  if (extras?.ariaSnapshot !== undefined && extras.ariaSnapshot.length > 0) {
+    const ariaLines = extras.ariaSnapshot.split(/\r?\n/)
+    children.push({
+      id: `${id}.aria`,
+      k: "section",
+      p: {
+        key: `${id}.aria`,
+        head: [
+          { t: "ARIA snapshot", s: "muted" },
+          { t: `  ${plural(ariaLines.length, "line")}`, s: "dim mono" }
+        ],
+        collapsible: true,
+        collapsed: false
+      },
+      c: [
+        {
+          id: `${id}.aria.code`,
+          k: "code",
+          p: { lang: "yaml", text: extras.ariaSnapshot, preview: { lines: 14 } }
+        }
+      ]
     })
   }
 
@@ -2739,7 +2778,8 @@ export const layer = (
                 priorFailures: r.priorFailures,
                 artifacts: r.artifacts,
                 annotations: r.annotations,
-                notes: r.notes
+                notes: r.notes,
+                ariaSnapshot: r.ariaSnapshot
               })
             }
 

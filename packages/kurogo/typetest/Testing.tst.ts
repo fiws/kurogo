@@ -348,8 +348,12 @@ describe("kurogo/testing types", () => {
       expect<Play.FailureContext["frame"]>().type.toBe<Frame.Frame>()
       expect<Play.FailureContext["pageUrl"]>().type.toBe<Play.PlayError["pageUrl"]>()
       expect<Play.FailureContext["pendingRequests"]>().type.toBe<Play.PlayError["pendingRequests"]>()
+      expect<Play.FailureContext["failedRequests"]>().type.toBe<Play.PlayError["failedRequests"]>()
+      expect<Play.ArtifactOptions["aria"]>().type.toBe<Play.ArtifactPolicy | undefined>()
+      expect<Play.SavedArtifacts["aria"]>().type.toBe<string | undefined>()
       expect<Play.FailureContext["pageErrors"]>().type.toBe<Play.PlayError["pageErrors"]>()
       expect<Play.FailureContext["consoleErrors"]>().type.toBe<Play.PlayError["consoleErrors"]>()
+      expect(play.failedRequests).type.toBe<ReadonlyArray<Play.FailedRequest>>()
       expect(
         play.onFailure((ctx) => {
           expect(ctx).type.toBe<Play.FailureContext>()
@@ -360,6 +364,7 @@ describe("kurogo/testing types", () => {
           expect(ctx.pageUrl).type.toBe<Option.Option<string>>()
           expect(ctx.transcript).type.toBe<ReadonlyArray<Play.StepRecord>>()
           expect(ctx.pendingRequests).type.toBe<ReadonlyArray<string>>()
+          expect(ctx.failedRequests).type.toBe<ReadonlyArray<string>>()
           expect(ctx.pageErrors).type.toBe<ReadonlyArray<string>>()
           expect(ctx.consoleErrors).type.toBe<ReadonlyArray<string>>()
           expect(ctx.error).type.toBe<unknown>()

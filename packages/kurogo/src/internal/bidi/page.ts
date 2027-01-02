@@ -140,6 +140,8 @@ const mapResponseEvent = (
 ): Page.NetworkResponse => ({
   requestId: ev.request.request,
   url: ev.response.url,
+  method: ev.request.method,
+  resourceType: BidiIntercept.resourceTypeFromBidi(ev.request.destination, ev.request.initiatorType),
   status: ev.response.status,
   statusText: ev.response.statusText,
   ok: ev.response.status >= 200 && ev.response.status < 300,
@@ -156,6 +158,21 @@ const mapResponseEvent = (
       Effect.flatMap((res) => BidiIntercept.bytesValueToUint8Array(res.bytes, "network.getData"))
     )
   })
+})
+
+const mapRequestFailedEvent = (
+  mainContextId: BrowsingContext.BrowsingContext,
+  ev: Network.FetchErrorParameters
+): Page.NetworkRequestFailure => ({
+  requestId: ev.request.request,
+  url: ev.request.url,
+  method: ev.request.method,
+  resourceType: BidiIntercept.resourceTypeFromBidi(ev.request.destination, ev.request.initiatorType),
+  errorText: ev.errorText,
+  canceled: ev.errorText === "NS_BINDING_ABORTED" ||
+    ev.errorText === "NS_ERROR_ABORT" ||
+    ev.errorText === "net::ERR_ABORTED",
+  frameId: ev.context ?? mainContextId
 })
 
 const formatToMimeType = (format: "png" | "jpeg" | "webp" | undefined): string => {
@@ -956,11 +973,19 @@ export const makePage = Effect.fnUntraced(function*(options: {
       Stream.mapError(BidiErrors.fromBidiError)
     )
 
+  const mapRequestFailedStream = (stream: Stream.Stream<Network.FetchErrorParameters, BidiError.BidiError>) =>
+    stream.pipe(
+      Stream.filter((ev) => belongsToPage(ev.context)),
+      Stream.map((ev) => mapRequestFailedEvent(contextId, ev)),
+      Stream.mapError(BidiErrors.fromBidiError)
+    )
+
   const eventStreams = {
     console: Stream.unwrap(subscribeBidiEvent(bidi.subscribe(Log.entryAdded), mapConsoleStream, false)),
     pageError: Stream.unwrap(subscribeBidiEvent(bidi.subscribe(Log.entryAdded), mapPageErrorStream, false)),
     request: Stream.unwrap(subscribeBidiEvent(bidi.subscribe(Network.beforeRequestSent), mapRequestStream, false)),
     response: Stream.unwrap(subscribeBidiEvent(bidi.subscribe(Network.responseCompleted), mapResponseStream, false)),
+    requestFailed: Stream.unwrap(subscribeBidiEvent(bidi.subscribe(Network.fetchError), mapRequestFailedStream, false)),
     popup: popups.events,
     download: downloads.events,
     fileChooser: fileChoosers.events
@@ -973,6 +998,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     pageError: subscribeBidiEvent(bidi.subscribe(Log.entryAdded), mapPageErrorStream, true),
     request: subscribeBidiEvent(bidi.subscribe(Network.beforeRequestSent), mapRequestStream, true),
     response: subscribeBidiEvent(bidi.subscribe(Network.responseCompleted), mapResponseStream, true),
+    requestFailed: subscribeBidiEvent(bidi.subscribe(Network.fetchError), mapRequestFailedStream, true),
     popup: popups.subscribe,
     download: downloads.subscribe,
     fileChooser: fileChoosers.subscribe

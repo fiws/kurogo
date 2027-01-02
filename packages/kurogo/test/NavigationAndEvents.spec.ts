@@ -256,6 +256,7 @@ export default Spec.suite("Navigation, Capture, Dialogs, Events & Input", [
           const errorStream = yield* page.subscribe("pageError")
           const requestStream = yield* page.subscribe("request")
           const responseStream = yield* page.subscribe("response")
+          const requestFailedStream = yield* page.subscribe("requestFailed")
           const popupStream = yield* page.subscribe("popup")
 
           mock.pushEvent(
@@ -270,6 +271,32 @@ export default Spec.suite("Navigation, Capture, Dialogs, Events & Input", [
               initiator: { type: "script" },
               type: "XHR",
               frameId: pageId
+            },
+            sessionId
+          )
+          mock.pushEvent(
+            "Network.requestWillBeSent",
+            {
+              requestId: "r-fail",
+              loaderId: "l-1",
+              documentURL: "https://example.com",
+              request: { url: "https://api.example.com/down", method: "POST", headers: {} },
+              timestamp: 9.5,
+              wallTime: 9.5,
+              initiator: { type: "script" },
+              type: "Fetch",
+              frameId: pageId
+            },
+            sessionId
+          )
+          mock.pushEvent(
+            "Network.loadingFailed",
+            {
+              requestId: "r-fail",
+              timestamp: 9.6,
+              type: "Fetch",
+              errorText: "net::ERR_CONNECTION_REFUSED",
+              canceled: false
             },
             sessionId
           )
@@ -346,6 +373,16 @@ export default Spec.suite("Navigation, Capture, Dialogs, Events & Input", [
           if (Option.isNone(resp)) return Assert.fail("expected response")
           const bodyBytes = yield* resp.value.body
           Assert.strictEquals(new TextDecoder().decode(bodyBytes), "{\"hello\":\"world\"}")
+
+          const failedReq = yield* Stream.runHead(requestFailedStream)
+          if (Option.isNone(failedReq)) return Assert.fail("expected requestFailed")
+          Assert.strictEquals(failedReq.value.requestId, "r-fail")
+          Assert.strictEquals(failedReq.value.url, "https://api.example.com/down")
+          Assert.strictEquals(failedReq.value.method, "POST")
+          Assert.strictEquals(failedReq.value.resourceType, "fetch")
+          Assert.strictEquals(failedReq.value.errorText, "net::ERR_CONNECTION_REFUSED")
+          Assert.strictEquals(failedReq.value.canceled, false)
+          Assert.strictEquals(failedReq.value.frameId, pageId)
 
           const popup = yield* Stream.runHead(popupStream)
           if (Option.isNone(popup)) return Assert.fail("expected popup")

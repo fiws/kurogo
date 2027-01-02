@@ -52,6 +52,7 @@ export interface AttemptOutcome {
   readonly artifacts: Array<Reporter.ArtifactRef>
   readonly annotations?: Readonly<Record<string, string>> | undefined
   readonly notes?: ReadonlyArray<Reporter.TestNote> | undefined
+  readonly ariaSnapshot?: string | undefined
   readonly assertionCount: number
 }
 
@@ -205,18 +206,32 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
   liveClock: Clock.Clock,
   probeBudgetMs: number,
   writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
-) {
+): Effect.fn.Return<string | undefined> {
   const boundedBudget = Duration.millis(Math.max(50, probeBudgetMs))
-  let screenshotTimedOut = false
-  const shotExit = yield* Effect.exit(
-    Effect.raceFirst(
-      Effect.map(page.screenshot(), Option.some),
-      Effect.as(liveClock.sleep(boundedBudget), Option.none<Uint8Array>())
+  const runProbe = <A, E>(probe: Effect.Effect<A, E>) =>
+    Effect.exit(
+      Effect.raceFirst(
+        Effect.map(probe, Option.some),
+        Effect.as(liveClock.sleep(boundedBudget), Option.none<A>())
+      )
     )
+
+  const [shotExit, domExit, ariaExit] = yield* Effect.all(
+    [
+      runProbe(page.screenshot()),
+      runProbe(page.content),
+      runProbe(page.ariaSnapshot())
+    ],
+    { concurrency: "unbounded" }
   )
-  if (Exit.isFailure(shotExit) && Cause.hasInterruptsOnly(shotExit.cause)) {
-    return yield* Effect.failCause(shotExit.cause as Cause.Cause<never>)
+
+  for (const exit of [shotExit, domExit, ariaExit] as ReadonlyArray<Exit.Exit<unknown, unknown>>) {
+    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+      return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
+    }
   }
+
+  let screenshotTimedOut = false
   if (Exit.isSuccess(shotExit)) {
     if (Option.isSome(shotExit.value) && shotExit.value.value instanceof Uint8Array) {
       yield* writeArtifact(`${prefix}-screenshot.png`, "image/png", shotExit.value.value)
@@ -226,15 +241,6 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
   }
 
   let domTimedOut = false
-  const domExit = yield* Effect.exit(
-    Effect.raceFirst(
-      Effect.map(page.content, Option.some),
-      Effect.as(liveClock.sleep(boundedBudget), Option.none<string>())
-    )
-  )
-  if (Exit.isFailure(domExit) && Cause.hasInterruptsOnly(domExit.cause)) {
-    return yield* Effect.failCause(domExit.cause as Cause.Cause<never>)
-  }
   if (Exit.isSuccess(domExit)) {
     if (Option.isSome(domExit.value) && Predicate.isString(domExit.value.value)) {
       yield* writeArtifact(`${prefix}-dom.html`, "text/html", domExit.value.value)
@@ -243,14 +249,31 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
     }
   }
 
+  let ariaTimedOut = false
+  let ariaSnapshot: string | undefined = undefined
+  if (Exit.isSuccess(ariaExit)) {
+    if (Option.isSome(ariaExit.value) && Predicate.isString(ariaExit.value.value)) {
+      const trimmed = ariaExit.value.value.trimEnd()
+      if (trimmed.length > 0) {
+        ariaSnapshot = trimmed
+        yield* writeArtifact(`${prefix}-aria.txt`, "text/plain", trimmed)
+      }
+    } else if (Option.isNone(ariaExit.value)) {
+      ariaTimedOut = true
+    }
+  }
+
   const serverLogs = yield* collectServerLogs(appServers)
   const payload = {
     ...diagnosticsPayload,
+    ...(ariaSnapshot !== undefined ? { ariaSnapshot } : {}),
     ...(screenshotTimedOut ? { screenshotTimedOut: true } : {}),
     ...(domTimedOut ? { domTimedOut: true } : {}),
+    ...(ariaTimedOut ? { ariaSnapshotTimedOut: true } : {}),
     ...(serverLogs.length > 0 ? { serverLogs } : {})
   }
   yield* writeArtifact(`${prefix}-diagnostics.json`, "application/json", JSON.stringify(payload, null, 2))
+  return ariaSnapshot
 })
 
 interface AnnotationScope {
@@ -648,8 +671,12 @@ export const executeAttempt = Effect.fnUntraced(function*(
       yield* writeArtifact(item.name, item.mediaType, item.data)
     }
   })
-  const probeBudgetMs = Math.min(DIAGNOSTIC_PROBE_MAX_MS, Math.max(250, Math.floor(teardownMs / 3)))
+  const probeBudgetMs = Math.min(
+    DIAGNOSTIC_PROBE_MAX_MS,
+    Math.max(Math.min(250, Math.floor(teardownMs / 2)), Math.floor(teardownMs / 3))
+  )
   let diagnosticsCaptured = false
+  let capturedAriaSnapshot: string | undefined = undefined
   let abortedActiveSteps: ReadonlyArray<string> | undefined = undefined
 
   const shouldCaptureOnFailure = (): boolean => {
@@ -895,7 +922,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         diagnosticsCaptured = true
         const activeSteps = collectActiveStepLabels() ?? abortedActiveSteps
         const currentAnnotations = buildFinalAnnotations(true)
-        yield* capturePageDiagnostics(
+        const aria = yield* capturePageDiagnostics(
           page,
           "failure",
           {
@@ -906,6 +933,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
             ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {}),
             transcript: ctx.transcript,
             pendingRequests: ctx.pendingRequests,
+            ...(ctx.failedRequests.length > 0 ? { failedRequests: ctx.failedRequests } : {}),
             pageErrors: ctx.pageErrors,
             consoleErrors: ctx.consoleErrors
           },
@@ -914,6 +942,9 @@ export const executeAttempt = Effect.fnUntraced(function*(
           probeBudgetMs,
           writeArtifact
         ).pipe(Effect.provideService(Clock.Clock, liveClock))
+        if (aria !== undefined) {
+          capturedAriaSnapshot = aria
+        }
       })
     }
     return hooks
@@ -1053,6 +1084,9 @@ export const executeAttempt = Effect.fnUntraced(function*(
         artifacts,
         ...(finalAnnotations !== undefined ? { annotations: finalAnnotations } : {}),
         ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {}),
+        ...(capturedAriaSnapshot !== undefined && capturedAriaSnapshot.length > 0
+          ? { ariaSnapshot: capturedAriaSnapshot }
+          : {}),
         assertionCount
       }
     }
@@ -1327,7 +1361,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       if (Option.isSome(pageOpt)) {
         diagnosticsCaptured = true
         const currentAnnotations = buildFinalAnnotations(true)
-        yield* capturePageDiagnostics(
+        const aria = yield* capturePageDiagnostics(
           pageOpt.value,
           "failure",
           {
@@ -1345,8 +1379,11 @@ export const executeAttempt = Effect.fnUntraced(function*(
           probeBudgetMs,
           writeArtifact
         ).pipe(
-          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+          Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.succeed(undefined))
         )
+        if (aria !== undefined) {
+          capturedAriaSnapshot = aria
+        }
       } else if (allServers.length > 0) {
         diagnosticsCaptured = true
         yield* captureServerLogsArtifact("failure", allServers, writeArtifact).pipe(
@@ -1359,11 +1396,13 @@ export const executeAttempt = Effect.fnUntraced(function*(
     if (attemptFailure === undefined && planned.config.artifacts === "always") {
       if (Option.isSome(playOpt)) {
         const play = playOpt.value
+        const failedRequests = play.failedRequests.map(Runtime.formatFailedRequest)
         yield* capturePageDiagnostics(
           play.page,
           "pass",
           {
             transcript: play.transcript,
+            ...(failedRequests.length > 0 ? { failedRequests } : {}),
             pageErrors: play.pageErrors.map((e) => e.message),
             consoleErrors: play.consoleErrors.map((e) => e.text)
           },
@@ -1492,6 +1531,9 @@ export const executeAttempt = Effect.fnUntraced(function*(
       artifacts,
       ...(finalAnnotations !== undefined ? { annotations: finalAnnotations } : {}),
       ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {}),
+      ...(attemptFailure !== undefined && capturedAriaSnapshot !== undefined && capturedAriaSnapshot.length > 0
+        ? { ariaSnapshot: capturedAriaSnapshot }
+        : {}),
       assertionCount
     } satisfies AttemptOutcome
   })

@@ -14,6 +14,7 @@ import {
   type WaitForResult
 } from "../../src/internal/browserProtocol.ts"
 import { thenOr, waitUntil } from "../shared/waitUntil.ts"
+import { captureAriaSnapshot } from "./ariaSnapshot.ts"
 import {
   checkHitTarget,
   formatElementPreview,
@@ -406,5 +407,6 @@ export const locatorOps: OpHandlers = {
       }
       return undefined
     }),
-  injectFilePayloads: (spec, payloads) => strictRead(spec, (el) => injectFilePayloadsOnElement(el, payloads))
+  injectFilePayloads: (spec, payloads) => strictRead(spec, (el) => injectFilePayloadsOnElement(el, payloads)),
+  ariaSnapshot: (spec, options) => strictRead(spec, (el) => captureAriaSnapshot(el, options))
 }

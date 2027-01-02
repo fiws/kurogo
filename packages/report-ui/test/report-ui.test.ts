@@ -455,6 +455,84 @@ describe("ReportTree URL hash routing", () => {
       yield* play.expect(Locator.text("pass-attempt-2")).toExist()
       yield* play.expect(Locator.text("attempt 2 succeeded")).toExist()
     }))
+
+  it.effect("renders Failed HTTP / network requests and per-attempt ARIA Snapshot in TestDetail", () =>
+    Effect.gen(function*() {
+      const base = getMockReportBundle("all-passed")
+      const failedBrowser = {
+        ...base.report.results[0]!,
+        id: "t-play-diag",
+        path: ["checkout", "pays"],
+        name: "pays",
+        status: "failed" as const,
+        attempts: 2,
+        failure: {
+          _tag: "PlayStepFailure" as const,
+          phase: "execution" as const,
+          stepIndex: 2,
+          stepLabel: "Expect.visible \"#receipt\"",
+          transcript: [],
+          pendingRequests: [],
+          failedRequests: [
+            "POST https://api.test/orders -> 500 Internal Server Error",
+            "POST https://payments.test/charge -> failed (net::ERR_CONNECTION_REFUSED)"
+          ],
+          pageErrors: [],
+          consoleErrors: [],
+          message: "Play failed at step 2: Expect.visible \"#receipt\""
+        },
+        ariaSnapshot: "- main:\n  - heading \"Attempt 2 Checkout\" [level=1]\n  - button \"Pay now\" [disabled]",
+        priorFailures: [
+          {
+            attempt: 1,
+            durationMs: 12,
+            failure: {
+              _tag: "AssertionFailure" as const,
+              phase: "execution" as const,
+              operator: "Assert.fail",
+              expected: "",
+              actual: "first",
+              message: "first attempt failed"
+            },
+            ariaSnapshot: "- main:\n  - heading \"Attempt 1 Checkout\" [level=1]",
+            steps: [],
+            artifacts: []
+          }
+        ]
+      }
+      const customBundle: ReportBundle = {
+        ...base,
+        report: {
+          ...base.report,
+          passed: 0,
+          flaky: 0,
+          failed: 1,
+          total: 1,
+          results: [failedBrowser]
+        }
+      }
+
+      const play = yield* HtmlPlay.make(ReportApp, {}).pipe(
+        Effect.provide(
+          ReportDataSource.layerBundle(customBundle).pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(FetchHttpClient.layer, KeyValueStore.layerMemory, TestHost.layer())
+            )
+          )
+        )
+      )
+
+      // Default final attempt (#2) shows failed HTTP requests and attempt 2 ARIA snapshot
+      yield* play.expect(Locator.text("Failed HTTP / network requests")).toExist()
+      yield* play.expect(Locator.text("POST https://api.test/orders -> 500 Internal Server Error")).toExist()
+      yield* play.expect(Locator.text("ARIA Snapshot")).toExist()
+      yield* play.expect(Locator.text(/Attempt 2 Checkout/)).toExist()
+
+      // Switching to attempt #1 shows attempt 1 ARIA snapshot
+      yield* play.click(HtmlLocator.role("combobox", { name: "Test attempts" }))
+      yield* play.click(HtmlLocator.role("option", { name: /Attempt 1/ }))
+      yield* play.expect(Locator.text(/Attempt 1 Checkout/)).toExist()
+    }))
 })
 
 describe("ReportDataSource.layerEmbedded", () => {

@@ -330,8 +330,14 @@ const summarizeFailureMessage = (failure: Reporter.TestFailure | undefined): str
       const head = failure.label !== undefined ? `${failure.label}: ${failure.message}` : failure.message
       return firstSummaryLine(head, 300) || `${failure.operator} failed`
     }
-    case "PlayStepFailure":
-      return `Step #${failure.stepIndex} (${failure.stepLabel}): ${firstSummaryLine(failure.message, 240)}`
+    case "PlayStepFailure": {
+      const base = `Step #${failure.stepIndex} (${failure.stepLabel}): ${firstSummaryLine(failure.message, 240)}`
+      const failedReqs = failure.failedRequests ?? []
+      if (failedReqs.length === 0) return base
+      const first = firstSummaryLine(failedReqs[0]!, 100)
+      const more = failedReqs.length > 1 ? ` (+${failedReqs.length - 1} more)` : ""
+      return `${base} [HTTP: ${first}${more}]`
+    }
     case "TimeoutFailure":
       return failure.activeStep !== undefined
         ? `Timed out after ${formatDurationShort(failure.budgetMs)} during \`${failure.activeStep}\``

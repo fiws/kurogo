@@ -1165,4 +1165,107 @@ describe("Reporter.terminal", () => {
         assert.isTrue(verbosePlain.errText.includes("│  +3ms note1\\nnote2"))
       })
   )
+
+  it.effect(
+    "renders failed HTTP requests and bounded ARIA snapshot in compact & verbose output with ANSI parity",
+    () =>
+      Effect.gen(function*() {
+        const longAria = Array.from(
+          { length: 30 },
+          (_, i) => `  - button "Action ${i === 0 ? "\x1b[31m1\x1b[0m" : i + 1}"`
+        ).join("\n")
+        const failedBrowser: Reporter.TestResult = {
+          id: "t-browser-diag",
+          path: ["checkout", "submits order"],
+          name: "checkout > submits order",
+          tags: [],
+          site: "/repo/test/checkout.spec.ts:44:5",
+          status: "failed",
+          attempts: 1,
+          durationMs: 120,
+          assertionCount: 1,
+          failure: {
+            _tag: "PlayStepFailure",
+            phase: "execution",
+            stepIndex: 2,
+            stepLabel: "Expect.visible \"#receipt\"",
+            transcript: [],
+            pendingRequests: [],
+            failedRequests: [
+              "POST http://127.0.0.1:3000/api/orders -> 500 \x1b[31mInternal Server Error\x1b[0m",
+              "POST https://payments.test/charge -> failed (net::ERR_CONNECTION_REFUSED)"
+            ],
+            pageErrors: [],
+            consoleErrors: ["Order API returned 500"],
+            message: [
+              "Play failed at step 2: Expect.visible \"#receipt\"",
+              "Page URL: http://127.0.0.1:3000/checkout",
+              "Failed HTTP/network requests:",
+              "  POST http://127.0.0.1:3000/api/orders -> 500 Internal Server Error",
+              "Console errors:",
+              "  - Order API returned 500",
+              "Artifacts:",
+              "  - aria: /tmp/play-aria.txt",
+              "Cause: Timed out waiting for #receipt"
+            ].join("\n")
+          },
+          ariaSnapshot: longAria,
+          steps: [],
+          artifacts: [
+            {
+              name: "failure-aria.txt",
+              mediaType: "text/plain",
+              path: "/repo/.test-artifacts/checkout/failure-aria.txt",
+              bytes: longAria.length
+            }
+          ]
+        }
+
+        const events: ReadonlyArray<Reporter.RunnerEvent> = [
+          { _tag: "RunStarted", totalTests: 1 },
+          { _tag: "TestFinished", result: failedBrowser },
+          {
+            _tag: "RunFinished",
+            report: {
+              passed: 0,
+              flaky: 0,
+              failed: 1,
+              skipped: 0,
+              blocked: 0,
+              total: 1,
+              durationMs: 120,
+              preRunFailures: [],
+              teardownFailures: [],
+              results: [failedBrowser]
+            }
+          }
+        ]
+
+        const compactPlain = yield* runEvents(events, { color: false, cwd: "/repo" })
+        const compactColored = yield* runEvents(events, { color: true, cwd: "/repo" })
+        assert.strictEqual(stripAnsi(compactColored.errText), compactPlain.errText)
+        assert.isTrue(compactPlain.errText.includes("http:"))
+        assert.isTrue(
+          compactPlain.errText.includes("POST http://127.0.0.1:3000/api/orders -> 500 Internal Server Error")
+        )
+        assert.isFalse(compactPlain.errText.includes("/tmp/play-aria.txt"))
+        assert.isTrue(compactPlain.errText.includes("aria snapshot:"))
+        assert.isTrue(compactPlain.errText.includes("button \"Action 1\""))
+        assert.isTrue(compactPlain.errText.includes("button \"Action 24\""))
+        assert.isFalse(compactPlain.errText.includes("button \"Action 25\""))
+        assert.isTrue(
+          compactPlain.errText.includes("… (+6 more lines; see /repo/.test-artifacts/checkout/failure-aria.txt)")
+        )
+
+        const verbosePlain = yield* runEvents(events, { color: false, cwd: "/repo", verbosity: "verbose" })
+        const verboseColored = yield* runEvents(events, { color: true, cwd: "/repo", verbosity: "verbose" })
+        assert.strictEqual(stripAnsi(verboseColored.errText), verbosePlain.errText)
+        assert.isTrue(verbosePlain.errText.includes("├─ browser diagnostics"))
+        assert.isTrue(verbosePlain.errText.includes("http:"))
+        assert.isTrue(verbosePlain.errText.includes("├─ aria snapshot"))
+        assert.isTrue(
+          verbosePlain.errText.includes("… (+6 more lines; see /repo/.test-artifacts/checkout/failure-aria.txt)")
+        )
+      })
+  )
 })

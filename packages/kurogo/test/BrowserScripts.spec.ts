@@ -3,8 +3,10 @@ import * as Assert from "effect/testing/Assert"
 import { Spec } from "kurogo/testing"
 import { createFakeDate } from "../browser-scripts/clock/fakeDate.ts"
 import { normalizeDelay, pickEarliestDue, type TimerEntry } from "../browser-scripts/clock/timers.ts"
+import { captureAriaSnapshot } from "../browser-scripts/locator/ariaSnapshot.ts"
 import { createLocatorHelper } from "../browser-scripts/locator/helper.ts"
 import {
+  getAccessibleName,
   getAccessibleText,
   implicitRole,
   matchesAccessibleName,
@@ -36,6 +38,9 @@ interface MockNode {
   ownerDocument: MockDoc | null
   isConnected: boolean
   value?: string
+  checked?: boolean
+  indeterminate?: boolean
+  disabled?: boolean
   label?: string | undefined
   open?: boolean
   multiple?: boolean
@@ -66,6 +71,7 @@ interface MockShadowRoot {
   readonly host: MockNode
   readonly childNodes: Array<MockNode>
   readonly children: Array<MockNode>
+  activeElement?: MockNode | null
   getElementById: (id: string) => MockNode | null
   querySelectorAll: (selector: string) => Array<MockNode>
 }
@@ -74,6 +80,8 @@ interface MockDoc {
   readonly nodeType: 9
   readonly defaultView: { getComputedStyle: (el: MockNode) => { display: string; visibility: string } }
   documentElement: MockNode | null
+  body?: MockNode | null
+  activeElement?: MockNode | null
   getElementById: (id: string) => MockNode | null
   getElementsByTagName: (tag: string) => Array<MockNode>
   querySelectorAll: (selector: string) => Array<MockNode>
@@ -249,6 +257,8 @@ const makeMockDom = () => {
       readonly children?: ReadonlyArray<MockNode | string>
       readonly shadowChildren?: ReadonlyArray<MockNode | string>
       readonly value?: string
+      readonly checked?: boolean
+      readonly indeterminate?: boolean
       readonly label?: string
       readonly open?: boolean
       readonly multiple?: boolean
@@ -277,6 +287,13 @@ const makeMockDom = () => {
       ownerDocument: doc,
       isConnected: true,
       value: opts.value ?? "",
+      ...(opts.checked !== undefined
+        ? { checked: opts.checked }
+        : Object.hasOwn(attrs, "checked")
+        ? { checked: true }
+        : {}),
+      ...(opts.indeterminate !== undefined ? { indeterminate: opts.indeterminate } : {}),
+      ...(Object.hasOwn(attrs, "disabled") ? { disabled: true } : {}),
       label: opts.label ?? attrs.label,
       open: opts.open ?? Object.hasOwn(attrs, "open"),
       multiple: opts.multiple ?? Object.hasOwn(attrs, "multiple"),
@@ -1358,6 +1375,168 @@ export default Spec.suite("kurogo/browser-scripts", [
       })
       Assert.strictEquals(lateHits.length, 1)
       Assert.strictEquals((lateHits[0] as unknown as MockNode).getAttribute("id"), "late-leaf")
+    }
+  ),
+
+  Spec.testSync(
+    "captures compact ARIA snapshots with roles, states, Shadow DOM, password redaction, and bounds",
+    () => {
+      const { doc, h } = makeMockDom()
+
+      const emailInput = h("input", {
+        attrs: { id: "email", type: "text", required: "", "aria-invalid": "true" },
+        value: "alice@example.com"
+      })
+      const emailLabel = h("label", { attrs: { for: "email" }, children: ["Email address"] })
+      emailInput.labels = [emailLabel]
+
+      const passwordInput = h("input", {
+        attrs: { id: "pw", type: "password", "aria-label": "Password" },
+        value: "super-secret-password"
+      })
+
+      const rememberCb = h("input", {
+        attrs: { type: "checkbox", "aria-label": "Remember me" },
+        checked: true
+      })
+      const partialCb = h("input", {
+        attrs: { type: "checkbox", "aria-label": "Select all" },
+        indeterminate: true
+      })
+
+      const optUsd = h("option", { label: "USD", children: ["USD"] })
+      const optEur = h("option", { label: "EUR", children: ["EUR"] })
+      const currencySelect = h("select", {
+        attrs: { "aria-label": "Currency" },
+        children: [optUsd, optEur]
+      })
+      currencySelect.selectedOptions = [optEur]
+
+      const submitBtn = h("button", { attrs: { disabled: "" }, children: ["Submit order"] })
+      const toggleBtn = h("button", {
+        attrs: { "aria-pressed": "true", "aria-expanded": "false" },
+        children: ["Details"]
+      })
+      const shadowHost = h("div", {
+        shadowChildren: [
+          h("section", {
+            attrs: { "aria-label": "Shadow panel" },
+            children: [
+              h("slot", { assigned: [h("a", { attrs: { href: "/help" }, children: ["Need help?"] })] })
+            ]
+          })
+        ]
+      })
+
+      const hiddenDiv = h("div", { style: { display: "none" }, children: [h("button", { children: ["Hidden"] })] })
+      const ariaHidden = h("div", { attrs: { "aria-hidden": "true" }, children: ["Decorative"] })
+      const inertBox = h("div", { attrs: { inert: "" }, children: [h("button", { children: ["Inert"] })] })
+
+      const mainEl = h("main", {
+        children: [
+          h("h1", { children: ["Checkout"] }),
+          h("div", {
+            children: [
+              emailLabel,
+              emailInput,
+              passwordInput,
+              rememberCb,
+              partialCb,
+              currencySelect,
+              submitBtn,
+              toggleBtn,
+              shadowHost,
+              hiddenDiv,
+              ariaHidden,
+              inertBox
+            ]
+          })
+        ]
+      })
+
+      doc.body = h("body", { children: [mainEl] })
+      doc.activeElement = emailInput
+
+      Assert.strictEquals(getAccessibleName(emailInput as unknown as Element), "Email address")
+      Assert.strictEquals(getAccessibleName(submitBtn as unknown as Element), "Submit order")
+
+      const snap = captureAriaSnapshot(doc.body as unknown as Element)
+      Assert.includes(snap, "- main:")
+      Assert.includes(snap, "  - heading \"Checkout\" [level=1]")
+      Assert.includes(
+        snap,
+        "  - textbox \"Email address\" [required] [invalid] [focused] [value=\"alice@example.com\"]"
+      )
+      Assert.includes(snap, "  - textbox \"Password\" [password]")
+      Assert.notIncludes(snap, "super-secret-password")
+      Assert.includes(snap, "  - checkbox \"Remember me\" [checked]")
+      Assert.includes(snap, "  - checkbox \"Select all\" [checked=mixed]")
+      Assert.includes(snap, "  - combobox \"Currency\" [value=\"EUR\"]")
+      Assert.includes(snap, "  - button \"Submit order\" [disabled]")
+      Assert.includes(snap, "  - button \"Details\" [pressed] [expanded=false]")
+      Assert.includes(snap, "  - region \"Shadow panel\":")
+      Assert.includes(snap, "    - link \"Need help?\"")
+      // Hidden/aria-hidden/inert elements are excluded
+      Assert.notIncludes(snap, "Hidden")
+      Assert.notIncludes(snap, "Decorative")
+      Assert.notIncludes(snap, "Inert")
+      // Name-from-content button does not duplicate its text child
+      Assert.notIncludes(snap, "- text: \"Submit order\"")
+
+      // Scoped subtree snapshot
+      const scoped = captureAriaSnapshot(shadowHost as unknown as Element)
+      Assert.strictEquals(scoped, "- region \"Shadow panel\":\n  - link \"Need help?\"")
+
+      // Bounds enforcement (maxNodes and strict maxChars <= limit)
+      const boundedNodes = captureAriaSnapshot(doc.body as unknown as Element, { maxNodes: 3 })
+      Assert.isTrue(boundedNodes.endsWith("- ... (truncated)"))
+      const boundedChars = captureAriaSnapshot(doc.body as unknown as Element, { maxChars: 128 })
+      Assert.isTrue(boundedChars.endsWith("- ... (truncated)"))
+      Assert.isTrue(boundedChars.length <= 128)
+
+      // Decorative SVGs (presentation/none/unnamed) are dropped, named SVG is kept;
+      // closed <details> only walks <summary>; ANSI/control chars are escaped; maxDepth sets truncated
+      const edgeDom = makeMockDom()
+      const closedDetails = edgeDom.h("details", {
+        children: [
+          edgeDom.h("summary", { children: ["More info"] }),
+          edgeDom.h("p", { children: ["Secret collapsed body"] })
+        ]
+      })
+      const visShadow = edgeDom.h("div", {
+        style: { visibility: "hidden" },
+        shadowChildren: [
+          edgeDom.h("slot", {
+            style: { visibility: "visible" },
+            assigned: ["Visible slotted text"]
+          })
+        ]
+      })
+      const edgeRoot = edgeDom.h("main", {
+        children: [
+          edgeDom.h("svg", { attrs: { role: "presentation" } }),
+          edgeDom.h("svg", { attrs: { role: "none" } }),
+          edgeDom.h("svg", { attrs: { "aria-label": "Company logo" } }),
+          closedDetails,
+          visShadow,
+          edgeDom.h("button", { children: ["Click \x1b[31mred\x1b[0m"] })
+        ]
+      })
+      const edgeSnap = captureAriaSnapshot(edgeRoot as unknown as Element)
+      Assert.notIncludes(edgeSnap, "- presentation")
+      Assert.notIncludes(edgeSnap, "- none")
+      Assert.includes(edgeSnap, "- graphics-document \"Company logo\"")
+      Assert.includes(edgeSnap, "More info")
+      Assert.includes(edgeSnap, "[expanded=false]")
+      Assert.notIncludes(edgeSnap, "Secret collapsed body")
+      Assert.includes(edgeSnap, "Visible slotted text")
+      Assert.notIncludes(edgeSnap, "\x1b")
+      Assert.includes(edgeSnap, "\\u001b[31m")
+
+      // maxDepth cutoff preserves parent container and appends truncation marker
+      const deepSnap = captureAriaSnapshot(edgeRoot as unknown as Element, { maxDepth: 1 })
+      Assert.includes(deepSnap, "- main:")
+      Assert.isTrue(deepSnap.endsWith("- ... (truncated)"))
     }
   )
 ])

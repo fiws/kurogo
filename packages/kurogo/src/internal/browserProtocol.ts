@@ -312,6 +312,18 @@ export interface LocatorOpMap {
     readonly args: readonly [payloads: ReadonlyArray<SerializedFilePayload>]
     readonly result: StrictReadResult<InjectFilePayloadsResult>
   }
+  readonly ariaSnapshot: {
+    readonly args: readonly [options: AriaSnapshotOptions | null]
+    readonly result: StrictReadResult<string>
+  }
+}
+
+/** @internal */
+export interface AriaSnapshotOptions {
+  readonly maxNodes?: number | undefined
+  readonly maxDepth?: number | undefined
+  readonly maxTextLength?: number | undefined
+  readonly maxChars?: number | undefined
 }
 
 /** @internal */

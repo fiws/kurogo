@@ -100,6 +100,25 @@ export type ChildFrameSelector =
   | ((info: FrameInfo) => boolean)
 
 /**
+ * Options controlling bounded accessibility tree capture in
+ * {@link FrameOps.ariaSnapshot}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.4
+ */
+export interface AriaSnapshotOptions {
+  /** Maximum number of accessibility tree lines emitted before truncating. Defaults to `150`. */
+  readonly maxNodes?: number | undefined
+  /** Maximum nesting depth traversed in the accessibility tree. Defaults to `16`. */
+  readonly maxDepth?: number | undefined
+  /** Maximum character length for individual accessible names, values, and text leaves. Defaults to `160`. */
+  readonly maxTextLength?: number | undefined
+  /** Maximum total character budget for the serialized snapshot. Defaults to `16384`. */
+  readonly maxChars?: number | undefined
+}
+
+/**
  * Common document, navigation, element interaction, query, evaluation, and
  * nested-frame operations shared by both {@link Frame} and {@link Page.Page}.
  *
@@ -145,6 +164,18 @@ export interface FrameOps extends Pipeable.Pipeable {
   readonly title: Effect.Effect<string, BrowserError.BrowserError>
   /** Retrieves the serialized HTML document content of this frame. */
   readonly content: Effect.Effect<string, BrowserError.BrowserError>
+  /**
+   * Captures a compact, Locator-aligned accessibility (ARIA) tree snapshot of
+   * this frame (or of the strict element matched by `locator`), omitting hidden
+   * and decorative DOM nodes and never exposing password input values.
+   */
+  readonly ariaSnapshot: {
+    (options?: AriaSnapshotOptions | undefined): Effect.Effect<string, BrowserError.BrowserError>
+    (
+      locator: Locator.Locator,
+      options?: AriaSnapshotOptions | undefined
+    ): Effect.Effect<string, BrowserError.BrowserError>
+  }
 
   // --- Navigation ---
 

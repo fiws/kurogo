@@ -1309,5 +1309,24 @@ describe("kurogo types", () => {
     >()
     expect(pageHandle.expectEvent).type.not.toBeCallableWith("console", { timeout: "2 seconds" })
     expect(pageHandle.expectEvent).type.not.toBeCallableWith("console", maybeTimeoutOpts)
+
+    // page.ariaSnapshot and frame.ariaSnapshot overloads
+    expect(pageHandle.ariaSnapshot()).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
+    expect(pageHandle.ariaSnapshot({ maxNodes: 100, maxDepth: 8, maxTextLength: 120, maxChars: 8192 })).type.toBe<
+      Effect.Effect<string, BrowserError.BrowserError>
+    >()
+    expect(pageHandle.ariaSnapshot(select)).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
+    expect(pageHandle.ariaSnapshot(select, { maxNodes: 50 })).type.toBe<
+      Effect.Effect<string, BrowserError.BrowserError>
+    >()
+    expect(frameHandle.ariaSnapshot()).type.toBe<Effect.Effect<string, BrowserError.BrowserError>>()
+    expect(frameHandle.ariaSnapshot(select, { maxChars: 4096 })).type.toBe<
+      Effect.Effect<string, BrowserError.BrowserError>
+    >()
+
+    // page.subscribe("requestFailed") and page.expectEvent(..., "requestFailed")
+    expect(pageHandle.expectEvent(Effect.void, "requestFailed")).type.toBe<
+      Effect.Effect<Page.NetworkRequestFailure, BrowserError.BrowserError>
+    >()
   })
 })

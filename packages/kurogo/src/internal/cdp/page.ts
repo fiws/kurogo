@@ -119,10 +119,13 @@ const readResponseBody = (
 const mapResponseEvent = (
   cdp: CdpClient.CdpSession,
   ev: Network.ResponseReceivedEvent,
-  prepareRequestFinishedWait?: () => Deferred.Deferred<boolean> | undefined
+  prepareRequestFinishedWait?: () => Deferred.Deferred<boolean> | undefined,
+  meta?: { readonly method: string; readonly resourceType: Page.NetworkRequest["resourceType"] } | undefined
 ): Page.NetworkResponse => ({
   requestId: ev.requestId,
   url: ev.response.url,
+  ...(meta !== undefined ? { method: meta.method } : {}),
+  resourceType: meta?.resourceType ?? CdpIntercept.resourceTypeFromCdp(ev.type),
   status: ev.response.status,
   statusText: ev.response.statusText,
   ok: ev.response.status >= 200 && ev.response.status < 300,
@@ -289,6 +292,41 @@ export const makePage = Effect.fnUntraced(function*(options: {
     ensureOpen
   })
 
+  const requestFailed = InternalChannel.makeEventChannel<Page.NetworkRequestFailure>({
+    isClosed: isPageClosed,
+    ensureOpen
+  })
+
+  interface InFlightRequestMeta {
+    readonly sessionId: Cdp.SessionId
+    readonly url: string
+    readonly method: string
+    readonly resourceType: ReturnType<typeof CdpIntercept.resourceTypeFromCdp>
+    readonly frameId: Frame.FrameId
+  }
+  const inFlightRequestMeta = new Map<string, InFlightRequestMeta>()
+
+  const recordRequestMeta = (
+    sessionId: Cdp.SessionId,
+    ev: Network.RequestWillBeSentEvent
+  ): void => {
+    if (isPageClosed() || typeof ev.requestId !== "string" || !Predicate.isNotNullish(ev.request)) return
+    const key = responseBodyKey(sessionId, ev.requestId)
+    if (inFlightRequestMeta.has(key)) {
+      inFlightRequestMeta.delete(key)
+    } else if (inFlightRequestMeta.size >= MAX_IN_FLIGHT_RESPONSE_BODIES) {
+      const oldest = inFlightRequestMeta.keys().next().value
+      if (oldest !== undefined) inFlightRequestMeta.delete(oldest)
+    }
+    inFlightRequestMeta.set(key, {
+      sessionId,
+      url: ev.request.url,
+      method: ev.request.method,
+      resourceType: CdpIntercept.resourceTypeFromCdp(ev.type),
+      frameId: ev.frameId ?? ""
+    })
+  }
+
   const resolveInFlight = (entry: InFlightResponseBody, loaded: boolean): void => {
     entry.settled = true
     if (entry.deferred !== undefined) {
@@ -323,11 +361,42 @@ export const makePage = Effect.fnUntraced(function*(options: {
     loaded: boolean
   ): void => {
     const key = responseBodyKey(sessionId, requestId)
+    if (loaded) {
+      inFlightRequestMeta.delete(key)
+    }
     const entry = inFlightResponseBodies.get(key)
     if (entry !== undefined) {
       inFlightResponseBodies.delete(key)
       resolveInFlight(entry, loaded)
     }
+  }
+
+  const handleLoadingFailed = (
+    session: CdpClient.CdpSession,
+    ev: Network.LoadingFailedEvent
+  ): void => {
+    if (typeof ev.requestId !== "string") return
+    settlePendingResponseBody(ev.requestId, session.sessionId, false)
+    const key = responseBodyKey(session.sessionId, ev.requestId)
+    const meta = inFlightRequestMeta.get(key)
+    inFlightRequestMeta.delete(key)
+    if (isPageClosed()) return
+    const sessionActive = session === cdp || oopifSessionsById.get(session.sessionId) === session
+    if (!sessionActive || !requestFailed.hasSubscribers()) return
+    const errorText = typeof ev.errorText === "string" && ev.errorText.length > 0
+      ? ev.errorText
+      : ev.blockedReason !== undefined
+      ? `blocked:${ev.blockedReason}`
+      : "net::ERR_FAILED"
+    requestFailed.publish({
+      requestId: ev.requestId,
+      url: meta?.url ?? "",
+      method: meta?.method ?? "GET",
+      resourceType: meta?.resourceType ?? CdpIntercept.resourceTypeFromCdp(ev.type),
+      errorText,
+      canceled: ev.canceled === true || errorText === "net::ERR_ABORTED",
+      frameId: meta?.frameId ?? ""
+    })
   }
 
   const handleResponseReceived = (
@@ -336,13 +405,15 @@ export const makePage = Effect.fnUntraced(function*(options: {
   ): void => {
     if (isPageClosed() || typeof ev.requestId !== "string") return
     const entry = recordInFlightResponseBody(ev.requestId, session.sessionId)
+    const meta = inFlightRequestMeta.get(responseBodyKey(session.sessionId, ev.requestId))
     const sessionActive = session === cdp || oopifSessionsById.get(session.sessionId) === session
     if (sessionActive && responses.hasSubscribers() && Predicate.isNotNullish(ev.response)) {
       responses.publish(
         mapResponseEvent(
           session,
           ev,
-          () => (entry.settled || isPageClosed() ? undefined : (entry.deferred ??= Deferred.makeUnsafe<boolean>()))
+          () => (entry.settled || isPageClosed() ? undefined : (entry.deferred ??= Deferred.makeUnsafe<boolean>())),
+          meta
         )
       )
     }
@@ -355,6 +426,11 @@ export const makePage = Effect.fnUntraced(function*(options: {
         resolveInFlight(entry, false)
       }
     }
+    for (const [key, meta] of Array.from(inFlightRequestMeta.entries())) {
+      if (meta.sessionId === sessionId) {
+        inFlightRequestMeta.delete(key)
+      }
+    }
   }
 
   const endChannels = (): void => {
@@ -363,6 +439,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
       resolveInFlight(entry, false)
     }
     inFlightResponseBodies.clear()
+    inFlightRequestMeta.clear()
     popups.end()
     downloads.end()
     fileChoosers.end()
@@ -385,6 +462,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     if (closed) return
     closed = true
     responses.end()
+    requestFailed.end()
     endChannels()
     detachedFrames.clear()
     options.onClose?.()
@@ -775,6 +853,10 @@ export const makePage = Effect.fnUntraced(function*(options: {
         const frameUrl = frameUrls.get(mainFrameId)
         return frameUrl !== undefined && frameUrl.length > 0 ? onDocumentLoaded(frameUrl) : Effect.void
       }
+      case Network.requestWillBeSent.method: {
+        recordRequestMeta(cdp.sessionId, raw.params as unknown as Network.RequestWillBeSentEvent)
+        return Effect.void
+      }
       case Network.responseReceived.method: {
         handleResponseReceived(cdp, raw.params as unknown as Network.ResponseReceivedEvent)
         return Effect.void
@@ -785,8 +867,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
         return Effect.void
       }
       case Network.loadingFailed.method: {
-        const ev = raw.params as unknown as Network.LoadingFailedEvent
-        if (typeof ev.requestId === "string") settlePendingResponseBody(ev.requestId, cdp.sessionId, false)
+        handleLoadingFailed(cdp, raw.params as unknown as Network.LoadingFailedEvent)
         return Effect.void
       }
       case Target.attachedToTarget.method: {
@@ -827,19 +908,24 @@ export const makePage = Effect.fnUntraced(function*(options: {
     Effect.onExit((exit) => {
       if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
         responses.end()
+        requestFailed.end()
         return closeEventScopes
       }
       return Effect.sync(() => {
         if (Exit.isFailure(exit)) {
           const failure = Cause.findErrorOption(exit.cause)
           if (Option.isSome(failure)) {
-            responses.fail(CdpErrors.fromCdpError(failure.value))
+            const err = CdpErrors.fromCdpError(failure.value)
+            responses.fail(err)
+            requestFailed.fail(err)
           } else {
             responses.end()
+            requestFailed.end()
           }
           endChannels()
         } else {
           responses.end()
+          requestFailed.end()
           if (options.getClosedTarget?.() === undefined) {
             markDestroyed()
           } else {
@@ -1336,6 +1422,10 @@ export const makePage = Effect.fnUntraced(function*(options: {
                     }
                     return Effect.void
                   }
+                  case Network.requestWillBeSent.method: {
+                    recordRequestMeta(oopifCdp.sessionId, raw.params as unknown as Network.RequestWillBeSentEvent)
+                    return Effect.void
+                  }
                   case Network.responseReceived.method: {
                     handleResponseReceived(oopifCdp, raw.params as unknown as Network.ResponseReceivedEvent)
                     return Effect.void
@@ -1348,10 +1438,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
                     return Effect.void
                   }
                   case Network.loadingFailed.method: {
-                    const ev = raw.params as unknown as Network.LoadingFailedEvent
-                    if (typeof ev.requestId === "string") {
-                      settlePendingResponseBody(ev.requestId, oopifCdp.sessionId, false)
-                    }
+                    handleLoadingFailed(oopifCdp, raw.params as unknown as Network.LoadingFailedEvent)
                     return Effect.void
                   }
                   case Target.attachedToTarget.method: {
@@ -1975,6 +2062,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     pageError: Stream.unwrap(subscribeCdpEvent(Runtime.exceptionThrown.method, decodeExceptionParams, false)),
     request: Stream.unwrap(subscribeCdpEvent(Network.requestWillBeSent.method, decodeRequestParams, false)),
     response: responses.events,
+    requestFailed: requestFailed.events,
     popup: popups.events,
     download: downloads.events,
     fileChooser: fileChoosers.events
@@ -1987,6 +2075,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     pageError: subscribeCdpEvent(Runtime.exceptionThrown.method, decodeExceptionParams, true),
     request: subscribeCdpEvent(Network.requestWillBeSent.method, decodeRequestParams, true),
     response: responses.subscribe,
+    requestFailed: requestFailed.subscribe,
     popup: popups.subscribe,
     download: downloads.subscribe,
     fileChooser: fileChoosers.subscribe

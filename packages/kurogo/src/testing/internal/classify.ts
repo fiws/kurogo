@@ -234,6 +234,7 @@ export const toPlayStepFailure = (
   stepLabel: err.stepLabel,
   transcript: [...err.transcript],
   pendingRequests: [...err.pendingRequests],
+  ...(err.failedRequests.length > 0 ? { failedRequests: [...err.failedRequests] } : {}),
   pageErrors: [...err.pageErrors],
   consoleErrors: [...err.consoleErrors],
   message: err.message

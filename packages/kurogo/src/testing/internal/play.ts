@@ -32,6 +32,7 @@ import { formatEntries, makeNetworkController, makePlayNetwork, type RunStep } f
 import * as Runtime from "./runtime.ts"
 
 const MAX_RECORDED_LABELS = 16
+const MAX_FAILED_REQUESTS = 50
 const DEFAULT_ARTIFACT_CAPTURE_TIMEOUT = Duration.seconds(5)
 const textEncoder = new TextEncoder()
 let artifactSequence = 0
@@ -77,6 +78,11 @@ export const mergeArtifactOptions = (
       : base.screenshot !== undefined
       ? { screenshot: base.screenshot }
       : {}),
+    ...(override.aria !== undefined
+      ? { aria: override.aria }
+      : base.aria !== undefined
+      ? { aria: base.aria }
+      : {}),
     ...(override.html !== undefined
       ? { html: override.html }
       : base.html !== undefined
@@ -104,12 +110,22 @@ export interface PlayErrorFactory {
     readonly pageUrl?: Option.Option<string>
     readonly transcript: ReadonlyArray<Runtime.StepRecord>
     readonly pendingRequests: ReadonlyArray<string>
+    readonly failedRequests?: ReadonlyArray<string>
     readonly pageErrors: ReadonlyArray<string>
     readonly consoleErrors: ReadonlyArray<string>
     readonly artifacts?: Option.Option<Play.SavedArtifacts>
     readonly cause: unknown
   }) => Play.PlayError
   readonly is: (u: unknown) => u is Play.PlayError
+}
+
+const isFavicon404 = (method: string, url: string, status: number): boolean => {
+  if (status !== 404 || method.toUpperCase() !== "GET") return false
+  try {
+    return new URL(url).pathname === "/favicon.ico"
+  } catch {
+    return url.endsWith("/favicon.ico")
+  }
 }
 
 const toPageError = (event: Page.PageErrorEvent): BrowserError.BrowserError =>
@@ -137,6 +153,7 @@ const readPageUrl = (page: Page.Page): Effect.Effect<Option.Option<string>> =>
 
 const snapshotDiagnostics = (rt: Runtime.PlayRuntime) => ({
   pendingRequests: rt.network.getPending().map(Runtime.formatHeldRequest),
+  failedRequests: rt.getFailedRequests().map(Runtime.formatFailedRequest),
   pageErrors: rt.getPageErrors().map((e) => e.message),
   consoleErrors: rt.getConsoleErrors().map((e) => e.text)
 })
@@ -164,6 +181,7 @@ const toFailureHookContext = (playError: Play.PlayError): Runtime.FailureHookCon
   pageUrl: playError.pageUrl,
   transcript: playError.transcript,
   pendingRequests: playError.pendingRequests,
+  failedRequests: playError.failedRequests,
   pageErrors: playError.pageErrors,
   consoleErrors: playError.consoleErrors,
   artifacts: playError.artifacts,
@@ -217,6 +235,12 @@ const formatTranscriptArtifact = (
         lines.push(`  - ${req}`)
       }
     }
+    if (failureContext.failedRequests.length > 0) {
+      lines.push("", "Failed HTTP/network requests:")
+      for (const req of failureContext.failedRequests) {
+        lines.push(`  - ${req}`)
+      }
+    }
     if (failureContext.pageErrors.length > 0) {
       lines.push("", "Uncaught page errors:")
       for (const err of failureContext.pageErrors) {
@@ -239,6 +263,13 @@ const formatTranscriptArtifact = (
   for (const entry of rt.getTranscript()) {
     const icon = entry.status === "passed" ? "✓" : "✗"
     lines.push(`  ${icon} ${entry.index}. ${entry.label} (${Math.round(entry.durationMs)}ms)`)
+  }
+  const failedRequests = rt.getFailedRequests().map(Runtime.formatFailedRequest)
+  if (failedRequests.length > 0) {
+    lines.push("", "Failed HTTP/network requests:")
+    for (const req of failedRequests) {
+      lines.push(`  - ${req}`)
+    }
   }
   const pageErrors = rt.getPageErrors().map((e) => e.message)
   if (pageErrors.length > 0) {
@@ -301,9 +332,10 @@ const captureArtifacts = Effect.fnUntraced(function*(
   if (config === undefined) return Option.none()
 
   const wantScreenshot = shouldCapturePolicy(config.screenshot, isFailure)
+  const wantAria = shouldCapturePolicy(config.aria, isFailure)
   const wantHtml = shouldCapturePolicy(config.html, isFailure)
   const wantTranscript = shouldCapturePolicy(config.transcript, isFailure)
-  if (!wantScreenshot && !wantHtml && !wantTranscript) return Option.none()
+  if (!wantScreenshot && !wantAria && !wantHtml && !wantTranscript) return Option.none()
 
   const directory = config.directory?.trim()
   if (directory === undefined || directory.length === 0) {
@@ -346,15 +378,32 @@ const captureArtifacts = Effect.fnUntraced(function*(
   const uniqueId = `${now.toString(36)}-${++artifactSequence}-${rand.toString(16).padStart(6, "0")}`
   const stem = `${prefix}-${stepPart}-${uniqueId}`
 
+  const [shotExit, ariaExit, htmlExit] = yield* Effect.all(
+    [
+      wantScreenshot
+        ? Effect.exit(targetPage.screenshot({ format: "png" }).pipe(Effect.timeoutOption(captureTimeout)))
+        : Effect.succeed(undefined),
+      wantAria
+        ? Effect.exit(targetFrame.ariaSnapshot().pipe(Effect.timeoutOption(captureTimeout)))
+        : Effect.succeed(undefined),
+      wantHtml
+        ? Effect.exit(targetFrame.content.pipe(Effect.timeoutOption(captureTimeout)))
+        : Effect.succeed(undefined)
+    ],
+    { concurrency: "unbounded" }
+  )
+
+  for (
+    const exit of [shotExit, ariaExit, htmlExit] as ReadonlyArray<Exit.Exit<unknown, unknown> | undefined>
+  ) {
+    if (exit !== undefined && Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+      return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
+    }
+  }
+
   let screenshotPath: string | undefined = undefined
-  if (wantScreenshot) {
-    const shotExit = yield* Effect.exit(
-      targetPage.screenshot({ format: "png" }).pipe(Effect.timeoutOption(captureTimeout))
-    )
+  if (shotExit !== undefined) {
     if (Exit.isFailure(shotExit)) {
-      if (Cause.hasInterruptsOnly(shotExit.cause)) {
-        return yield* Effect.failCause(shotExit.cause as Cause.Cause<never>)
-      }
       yield* Effect.logWarning("Play screenshot artifact capture failed", shotExit.cause)
     } else if (Option.isNone(shotExit.value)) {
       yield* Effect.logWarning("Play screenshot artifact capture timed out")
@@ -368,15 +417,28 @@ const captureArtifacts = Effect.fnUntraced(function*(
     }
   }
 
-  let htmlPath: string | undefined = undefined
-  if (wantHtml) {
-    const htmlExit = yield* Effect.exit(
-      targetFrame.content.pipe(Effect.timeoutOption(captureTimeout))
-    )
-    if (Exit.isFailure(htmlExit)) {
-      if (Cause.hasInterruptsOnly(htmlExit.cause)) {
-        return yield* Effect.failCause(htmlExit.cause as Cause.Cause<never>)
+  let ariaPath: string | undefined = undefined
+  if (ariaExit !== undefined) {
+    if (Exit.isFailure(ariaExit)) {
+      yield* Effect.logWarning("Play ARIA snapshot artifact capture failed", ariaExit.cause)
+    } else if (Option.isNone(ariaExit.value)) {
+      yield* Effect.logWarning("Play ARIA snapshot artifact capture timed out")
+    } else {
+      const trimmed = ariaExit.value.value.trimEnd()
+      if (trimmed.length > 0) {
+        ariaPath = yield* writeArtifactFile(
+          fs,
+          joinArtifactPath(directory, `${stem}.aria.txt`),
+          textEncoder.encode(trimmed),
+          "ARIA snapshot"
+        )
       }
+    }
+  }
+
+  let htmlPath: string | undefined = undefined
+  if (htmlExit !== undefined) {
+    if (Exit.isFailure(htmlExit)) {
       yield* Effect.logWarning("Play HTML artifact capture failed", htmlExit.cause)
     } else if (Option.isNone(htmlExit.value)) {
       yield* Effect.logWarning("Play HTML artifact capture timed out")
@@ -402,12 +464,18 @@ const captureArtifacts = Effect.fnUntraced(function*(
     )
   }
 
-  if (screenshotPath === undefined && htmlPath === undefined && transcriptPath === undefined) {
+  if (
+    screenshotPath === undefined &&
+    ariaPath === undefined &&
+    htmlPath === undefined &&
+    transcriptPath === undefined
+  ) {
     return Option.none()
   }
 
   return Option.some({
     ...(screenshotPath !== undefined ? { screenshot: screenshotPath } : {}),
+    ...(ariaPath !== undefined ? { aria: ariaPath } : {}),
     ...(htmlPath !== undefined ? { html: htmlPath } : {}),
     ...(transcriptPath !== undefined ? { transcript: transcriptPath } : {})
   })
@@ -549,6 +617,7 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   const closedPages = new WeakSet<Page.Page>()
   const pageErrors: Array<Page.PageErrorEvent> = []
   const consoleErrors: Array<Page.ConsoleMessage> = []
+  const failedRequests: Array<Runtime.FailedRequestRecord> = []
   const transcript: Array<Runtime.StepRecord> = []
   interface FailureHookEntry {
     readonly hook: (
@@ -565,6 +634,13 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   const consoleErrorChannel = makeFatalErrorChannel(initialPage, toConsoleError)
   let stepCounter = 0
   let lastFailure: Runtime.LastFailure | undefined = undefined
+
+  const pushFailedRequest = (entry: Runtime.FailedRequestRecord): void => {
+    failedRequests.push(entry)
+    if (failedRequests.length > MAX_FAILED_REQUESTS) {
+      failedRequests.shift()
+    }
+  }
 
   const recordPageError = (sourcePage: Page.Page, event: Page.PageErrorEvent): Effect.Effect<void> =>
     Effect.suspend(() => {
@@ -610,6 +686,53 @@ const makePlayRuntime = Effect.fnUntraced(function*(
               yield* Stream.runForEach(
                 consoleStream,
                 (msg) => msg.type === "error" ? recordConsoleError(page, msg) : Effect.void
+              ).pipe(
+                Effect.ignore,
+                Effect.forkIn(pageSubScope, { startImmediately: true })
+              )
+
+              const responseStream = yield* page.subscribe("response").pipe(Scope.provide(pageSubScope))
+              yield* Stream.runForEach(
+                responseStream,
+                (res) =>
+                  Effect.sync(() => {
+                    if (res.status < 400) return
+                    const method = res.method !== undefined && res.method.length > 0 ? res.method : "GET"
+                    if (isFavicon404(method, res.url, res.status)) return
+                    pushFailedRequest({
+                      method,
+                      url: res.url,
+                      status: res.status,
+                      ...(res.statusText.length > 0 ? { statusText: res.statusText } : {}),
+                      resourceType: res.resourceType ?? "other"
+                    })
+                  })
+              ).pipe(
+                Effect.ignore,
+                Effect.forkIn(pageSubScope, { startImmediately: true })
+              )
+
+              const requestFailedStream = yield* page.subscribe("requestFailed").pipe(Scope.provide(pageSubScope))
+              yield* Stream.runForEach(
+                requestFailedStream,
+                (ev) =>
+                  Effect.sync(() => {
+                    if (
+                      ev.canceled ||
+                      ev.errorText === "net::ERR_ABORTED" ||
+                      ev.errorText === "NS_BINDING_ABORTED" ||
+                      ev.errorText === "NS_ERROR_ABORT" ||
+                      ev.url.length === 0
+                    ) {
+                      return
+                    }
+                    pushFailedRequest({
+                      method: ev.method.length > 0 ? ev.method : "GET",
+                      url: ev.url,
+                      errorText: ev.errorText.length > 0 ? ev.errorText : "failed",
+                      resourceType: ev.resourceType
+                    })
+                  })
               ).pipe(
                 Effect.ignore,
                 Effect.forkIn(pageSubScope, { startImmediately: true })
@@ -689,6 +812,7 @@ const makePlayRuntime = Effect.fnUntraced(function*(
     consumeFatalConsoleError: consoleErrorChannel.consume,
     getPageErrors: () => pageErrors.slice(),
     getConsoleErrors: () => consoleErrors.slice(),
+    getFailedRequests: () => failedRequests.slice(),
     isPageClosed: (page) => closedPages.has(page),
     enterPage: Effect.fnUntraced(function*(
       page: Page.Page,
@@ -1418,6 +1542,9 @@ const makeCursor = (
     get consoleErrors() {
       return rt.getConsoleErrors()
     },
+    get failedRequests() {
+      return rt.getFailedRequests()
+    },
     network,
     dialogs,
     clock,
@@ -1951,14 +2078,14 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
         const hookTimeout = isLastFailure ? last.activeTimeout : rootTimeoutCell.value
 
         yield* rt.network.releaseAll
-        if (activeHooks !== undefined) {
-          yield* activeHooks.onPlayFailure(hookContext, page).pipe(
-            Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
-          )
-        }
         const useLastTarget = isLastFailure && !rt.isPageClosed(last.page)
         const capturePage = useLastTarget ? last.page : page
         const captureFrame = useLastTarget ? last.frame : frame
+        if (activeHooks !== undefined) {
+          yield* activeHooks.onPlayFailure(hookContext, capturePage).pipe(
+            Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
+          )
+        }
         const savedArtifacts = yield* captureArtifacts(
           rt,
           capturePage,

@@ -480,6 +480,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       let finalArtifacts: Array<Reporter.ArtifactRef> = []
       let finalAnnotations: Readonly<Record<string, string>> | undefined = undefined
       let finalNotes: ReadonlyArray<Reporter.TestNote> | undefined = undefined
+      let finalAriaSnapshot: string | undefined = undefined
       let finalAssertions = 0
       const priorFailures: Array<Reporter.FailedAttempt> = []
 
@@ -563,6 +564,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
           finalArtifacts = outcome.artifacts
           finalAnnotations = outcome.annotations
           finalNotes = outcome.notes
+          finalAriaSnapshot = outcome.ariaSnapshot
           finalAssertions = outcome.assertionCount
 
           if (
@@ -592,7 +594,8 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               steps: finalSteps,
               artifacts: finalArtifacts,
               ...(finalAnnotations !== undefined ? { annotations: finalAnnotations } : {}),
-              ...(finalNotes !== undefined && finalNotes.length > 0 ? { notes: finalNotes } : {})
+              ...(finalNotes !== undefined && finalNotes.length > 0 ? { notes: finalNotes } : {}),
+              ...(finalAriaSnapshot !== undefined ? { ariaSnapshot: finalAriaSnapshot } : {})
             })
             finalFailure = Classify.classifyCause(stepExit.cause, "execution")
             break
@@ -605,7 +608,8 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
             steps: finalSteps,
             artifacts: finalArtifacts,
             ...(finalAnnotations !== undefined ? { annotations: finalAnnotations } : {}),
-            ...(finalNotes !== undefined && finalNotes.length > 0 ? { notes: finalNotes } : {})
+            ...(finalNotes !== undefined && finalNotes.length > 0 ? { notes: finalNotes } : {}),
+            ...(finalAriaSnapshot !== undefined ? { ariaSnapshot: finalAriaSnapshot } : {})
           })
         }
       })
@@ -709,6 +713,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       const isFlaky = (finalStatus as Reporter.TestResult["status"]) === "passed" && attemptNumber > 1
       const emittedAnnotations = finalAnnotations as Readonly<Record<string, string>> | undefined
       const emittedNotes = finalNotes as ReadonlyArray<Reporter.TestNote> | undefined
+      const emittedAriaSnapshot = finalAriaSnapshot as string | undefined
       const result: Reporter.TestResult = {
         id: planned.id,
         path: [...planned.path],
@@ -728,7 +733,8 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         steps: finalSteps,
         artifacts: finalArtifacts,
         ...(emittedAnnotations !== undefined ? { annotations: emittedAnnotations } : {}),
-        ...(emittedNotes !== undefined && emittedNotes.length > 0 ? { notes: emittedNotes } : {})
+        ...(emittedNotes !== undefined && emittedNotes.length > 0 ? { notes: emittedNotes } : {}),
+        ...(emittedAriaSnapshot !== undefined ? { ariaSnapshot: emittedAriaSnapshot } : {})
       }
 
       return yield* recordAndEmitResult(result)

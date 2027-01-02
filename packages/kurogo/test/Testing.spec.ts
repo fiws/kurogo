@@ -5091,6 +5091,255 @@ export default Spec.merge([
               Assert.isUndefined(err.artifacts.value.html)
             }
           }
+
+          // 11. artifacts.aria writes .aria.txt concurrently, reports `- aria:` in PlayError.message,
+          //     and saved transcript includes Failed HTTP/network requests
+          {
+            const fakeAria = "- main:\n  - heading \"Checkout Error\" [level=1]\n  - button \"Retry\""
+            const mock = yield* makeMockBrowser(makeNavAndContentHandler((cmd) => {
+              if (cmd.method === "Page.captureScreenshot") {
+                return { result: { data: fakePngBase64 } }
+              }
+              if (cmd.method === "Runtime.callFunctionOn") {
+                const decl = String(cmd.params?.functionDeclaration ?? "")
+                if (decl.includes("ariaSnapshot")) {
+                  return okStr(fakeAria)
+                }
+                if (decl.includes("outerHTML") || decl.includes("doctype")) {
+                  return okStr(fakeHtml)
+                }
+              }
+              return undefined
+            }))
+            const memFs = makeMemoryFs()
+            const err = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                const sessionId = mock.sessionForTarget(page.id)
+                const play = yield* Play.make(page, {
+                  url: "https://shop.test/aria-art",
+                  artifacts: {
+                    directory: "/tmp/aria-artifacts",
+                    name: "aria-case",
+                    screenshot: "only-on-failure",
+                    aria: "only-on-failure",
+                    html: "only-on-failure",
+                    transcript: "only-on-failure"
+                  }
+                })
+                yield* Effect.sync(() => {
+                  mock.pushEvent(
+                    "Network.requestWillBeSent",
+                    {
+                      requestId: "art-500",
+                      loaderId: "l-1",
+                      documentURL: "https://shop.test/aria-art",
+                      request: { url: "https://shop.test/api/pay", method: "POST", headers: {} },
+                      timestamp: 1,
+                      wallTime: 1,
+                      initiator: { type: "script" },
+                      type: "Fetch",
+                      frameId: page.id
+                    },
+                    sessionId
+                  )
+                  mock.pushEvent(
+                    "Network.responseReceived",
+                    {
+                      requestId: "art-500",
+                      loaderId: "l-1",
+                      timestamp: 2,
+                      type: "Fetch",
+                      response: {
+                        url: "https://shop.test/api/pay",
+                        status: 500,
+                        statusText: "Internal Server Error",
+                        headers: {},
+                        mimeType: "application/json",
+                        connectionReused: false,
+                        connectionId: 1,
+                        encodedDataLength: 10
+                      }
+                    },
+                    sessionId
+                  )
+                })
+                for (let i = 0; i < 20 && play.failedRequests.length === 0; i++) {
+                  yield* Effect.yieldNow
+                }
+                return yield* play.run(Effect.fail("aria-art-fail"), "click \"Pay\"")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)), Effect.flip)
+
+            Assert.isTrue(Play.isPlayError(err))
+            Assert.isTrue(Option.isSome(err.artifacts))
+            if (Option.isSome(err.artifacts)) {
+              const saved = err.artifacts.value
+              Assert.isTrue(saved.aria !== undefined && saved.aria.endsWith(".aria.txt"))
+              Assert.strictEquals(new TextDecoder().decode(memFs.files.get(saved.aria!)!), fakeAria)
+              Assert.includes(err.message, `  - aria: ${saved.aria}`)
+              const transcriptText = new TextDecoder().decode(memFs.files.get(saved.transcript!)!)
+              Assert.includes(transcriptText, "Failed HTTP/network requests:")
+              Assert.includes(transcriptText, "POST https://shop.test/api/pay -> 500 Internal Server Error")
+            }
+          }
+        })),
+
+      Spec.test("captures failed HTTP (>=400) and transport requests on Play, PlayError, and FailureContext while filtering favicon 404s and aborts", () =>
+        Effect.gen(function*() {
+          const mock = yield* makeMockBrowser(makeNavAndContentHandler())
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              const browser = yield* Browser.Browser
+              const ctx = yield* browser.newContext()
+              const page = yield* ctx.newPage
+              const mainId = page.id
+              const mainSession = mock.sessionForTarget(mainId)
+
+              const seenHookFailed: Array<ReadonlyArray<string>> = []
+              let liveFailed: ReadonlyArray<Play.FailedRequest> = []
+
+              const err = yield* Effect.scoped(
+                Effect.gen(function*() {
+                  const play = yield* Play.make(page, {
+                    url: "https://app.test/checkout",
+                    onFailure: (fctx) =>
+                      Effect.sync(() => {
+                        seenHookFailed.push(fctx.failedRequests)
+                      })
+                  })
+
+                  const emitReq = (requestId: string, method: string, url: string, type = "Fetch") =>
+                    mock.pushEvent(
+                      "Network.requestWillBeSent",
+                      {
+                        requestId,
+                        loaderId: "l-1",
+                        documentURL: "https://app.test/checkout",
+                        request: { url, method, headers: {} },
+                        timestamp: 1,
+                        wallTime: 1,
+                        initiator: { type: "script" },
+                        type,
+                        frameId: mainId
+                      },
+                      mainSession
+                    )
+
+                  const emitResp = (requestId: string, url: string, status: number, statusText: string) =>
+                    mock.pushEvent(
+                      "Network.responseReceived",
+                      {
+                        requestId,
+                        loaderId: "l-1",
+                        timestamp: 2,
+                        type: "Fetch",
+                        response: {
+                          url,
+                          status,
+                          statusText,
+                          headers: {},
+                          mimeType: "application/json",
+                          connectionReused: false,
+                          connectionId: 1,
+                          encodedDataLength: 12
+                        }
+                      },
+                      mainSession
+                    )
+
+                  yield* Effect.sync(() => {
+                    // 1. Healthy 200 (ignored)
+                    emitReq("r-ok", "GET", "https://app.test/api/health")
+                    emitResp("r-ok", "https://app.test/api/health", 200, "OK")
+
+                    // 2. Benign GET /favicon.ico 404 (ignored)
+                    emitReq("r-fav", "GET", "https://app.test/favicon.ico", "Other")
+                    emitResp("r-fav", "https://app.test/favicon.ico", 404, "Not Found")
+
+                    // 3. Real 500 API failure (captured)
+                    emitReq("r-500", "POST", "https://app.test/api/orders")
+                    emitResp("r-500", "https://app.test/api/orders", 500, "Internal Server Error")
+
+                    // 4. Real 404 API failure (captured)
+                    emitReq("r-404", "GET", "https://app.test/api/coupons/BAD")
+                    emitResp("r-404", "https://app.test/api/coupons/BAD", 404, "Not Found")
+
+                    // 5. Benign canceled / ERR_ABORTED transport failure (ignored)
+                    emitReq("r-abort", "GET", "https://app.test/api/stale")
+                    mock.pushEvent(
+                      "Network.loadingFailed",
+                      {
+                        requestId: "r-abort",
+                        timestamp: 3,
+                        type: "Fetch",
+                        errorText: "net::ERR_ABORTED",
+                        canceled: true
+                      },
+                      mainSession
+                    )
+
+                    // 6. Real transport failure (captured)
+                    emitReq("r-refused", "POST", "https://payments.test/charge")
+                    mock.pushEvent(
+                      "Network.loadingFailed",
+                      {
+                        requestId: "r-refused",
+                        timestamp: 4,
+                        type: "Fetch",
+                        errorText: "net::ERR_CONNECTION_REFUSED",
+                        canceled: false
+                      },
+                      mainSession
+                    )
+                  })
+
+                  for (let i = 0; i < 20 && play.failedRequests.length < 3; i++) {
+                    yield* Effect.yieldNow
+                  }
+                  liveFailed = play.failedRequests
+
+                  return yield* play.run(Effect.fail("order-failed"), "Expect.visible \"#receipt\"")
+                })
+              ).pipe(Effect.flip)
+
+              Assert.strictEquals(liveFailed.length, 3)
+              Assert.strictEquals(liveFailed[0]?.method, "POST")
+              Assert.strictEquals(liveFailed[0]?.url, "https://app.test/api/orders")
+              Assert.strictEquals(liveFailed[0]?.status, 500)
+              Assert.strictEquals(liveFailed[0]?.statusText, "Internal Server Error")
+              Assert.strictEquals(liveFailed[1]?.status, 404)
+              Assert.strictEquals(liveFailed[2]?.method, "POST")
+              Assert.strictEquals(liveFailed[2]?.url, "https://payments.test/charge")
+              Assert.strictEquals(liveFailed[2]?.errorText, "net::ERR_CONNECTION_REFUSED")
+
+              Assert.isTrue(Play.isPlayError(err))
+              const expectedFormatted = [
+                "POST https://app.test/api/orders -> 500 Internal Server Error",
+                "GET https://app.test/api/coupons/BAD -> 404 Not Found",
+                "POST https://payments.test/charge -> net::ERR_CONNECTION_REFUSED"
+              ]
+              Assert.equals(err.failedRequests, expectedFormatted)
+              Assert.equals(seenHookFailed, [expectedFormatted])
+              Assert.includes(err.message, "Failed HTTP/network requests:")
+              Assert.includes(err.message, "POST https://app.test/api/orders -> 500 Internal Server Error")
+              Assert.includes(err.message, "POST https://payments.test/charge -> net::ERR_CONNECTION_REFUSED")
+
+              // Manual PlayError without failedRequests defaults cleanly and omits the block
+              const manualErr = new Play.PlayError({
+                stepIndex: 1,
+                stepLabel: "manual",
+                transcript: [],
+                pendingRequests: [],
+                pageErrors: [],
+                consoleErrors: [],
+                cause: "manual"
+              })
+              Assert.equals(manualErr.failedRequests, [])
+              Assert.notIncludes(manualErr.message, "Failed HTTP/network requests:")
+            })
+          ).pipe(Effect.provide(mock.layer))
         }))
     ])
   })()

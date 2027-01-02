@@ -8,7 +8,14 @@ import * as TestingRuntime from "./runtime.ts"
 
 const ESC = String.fromCharCode(27)
 const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`, "g")
+// eslint-disable-next-line no-control-regex
+const UNTRUSTED_ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g
+const sanitizeTerminalLine = (value: string): string =>
+  value.replace(UNTRUSTED_ANSI_RE, "").replace(/[\r\n]+/g, " ").replace(CONTROL_CHAR_RE, "")
 const MAX_STEP_LINES = 24
+const MAX_ARIA_SNAPSHOT_LINES = 24
 const MAX_LIST_ITEMS = 10
 const MAX_COMPACT_ITEMS = 20
 const DEFAULT_WIDTH = 92
@@ -287,8 +294,10 @@ const extractPlayDetails = (
     if (/^\s+[✓✗]\s+\d+\.\s+/.test(line)) continue
     if (
       line === "Pending held requests:" ||
+      line === "Failed HTTP/network requests:" ||
       line === "Uncaught page errors:" ||
-      line === "Console errors:"
+      line === "Console errors:" ||
+      line === "Artifacts:"
     ) {
       inBoilerplate = true
       continue
@@ -854,18 +863,25 @@ const renderFailureBox = (
           }
         }
 
-        if (f.pendingRequests.length > 0 || f.pageErrors.length > 0 || f.consoleErrors.length > 0) {
+        const failedReqs = f.failedRequests ?? []
+        if (
+          f.pendingRequests.length > 0 ||
+          failedReqs.length > 0 ||
+          f.pageErrors.length > 0 ||
+          f.consoleErrors.length > 0
+        ) {
           out.push(border)
           out.push(tee("browser diagnostics"))
           const appendDiag = (label: string, items: ReadonlyArray<string>, colorFn: (s: string) => string) => {
             for (const item of items.slice(0, MAX_LIST_ITEMS)) {
-              out.push(`${border}  ${colorFn(padRightVis(label, 9))} ${colorFn(item)}`)
+              out.push(`${border}  ${colorFn(padRightVis(label, 9))} ${colorFn(sanitizeTerminalLine(item))}`)
             }
             if (items.length > MAX_LIST_ITEMS) {
               out.push(`${border}  ${padRightVis("", 9)} ${c.dim(`… (+${items.length - MAX_LIST_ITEMS} more)`)}`)
             }
           }
           appendDiag("pending", f.pendingRequests, c.yellow)
+          appendDiag("http", failedReqs, c.red)
           appendDiag("page err", f.pageErrors, c.red)
           appendDiag("console", f.consoleErrors, (s) => s)
         }
@@ -1042,6 +1058,21 @@ const renderFailureBox = (
     for (const note of r.notes) {
       const dataPart = note.data !== undefined ? `  ${c.dim(note.data)}` : ""
       out.push(`${border}  ${c.dim(`+${fmtMs(note.atMs)}`)} ${note.message}${dataPart}`)
+    }
+  }
+
+  if (r.ariaSnapshot !== undefined && r.ariaSnapshot.length > 0) {
+    const ariaLines = r.ariaSnapshot.split(/\r?\n/)
+    out.push(border)
+    out.push(tee("aria snapshot"))
+    for (const line of ariaLines.slice(0, MAX_ARIA_SNAPSHOT_LINES)) {
+      out.push(`${border}  ${sanitizeTerminalLine(line)}`)
+    }
+    if (ariaLines.length > MAX_ARIA_SNAPSHOT_LINES) {
+      const remaining = ariaLines.length - MAX_ARIA_SNAPSHOT_LINES
+      const ariaArtifactPath = r.artifacts.find((a) => a.name.endsWith("-aria.txt"))?.path
+      const seeMore = ariaArtifactPath !== undefined ? `; see ${ariaArtifactPath}` : ""
+      out.push(`${border}  ${c.dim(`… (+${remaining} more line${remaining === 1 ? "" : "s"}${seeMore})`)}`)
     }
   }
 
@@ -1246,17 +1277,24 @@ const renderCompactFailure = (
           }
         }
 
-        if (f.pendingRequests.length > 0 || f.pageErrors.length > 0 || f.consoleErrors.length > 0) {
+        const failedReqs = f.failedRequests ?? []
+        if (
+          f.pendingRequests.length > 0 ||
+          failedReqs.length > 0 ||
+          f.pageErrors.length > 0 ||
+          f.consoleErrors.length > 0
+        ) {
           out.push(`  ${c.dim("browser diagnostics:")}`)
           const appendDiag = (label: string, items: ReadonlyArray<string>, colorFn: (s: string) => string) => {
             for (const item of items.slice(0, MAX_LIST_ITEMS)) {
-              out.push(`    ${colorFn(`${label}:`)} ${colorFn(item)}`)
+              out.push(`    ${colorFn(`${label}:`)} ${colorFn(sanitizeTerminalLine(item))}`)
             }
             if (items.length > MAX_LIST_ITEMS) {
               out.push(`    ${c.dim(`… (+${items.length - MAX_LIST_ITEMS} more ${label})`)}`)
             }
           }
           appendDiag("pending", f.pendingRequests, c.yellow)
+          appendDiag("http", failedReqs, c.red)
           appendDiag("page err", f.pageErrors, c.red)
           appendDiag("console", f.consoleErrors, (s) => s)
         }
@@ -1419,6 +1457,20 @@ const renderCompactFailure = (
     for (const note of r.notes) {
       const dataPart = note.data !== undefined ? `  ${c.dim(note.data)}` : ""
       out.push(`    ${c.dim(`+${fmtMs(note.atMs)}`)} ${note.message}${dataPart}`)
+    }
+  }
+
+  if (r.ariaSnapshot !== undefined && r.ariaSnapshot.length > 0) {
+    const ariaLines = r.ariaSnapshot.split(/\r?\n/)
+    out.push(`  ${c.dim("aria snapshot:")}`)
+    for (const line of ariaLines.slice(0, MAX_ARIA_SNAPSHOT_LINES)) {
+      out.push(`    ${sanitizeTerminalLine(line)}`)
+    }
+    if (ariaLines.length > MAX_ARIA_SNAPSHOT_LINES) {
+      const remaining = ariaLines.length - MAX_ARIA_SNAPSHOT_LINES
+      const ariaArtifactPath = r.artifacts.find((a) => a.name.endsWith("-aria.txt"))?.path
+      const seeMore = ariaArtifactPath !== undefined ? `; see ${ariaArtifactPath}` : ""
+      out.push(`    ${c.dim(`… (+${remaining} more line${remaining === 1 ? "" : "s"}${seeMore})`)}`)
     }
   }
 

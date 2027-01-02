@@ -193,9 +193,10 @@ export type ArtifactPolicy = "off" | "only-on-failure" | "on"
  *
  * All policies default to `"off"`, so suites that do not enable disk artifacts
  * incur zero capture overhead and do not require `FileSystem.FileSystem`.
- * When enabled, PNG screenshots are captured via `Page.screenshot`, serialized
- * DOM snapshots via `Frame.content`, and formatted text transcripts directly
- * from the session state during `Play` scope teardown before the page closes.
+ * When enabled, PNG screenshots are captured via `Page.screenshot`, compact
+ * ARIA snapshots via `Frame.ariaSnapshot`, serialized DOM snapshots via
+ * `Frame.content`, and formatted text transcripts directly from the session
+ * state during `Play` scope teardown before the page closes.
  *
  * @see {@link ArtifactPolicy}
  * @see {@link SavedArtifacts}
@@ -213,11 +214,13 @@ export interface ArtifactOptions {
   readonly name?: string | undefined
   /** PNG screenshot capture policy (`Page.screenshot`). Defaults to `"off"`. */
   readonly screenshot?: ArtifactPolicy | undefined
+  /** Compact ARIA accessibility snapshot policy (`Frame.ariaSnapshot`). Defaults to `"off"`. */
+  readonly aria?: ArtifactPolicy | undefined
   /** Serialized DOM snapshot policy (`Frame.content`). Defaults to `"off"`. */
   readonly html?: ArtifactPolicy | undefined
   /** Formatted text transcript capture policy. Defaults to `"off"`. */
   readonly transcript?: ArtifactPolicy | undefined
-  /** Bounded timeout applied to each teardown browser capture (`screenshot`, `html`). Defaults to `"5 seconds"`. */
+  /** Bounded timeout applied to each teardown browser capture (`screenshot`, `aria`, `html`). Defaults to `"5 seconds"`. */
   readonly timeout?: Duration.Input | undefined
 }
 
@@ -232,6 +235,8 @@ export interface ArtifactOptions {
 export const SavedArtifacts = Schema.Struct({
   /** Absolute or configured file path of the saved PNG screenshot, when captured. */
   screenshot: Schema.optional(Schema.String),
+  /** Absolute or configured file path of the saved ARIA snapshot, when captured. */
+  aria: Schema.optional(Schema.String),
   /** Absolute or configured file path of the saved HTML DOM snapshot, when captured. */
   html: Schema.optional(Schema.String),
   /** Absolute or configured file path of the saved text transcript, when captured. */
@@ -248,10 +253,28 @@ export const SavedArtifacts = Schema.Struct({
 export type SavedArtifacts = typeof SavedArtifacts.Type
 
 /**
+ * Summary of an HTTP error response (`status >= 400`) or transport-level
+ * network failure observed on a {@link Play} page.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.4
+ */
+export interface FailedRequest {
+  readonly method: string
+  readonly url: string
+  readonly status?: number | undefined
+  readonly statusText?: string | undefined
+  readonly errorText?: string | undefined
+  readonly resourceType: Intercept.ResourceType
+}
+
+/**
  * Error produced when a {@link Play} step or end-of-scope check fails,
  * including the current page URL (when available), a formatted step-by-step
- * transcript, pending held network requests, captured console or uncaught
- * page errors, and saved failure artifact paths (when enabled).
+ * transcript, pending held network requests, failed HTTP/network requests,
+ * captured console or uncaught page errors, and saved failure artifact paths
+ * (when enabled).
  *
  * @see {@link isPlayError} to test whether an error is a {@link PlayError}
  * @see {@link StepRecord} for transcript entry shape
@@ -278,6 +301,10 @@ export class PlayError extends Schema.Error<PlayError>(
   transcript: Schema.Array(StepRecord),
   /** Held network requests still pending when the failure occurred. */
   pendingRequests: Schema.Array(Schema.String),
+  /** Failed HTTP (`status >= 400`) and transport-level network requests observed during the play session. */
+  failedRequests: Schema.Array(Schema.String).pipe(
+    Schema.withConstructorDefault(Effect.sync(() => []))
+  ),
   /** Uncaught page exceptions captured during the play session. */
   pageErrors: Schema.Array(Schema.String),
   /** Browser console error messages captured during the play session. */
@@ -318,6 +345,13 @@ export class PlayError extends Schema.Error<PlayError>(
       }
     }
 
+    if (this.failedRequests.length > 0) {
+      lines.push("", "Failed HTTP/network requests:")
+      for (const req of this.failedRequests) {
+        lines.push(`  - ${req}`)
+      }
+    }
+
     if (this.pageErrors.length > 0) {
       lines.push("", "Uncaught page errors:")
       for (const err of this.pageErrors) {
@@ -336,6 +370,9 @@ export class PlayError extends Schema.Error<PlayError>(
       const artifactLines: Array<string> = []
       if (this.artifacts.value.screenshot !== undefined) {
         artifactLines.push(`  - screenshot: ${this.artifacts.value.screenshot}`)
+      }
+      if (this.artifacts.value.aria !== undefined) {
+        artifactLines.push(`  - aria: ${this.artifacts.value.aria}`)
       }
       if (this.artifacts.value.html !== undefined) {
         artifactLines.push(`  - html: ${this.artifacts.value.html}`)
@@ -455,10 +492,11 @@ export const layerArtifacts = (
  * (such as `context.page.screenshot()` or `context.frame.url`). If a hook was
  * registered on a nested popup or tab that has already closed before teardown,
  * `page` and `frame` fall back to the root play page and its main frame.
- * `pageUrl`, `pendingRequests`, `pageErrors`, and `consoleErrors` are formatted
- * snapshots matching {@link PlayError}, captured before held network requests
- * are released so hooks can inspect in-flight requests even though
- * {@link PlayNetwork.pending} is already empty when the hook runs.
+ * `pageUrl`, `pendingRequests`, `failedRequests`, `pageErrors`, and
+ * `consoleErrors` are formatted snapshots matching {@link PlayError}, captured
+ * before held network requests are released so hooks can inspect in-flight
+ * requests even though {@link PlayNetwork.pending} is already empty when the
+ * hook runs.
  *
  * @stability experimental
  * @category models
@@ -472,6 +510,7 @@ export interface FailureContext {
   readonly pageUrl: Option.Option<string>
   readonly transcript: ReadonlyArray<StepRecord>
   readonly pendingRequests: ReadonlyArray<string>
+  readonly failedRequests: ReadonlyArray<string>
   readonly pageErrors: ReadonlyArray<string>
   readonly consoleErrors: ReadonlyArray<string>
   readonly artifacts: Option.Option<SavedArtifacts>
@@ -974,6 +1013,8 @@ export interface Play extends Pipeable.Pipeable {
   readonly pageErrors: ReadonlyArray<Page.PageErrorEvent>
   /** Snapshot of all `console.error` messages observed so far. */
   readonly consoleErrors: ReadonlyArray<Page.ConsoleMessage>
+  /** Snapshot of all failed HTTP (`status >= 400`) and transport-level network requests observed so far. */
+  readonly failedRequests: ReadonlyArray<FailedRequest>
   /** Pausable network request gate and non-blocking recorder controller. */
   readonly network: PlayNetwork
   /** Non-deadlocking JavaScript dialog expectation controller. */

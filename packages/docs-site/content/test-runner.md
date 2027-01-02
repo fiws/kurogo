@@ -573,9 +573,13 @@ Pass `--workers <n>` (`-w <n>`) to `kurogo test`—or set `workers: 4` in `Runne
 
 ## Failure artifacts and safety checks
 
-### Screenshots, DOM snapshots, and logs
+### Screenshots, ARIA & DOM snapshots, and network diagnostics
 
-Set `artifactsDir` and `defaultArtifactPolicy` (`"on-failure"`, `"on-retry"`, `"always"`, or `"off"`) on `Runner.plan`, or override per suite/test with `Spec.artifacts(...)`. When triggered, the runner automatically saves failure screenshots, DOM snapshots, `Play` transcripts, and recent app server logs.
+Set `artifactsDir` and `defaultArtifactPolicy` (`"on-failure"`, `"on-retry"`, `"always"`, or `"off"`) on `Runner.plan`, or override per suite/test with `Spec.artifacts(...)`. When triggered, the runner automatically saves failure screenshots, compact ARIA accessibility snapshots (`failure-aria.txt`), DOM snapshots (`failure-dom.html`), `Play` transcripts, failed HTTP (`>= 400`) and transport-level network requests, and recent app server logs.
+
+On browser test failures, the compact ARIA snapshot and any failed HTTP/network requests (excluding benign `favicon.ico` 404s and canceled aborts) are also surfaced directly in terminal, Tern, JSON, and HTML reports—so you and coding agents can immediately see what the page rendered and which API calls failed without opening screenshots or raw HTML dumps. You can also capture a snapshot programmatically at any point with `page.ariaSnapshot(options?)` or `page.ariaSnapshot(locator, options?)`.
+
+When using `Play` standalone outside the Kurogo test runner (for example inside Vitest or custom scripts), use `Play.layerArtifacts({ directory, screenshot, aria, html, transcript })` or per-call `artifacts` options to save screenshots, ARIA snapshots, DOM HTML, and transcripts (including failed HTTP/network requests) automatically on scope teardown.
 
 ### Built-in safety checks
 
@@ -600,7 +604,7 @@ pnpm exec kurogo test --html kurogo-report.html
 pnpm exec kurogo test --html ./report-out
 ```
 
-By default (`inlineArtifacts: true`), screenshots, DOM snapshots, app server logs, diagnostics JSON, git branch/commit, and CI run metadata are embedded directly in the HTML file so it opens offline with zero external requests. Individual views are deep-linkable via URL hashes (`#overview`, `#test=<id>`, `#infra=<id>`).
+By default (`inlineArtifacts: true`), screenshots, ARIA snapshots, DOM snapshots, app server logs, diagnostics JSON, git branch/commit, and CI run metadata are embedded directly in the HTML file so it opens offline with zero external requests. Individual views are deep-linkable via URL hashes (`#overview`, `#test=<id>`, `#infra=<id>`).
 
 ### GitHub Actions annotations and Step Summary
 

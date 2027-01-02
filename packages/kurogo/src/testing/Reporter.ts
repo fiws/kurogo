@@ -271,6 +271,7 @@ export const TestFailure = Schema.Union([
     stepLabel: Schema.String,
     transcript: Schema.Array(Play.StepRecord),
     pendingRequests: Schema.Array(Schema.String),
+    failedRequests: Schema.optional(Schema.Array(Schema.String)),
     pageErrors: Schema.Array(Schema.String),
     consoleErrors: Schema.Array(Schema.String),
     message: Schema.String
@@ -340,7 +341,8 @@ export const FailedAttempt = Schema.Struct({
   steps: Schema.Array(StepNode),
   artifacts: Schema.Array(ArtifactRef),
   annotations: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  notes: Schema.optional(Schema.Array(TestNote))
+  notes: Schema.optional(Schema.Array(TestNote)),
+  ariaSnapshot: Schema.optional(Schema.String)
 })
 
 /**
@@ -379,6 +381,7 @@ export const TestResult = Schema.Struct({
   artifacts: Schema.Array(ArtifactRef),
   annotations: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   notes: Schema.optional(Schema.Array(TestNote)),
+  ariaSnapshot: Schema.optional(Schema.String),
   workerId: Schema.optional(Schema.Int)
 })
 

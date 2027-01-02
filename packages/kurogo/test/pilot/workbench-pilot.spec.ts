@@ -79,6 +79,9 @@ const makeMockPoolFixture = (id: string, onNavigate?: (url: string) => void) =>
               if (body.includes("innerText") || body.includes("textContent")) {
                 return okObj({ status: "ok", value: selector === ".status" ? "saved" : "Submit" })
               }
+              if (decl.includes("ariaSnapshot")) {
+                return okStr("- main:\n  - heading \"Status\" [level=1]\n  - button \"Retry\"")
+              }
               if (decl.includes("doctype") || decl.includes("outerHTML")) {
                 return okStr("<html><body><main>mock</main></body></html>")
               }
@@ -981,6 +984,199 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       Assert.includes(multiErrText, "⊘ long checkout flow")
       Assert.includes(multiErrText, "  ⋯ 4 earlier steps")
       Assert.includes(multiErrText, "  ⊘ Page.goto \"http://127.0.0.1:3000/hang/tail\"")
+    })),
+
+  Spec.test("captures ARIA snapshot and failed HTTP/network diagnostics on failure, retries, raw pages, and hung probes", () =>
+    Effect.gen(function*() {
+      const ariaText = "- main:\n  - heading \"Checkout\" [level=1]\n  - button \"Pay now\""
+      let diagMockRef:
+        | {
+          readonly pushEvent: (method: string, params?: Record<string, unknown>, sessionId?: string) => void
+          readonly sessionForTarget: (targetId: string) => string | undefined
+        }
+        | undefined
+
+      const makeDiagPool = (id: string, holdAria = false) =>
+        Fixture.worker(
+          id,
+          Layer.unwrap(
+            Effect.map(
+              makeControllableCdpBrowser((cmd, helpers) => {
+                const baseNav = makeCdpNavigationHandler({
+                  handleSetContent: true,
+                  extra: (innerCmd) => {
+                    if (innerCmd.method !== "Runtime.callFunctionOn") return undefined
+                    const decl = String(innerCmd.params?.functionDeclaration ?? "")
+                    if (decl.includes("ariaSnapshot")) {
+                      return holdAria ? undefined : okStr(ariaText)
+                    }
+                    if (decl.includes("doctype") || decl.includes("outerHTML")) {
+                      return okStr("<html><body><main><h1>Checkout</h1></main></body></html>")
+                    }
+                    return undefined
+                  }
+                })
+                if (
+                  holdAria &&
+                  (cmd.method === "Page.captureScreenshot" ||
+                    (cmd.method === "Runtime.callFunctionOn" &&
+                      (String(cmd.params?.functionDeclaration ?? "").includes("ariaSnapshot") ||
+                        String(cmd.params?.functionDeclaration ?? "").includes("outerHTML"))))
+                ) {
+                  helpers.hold()
+                  return true
+                }
+                const custom = baseNav(cmd, helpers.pushEvent)
+                if (custom === undefined) return false
+                if ("error" in custom) {
+                  helpers.error(custom.error)
+                } else {
+                  helpers.reply(custom.result)
+                }
+                return true
+              }),
+              (mock) => {
+                if (!holdAria) diagMockRef = mock
+                return BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+              }
+            )
+          ),
+          { clock: "live" }
+        )
+
+      const diagPool = makeDiagPool("pilot/AriaDiagPool", false)
+      const hungAriaPool = makeDiagPool("pilot/HungAriaPool", true)
+
+      let attemptCount = 0
+      const suite = Spec.suite("aria & http diagnostics", [
+        Spec.test("flaky retry preserves failure ARIA snapshot and failed HTTP requests", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            attemptCount += 1
+            yield* Effect.sync(() => {
+              const sid = diagMockRef?.sessionForTarget(play.page.id)
+              diagMockRef?.pushEvent("Network.requestWillBeSent", {
+                requestId: `req-${attemptCount}`,
+                loaderId: "l-1",
+                documentURL: "http://127.0.0.1:3000/checkout",
+                request: { url: "http://127.0.0.1:3000/api/pay", method: "POST", headers: {} },
+                timestamp: 1,
+                wallTime: 1,
+                initiator: { type: "script" },
+                type: "Fetch",
+                frameId: play.page.id
+              }, sid)
+              diagMockRef?.pushEvent("Network.responseReceived", {
+                requestId: `req-${attemptCount}`,
+                loaderId: "l-1",
+                timestamp: 2,
+                type: "Fetch",
+                response: {
+                  url: "http://127.0.0.1:3000/api/pay",
+                  status: 500,
+                  statusText: "Internal Server Error",
+                  headers: {},
+                  mimeType: "application/json",
+                  connectionReused: false,
+                  connectionId: 1,
+                  encodedDataLength: 10
+                }
+              }, sid)
+            })
+            for (let i = 0; i < 20 && play.failedRequests.length === 0; i++) {
+              yield* Effect.yieldNow
+            }
+            return yield* play.run(Effect.fail("pay-step-failed"), "click Pay now")
+          })).pipe(Spec.retry(1)),
+
+        Spec.test("passing test with policy=always omits inline TestResult.ariaSnapshot", () =>
+          Effect.flatMap(Play.Play, (play) => play.run(Effect.void, "noop"))).pipe(Spec.artifacts("always"))
+      ]).pipe(
+        Spec.provide(PlayFixture.open({ url: "http://127.0.0.1:3000/checkout" })),
+        Spec.provide(diagPool),
+        Spec.artifacts("on-failure")
+      )
+
+      const rawPageFail = Spec.suite("raw page aria", [
+        Spec.test("captures ariaSnapshot on raw Page failure", () =>
+          Effect.gen(function*() {
+            const page = yield* Page.Page
+            yield* page.goto("http://127.0.0.1:3000/checkout")
+            Assert.fail("raw boom")
+          }))
+      ]).pipe(Spec.provide(PlayFixture.page()), Spec.provide(diagPool), Spec.artifacts("on-failure"))
+
+      const hungAriaSpec = Spec.suite("hung aria", [
+        Spec.test("records ariaSnapshotTimedOut without TeardownFailure", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            return yield* play.run(Effect.fail("boom"), "fail step")
+          }))
+      ]).pipe(
+        Spec.provide(PlayFixture.open({ url: "http://127.0.0.1:3000/checkout" })),
+        Spec.provide(hungAriaPool),
+        Spec.teardownTimeout("1200 millis"),
+        Spec.artifacts("on-failure")
+      )
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const fs = yield* FileSystem.FileSystem
+          const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-aria-diag-" })
+          const report = yield* Runner.run(
+            Runner.plan({ specs: [suite, rawPageFail, hungAriaSpec], artifactsDir: tmpDir })
+          ).pipe(Effect.provide(Reporter.silent))
+
+          Assert.strictEquals(report.teardownFailures.length, 0)
+          const byName = new Map(report.results.map((r) => [r.name, r]))
+
+          const retryRes = byName.get("flaky retry preserves failure ARIA snapshot and failed HTTP requests")!
+          Assert.strictEquals(retryRes.status, "failed")
+          Assert.strictEquals(retryRes.ariaSnapshot, ariaText)
+          Assert.strictEquals(retryRes.priorFailures?.[0]?.ariaSnapshot, ariaText)
+          Assert.strictEquals(retryRes.failure?._tag, "PlayStepFailure")
+          if (retryRes.failure?._tag === "PlayStepFailure") {
+            Assert.equals(retryRes.failure.failedRequests, [
+              "POST http://127.0.0.1:3000/api/pay -> 500 Internal Server Error"
+            ])
+          }
+          const retryArtNames = retryRes.artifacts.map((a) => a.name)
+          Assert.contains(retryArtNames, "failure-aria.txt")
+          const ariaArt = retryRes.artifacts.find((a) => a.name === "failure-aria.txt")!
+          Assert.strictEquals(yield* fs.readFileString(ariaArt.path!), ariaText)
+          const diagArt = retryRes.artifacts.find((a) => a.name === "failure-diagnostics.json")!
+          const diagJson = JSON.parse(yield* fs.readFileString(diagArt.path!)) as {
+            readonly ariaSnapshot?: string
+            readonly failedRequests?: ReadonlyArray<string>
+          }
+          Assert.strictEquals(diagJson.ariaSnapshot, ariaText)
+          Assert.equals(diagJson.failedRequests, [
+            "POST http://127.0.0.1:3000/api/pay -> 500 Internal Server Error"
+          ])
+
+          const passRes = byName.get("passing test with policy=always omits inline TestResult.ariaSnapshot")!
+          Assert.strictEquals(passRes.status, "passed")
+          Assert.isUndefined(passRes.ariaSnapshot)
+          Assert.contains(passRes.artifacts.map((a) => a.name), "pass-aria.txt")
+
+          const rawRes = byName.get("captures ariaSnapshot on raw Page failure")!
+          Assert.strictEquals(rawRes.status, "failed")
+          Assert.strictEquals(rawRes.ariaSnapshot, ariaText)
+          Assert.contains(rawRes.artifacts.map((a) => a.name), "failure-aria.txt")
+
+          const hungRes = byName.get("records ariaSnapshotTimedOut without TeardownFailure")!
+          Assert.strictEquals(hungRes.status, "failed")
+          const hungDiagArt = hungRes.artifacts.find((a) => a.name === "failure-diagnostics.json")!
+          const hungDiag = JSON.parse(yield* fs.readFileString(hungDiagArt.path!)) as {
+            readonly screenshotTimedOut?: boolean
+            readonly domTimedOut?: boolean
+            readonly ariaSnapshotTimedOut?: boolean
+          }
+          Assert.strictEquals(hungDiag.screenshotTimedOut, true)
+          Assert.strictEquals(hungDiag.domTimedOut, true)
+          Assert.strictEquals(hungDiag.ariaSnapshotTimedOut, true)
+        })
+      ).pipe(Effect.provide(NodeServices.layer))
     }))
 ])
 

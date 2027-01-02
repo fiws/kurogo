@@ -239,6 +239,7 @@ const assignFrameElementOps = (
   handle.getAttribute = (locator: Locator.Locator, name: string) => driver.getAttribute(locator, name)
   handle.allTextContents = (locator: Locator.Locator) => driver.allTextContents(locator)
   handle.allInnerTexts = (locator: Locator.Locator) => driver.allInnerTexts(locator)
+  handle.ariaSnapshot = driver.ariaSnapshot
 
   // Element actions
   handle.click = (
@@ -1080,6 +1081,7 @@ export const makePageHandle = (driver: InternalDrivers.PageDriver): Page.Page =>
   handle.getAttribute = driver.mainFrame.getAttribute
   handle.allTextContents = driver.mainFrame.allTextContents
   handle.allInnerTexts = driver.mainFrame.allInnerTexts
+  handle.ariaSnapshot = driver.mainFrame.ariaSnapshot
   handle.click = driver.mainFrame.click
   handle.dblclick = driver.mainFrame.dblclick
   handle.hover = driver.mainFrame.hover
