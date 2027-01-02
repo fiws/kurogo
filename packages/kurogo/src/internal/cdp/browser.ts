@@ -16,6 +16,7 @@ import * as Scope from "effect/Scope"
 import type * as Socket from "effect/socket/Socket"
 import * as Stream from "effect/Stream"
 import type * as Browser from "../../Browser.ts"
+import type * as BrowserContext from "../../BrowserContext.ts"
 import * as BrowserError from "../../BrowserError.ts"
 import * as CdpBrowser from "../../cdp-protocol/Browser.ts"
 import * as Target from "../../cdp-protocol/Target.ts"
@@ -121,11 +122,11 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
     }))
   )
 
-  const contextInfos: Effect.Effect<ReadonlyArray<InternalDrivers.ContextInfoRecord>, BrowserError.BrowserError> =
-    ensureOpen.pipe(
+  const contextInfos: Effect.Effect<ReadonlyArray<BrowserContext.ContextInfo>, BrowserError.BrowserError> = ensureOpen
+    .pipe(
       Effect.andThen(
         Effect.sync(() =>
-          Array.from(activeContexts.values(), (h): InternalDrivers.ContextInfoRecord => ({
+          Array.from(activeContexts.values(), (h): BrowserContext.ContextInfo => ({
             id: h.id,
             isDefault: h.isDefault,
             pageCount: h.pageCount()

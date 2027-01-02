@@ -268,12 +268,12 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
   )
 
   const contextInfos: Effect.Effect<
-    ReadonlyArray<InternalDrivers.ContextInfoRecord>,
+    ReadonlyArray<BrowserContext.ContextInfo>,
     BrowserError.BrowserError
   > = ensureOpen.pipe(
     Effect.andThen(
       Effect.sync(() =>
-        Array.from(activeContexts.values(), (h): InternalDrivers.ContextInfoRecord => ({
+        Array.from(activeContexts.values(), (h): BrowserContext.ContextInfo => ({
           id: h.driver.id,
           isDefault: h.driver.isDefault,
           pageCount: h.getPageCount()

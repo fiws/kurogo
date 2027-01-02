@@ -4,12 +4,9 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
-import type * as Pool from "effect/Pool"
 import type * as Queue from "effect/Queue"
-import type * as Redacted from "effect/Redacted"
 import type * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
-import type * as Stream from "effect/Stream"
 import type * as BrowsingContext from "../bidi-protocol/BrowsingContext.ts"
 import type * as BidiClient from "../bidi/BidiClient.ts"
 import type * as Browser from "../Browser.ts"
@@ -17,11 +14,11 @@ import type * as BrowserContext from "../BrowserContext.ts"
 import type * as BrowserError from "../BrowserError.ts"
 import type * as BrowserPool from "../BrowserPool.ts"
 import type * as CdpClient from "../cdp/CdpClient.ts"
-import type * as Dialog from "../Dialog.ts"
 import type * as Download from "../Download.ts"
 import type * as Frame from "../Frame.ts"
-import type * as Intercept from "../Intercept.ts"
+import type * as Keyboard from "../Keyboard.ts"
 import type * as Locator from "../Locator.ts"
+import type * as Mouse from "../Mouse.ts"
 import type * as Page from "../Page.ts"
 import type * as InternalFiles from "./files.ts"
 import type * as InternalLocator from "./locator.ts"
@@ -51,19 +48,11 @@ export type PageSetupEffect = (
   page: Page.Page
 ) => Effect.Effect<unknown, BrowserError.BrowserError, Scope.Scope>
 
-/** @internal */
-export interface ContextInfoRecord {
-  readonly id: BrowserContext.ContextId | undefined
-  readonly isDefault: boolean
-  readonly pageCount: number
-}
-
-/** @internal */
-export interface PageInfoRecord {
-  readonly id: Frame.FrameId
-  readonly url: string
-  readonly title: string
-}
+type FirstOverload<T> = T extends {
+  (...args: infer Args): infer Return
+  (...args: Array<never>): unknown
+} ? (...args: Args) => Return
+  : never
 
 /** @internal */
 export interface FrameDocumentOps {
@@ -146,153 +135,55 @@ export interface FrameDriver extends FrameDocumentOps, Omit<InternalLocator.Fram
 }
 
 /** @internal */
-export interface KeyboardDriver {
-  readonly press: (
-    key: string,
-    options?: { readonly delay?: Duration.Input | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly type: (
-    text: string | Redacted.Redacted<string>,
-    options?: { readonly delay?: Duration.Input | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly insertText: (text: string | Redacted.Redacted<string>) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly down: (key: string) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly up: (key: string) => Effect.Effect<void, BrowserError.BrowserError>
-}
+export type KeyboardDriver = Pick<
+  Keyboard.Keyboard,
+  "press" | "type" | "insertText" | "down" | "up"
+>
 
 /** @internal */
-export interface MouseDriver {
-  readonly move: (
-    x: number,
-    y: number,
-    options?: { readonly steps?: number | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly click: (
-    x: number,
-    y: number,
-    options?: {
-      readonly button?: Locator.MouseButton | undefined
-      readonly clickCount?: number | undefined
-      readonly delay?: Duration.Input | undefined
-    }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly down: (options?: {
-    readonly button?: Locator.MouseButton | undefined
-    readonly clickCount?: number | undefined
-  }) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly up: (options?: {
-    readonly button?: Locator.MouseButton | undefined
-    readonly clickCount?: number | undefined
-  }) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly wheel: (deltaX: number, deltaY: number) => Effect.Effect<void, BrowserError.BrowserError>
-}
+export type MouseDriver = Pick<
+  Mouse.Mouse,
+  "move" | "click" | "down" | "up" | "wheel"
+>
 
 /** @internal */
-export interface NavigatePageOptions extends BrowserContext.ContextOptions {
-  readonly waitUntil?: Frame.WaitUntil | undefined
-  readonly referer?: string | undefined
-}
-
-/** @internal */
-export interface PageDriver extends FrameDocumentOps {
+export interface PageDriver extends
+  FrameDocumentOps,
+  Pick<
+    Page.Page,
+    | "context"
+    | "reload"
+    | "goBack"
+    | "goForward"
+    | "setViewport"
+    | "setExtraHeaders"
+    | "addInitScript"
+    | "addRoute"
+    | "onDialog"
+    | "pdf"
+    | "events"
+    | "subscribe"
+    | "bringToFront"
+  >
+{
   readonly id: Frame.FrameId
-  readonly context: BrowserContext.BrowserContext
   readonly mainFrame: Frame.Frame
   readonly frames: Effect.Effect<ReadonlyArray<Frame.Frame>, BrowserError.BrowserError>
   readonly keyboard: KeyboardDriver
   readonly mouse: MouseDriver
-
-  // --- Tab history navigation ---
-
-  readonly reload: (options?: {
-    readonly waitUntil?: Frame.WaitUntil | undefined
-    readonly ignoreCache?: boolean | undefined
-  }) => Effect.Effect<Option.Option<Frame.NavigationResponse>, BrowserError.BrowserError>
-
-  readonly goBack: (options?: {
-    readonly waitUntil?: Frame.WaitUntil | undefined
-  }) => Effect.Effect<Option.Option<Frame.NavigationResponse>, BrowserError.BrowserError>
-
-  readonly goForward: (options?: {
-    readonly waitUntil?: Frame.WaitUntil | undefined
-  }) => Effect.Effect<Option.Option<Frame.NavigationResponse>, BrowserError.BrowserError>
-
-  // --- Emulation & scripts ---
-
-  readonly setViewport: (viewport: Page.Viewport) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly setExtraHeaders: (headers: Page.HeadersInput) => Effect.Effect<void, BrowserError.BrowserError>
-
-  readonly addInitScript: <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Args) => void,
-    ...args: Args
-  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
-
   readonly setClockInitScript: (source: string | undefined) => Effect.Effect<void, BrowserError.BrowserError>
-
-  // --- Scoped interception & dialogs ---
-
-  readonly addRoute: <R = never>(
-    route: Intercept.Route<R>
-  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | R>
-
-  readonly onDialog: <R = never>(
-    handler: (dialog: Dialog.Dialog) => Dialog.DialogAction | Effect.Effect<Dialog.DialogAction, never, R>
-  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | R>
-
-  // --- Capture ---
-
-  readonly screenshot: (options?: {
-    readonly format?: "png" | "jpeg" | "webp" | undefined
-    readonly quality?: number | undefined
-    readonly fullPage?: boolean | undefined
-    readonly clip?: Locator.BoundingBox | undefined
-    readonly omitBackground?: boolean | undefined
-  }) => Effect.Effect<Uint8Array, BrowserError.BrowserError>
-
-  readonly pdf: (options?: {
-    readonly landscape?: boolean | undefined
-    readonly printBackground?: boolean | undefined
-    readonly scale?: number | undefined
-    readonly paperWidth?: number | undefined
-    readonly paperHeight?: number | undefined
-    readonly marginTop?: number | undefined
-    readonly marginBottom?: number | undefined
-    readonly marginLeft?: number | undefined
-    readonly marginRight?: number | undefined
-    readonly pageRanges?: string | undefined
-    readonly preferCSSPageSize?: boolean | undefined
-  }) => Effect.Effect<Uint8Array, BrowserError.BrowserError>
-
-  // --- Events ---
-
-  readonly events: <K extends Page.PageEventKind>(
-    kind: K
-  ) => Stream.Stream<Page.PageEventMap[K], BrowserError.BrowserError>
-
-  readonly subscribe: <K extends Page.PageEventKind>(
-    kind: K
-  ) => Effect.Effect<
-    Stream.Stream<Page.PageEventMap[K], BrowserError.BrowserError>,
-    BrowserError.BrowserError,
-    Scope.Scope
-  >
-
+  readonly screenshot: FirstOverload<Page.Page["screenshot"]>
   readonly subscribePopupQueue: Effect.Effect<
     Queue.Dequeue<Page.Page, Cause.Done | BrowserError.BrowserError>,
     BrowserError.BrowserError,
     Scope.Scope
   >
-
   readonly subscribeDownloadQueue: Effect.Effect<
     Queue.Dequeue<Download.Download, Cause.Done | BrowserError.BrowserError>,
     BrowserError.BrowserError,
     Scope.Scope
   >
-
-  // --- Lifecycle ---
-
   readonly defaultTimeout?: Duration.Duration | undefined
-  readonly bringToFront: Effect.Effect<void, BrowserError.BrowserError>
   readonly close: Effect.Effect<void, BrowserError.BrowserError>
 }
 
@@ -323,75 +214,43 @@ export interface FileChooserDriver {
 }
 
 /** @internal */
-export interface BrowserContextDriver {
-  readonly id: BrowserContext.ContextId | undefined
-  readonly isDefault: boolean
-  readonly browser: Browser.Browser
+export interface BrowserContextDriver extends
+  Pick<
+    BrowserContext.BrowserContext,
+    | "id"
+    | "isDefault"
+    | "browser"
+    | "newPage"
+    | "addRoute"
+    | "addInitScript"
+    | "cookies"
+    | "setCookies"
+    | "clearCookies"
+    | "grantPermissions"
+    | "clearPermissions"
+    | "storageState"
+    | "applyStorageState"
+  >
+{
   readonly baseUrl?: string | undefined
-  readonly newPage: Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
-  readonly pageInfos: Effect.Effect<ReadonlyArray<PageInfoRecord>, BrowserError.BrowserError>
-
-  readonly addRoute: <R = never>(
-    route: Intercept.Route<R>
-  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope | R>
-
-  readonly addInitScript: <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Args) => void,
-    ...args: Args
-  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
-
-  readonly cookies: (
-    urls?: ReadonlyArray<string> | undefined
-  ) => Effect.Effect<ReadonlyArray<BrowserContext.Cookie>, BrowserError.BrowserError>
-
-  readonly setCookies: (
-    cookies: ReadonlyArray<BrowserContext.SetCookieInput>
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-
-  readonly clearCookies: (filter?: {
-    readonly name?: string | RegExp | undefined
-    readonly domain?: string | RegExp | undefined
-    readonly path?: string | RegExp | undefined
-  }) => Effect.Effect<void, BrowserError.BrowserError>
-
-  readonly grantPermissions: (
-    permissions: ReadonlyArray<BrowserContext.Permission>,
-    options?: { readonly origin?: string | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-
-  readonly clearPermissions: Effect.Effect<void, BrowserError.BrowserError>
-  readonly storageState: Effect.Effect<BrowserContext.StorageState, BrowserError.BrowserError>
-  readonly applyStorageState: (
-    state: BrowserContext.StorageState
-  ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
+  readonly pageInfos: Effect.Effect<ReadonlyArray<Page.PageInfo>, BrowserError.BrowserError>
   readonly close: Effect.Effect<void, BrowserError.BrowserError>
 }
 
 /** @internal */
-export interface BrowserDriver {
-  readonly version: Effect.Effect<Browser.BrowserVersion, BrowserError.BrowserError>
-  readonly defaultContext: BrowserContext.BrowserContext
-  readonly contextInfos: Effect.Effect<ReadonlyArray<ContextInfoRecord>, BrowserError.BrowserError>
-
-  readonly newContext: (
-    options?: BrowserContext.ContextOptions | undefined
-  ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
-
-  readonly newPage: {
-    (
-      options?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
-    (
-      url: string,
-      options?: NavigatePageOptions | undefined
-    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
-  }
-
-  readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => Browser.Browser
-
-  readonly withContextSetup: (setup: ContextSetupEffect) => Browser.Browser
-
-  readonly withPageSetup: (setup: PageSetupEffect) => Browser.Browser
+export interface BrowserDriver extends
+  Pick<
+    Browser.Browser,
+    | "version"
+    | "defaultContext"
+    | "newContext"
+    | "newPage"
+    | "withDefaultContext"
+    | "withContextSetup"
+    | "withPageSetup"
+  >
+{
+  readonly contextInfos: Effect.Effect<ReadonlyArray<BrowserContext.ContextInfo>, BrowserError.BrowserError>
 
   // --- Protocol escape hatches ---
 
@@ -400,35 +259,21 @@ export interface BrowserDriver {
 }
 
 /** @internal */
-export interface BrowserPoolDriver {
-  readonly newPage: {
-    (
-      options?: BrowserContext.ContextOptions | undefined
-    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
-    (
-      url: string,
-      options?: NavigatePageOptions | undefined
-    ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope>
-  }
-
-  readonly newContext: (
-    options?: BrowserContext.ContextOptions | undefined
-  ) => Effect.Effect<BrowserContext.BrowserContext, BrowserError.BrowserError, Scope.Scope>
-
-  readonly stats: Effect.Effect<Pool.Stats>
-  readonly get: Effect.Effect<Browser.Browser, BrowserError.BrowserError, Scope.Scope>
-  readonly invalidate: (browser: Browser.Browser) => Effect.Effect<void>
-
-  readonly withDefaultContext: (defaults: BrowserContext.ContextOptions) => BrowserPool.BrowserPool
-
-  readonly withContextSetup: (setup: ContextSetupEffect) => BrowserPool.BrowserPool
-
-  readonly withPageSetup: (setup: PageSetupEffect) => BrowserPool.BrowserPool
-}
+export type BrowserPoolDriver = Pick<
+  BrowserPool.BrowserPool,
+  | "newPage"
+  | "newContext"
+  | "stats"
+  | "get"
+  | "invalidate"
+  | "withDefaultContext"
+  | "withContextSetup"
+  | "withPageSetup"
+>
 
 /** @internal */
 export const splitNavigateOptions = (
-  options?: NavigatePageOptions | undefined
+  options?: Browser.NavigatePageOptions | undefined
 ): {
   readonly contextOptions: BrowserContext.ContextOptions | undefined
   readonly gotoOptions: {
@@ -535,7 +380,7 @@ export const collectFrameTree = <Id extends string>(
 export const collectPageInfos = (
   ensureOpen: Effect.Effect<void, BrowserError.BrowserError>,
   getPages: () => ReadonlyArray<Page.Page>
-): Effect.Effect<ReadonlyArray<PageInfoRecord>, BrowserError.BrowserError> =>
+): Effect.Effect<ReadonlyArray<Page.PageInfo>, BrowserError.BrowserError> =>
   ensureOpen.pipe(
     Effect.andThen(
       Effect.suspend(() =>
@@ -547,7 +392,7 @@ export const collectPageInfos = (
               url: driver.url.pipe(Effect.orElseSucceed(() => "")),
               title: driver.title.pipe(Effect.orElseSucceed(() => ""))
             }).pipe(
-              Effect.map(({ title, url }): PageInfoRecord => ({
+              Effect.map(({ title, url }): Page.PageInfo => ({
                 id: driver.id,
                 url,
                 title

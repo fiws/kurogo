@@ -135,7 +135,7 @@ const makeBrowserPoolFromRawPool = (options: {
 
   const newPage: InternalDrivers.BrowserPoolDriver["newPage"] = ((
     urlOrOptions?: string | BrowserContext.ContextOptions | undefined,
-    maybeOptions?: InternalDrivers.NavigatePageOptions | undefined
+    maybeOptions?: Browser.NavigatePageOptions | undefined
   ) => {
     if (typeof urlOrOptions === "string") {
       const { contextOptions, gotoOptions } = InternalDrivers.splitNavigateOptions(maybeOptions)
