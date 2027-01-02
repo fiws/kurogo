@@ -44,11 +44,15 @@ export const DefaultArtifacts: Context.Reference<Play.ArtifactOptions | undefine
 })
 
 /** @internal */
-export const DefaultArtifactsFs: Context.Reference<FileSystem.FileSystem | undefined> = Context.Reference<
+export const ArtifactFileSystem: Context.Reference<FileSystem.FileSystem | undefined> = Context.Reference<
   FileSystem.FileSystem | undefined
->("kurogo/testing/Play/DefaultArtifactsFs", {
+>("kurogo/testing/Play/ArtifactFileSystem", {
   defaultValue: () => undefined
 })
+
+interface ArtifactOverrideCell {
+  value: Play.ArtifactOptions | undefined
+}
 
 /** @internal */
 export const mergeArtifactOptions = (
@@ -290,9 +294,10 @@ const captureArtifacts = Effect.fnUntraced(function*(
   targetPage: Page.Page,
   targetFrame: Frame.Frame,
   isFailure: boolean,
+  artifactsOverride: Play.ArtifactOptions | undefined,
   failureContext?: Runtime.FailureHookContext | undefined
 ): Effect.fn.Return<Option.Option<Play.SavedArtifacts>> {
-  const config = rt.getArtifacts()
+  const config = mergeArtifactOptions(yield* DefaultArtifacts, artifactsOverride)
   if (config === undefined) return Option.none()
 
   const wantScreenshot = shouldCapturePolicy(config.screenshot, isFailure)
@@ -306,9 +311,8 @@ const captureArtifacts = Effect.fnUntraced(function*(
     return Option.none()
   }
 
-  const defaultFs = yield* DefaultArtifactsFs
-  const ambientFs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem))
-  const fs = rt.getArtifactsFs() ?? defaultFs ?? ambientFs
+  const fs = (yield* ArtifactFileSystem) ??
+    Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem))
   if (fs === undefined) {
     yield* Effect.logWarning("Play artifact capture skipped: FileSystem.FileSystem service is not provided")
     return Option.none()
@@ -560,12 +564,6 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   const consoleErrorChannel = makeFatalErrorChannel(initialPage, toConsoleError)
   let stepCounter = 0
   let lastFailure: Runtime.LastFailure | undefined = undefined
-  let artifactsConfig: Play.ArtifactOptions | undefined = yield* DefaultArtifacts
-  let artifactsFs: FileSystem.FileSystem | undefined = (yield* DefaultArtifactsFs) ??
-    Option.getOrElse(
-      yield* Effect.serviceOption(FileSystem.FileSystem),
-      () => undefined
-    )
 
   const recordPageError = (sourcePage: Page.Page, event: Page.PageErrorEvent): Effect.Effect<void> =>
     Effect.suspend(() => {
@@ -750,16 +748,6 @@ const makePlayRuntime = Effect.fnUntraced(function*(
       lastFailure = failure
     },
     getLastFailure: () => lastFailure,
-    getArtifacts: () => artifactsConfig,
-    mergeArtifacts: (override) => {
-      artifactsConfig = mergeArtifactOptions(artifactsConfig, override)
-    },
-    getArtifactsFs: () => artifactsFs,
-    setArtifactsFs: (fs) => {
-      if (fs !== undefined) {
-        artifactsFs = fs
-      }
-    },
     runnerHooks
   }
 
@@ -800,16 +788,11 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
   page: Page.Page,
   frame: Frame.Frame,
   timeoutCell: Runtime.TimeoutCell,
+  artifactsCell: ArtifactOverrideCell,
   options: Play.PlayOptions<RRoutes, RDialogs, RFailure>
 ): Effect.fn.Return<void, BrowserError.BrowserError, RRoutes | RDialogs | RFailure> {
   if (options.artifacts !== undefined) {
-    rt.mergeArtifacts(options.artifacts)
-    if (rt.getArtifactsFs() === undefined) {
-      const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem)
-      if (Option.isSome(fsOpt)) {
-        rt.setArtifactsFs(fsOpt.value)
-      }
-    }
+    artifactsCell.value = mergeArtifactOptions(artifactsCell.value, options.artifacts)
   }
 
   if (options.onFailure !== undefined) {
@@ -1064,6 +1047,7 @@ const makeCursor = (
   page: Page.Page,
   frame: Frame.Frame,
   timeoutCell: Runtime.TimeoutCell,
+  artifactsCell: ArtifactOverrideCell,
   prefix: string | undefined,
   errorFactory: PlayErrorFactory
 ): Play.Play => {
@@ -1471,7 +1455,7 @@ const makeCursor = (
           yield* rt.setFailOnConsoleError(false, page)
         }
         return yield* runStep(
-          applySetupAndNavigate(rt, page, frame, timeoutCell, options),
+          applySetupAndNavigate(rt, page, frame, timeoutCell, artifactsCell, options),
           label,
           site
         )
@@ -1552,6 +1536,7 @@ const makeCursor = (
                     page,
                     childFrame,
                     { value: timeoutCell.value },
+                    artifactsCell,
                     nestedPrefix,
                     errorFactory
                   )
@@ -1579,6 +1564,7 @@ const makeCursor = (
                   popupPage,
                   popupFrame,
                   { value: timeoutCell.value },
+                  artifactsCell,
                   nestedPrefix,
                   errorFactory
                 )
@@ -1606,6 +1592,7 @@ const makeCursor = (
                   page,
                   frame,
                   { value: timeoutCell.value },
+                  artifactsCell,
                   nestedPrefix,
                   errorFactory,
                   { tabs, scope: tabsScope, openedTabPages }
@@ -1639,6 +1626,7 @@ const makeCursor = (
                   page,
                   frame,
                   { value: timeoutCell.value },
+                  artifactsCell,
                   nestedPrefix,
                   errorFactory
                 )
@@ -1660,7 +1648,7 @@ const makeCursor = (
           return Effect.andThen(
             markEntered,
             Effect.suspend(() => {
-              const child = makeCursor(rt, page, frame, childTimeoutCell, nestedPrefix, errorFactory)
+              const child = makeCursor(rt, page, frame, childTimeoutCell, artifactsCell, nestedPrefix, errorFactory)
               return Effect.provideService(f(child), InternalErrors.DefaultTimeout, parsed)
             })
           )
@@ -1681,6 +1669,7 @@ const makeCursor = (
             personaPage,
             personaFrame,
             { value: timeoutCell.value },
+            artifactsCell,
             nestedPrefix,
             errorFactory
           )
@@ -1697,6 +1686,7 @@ const makeTabbedCursor = (
   page: Page.Page,
   frame: Frame.Frame,
   timeoutCell: Runtime.TimeoutCell,
+  artifactsCell: ArtifactOverrideCell,
   prefix: string | undefined,
   errorFactory: PlayErrorFactory,
   tabsContext: {
@@ -1705,7 +1695,7 @@ const makeTabbedCursor = (
     readonly openedTabPages: Set<Page.Page>
   }
 ): Play.TabbedPlay => {
-  const base = makeCursor(rt, page, frame, timeoutCell, prefix, errorFactory)
+  const base = makeCursor(rt, page, frame, timeoutCell, artifactsCell, prefix, errorFactory)
 
   const failEntry = Effect.fnUntraced(function*(
     stepLabel: string,
@@ -1782,6 +1772,7 @@ const makeTabbedCursor = (
                         tabPage,
                         tabFrame,
                         { value: timeoutCell.value },
+                        artifactsCell,
                         nestedPrefix,
                         errorFactory
                       )
@@ -1897,6 +1888,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
     )
 
     const rootTimeoutCell: Runtime.TimeoutCell = { value: undefined }
+    const artifactsCell: ArtifactOverrideCell = { value: undefined }
 
     // Registered AFTER resourceScope close finalizer so in LIFO teardown this runs FIRST:
     // page & routes are still open for end-checks, releaseAll, and onFailure hooks!
@@ -1912,7 +1904,14 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
                 Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
               )
             }
-            const savedArtifacts = yield* captureArtifacts(rt, page, frame, true, endFailure.hookContext)
+            const savedArtifacts = yield* captureArtifacts(
+              rt,
+              page,
+              frame,
+              true,
+              artifactsCell.value,
+              endFailure.hookContext
+            )
             attachArtifactsToPlayError(endFailure.playError, savedArtifacts, site)
             const hookContext: Runtime.FailureHookContext = Option.isSome(savedArtifacts)
               ? { ...endFailure.hookContext, artifacts: savedArtifacts }
@@ -1921,7 +1920,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
             return yield* Effect.die(endFailure.playError)
           }
           yield* rt.network.releaseAll
-          yield* captureArtifacts(rt, page, frame, false)
+          yield* captureArtifacts(rt, page, frame, false, artifactsCell.value)
           return
         }
 
@@ -1959,7 +1958,14 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
         const useLastTarget = isLastFailure && !rt.isPageClosed(last.page)
         const capturePage = useLastTarget ? last.page : page
         const captureFrame = useLastTarget ? last.frame : frame
-        const savedArtifacts = yield* captureArtifacts(rt, capturePage, captureFrame, true, hookContext)
+        const savedArtifacts = yield* captureArtifacts(
+          rt,
+          capturePage,
+          captureFrame,
+          true,
+          artifactsCell.value,
+          hookContext
+        )
         if (Option.isSome(savedArtifacts)) {
           if (isLastFailure && errorFactory.is(last.playError)) {
             attachArtifactsToPlayError(last.playError, savedArtifacts, last.site)
@@ -1969,7 +1975,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
         yield* rt.runFailureHooks(hookContext, page, hookTimeout, squashed)
       }))
 
-    const cursor = makeCursor(rt, page, frame, rootTimeoutCell, undefined, errorFactory)
+    const cursor = makeCursor(rt, page, frame, rootTimeoutCell, artifactsCell, undefined, errorFactory)
 
     if (hasSetupOptions(options)) {
       yield* cursor.given(options).pipe(

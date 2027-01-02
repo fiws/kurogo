@@ -5,7 +5,6 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type * as Fiber from "effect/Fiber"
-import type * as FileSystem from "effect/FileSystem"
 import * as Formatter from "effect/Formatter"
 import * as Inspectable from "effect/Inspectable"
 import type * as Option from "effect/Option"
@@ -659,10 +658,6 @@ export interface PlayRuntime {
   readonly nextStepIndex: () => number
   readonly setLastFailure: (failure: LastFailure | undefined) => void
   readonly getLastFailure: () => LastFailure | undefined
-  readonly getArtifacts: () => Play.ArtifactOptions | undefined
-  readonly mergeArtifacts: (override: Play.ArtifactOptions | undefined) => void
-  readonly getArtifactsFs: () => FileSystem.FileSystem | undefined
-  readonly setArtifactsFs: (fs: FileSystem.FileSystem | undefined) => void
   readonly runnerHooks: RunnerHooks | undefined
 }
 

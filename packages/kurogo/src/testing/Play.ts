@@ -442,7 +442,7 @@ export const layerArtifacts = (
 ): Layer.Layer<never, never, FileSystem.FileSystem> =>
   Layer.merge(
     Layer.succeed(DefaultArtifacts, options),
-    Layer.effect(InternalPlay.DefaultArtifactsFs, FileSystem.FileSystem)
+    Layer.effect(InternalPlay.ArtifactFileSystem, FileSystem.FileSystem)
   )
 
 /**

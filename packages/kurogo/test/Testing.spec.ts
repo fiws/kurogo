@@ -5056,6 +5056,41 @@ export default Spec.merge([
             Assert.includes(err.message, "no-fs-failure")
             Assert.isTrue(Option.isNone(err.artifacts))
           }
+
+          // 10. Direct Effect.provideService(Play.DefaultArtifacts, ...) + play.given({ artifacts }) override
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            const err = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                const play = yield* Play.make(page, { url: "https://shop.test/ctx" })
+                yield* play.given({
+                  artifacts: {
+                    name: "given-override",
+                    transcript: "only-on-failure"
+                  }
+                })
+                return yield* play.run(Effect.fail("ctx-fail"), "ctx-step")
+              })
+            ).pipe(
+              Effect.provideService(Play.DefaultArtifacts, {
+                directory: "/tmp/ctx-artifacts",
+                screenshot: "only-on-failure"
+              }),
+              Effect.provide(Layer.merge(mock.layer, memFs.layer)),
+              Effect.flip
+            )
+
+            Assert.isTrue(Play.isPlayError(err))
+            Assert.isTrue(Option.isSome(err.artifacts))
+            if (Option.isSome(err.artifacts)) {
+              Assert.isTrue(err.artifacts.value.screenshot?.startsWith("/tmp/ctx-artifacts/given-override-"))
+              Assert.isTrue(err.artifacts.value.transcript?.startsWith("/tmp/ctx-artifacts/given-override-"))
+              Assert.isUndefined(err.artifacts.value.html)
+            }
+          }
         }))
     ])
   })()
