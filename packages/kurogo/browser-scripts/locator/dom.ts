@@ -188,6 +188,8 @@ const PREVIEW_VALUE_ATTRS = [
 
 const PREVIEW_BOOL_ATTRS = ["disabled", "readonly", "hidden"] as const
 
+const NO_TEXT_PREVIEW_TAGS = new Set(["select", "textarea"])
+
 const VOID_ELEMENTS = new Set([
   "area",
   "base",
@@ -205,81 +207,68 @@ const VOID_ELEMENTS = new Set([
   "wbr"
 ])
 
+const safe = <T>(fn: () => T, fallback: T): T => {
+  try {
+    return fn()
+  } catch {
+    return fallback
+  }
+}
+
+const collapseWhitespace = (value: string): string => value.replace(/\s+/g, " ").trim()
+
 const truncatePreview = (value: string, maxLength: number): string =>
-  value.length <= maxLength ? value : `${value.slice(0, Math.max(0, maxLength - 3))}...`
+  value.length <= maxLength
+    ? value
+    : maxLength <= 3
+    ? value.slice(0, Math.max(0, maxLength))
+    : `${value.slice(0, maxLength - 3)}...`
 
 export const formatElementPreview = (el: Element | null | undefined, maxLength = MAX_PREVIEW_LENGTH): string => {
   if (!el) return ""
-  let tag = "element"
-  try {
-    if (typeof el.tagName === "string" && el.tagName.length > 0) {
-      tag = el.tagName.toLowerCase()
-    }
-  } catch {
-    // ignore synthetic/detached element edge cases
-  }
+  const rawTag = safe(() => el.tagName, "")
+  const tag = typeof rawTag === "string" && rawTag.length > 0 ? rawTag.toLowerCase() : "element"
+  const isVoid = VOID_ELEMENTS.has(tag)
+  const closeTag = isVoid ? "" : `</${tag}>`
 
-  let openTag = `<${tag}`
-  if (typeof el.getAttribute === "function") {
-    for (let i = 0; i < PREVIEW_VALUE_ATTRS.length; i++) {
-      const attr = PREVIEW_VALUE_ATTRS[i]
-      let raw: string | null = null
-      try {
-        raw = el.getAttribute(attr)
-      } catch {
-        raw = null
-      }
-      if (raw !== null) {
-        const normalized = raw.replace(/\s+/g, " ").trim()
-        if (normalized.length > 0) {
-          const escaped = truncatePreview(normalized, MAX_ATTR_VALUE_LENGTH).replace(/"/g, "&quot;")
-          const candidate = `${openTag} ${attr}="${escaped}"`
-          if (candidate.length + 1 >= maxLength) break
-          openTag = candidate
-        }
-      }
-    }
-  }
+  let boolAttrs = ""
   if (typeof el.hasAttribute === "function") {
     for (let i = 0; i < PREVIEW_BOOL_ATTRS.length; i++) {
       const attr = PREVIEW_BOOL_ATTRS[i]
-      let present = false
-      try {
-        present = el.hasAttribute(attr)
-      } catch {
-        present = false
+      if (safe(() => el.hasAttribute(attr), false)) {
+        boolAttrs += ` ${attr}`
       }
-      if (present) {
-        const candidate = `${openTag} ${attr}`
-        if (candidate.length + 1 >= maxLength) break
+    }
+  }
+
+  let openTag = `<${tag}`
+  const attrBudget = maxLength - boolAttrs.length - 1 - closeTag.length
+  if (typeof el.getAttribute === "function") {
+    for (let i = 0; i < PREVIEW_VALUE_ATTRS.length; i++) {
+      const attr = PREVIEW_VALUE_ATTRS[i]
+      const raw = safe(() => el.getAttribute(attr), null)
+      if (raw === null) continue
+      const normalized = collapseWhitespace(raw)
+      if (normalized.length === 0) continue
+      const escaped = truncatePreview(normalized, MAX_ATTR_VALUE_LENGTH).replace(/"/g, "&quot;")
+      const candidate = `${openTag} ${attr}="${escaped}"`
+      if (candidate.length <= attrBudget) {
         openTag = candidate
       }
     }
   }
-  openTag += ">"
+  openTag += `${boolAttrs}>`
 
-  if (VOID_ELEMENTS.has(tag)) {
+  if (isVoid) {
     return truncatePreview(openTag, maxLength)
   }
 
-  const closeTag = `</${tag}>`
-  let text = ""
-  try {
-    const rawText = el.textContent
-    if (typeof rawText === "string") {
-      text = rawText.replace(/\s+/g, " ").trim()
-    }
-  } catch {
-    text = ""
-  }
-
-  if (text.length === 0) {
-    return truncatePreview(`${openTag}${closeTag}`, maxLength)
-  }
-
+  const skipText = NO_TEXT_PREVIEW_TAGS.has(tag) || safe(() => Boolean((el as HTMLElement).isContentEditable), false)
+  const rawText = skipText ? "" : safe(() => el.textContent, "")
+  const text = typeof rawText === "string" ? collapseWhitespace(rawText) : ""
   const availableForText = maxLength - openTag.length - closeTag.length
-  if (availableForText <= 3) {
-    return truncatePreview(`${openTag}${text}${closeTag}`, maxLength)
+  if (text.length === 0 || availableForText <= 3) {
+    return truncatePreview(`${openTag}${closeTag}`, maxLength)
   }
   return `${openTag}${truncatePreview(text, availableForText)}${closeTag}`
 }

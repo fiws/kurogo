@@ -1,7 +1,7 @@
 import { Effect, Equal, Equivalence, Fiber, Hash, HashSet, Layer, Option, Redacted, Schema } from "effect"
 import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
-import { Browser, type BrowserError, Locator, Page } from "kurogo"
+import { Browser, BrowserError, Locator, Page } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 import { Fixture, Spec } from "kurogo/testing"
 import {
@@ -3322,6 +3322,18 @@ export default Spec.suite("Locator & Evaluate", [
                   preview: "<button id=\"moving-btn\">Moving</button>"
                 })
               }
+              if (spec?.selector === "#disabled-checkbox") {
+                return okObj({
+                  status: "disabled",
+                  preview: "<input id=\"disabled-checkbox\" type=\"checkbox\" disabled>"
+                })
+              }
+            }
+            if (op === "isChecked" && spec?.selector === "#disabled-checkbox") {
+              return okObj({ status: "ok", value: false })
+            }
+            if (op === "focus" && spec?.selector === "#missing-btn") {
+              return okObj({ status: "none" })
             }
             if (op === "fill") {
               if (spec?.selector === "#readonly-input") {
@@ -3341,7 +3353,7 @@ export default Spec.suite("Locator & Evaluate", [
               if (spec?.selector === "#country-select") {
                 return okObj({
                   status: "option-not-found",
-                  preview: "<select id=\"country-select\">United States</select>"
+                  preview: "<select id=\"country-select\"></select>"
                 })
               }
             }
@@ -3355,6 +3367,21 @@ export default Spec.suite("Locator & Evaluate", [
               }
               if (spec?.selector === "#missing-banner") {
                 return okObj({ count: 0, visible: false })
+              }
+              if (spec?.selector === ".toast-one-visible") {
+                return okObj({
+                  count: 3,
+                  visible: true,
+                  visibleCount: 1,
+                  preview: "<div class=\"toast-one-visible\">Active</div>"
+                })
+              }
+              if (spec?.selector === ".toast-two-visible") {
+                return okObj({
+                  count: 3,
+                  visible: true,
+                  visibleCount: 2
+                })
               }
             }
             if (op === "textContent") {
@@ -3423,7 +3450,7 @@ export default Spec.suite("Locator & Evaluate", [
 
           // Missing option on selectOption
           const missingOptErr = yield* runTimedOut(page.selectOption(Locator.css("#country-select"), "jp"))
-          Assert.includes(missingOptErr.message, "<select id=\"country-select\">United States</select>")
+          Assert.includes(missingOptErr.message, "<select id=\"country-select\"></select>")
           Assert.includes(missingOptErr.message, "does not have a matching option")
 
           // waitFor visible when element is attached but hidden vs missing
@@ -3434,9 +3461,48 @@ export default Spec.suite("Locator & Evaluate", [
           const waitMissingErr = yield* runTimedOut(page.waitFor(Locator.css("#missing-banner"), "visible"))
           Assert.includes(waitMissingErr.message, "no matching element found")
 
+          // waitFor hidden reports accurate visible count when only a subset of matches are visible
+          const waitOneVisibleErr = yield* runTimedOut(page.waitFor(Locator.css(".toast-one-visible"), "hidden"))
+          Assert.includes(
+            waitOneVisibleErr.message,
+            "element <div class=\"toast-one-visible\">Active</div> is still visible"
+          )
+          Assert.notIncludes(waitOneVisibleErr.message, "3 matching elements")
+
+          const waitTwoVisibleErr = yield* runTimedOut(page.waitFor(Locator.css(".toast-two-visible"), "hidden"))
+          Assert.includes(waitTwoVisibleErr.message, "2 matching elements are still visible")
+
+          // Composite operations propagate diagnostics across untimed steps
+          const checkDisabledErr = yield* runTimedOut(page.check(Locator.css("#disabled-checkbox")))
+          Assert.strictEquals(checkDisabledErr.operation, "check")
+          Assert.includes(checkDisabledErr.message, "<input id=\"disabled-checkbox\" type=\"checkbox\" disabled>")
+          Assert.includes(checkDisabledErr.message, "is disabled")
+
+          const pressMissingErr = yield* runTimedOut(page.press(Locator.css("#missing-btn"), "Enter"))
+          Assert.strictEquals(pressMissingErr.operation, "press")
+          Assert.includes(pressMissingErr.message, "no matching element found")
+
           // Strict read timeout preserves missing diagnostic
           const readMissingErr = yield* runTimedOut(page.textContent(Locator.css("#missing-text")))
           Assert.includes(readMissingErr.message, "no matching element found")
+
+          // Concurrent timed operations keep diagnostics isolated per fiber
+          const fiberA = yield* page.click(Locator.css("#hidden-btn")).pipe(
+            Browser.withDefaultTimeout("120 millis"),
+            expectBrowserReason("TimeoutError"),
+            Effect.forkChild
+          )
+          const fiberB = yield* page.click(Locator.css("#disabled-btn")).pipe(
+            Browser.withDefaultTimeout("120 millis"),
+            expectBrowserReason("TimeoutError"),
+            Effect.forkChild
+          )
+          yield* TestClock.adjust("150 millis")
+          const [errA, errB] = yield* Effect.all([Fiber.join(fiberA), Fiber.join(fiberB)])
+          Assert.includes(errA.message, "is not visible")
+          Assert.notIncludes(errA.message, "is disabled")
+          Assert.includes(errB.message, "is disabled")
+          Assert.notIncludes(errB.message, "is not visible")
         }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
       })
   ).pipe(Spec.provide(Fixture.testClock())),
@@ -3507,6 +3573,18 @@ export default Spec.suite("Locator & Evaluate", [
         Assert.notIncludes(err2.message, "<button id=\"b6\">")
         Assert.includes(err2.message, "... and 2 more")
 
+        // Direct StrictModeError with both description and matches renders both
+        const directStrict = new BrowserError.StrictModeError({
+          selector: "button",
+          count: 3,
+          description: "Custom strict description",
+          matches: ["<button>A</button>", "<button>B</button>"]
+        })
+        Assert.strictEquals(
+          directStrict.message,
+          "Custom strict description:\n  1) <button>A</button>\n  2) <button>B</button>\n  ... and 1 more"
+        )
+
         // withStrictHandle (evaluate) also collects previews when count > 1
         const err3 = yield* page.evaluate(Locator.css("button.handle-dup"), (el) => el.tagName).pipe(
           expectBrowserReason("StrictModeError")
@@ -3521,7 +3599,7 @@ export default Spec.suite("Locator & Evaluate", [
     })),
 
   Spec.test(
-    "browser-script formatElementPreview and checkHitTarget handle truncation, shadow DOM blockers, null hits, detached nodes, and InFrame previews",
+    "browser-script formatElementPreview, checkHitTarget, and waitForOp handle edge cases and happy-path cost",
     () =>
       Effect.gen(function*() {
         let capturedHelperDecl = ""
@@ -3555,6 +3633,26 @@ export default Spec.suite("Locator & Evaluate", [
             name === "id" ? "submit-btn" : name === "data-testid" ? "checkout-submit" : null,
           hasAttribute: () => false,
           contains: (other: unknown) => other === targetBtn
+        }
+
+        let happyPreviewReads = 0
+        const happyVisibleBtn: any = {
+          tagName: "BUTTON",
+          isConnected: true,
+          ownerDocument: null,
+          getBoundingClientRect: makeBox,
+          get textContent() {
+            happyPreviewReads++
+            return "Ready"
+          },
+          getAttribute: () => {
+            happyPreviewReads++
+            return null
+          },
+          hasAttribute: () => {
+            happyPreviewReads++
+            return false
+          }
         }
 
         const shadowInnerOverlay: any = {
@@ -3595,11 +3693,13 @@ export default Spec.suite("Locator & Evaluate", [
           elementFromPoint: () => hitMode === "shadow" ? shadowHost : null,
           querySelectorAll: (sel: string) => {
             if (sel === "#submit-btn") return [targetBtn]
+            if (sel === "#happy-btn") return [happyVisibleBtn]
             if (sel === "iframe") return [iframeA, iframeB]
             return []
           }
         }
         targetBtn.ownerDocument = mockDoc
+        happyVisibleBtn.ownerDocument = mockDoc
 
         try {
           delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
@@ -3608,6 +3708,13 @@ export default Spec.suite("Locator & Evaluate", [
             spec: unknown,
             args: ReadonlyArray<unknown>
           ) => any
+
+          // waitForOp happy path does not format element previews
+          const readyRes = callOpInDoc("waitFor", { _tag: "Css", selector: "#happy-btn" }, ["visible"])
+          Assert.strictEquals(readyRes.ok, true)
+          Assert.strictEquals(readyRes.value.count, 1)
+          Assert.strictEquals(readyRes.value.visible, true)
+          Assert.strictEquals(happyPreviewReads, 0)
 
           // Trigger helper install via actionPoint with shadow DOM blocker
           hitMode = "shadow"
@@ -3667,6 +3774,58 @@ export default Spec.suite("Locator & Evaluate", [
           Assert.strictEquals(detachedPreview, "<input type=\"password\" readonly>")
           Assert.notIncludes(detachedPreview, "super-secret")
 
+          // Skips textContent on select, textarea, and contenteditable elements
+          Assert.strictEquals(
+            helper.formatElementPreview({
+              tagName: "SELECT",
+              textContent: "Option 1 Option 2 Option 3",
+              getAttribute: (name: string) => name === "id" ? "country" : null,
+              hasAttribute: () => false
+            }),
+            "<select id=\"country\"></select>"
+          )
+          Assert.strictEquals(
+            helper.formatElementPreview({
+              tagName: "TEXTAREA",
+              textContent: "private draft",
+              getAttribute: (name: string) => name === "name" ? "bio" : null,
+              hasAttribute: (name: string) => name === "readonly"
+            }),
+            "<textarea name=\"bio\" readonly></textarea>"
+          )
+          Assert.strictEquals(
+            helper.formatElementPreview({
+              tagName: "DIV",
+              isContentEditable: true,
+              textContent: "secret note",
+              getAttribute: (name: string) => name === "role" ? "textbox" : null,
+              hasAttribute: () => false
+            }),
+            "<div role=\"textbox\"></div>"
+          )
+
+          // Preserves boolean state attrs and complete closing tag even with many long value attributes
+          const attrHeavyPreview = helper.formatElementPreview({
+            tagName: "BUTTON",
+            textContent: "Save",
+            getAttribute: (name: string) =>
+              name === "id"
+                ? "very-long-identifier-for-checkout-button"
+                : name === "aria-label"
+                ? "Submit checkout order with express shipping"
+                : name === "href"
+                ? "https://example.com/very/long/checkout/url"
+                : name === "title"
+                ? "Click to submit your checkout form now"
+                : name === "class"
+                ? "flex items-center justify-between px-4 py-2 bg-blue-600 text-white"
+                : null,
+            hasAttribute: (name: string) => name === "disabled"
+          })
+          Assert.isTrue(attrHeavyPreview.length <= 160)
+          Assert.includes(attrHeavyPreview, " disabled>")
+          Assert.isTrue(attrHeavyPreview.endsWith("</button>"))
+
           const longPreview = helper.formatElementPreview({
             tagName: "P",
             textContent: "a".repeat(300),
@@ -3675,6 +3834,7 @@ export default Spec.suite("Locator & Evaluate", [
           })
           Assert.isTrue(longPreview.length <= 160)
           Assert.includes(longPreview, "...")
+          Assert.isTrue(longPreview.endsWith("</p>"))
         } finally {
           delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
         }

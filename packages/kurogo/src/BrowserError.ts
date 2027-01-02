@@ -221,8 +221,8 @@ export class StrictModeError extends Schema.Error<StrictModeError>("kurogo/Brows
 
   /** Formatted strict-mode violation message including `selector`, `count`, and matched element previews when present. */
   override get message(): string {
-    if (this.description !== undefined) return this.description
-    const base = `Strict mode violation: locator "${this.selector}" resolved to ${this.count} elements`
+    const base = this.description ??
+      `Strict mode violation: locator "${this.selector}" resolved to ${this.count} elements`
     if (this.matches === undefined || this.matches.length === 0) return base
     const lines = this.matches.map((match, index) => `  ${index + 1}) ${match}`)
     if (this.count > this.matches.length) {

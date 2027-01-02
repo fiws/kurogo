@@ -91,6 +91,7 @@ export interface StrictReadResult<T> {
 export interface WaitForResult {
   readonly count: number
   readonly visible: boolean
+  readonly visibleCount?: number | undefined
   readonly matches?: ReadonlyArray<string> | undefined
   readonly preview?: string | undefined
 }
