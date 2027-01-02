@@ -1,3 +1,4 @@
+import * as Context from "effect/Context"
 import * as Data from "effect/Data"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
@@ -414,6 +415,13 @@ export interface WorkerTransport {
   >
   readonly connect: (port: number) => Effect.Effect<Socket.Socket, WorkerTransportError, Scope.Scope>
 }
+
+/** @internal */
+export const WorkerTransportRef: Context.Reference<WorkerTransport | undefined> = Context.Reference<
+  WorkerTransport | undefined
+>("kurogo/testing/internal/WorkerTransport", {
+  defaultValue: () => undefined
+})
 
 interface NodeSocketServerModule {
   readonly make: (options: {

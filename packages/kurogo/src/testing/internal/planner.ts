@@ -1,3 +1,4 @@
+import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import type * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
@@ -60,7 +61,7 @@ export interface PrestartedWorkerPool {
   readonly authToken: string
   readonly handles: ReadonlyArray<SpawnedWorkerHandle>
   readonly dispose: Effect.Effect<void>
-  claimed: boolean
+  readonly tryClaim: (expectedWorkerCount: number) => boolean
 }
 
 /** @internal */
@@ -68,6 +69,20 @@ export type CustomWorkerSpawner = (
   env: Protocol.WorkerEnvConfig,
   transport: Protocol.WorkerTransport
 ) => Effect.Effect<SpawnedWorkerHandle, unknown, Scope.Scope>
+
+/** @internal */
+export const WorkerSpawnerRef: Context.Reference<CustomWorkerSpawner | undefined> = Context.Reference<
+  CustomWorkerSpawner | undefined
+>("kurogo/testing/internal/WorkerSpawner", {
+  defaultValue: () => undefined
+})
+
+/** @internal */
+export const PrestartedWorkerPoolRef: Context.Reference<PrestartedWorkerPool | undefined> = Context.Reference<
+  PrestartedWorkerPool | undefined
+>("kurogo/testing/internal/PrestartedWorkerPool", {
+  defaultValue: () => undefined
+})
 
 /** @internal */
 export interface RunOptionsInternal {
@@ -85,14 +100,6 @@ export interface RunOptionsInternal {
   readonly workers?: number | undefined
   readonly workerEntry?: Runner.WorkerEntry | undefined
   readonly preRunErrors?: ReadonlyArray<string> | undefined
-  /** Internal test hook: custom transport (e.g. in-memory) for multi-worker protocol testing. */
-  readonly _workerTransport?: Protocol.WorkerTransport | undefined
-  /** Internal test hook: custom spawner (e.g. in-process fibers) for multi-worker protocol testing. */
-  readonly _workerSpawner?: CustomWorkerSpawner | undefined
-  /** Internal CLI hook: Effect-managed worker pool pre-started in parallel with config loading. */
-  readonly _prestartedWorkers?: PrestartedWorkerPool | undefined
-  /** Internal CLI hook: precomputed plan to avoid running `planTests` twice. */
-  readonly _plannedRun?: PlannedRun | undefined
 }
 
 /** @internal */

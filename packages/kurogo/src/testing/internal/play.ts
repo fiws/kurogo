@@ -4,6 +4,7 @@ import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as Fiber from "effect/Fiber"
 import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
@@ -100,6 +101,8 @@ export const mergeArtifactOptions = (
       : {})
   }
 }
+
+const currentRunnerHooks = (): Runtime.RunnerHooks | undefined => Fiber.getCurrent()?.getRef(Runtime.RunnerHooksRef)
 
 /** @internal */
 export interface PlayErrorFactory {
@@ -601,7 +604,6 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   resourceScope: Scope.Scope,
   initialPage: Page.Page
 ): Effect.fn.Return<Runtime.PlayRuntime, BrowserError.BrowserError> {
-  const runnerHooks = yield* Runtime.RunnerHooksRef
   const pageScopes = new WeakMap<Page.Page, Scope.Scope>()
   pageScopes.set(initialPage, resourceScope)
   const getPageScope = (page: Page.Page): Scope.Scope => pageScopes.get(page) ?? resourceScope
@@ -867,8 +869,7 @@ const makePlayRuntime = Effect.fnUntraced(function*(
     setLastFailure: (failure) => {
       lastFailure = failure
     },
-    getLastFailure: () => lastFailure,
-    runnerHooks
+    getLastFailure: () => lastFailure
   }
 
   return runtime
@@ -1198,7 +1199,7 @@ const failStep = Effect.fnUntraced(function*(
   if (stepHandle !== undefined) {
     stepHandle.finish("failed", stepLabel, durationMs)
   } else {
-    ;(activeHooks ?? ctx.rt.runnerHooks)?.onPlayStep(record, Runtime.formatCallSite(site))
+    activeHooks?.onPlayStep(record, Runtime.formatCallSite(site))
   }
   const playError = Runtime.pinStack(
     buildPlayError(ctx.errorFactory, ctx.rt, stepIndex, stepLabel, error, pageUrl),
@@ -1271,18 +1272,19 @@ const runScopedBlock = <A, E, R>(
   const { rt, page, timeoutCell, prefix, errorFactory } = ctx
   const nestedPrefix = prefix !== undefined ? `${prefix} > ${blockLabel}` : blockLabel
   const callSiteStr = Runtime.formatCallSite(site)
-  const trackedOpId = rt.runnerHooks !== undefined
-    ? rt.runnerHooks.trackPendingOp("play-step", nestedPrefix, callSiteStr)
+  const trackHooks = currentRunnerHooks()
+  const trackedOpId = trackHooks !== undefined
+    ? trackHooks.trackPendingOp("play-step", nestedPrefix, callSiteStr)
     : undefined
   const settleOp = () => {
     if (trackedOpId !== undefined) {
-      rt.runnerHooks?.settlePendingOp(trackedOpId)
+      trackHooks?.settlePendingOp(trackedOpId)
     }
   }
   const block = Effect.uninterruptibleMask((restore) =>
     Effect.gen(function*() {
       settleOp()
-      const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
+      const activeHooks = yield* Runtime.RunnerHooksRef
       const stepHandle = activeHooks?.beginPlayStep(nestedPrefix, callSiteStr)
       let entered = false
       return yield* restore(
@@ -1382,19 +1384,20 @@ const makeCursor = (
   ): Effect.Effect<A, Play.PlayError, R> => {
     const initialLabel = explicitLabel ?? Runtime.getStepLabel(effect)
     const callSiteStr = Runtime.formatCallSite(site)
-    const trackedOpId = rt.runnerHooks !== undefined
-      ? rt.runnerHooks.trackPendingOp("play-step", initialLabel ?? "<play-step>", callSiteStr)
+    const trackHooks = currentRunnerHooks()
+    const trackedOpId = trackHooks !== undefined
+      ? trackHooks.trackPendingOp("play-step", initialLabel ?? "<play-step>", callSiteStr)
       : undefined
     const settleOp = () => {
       if (trackedOpId !== undefined) {
-        rt.runnerHooks?.settlePendingOp(trackedOpId)
+        trackHooks?.settlePendingOp(trackedOpId)
       }
     }
 
     const stepped = Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
         settleOp()
-        const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
+        const activeHooks = yield* Runtime.RunnerHooksRef
         const knownLabel = explicitLabel ?? Runtime.getStepLabel(effect)
         const recordedLabels: Array<string> = []
         const formatLabel = (base: string): string => prefix !== undefined ? `${prefix} > ${base}` : base
@@ -1592,12 +1595,13 @@ const makeCursor = (
         return runStep(Effect.void, "given.page", site)
       }
       const label = setupLabel(options)
-      const trackedOpId = rt.runnerHooks !== undefined
-        ? rt.runnerHooks.trackPendingOp("play-step", label, Runtime.formatCallSite(site))
+      const trackHooks = currentRunnerHooks()
+      const trackedOpId = trackHooks !== undefined
+        ? trackHooks.trackPendingOp("play-step", label, Runtime.formatCallSite(site))
         : undefined
       const settleOp = () => {
         if (trackedOpId !== undefined) {
-          rt.runnerHooks?.settlePendingOp(trackedOpId)
+          trackHooks?.settlePendingOp(trackedOpId)
         }
       }
       const eff = Effect.gen(function*() {
@@ -1933,7 +1937,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
     // page & routes are still open for end-checks, releaseAll, and onFailure hooks!
     yield* Scope.addFinalizerExit(playScope, (exit) =>
       Effect.gen(function*() {
-        const activeHooks = rt.runnerHooks ?? (yield* Runtime.RunnerHooksRef)
+        const activeHooks = yield* Runtime.RunnerHooksRef
         if (Exit.isSuccess(exit)) {
           const endFailure = yield* checkEndOfPlay(errorFactory, rt, page, site)
           if (endFailure !== undefined) {

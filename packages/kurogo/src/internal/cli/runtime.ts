@@ -1,5 +1,6 @@
 import * as Context from "effect/Context"
 import * as Data from "effect/Data"
+import * as Layer from "effect/Layer"
 import * as Predicate from "effect/Predicate"
 import * as Runtime from "effect/Runtime"
 import * as TestingRuntime from "../../testing/internal/runtime.ts"
@@ -37,7 +38,7 @@ export class KurogoCliError extends Data.TaggedError("KurogoCliError")<{
 }
 
 /** @internal */
-export interface CliRuntime {
+export interface CliRuntimeService {
   readonly cwd: string
   readonly env: Readonly<Record<string, string | undefined>>
   readonly binPath: string | undefined
@@ -158,8 +159,7 @@ export const isCiEnv = (env: Readonly<Record<string, string | undefined>>): bool
   return ci !== undefined && ci !== "" && ci !== "0" && ci.toLowerCase() !== "false"
 }
 
-/** @internal */
-export const defaultCliRuntime = (binPath?: string | undefined): CliRuntime => {
+const readProcessCliRuntime = (binPath?: string | undefined): CliRuntimeService => {
   const proc = getNodeLikeProcess()
   let cwd = "."
   try {
@@ -177,9 +177,9 @@ export const defaultCliRuntime = (binPath?: string | undefined): CliRuntime => {
 }
 
 /** @internal */
-export const CliRuntimeRef: Context.Reference<CliRuntime> = Context.Reference<CliRuntime>(
-  "kurogo/internal/cli/CliRuntime",
-  {
-    defaultValue: () => defaultCliRuntime()
-  }
-)
+export class CliRuntime extends Context.Service<CliRuntime, CliRuntimeService>()(
+  "kurogo/internal/cli/CliRuntime"
+) {
+  static readonly layer = (binPath?: string | undefined): Layer.Layer<CliRuntime> =>
+    Layer.sync(CliRuntime, () => readProcessCliRuntime(binPath))
+}

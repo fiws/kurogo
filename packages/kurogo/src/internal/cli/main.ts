@@ -34,7 +34,7 @@ export const root = Command.make("kurogo").pipe(
 export const run: Effect.Effect<
   void,
   CliError.CliError | CliRuntime.KurogoCliError,
-  Command.Environment | Runner.DefaultCliPlatformServices | LastRun.LastRunStore
+  Command.Environment | Runner.DefaultCliPlatformServices | LastRun.LastRunStore | CliRuntime.CliRuntime
 > = Command.run(root, { version: CLI_VERSION }).pipe(
   Effect.mapError((error) =>
     CliError.isCliError(error) && Runtime.getErrorExitCode(error) !== 0

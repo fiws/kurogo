@@ -50,7 +50,6 @@
  * @since 0.4.0
  */
 import * as Console from "effect/Console"
-import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as FileSystem from "effect/FileSystem"
@@ -68,6 +67,7 @@ import type * as Stdio from "effect/Stdio"
 import * as Stream from "effect/Stream"
 import type * as Terminal from "effect/Terminal"
 import type * as Types from "effect/Types"
+import type { HtmlReportError } from "./HtmlReporter.ts"
 import * as Ast from "./internal/ast.ts"
 import * as Engine from "./internal/engine.ts"
 import * as Planner from "./internal/planner.ts"
@@ -752,13 +752,7 @@ export const run = <RPlatform>(
   runPlan: RunPlan<RPlatform>,
   options?: RunOptions | undefined
 ): Effect.Effect<Reporter.RunReport, never, RPlatform | Reporter.TestReporter> =>
-  Effect.flatMap(Reporter.TestReporter, (reporter) =>
-    Engine.executePlan<RPlatform>(
-      Planner.getPlanInternal(runPlan),
-      withDefaultCwd(options),
-      (event) => reporter.onEvent(event),
-      reporter.onArtifact
-    ))
+  Engine.executePlan<RPlatform>(Planner.getPlanInternal(runPlan), withDefaultCwd(options))
 
 /**
  * Executes a {@link RunPlan} as a pull-based `Stream` of live
@@ -777,8 +771,14 @@ export const stream = <RPlatform>(
     Effect.fnUntraced(function*(queue) {
       yield* Engine.executePlan<RPlatform>(
         Planner.getPlanInternal(runPlan),
-        withDefaultCwd(options),
-        (event) => Queue.offer(queue, event).pipe(Effect.asVoid)
+        withDefaultCwd(options)
+      ).pipe(
+        Effect.provideService(
+          Reporter.TestReporter,
+          Reporter.TestReporter.of({
+            onEvent: (event) => Queue.offer(queue, event).pipe(Effect.asVoid)
+          })
+        )
       )
       yield* Queue.end(queue)
     })
@@ -967,37 +967,36 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
   let htmlReporterLayer: Layer.Layer<Reporter.TestReporter> | undefined = undefined
 
   if (cli.html !== undefined) {
-    const ambientContext = yield* Effect.context<RPlatform | RRep>()
-    const fsOpt = Context.getOption(ambientContext as Context.Context<unknown>, FileSystem.FileSystem)
-    const pathOpt = Context.getOption(ambientContext as Context.Context<unknown>, Path.Path)
+    const [fsOpt, pathOpt] = yield* Effect.all([
+      Effect.serviceOption(FileSystem.FileSystem),
+      Effect.serviceOption(Path.Path)
+    ])
     if (Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
       preRunErrors.push(
         `Flag "--html" requires FileSystem and Path services (provide NodeServices.layer).`
       )
     } else {
       const HtmlReporter = yield* Effect.promise(() => import("./HtmlReporter.ts"))
-      const templateCheck = yield* HtmlReporter.loadTemplateHtml().pipe(
-        Effect.provideService(FileSystem.FileSystem, fsOpt.value),
-        Effect.provideService(Path.Path, pathOpt.value),
-        Effect.result
-      )
+      // FileSystem & Path are verified present in the ambient Context above, so both
+      // loadTemplateHtml and HtmlReporter.layer resolve them natively from Context.
+      // Explicit annotations ensure TypeScript fails if HtmlReporter adds any other dependency.
+      const loadTemplate: Effect.Effect<string, HtmlReportError, FileSystem.FileSystem | Path.Path> = HtmlReporter
+        .loadTemplateHtml()
+      const templateCheck = yield* (loadTemplate as Effect.Effect<string, HtmlReportError>).pipe(Effect.result)
       if (templateCheck._tag === "Failure") {
         preRunErrors.push(templateCheck.failure.reason)
       } else {
-        htmlReporterLayer = HtmlReporter.layer({
+        const rawHtmlLayer: Layer.Layer<
+          Reporter.TestReporter,
+          HtmlReportError,
+          FileSystem.FileSystem | Path.Path
+        > = HtmlReporter.layer({
           outputPath: cli.html,
           ...(cwd !== undefined ? { cwd } : {}),
           templateHtml: templateCheck.success,
           quiet: cli.json
-        }).pipe(
-          Layer.provide(
-            Layer.merge(
-              Layer.succeed(FileSystem.FileSystem, fsOpt.value),
-              Layer.succeed(Path.Path, pathOpt.value)
-            )
-          ),
-          Layer.orDie
-        )
+        })
+        htmlReporterLayer = rawHtmlLayer.pipe(Layer.orDie) as Layer.Layer<Reporter.TestReporter>
       }
     }
   }
@@ -1012,13 +1011,10 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
     ...(workerEntry !== undefined ? { workerEntry } : {}),
     ...(preRunErrors.length > 0 ? { preRunErrors } : {})
   }
-  const report = yield* Effect.flatMap(Reporter.TestReporter, (reporter) =>
-    Engine.executePlan<RPlatform>(
-      Planner.getPlanInternal(runPlan),
-      runOpts,
-      (event) => reporter.onEvent(event),
-      reporter.onArtifact
-    )).pipe(Effect.provide(reporterLayer))
+  const report = yield* Engine.executePlan<RPlatform>(
+    Planner.getPlanInternal(runPlan),
+    runOpts
+  ).pipe(Effect.provide(reporterLayer))
   const hasFailure = report.failed > 0 ||
     report.blocked > 0 ||
     report.preRunFailures.length > 0 ||

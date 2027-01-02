@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
 import type * as Deferred from "effect/Deferred"
 import type * as Duration from "effect/Duration"
@@ -385,6 +386,19 @@ export const RunnerHooksRef: Context.Reference<RunnerHooks | undefined> = Contex
 })
 
 /** @internal */
+export const RunnerLiveClock: Context.Reference<Clock.Clock | undefined> = Context.Reference<
+  Clock.Clock | undefined
+>("kurogo/testing/internal/RunnerLiveClock", {
+  defaultValue: () => undefined
+})
+
+/** @internal */
+export const getRunnerLiveClock: Effect.Effect<Clock.Clock> = Effect.flatMap(
+  RunnerLiveClock,
+  (live) => live !== undefined ? Effect.succeed(live) : Clock.Clock
+)
+
+/** @internal */
 export const recordCheckEffect = (label: string): Effect.Effect<void> =>
   Effect.flatMap(RunnerHooksRef, (hooks) => {
     if (hooks !== undefined) {
@@ -687,7 +701,6 @@ export interface PlayRuntime {
   readonly nextStepIndex: () => number
   readonly setLastFailure: (failure: LastFailure | undefined) => void
   readonly getLastFailure: () => LastFailure | undefined
-  readonly runnerHooks: RunnerHooks | undefined
 }
 
 /** @internal */

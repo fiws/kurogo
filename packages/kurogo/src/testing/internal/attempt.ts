@@ -7,7 +7,7 @@ import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
-import type * as FileSystem from "effect/FileSystem"
+import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as References from "effect/References"
@@ -18,7 +18,7 @@ import type * as TestClock from "effect/testing/TestClock"
 import * as Page from "../../Page.ts"
 import type * as AppServer from "../AppServer.ts"
 import * as Play from "../Play.ts"
-import type * as Reporter from "../Reporter.ts"
+import * as Reporter from "../Reporter.ts"
 import type * as Spec from "../Spec.ts"
 import * as Classify from "./classify.ts"
 import * as Planner from "./planner.ts"
@@ -63,13 +63,11 @@ export interface ExecuteAttemptParams {
   readonly stores: Stores.TierStoreBundle
   readonly getOuterScopes: () => ReadonlyArray<Scope.Scope>
   readonly buildEnv: Omit<Stores.FixtureBuildEnv, "onAppServer">
-  readonly fsOption: Option.Option<FileSystem.FileSystem>
   readonly artifactsRoot: string | undefined
   readonly cliSeed: number | undefined
   readonly cliReplay: string | undefined
   readonly teardownMs: number
   readonly onSecondaryTeardownFailure: (failure: Reporter.TestFailure) => void
-  readonly onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
 }
 
 const appendDedupSuffix = (name: string, index: number): string => {
@@ -81,12 +79,10 @@ const appendDedupSuffix = (name: string, index: number): string => {
 }
 
 const makeWriteArtifact = (
-  fsOption: Option.Option<FileSystem.FileSystem>,
   artifactsRoot: string | undefined,
   planned: Planner.PlannedTest,
   attemptNumber: number,
-  artifacts: Array<Reporter.ArtifactRef>,
-  onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
+  artifacts: Array<Reporter.ArtifactRef>
 ) => {
   const usedDiskNames = new Set<string>()
   const usedRefNames = new Set<string>()
@@ -114,9 +110,11 @@ const makeWriteArtifact = (
     name: string,
     mediaType: string,
     data: Uint8Array | string
-  ): Effect.fn.Return<void> {
+  ): Effect.fn.Return<void, never, Reporter.TestReporter> {
     const { diskName, refName } = allocateArtifactNames(name)
     const bytes = Predicate.isString(data) ? textEncoder.encode(data) : data
+    const fsOption = yield* Effect.serviceOption(FileSystem.FileSystem)
+    const reporter = yield* Reporter.TestReporter
     let writtenPath: string | undefined = undefined
     if (artifactsRoot !== undefined && Option.isSome(fsOption)) {
       const fs = fsOption.value
@@ -152,7 +150,8 @@ const makeWriteArtifact = (
       bytes: bytes.byteLength
     }
     artifacts.push(ref)
-    if (onArtifact !== undefined) {
+    if (reporter.onArtifact !== undefined) {
+      const onArtifact = reporter.onArtifact
       yield* Effect.suspend(() =>
         onArtifact({
           testId: planned.id,
@@ -189,7 +188,11 @@ const collectServerLogs = Effect.fnUntraced(function*(
 const captureServerLogsArtifact = Effect.fnUntraced(function*(
   prefix: string,
   appServers: ReadonlyArray<AppServer.AppServer["Service"]>,
-  writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
+  writeArtifact: (
+    name: string,
+    mediaType: string,
+    data: Uint8Array | string
+  ) => Effect.Effect<void, never, Reporter.TestReporter>
 ) {
   if (appServers.length === 0) return
   const serverLogs = yield* collectServerLogs(appServers)
@@ -203,10 +206,14 @@ const capturePageDiagnostics = Effect.fnUntraced(function*(
   prefix: string,
   diagnosticsPayload: Record<string, unknown>,
   appServers: ReadonlyArray<AppServer.AppServer["Service"]>,
-  liveClock: Clock.Clock,
   probeBudgetMs: number,
-  writeArtifact: (name: string, mediaType: string, data: Uint8Array | string) => Effect.Effect<void>
-): Effect.fn.Return<string | undefined> {
+  writeArtifact: (
+    name: string,
+    mediaType: string,
+    data: Uint8Array | string
+  ) => Effect.Effect<void, never, Reporter.TestReporter>
+): Effect.fn.Return<string | undefined, never, Reporter.TestReporter> {
+  const liveClock = yield* Runtime.getRunnerLiveClock
   const boundedBudget = Duration.millis(Math.max(50, probeBudgetMs))
   const runProbe = <A, E>(probe: Effect.Effect<A, E>) =>
     Effect.exit(
@@ -452,22 +459,25 @@ const runPropertyBody = Effect.fnUntraced(function*(
 /** @internal */
 export const executeAttempt = Effect.fnUntraced(function*(
   params: ExecuteAttemptParams
-): Effect.fn.Return<AttemptOutcome> {
+): Effect.fn.Return<AttemptOutcome, never, Reporter.TestReporter> {
   const {
     artifactsRoot,
     attemptNumber,
     buildEnv: baseBuildEnv,
     cliReplay,
     cliSeed,
-    fsOption,
     getOuterScopes,
-    onArtifact,
     onSecondaryTeardownFailure,
     planned,
     stores,
     teardownMs
   } = params
-  const liveClock = baseBuildEnv.liveClock
+  const liveClock = yield* Runtime.getRunnerLiveClock
+  const runnerContext = yield* Effect.context<Reporter.TestReporter>()
+  const diagnosticsContext = runnerContext.pipe(
+    Context.add(Clock.Clock, liveClock),
+    Context.add(Runtime.RunnerLiveClock, liveClock)
+  )
 
   const attemptStartMs = liveClock.currentTimeMillisUnsafe()
   const rootSteps: Array<Reporter.StepNode> = []
@@ -662,7 +672,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       })
   }
 
-  const writeArtifact = makeWriteArtifact(fsOption, artifactsRoot, planned, attemptNumber, artifacts, onArtifact)
+  const writeArtifact = makeWriteArtifact(artifactsRoot, planned, attemptNumber, artifacts)
   const flushPendingAttachments = Effect.fnUntraced(function*(failed: boolean) {
     if (attemptCtx.pendingAttachments.length === 0) return
     if (failed ? !shouldCaptureOnFailure() : planned.config.artifacts !== "always") return
@@ -938,10 +948,12 @@ export const executeAttempt = Effect.fnUntraced(function*(
             consoleErrors: ctx.consoleErrors
           },
           Array.from(appServerSet),
-          liveClock,
           probeBudgetMs,
           writeArtifact
-        ).pipe(Effect.provideService(Clock.Clock, liveClock))
+        ).pipe(
+          // Replace context completely so test Clock, mock FileSystem, or test Supervisor never leak into diagnostics
+          Effect.updateContext((_: Context.Context<never>) => diagnosticsContext)
+        )
         if (aria !== undefined) {
           capturedAriaSnapshot = aria
         }
@@ -951,7 +963,6 @@ export const executeAttempt = Effect.fnUntraced(function*(
   }
 
   const rootHooks = makeScopedHooks(rootSteps, attemptCtx)
-  const attemptHooksContext = Context.make(Runtime.RunnerHooksRef, rootHooks) as Context.Context<never>
   const bodyScope = Scope.makeUnsafe()
 
   let tierContexts = Stores.emptyTierContexts
@@ -965,7 +976,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     Effect.suspend(() => {
       if (bodyScopeClosed) return Effect.succeed(undefined)
       bodyScopeClosed = true
-      return Stores.closeScopeWithLiveTimeout(bodyScope, exit, liveClock, teardownMs).pipe(
+      return Stores.closeScopeWithLiveTimeout(bodyScope, exit, teardownMs).pipe(
         Effect.provideService(Runtime.RunnerHooksRef, rootHooks)
       )
     })
@@ -974,7 +985,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
     Effect.suspend(() => {
       if (attemptScopeClosed) return Effect.succeed(undefined)
       attemptScopeClosed = true
-      return Stores.closeScopeWithLiveTimeout(stores.attempt.scope, exit, liveClock, teardownMs).pipe(
+      return Stores.closeScopeWithLiveTimeout(stores.attempt.scope, exit, teardownMs).pipe(
         Effect.provideService(Runtime.RunnerHooksRef, rootHooks)
       )
     })
@@ -1009,11 +1020,10 @@ export const executeAttempt = Effect.fnUntraced(function*(
             entry.matrixScopeKey,
             stores,
             tierContexts,
-            attemptHooksContext,
             buildEnv,
             entry.suiteBindingKey,
             entry.suiteBindingKeys
-          ),
+          ).pipe(Effect.provideService(Runtime.RunnerHooksRef, rootHooks)),
           (result) => ({ _tag: "Built" as const, result })
         ),
         Effect.map(
@@ -1194,9 +1204,10 @@ export const executeAttempt = Effect.fnUntraced(function*(
       runBodyEffect = Effect.suspend(() => wrap(inner))
     }
 
-    const supervisedBody = Effect.provideContext(
-      Effect.withSupervisor(runBodyEffect, supervisor),
-      fullContext
+    const supervisedBody = Effect.withSupervisor(runBodyEffect, supervisor).pipe(
+      // Replace context completely so runner-internal TestReporter, WorkerTransportRef,
+      // WorkerSpawnerRef, and PrestartedWorkerPoolRef never leak into user tests.
+      Effect.updateContext((_: Context.Context<never>) => fullContext)
     )
 
     const timeoutMs = Duration.toMillis(Duration.fromInputUnsafe(planned.config.timeout))
@@ -1302,7 +1313,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       abortedActiveSteps = collectActiveStepLabels()
       snapshotLiveContextBeforeAbort()
       const activeStep = abortedActiveSteps !== undefined ? abortedActiveSteps.join(", ") : undefined
-      yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      yield* Stores.interruptWithLiveTimeout(bodyFiber, teardownMs)
       flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
       attemptFailure = {
@@ -1319,7 +1330,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       const abortAtMs = liveClock.currentTimeMillisUnsafe()
       abortedActiveSteps = collectActiveStepLabels()
       snapshotLiveContextBeforeAbort()
-      yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      yield* Stores.interruptWithLiveTimeout(bodyFiber, teardownMs)
       flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
       attemptFailure = toCrashFailure(outcome.error)
@@ -1329,7 +1340,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       const abortAtMs = liveClock.currentTimeMillisUnsafe()
       abortedActiveSteps = collectActiveStepLabels()
       snapshotLiveContextBeforeAbort()
-      yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      yield* Stores.interruptWithLiveTimeout(bodyFiber, teardownMs)
       flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
       const reasons: ReadonlyArray<Reporter.InvariantReason> = [{
@@ -1375,7 +1386,6 @@ export const executeAttempt = Effect.fnUntraced(function*(
             ...(attemptCtx.notes.length > 0 ? { notes: [...attemptCtx.notes] } : {})
           },
           allServers,
-          liveClock,
           probeBudgetMs,
           writeArtifact
         ).pipe(
@@ -1407,7 +1417,6 @@ export const executeAttempt = Effect.fnUntraced(function*(
             consoleErrors: play.consoleErrors.map((e) => e.text)
           },
           allServers,
-          liveClock,
           probeBudgetMs,
           writeArtifact
         ).pipe(
@@ -1419,7 +1428,6 @@ export const executeAttempt = Effect.fnUntraced(function*(
           "pass",
           {},
           allServers,
-          liveClock,
           probeBudgetMs,
           writeArtifact
         ).pipe(
@@ -1504,7 +1512,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         }
         yield* Effect.forEach(
           leaked,
-          (f) => Stores.interruptWithLiveTimeout(f, liveClock, teardownMs),
+          (f) => Stores.interruptWithLiveTimeout(f, teardownMs),
           { concurrency: "unbounded", discard: true }
         ).pipe(
           Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
@@ -1547,7 +1555,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         if (bodyFiberRef !== undefined && bodyFiberRef.pollUnsafe() === undefined) {
           const fiberToStop = bodyFiberRef
           bodyFiberRef = undefined
-          yield* Stores.interruptWithLiveTimeout(fiberToStop, liveClock, teardownMs)
+          yield* Stores.interruptWithLiveTimeout(fiberToStop, teardownMs)
         }
         const scopeExit: Exit.Exit<unknown, unknown> = Exit.isFailure(exit) ? exit : Exit.void
         const bodyTd = yield* closeBodyScopeOnce(scopeExit)

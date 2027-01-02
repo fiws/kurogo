@@ -396,17 +396,19 @@ const runBin = async (): Promise<void> => {
   }
 
   const binPath = CliRuntime.fileUrlToPath(import.meta.url)
-  const appLayer = Layer.provideMerge(
-    LastRun.LastRunStore.layer,
-    Layer.merge(
-      NodeServices.layer,
-      Socket.layerWebSocketConstructorGlobal
+  const appLayer = Layer.merge(
+    CliRuntime.CliRuntime.layer(binPath),
+    Layer.provideMerge(
+      LastRun.LastRunStore.layer,
+      Layer.merge(
+        NodeServices.layer,
+        Socket.layerWebSocketConstructorGlobal
+      )
     )
   )
 
   Main.run.pipe(
     Effect.provide(appLayer),
-    Effect.provideService(CliRuntime.CliRuntimeRef, CliRuntime.defaultCliRuntime(binPath)),
     NodeRuntime.runMain
   )
 }

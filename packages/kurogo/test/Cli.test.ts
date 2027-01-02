@@ -58,17 +58,17 @@ const runCliInProcess = Effect.fnUntraced(function*(
           CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
           NodeServices.layer,
           Socket.layerWebSocketConstructorGlobal,
-          Stdio.layerTest({ args: Effect.succeed(args) })
+          Stdio.layerTest({ args: Effect.succeed(args) }),
+          Layer.succeed(CliRuntime.CliRuntime, {
+            cwd,
+            env,
+            binPath,
+            execPath: process.execPath,
+            execArgv: process.execArgv
+          })
         )
       )
-    ),
-    Effect.provideService(CliRuntime.CliRuntimeRef, {
-      cwd,
-      env,
-      binPath,
-      execPath: process.execPath,
-      execArgv: process.execArgv
-    })
+    )
   )
 })
 
@@ -1329,4 +1329,14 @@ describe("kurogo init & kurogo test", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
     30_000
   )
+
+  it.effect("CliRuntime.layer provides process runtime metadata and explicit binPath", () =>
+    Effect.gen(function*() {
+      const rt = yield* CliRuntime.CliRuntime
+      assert.strictEqual(rt.binPath, "/custom/kurogo/bin.ts")
+      assert.strictEqual(rt.cwd, process.cwd())
+      assert.strictEqual(rt.execPath, process.execPath)
+      assert.deepStrictEqual(rt.execArgv, process.execArgv)
+      assert.strictEqual(rt.env, process.env)
+    }).pipe(Effect.provide(CliRuntime.CliRuntime.layer("/custom/kurogo/bin.ts"))))
 })
