@@ -1,5 +1,4 @@
 import * as Cause from "effect/Cause"
-import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
@@ -24,7 +23,7 @@ import type * as Socket from "effect/socket/Socket"
 import type * as SocketServer from "effect/socket/SocketServer"
 import * as Stream from "effect/Stream"
 import * as Fixture from "../Fixture.ts"
-import type * as Reporter from "../Reporter.ts"
+import * as Reporter from "../Reporter.ts"
 import type * as Runner from "../Runner.ts"
 import type * as Ast from "./ast.ts"
 import * as Planner from "./planner.ts"
@@ -118,12 +117,16 @@ const prepareWorkerCompileCache: Effect.Effect<string | undefined> = Effect.tryP
 
 const makeRealWorkerSpawner = (
   workerEntry: Runner.WorkerEntry,
-  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
   cwd: string | undefined,
   compileCacheDir: string | undefined
 ): Planner.CustomWorkerSpawner =>
 (env) =>
   Effect.gen(function*() {
+    const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner)
+    if (Option.isNone(spawnerOpt)) {
+      return yield* Effect.fail(new Error("ChildProcessSpawner service is required to spawn worker processes"))
+    }
+    const spawner = spawnerOpt.value
     const parentScope = yield* Effect.scope
     const procScope = Scope.forkUnsafe(parentScope, "parallel")
     const envVars: Record<string, string> = {
@@ -218,7 +221,7 @@ export const prestartWorkerPool = Effect.fnUntraced(function*(options: {
   ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
 > {
   const callerScope = yield* Effect.scope
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  yield* ChildProcessSpawner.ChildProcessSpawner
   const transport = Protocol.loadNodeSocketTransport()
   const serverScope = Scope.makeUnsafe()
   const workersProcScope = Scope.makeUnsafe()
@@ -235,7 +238,7 @@ export const prestartWorkerPool = Effect.fnUntraced(function*(options: {
   const { port, server } = listenResult.success
   const authToken = Protocol.generateAuthToken()
   const compileCacheDir = yield* prepareWorkerCompileCache
-  const workerSpawner = makeRealWorkerSpawner(options.workerEntry, spawner, options.cwd, compileCacheDir)
+  const workerSpawner = makeRealWorkerSpawner(options.workerEntry, options.cwd, compileCacheDir)
 
   const spawnResults = yield* Effect.forEach(
     Array.from({ length: options.workerCount }, (_, idx) => idx),
@@ -265,14 +268,20 @@ export const prestartWorkerPool = Effect.fnUntraced(function*(options: {
     handles.push(res.success)
   }
 
+  let claimed = false
   const dispose: Effect.Effect<void> = Effect.suspend(() => {
-    if (pool.claimed) return Effect.void
-    pool.claimed = true
+    if (claimed) return Effect.void
+    claimed = true
     return Scope.close(workersProcScope, Exit.void).pipe(
       Effect.andThen(Scope.close(serverScope, Exit.void)),
       Effect.ignore
     )
   })
+  const tryClaim = (expectedWorkerCount: number): boolean => {
+    if (claimed || options.workerCount !== expectedWorkerCount) return false
+    claimed = true
+    return true
+  }
 
   const pool: Planner.PrestartedWorkerPool = {
     workerCount: options.workerCount,
@@ -283,7 +292,7 @@ export const prestartWorkerPool = Effect.fnUntraced(function*(options: {
     authToken,
     handles,
     dispose,
-    claimed: false
+    tryClaim
   }
 
   yield* Scope.addFinalizer(callerScope, dispose)
@@ -301,15 +310,21 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   plan: Planner.RunPlanInternal,
   options: Planner.RunOptionsInternal,
   plannedRun: Planner.PlannedRun,
-  emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>,
   preIndexed?: Scheduler.IndexedPlanFixtures | undefined,
-  preCompiled?: Scheduler.CompiledSchedule | undefined,
-  onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
-): Effect.fn.Return<Reporter.RunReport, never, RPlatform> {
-  const platformContext = yield* Effect.context<RPlatform>()
-  const liveClock = yield* Clock.Clock
-  const fsOption = Context.getOption(platformContext as Context.Context<unknown>, FileSystem.FileSystem)
-  const pathOption = Context.getOption(platformContext as Context.Context<unknown>, Path.Path)
+  preCompiled?: Scheduler.CompiledSchedule | undefined
+): Effect.fn.Return<Reporter.RunReport, never, RPlatform | Reporter.TestReporter> {
+  const reporter = yield* Reporter.TestReporter
+  const emit = (event: Reporter.RunnerEvent): Effect.Effect<void> => reporter.onEvent(event)
+  const onArtifact = reporter.onArtifact
+  const platformContext = (yield* Effect.context<RPlatform>()).pipe(
+    Context.omit(
+      Reporter.TestReporter,
+      Planner.WorkerSpawnerRef,
+      Protocol.WorkerTransportRef,
+      Planner.PrestartedWorkerPoolRef
+    )
+  )
+  const liveClock = yield* Runtime.getRunnerLiveClock
   const runStartMs = liveClock.currentTimeMillisUnsafe()
   const preRunFailures: Array<Reporter.TestFailure> = [...plannedRun.preRunFailures]
   const teardownFailures: Array<Reporter.TestFailure> = []
@@ -422,8 +437,15 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   const suiteCounts = TerminalReporter.computeSuiteCounts(plannedRun.plannedTests)
   const seedMeta = options.seed !== undefined ? { seed: options.seed } : {}
 
+  const customSpawner = yield* Planner.WorkerSpawnerRef
+  const customTransport = yield* Protocol.WorkerTransportRef
+  const prestartedWorkers = yield* Planner.PrestartedWorkerPoolRef
+
   // If no runnable tests exist or --bail immediately stops on a clock conflict, skip spawning workers
   if (schedule.runnableTests.length === 0 || hasClockConflictBail) {
+    if (prestartedWorkers !== undefined) {
+      yield* prestartedWorkers.dispose
+    }
     yield* emit({
       _tag: "RunStarted",
       totalTests: plannedRun.totalTests,
@@ -442,10 +464,13 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
 
   // Validate worker spawner & TCP listener BEFORE emitting RunStarted / TestFinished
   let workerSpawner: Planner.CustomWorkerSpawner
-  if (options._workerSpawner !== undefined) {
-    workerSpawner = options._workerSpawner
+  if (customSpawner !== undefined) {
+    workerSpawner = customSpawner
   } else {
     if (options.workerEntry === undefined) {
+      if (prestartedWorkers !== undefined) {
+        yield* prestartedWorkers.dispose
+      }
       preRunFailures.push({
         _tag: "PreRunViolation",
         phase: "pre-run",
@@ -457,11 +482,10 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       yield* emit({ _tag: "RunFinished", report })
       return report
     }
-    const spawnerOpt = Context.getOption(
-      platformContext as Context.Context<unknown>,
-      ChildProcessSpawner.ChildProcessSpawner
-    )
-    if (Option.isNone(spawnerOpt)) {
+    if (Option.isNone(yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner))) {
+      if (prestartedWorkers !== undefined) {
+        yield* prestartedWorkers.dispose
+      }
       preRunFailures.push({
         _tag: "PreRunViolation",
         phase: "pre-run",
@@ -474,23 +498,20 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
       return report
     }
     const compileCacheDir = yield* prepareWorkerCompileCache
-    workerSpawner = makeRealWorkerSpawner(options.workerEntry, spawnerOpt.value, options.cwd, compileCacheDir)
+    workerSpawner = makeRealWorkerSpawner(options.workerEntry, options.cwd, compileCacheDir)
   }
 
-  const prestartedCandidate = options._workerTransport === undefined &&
-      options._workerSpawner === undefined
-    ? options._prestartedWorkers
+  const prestartedCandidate = customTransport === undefined && customSpawner === undefined
+    ? prestartedWorkers
     : undefined
-  const prestartedPool = prestartedCandidate !== undefined &&
-      !prestartedCandidate.claimed &&
-      prestartedCandidate.workerCount === actualWorkers
-    ? (prestartedCandidate.claimed = true, prestartedCandidate)
+  const prestartedPool = prestartedCandidate !== undefined && prestartedCandidate.tryClaim(actualWorkers)
+    ? prestartedCandidate
     : undefined
-  if (prestartedPool === undefined && options._prestartedWorkers !== undefined) {
-    yield* options._prestartedWorkers.dispose
+  if (prestartedPool === undefined && prestartedWorkers !== undefined) {
+    yield* prestartedWorkers.dispose
   }
 
-  const transport = options._workerTransport ?? Protocol.loadNodeSocketTransport()
+  const transport = customTransport ?? Protocol.loadNodeSocketTransport()
   const serverScope = prestartedPool !== undefined ? prestartedPool.serverScope : Scope.makeUnsafe()
   let port: number
   let server: SocketServer.SocketServer["Service"]
@@ -1197,12 +1218,11 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                       )
                     ).pipe(
                       Effect.onInterrupt(() =>
-                        Stores.interruptWithLiveTimeout(buildFiber, liveClock, buildTeardownMs).pipe(
+                        Stores.interruptWithLiveTimeout(buildFiber, buildTeardownMs).pipe(
                           Effect.andThen(
                             Stores.closeScopeWithLiveTimeout(
                               fixtureScope,
                               Exit.interrupt(0),
-                              liveClock,
                               buildTeardownMs
                             ).pipe(Effect.asVoid)
                           )
@@ -1211,7 +1231,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                     )
                     if (race._tag === "Timeout") {
                       timedOut = true
-                      yield* Stores.interruptWithLiveTimeout(buildFiber, liveClock, buildTeardownMs)
+                      yield* Stores.interruptWithLiveTimeout(buildFiber, buildTeardownMs)
                       return Exit.fail(undefined)
                     }
                     return race.exit
@@ -1223,7 +1243,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             const buildDurationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - buildStartMs)
 
             if (timedOut) {
-              yield* Stores.closeScopeWithLiveTimeout(fixtureScope, Exit.fail("timeout"), liveClock, buildTeardownMs)
+              yield* Stores.closeScopeWithLiveTimeout(fixtureScope, Exit.fail("timeout"), buildTeardownMs)
               const failure: Reporter.TestFailure = {
                 _tag: "FixtureBuildFailure",
                 phase: "fixture-build",
@@ -1248,7 +1268,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             }
 
             if (Exit.isFailure(buildExit)) {
-              yield* Stores.closeScopeWithLiveTimeout(fixtureScope, buildExit, liveClock, buildTeardownMs)
+              yield* Stores.closeScopeWithLiveTimeout(fixtureScope, buildExit, buildTeardownMs)
               if (Cause.hasInterruptsOnly(buildExit.cause)) {
                 return yield* Effect.failCause(buildExit.cause as Cause.Cause<never>)
               }
@@ -1573,7 +1593,6 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
           const td = yield* Stores.closeScopeWithLiveTimeout(
             store.scope,
             Exit.void,
-            liveClock,
             store.teardownBudgetMs,
             `${matrixKey}:global`
           )
@@ -2221,13 +2240,17 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                   if (decoded._tag === "Success") {
                     data = decoded.success
                   }
-                } else if (msg.artifact.path !== undefined && Option.isSome(fsOption)) {
-                  const artifactDiskPath = options.cwd !== undefined && Option.isSome(pathOption)
-                    ? pathOption.value.resolve(options.cwd, msg.artifact.path)
-                    : msg.artifact.path
-                  const readOpt = yield* fsOption.value.readFile(artifactDiskPath).pipe(Effect.option)
-                  if (Option.isSome(readOpt)) {
-                    data = readOpt.value
+                } else if (msg.artifact.path !== undefined) {
+                  const fsOption = yield* Effect.serviceOption(FileSystem.FileSystem)
+                  if (Option.isSome(fsOption)) {
+                    const pathOption = yield* Effect.serviceOption(Path.Path)
+                    const artifactDiskPath = options.cwd !== undefined && Option.isSome(pathOption)
+                      ? pathOption.value.resolve(options.cwd, msg.artifact.path)
+                      : msg.artifact.path
+                    const readOpt = yield* fsOption.value.readFile(artifactDiskPath).pipe(Effect.option)
+                    if (Option.isSome(readOpt)) {
+                      data = readOpt.value
+                    }
                   }
                 }
                 if (data !== undefined) {
@@ -2545,7 +2568,6 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
             const td = yield* Stores.closeScopeWithLiveTimeout(
               store.scope,
               scopeExit,
-              liveClock,
               store.teardownBudgetMs,
               `${mk}:global`
             )
@@ -2556,7 +2578,6 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         const globalTd = yield* Stores.closeScopeWithLiveTimeout(
           globalStore.scope,
           scopeExit,
-          liveClock,
           globalStore.teardownBudgetMs,
           "global"
         )
@@ -2565,7 +2586,8 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         yield* Scope.close(lifecycleScope, scopeExit).pipe(Effect.ignore)
         yield* Scope.close(serverScope, scopeExit).pipe(Effect.ignore)
       })
-    )
+    ),
+    Effect.provideService(Runtime.RunnerLiveClock, liveClock)
   )
 
   const report = assembleReport()

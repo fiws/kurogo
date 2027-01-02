@@ -10,6 +10,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Option,
   Path,
   Queue,
   Ref,
@@ -205,7 +206,7 @@ const makeInMemoryTransport = (): Protocol.WorkerTransport => {
  */
 const runInMemoryMultiWorker = Effect.fnUntraced(function*<RPlatform>(
   runPlan: Runner.RunPlan<RPlatform>,
-  options: Omit<Planner.RunOptionsInternal, "_workerTransport" | "_workerSpawner"> & {
+  options: Planner.RunOptionsInternal & {
     readonly workers: number
     readonly workerPlanOverride?: ((env: Protocol.WorkerEnvConfig) => Planner.RunPlanInternal) | undefined
     readonly customSpawner?: Planner.CustomWorkerSpawner | undefined
@@ -223,7 +224,8 @@ const runInMemoryMultiWorker = Effect.fnUntraced(function*<RPlatform>(
       : planInternal
     const exitDeferred = Deferred.makeUnsafe<number>()
     const fiber = yield* Effect.forkScoped(
-      WorkerRuntime.runWorker<RPlatform>(targetPlan, { env, transport: tr }).pipe(
+      WorkerRuntime.runWorker<RPlatform>(targetPlan, { env }).pipe(
+        Effect.provideService(Protocol.WorkerTransportRef, tr),
         Effect.provideContext(platformContext),
         Effect.ensuring(Deferred.succeed(exitDeferred, 0))
       ),
@@ -236,18 +238,19 @@ const runInMemoryMultiWorker = Effect.fnUntraced(function*<RPlatform>(
     } satisfies Planner.SpawnedWorkerHandle
   })
 
-  const report = yield* Engine.executePlan<RPlatform>(
-    planInternal,
-    {
-      ...options,
-      _workerTransport: transport,
-      _workerSpawner: options.customSpawner ?? defaultSpawner
-    },
-    (ev) => {
-      events.push(ev)
-      return options.reporter !== undefined ? options.reporter.onEvent(ev) : Effect.void
-    },
-    options.reporter?.onArtifact
+  const report = yield* Engine.executePlan<RPlatform>(planInternal, options).pipe(
+    Effect.provideService(Protocol.WorkerTransportRef, transport),
+    Effect.provideService(Planner.WorkerSpawnerRef, options.customSpawner ?? defaultSpawner),
+    Effect.provideService(
+      Reporter.TestReporter,
+      Reporter.TestReporter.of({
+        onEvent: (ev) => {
+          events.push(ev)
+          return options.reporter !== undefined ? options.reporter.onEvent(ev) : Effect.void
+        },
+        ...(options.reporter?.onArtifact !== undefined ? { onArtifact: options.reporter.onArtifact } : {})
+      })
+    )
   )
 
   return { report, events } as const
@@ -962,7 +965,8 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
         const exitDeferred = Deferred.makeUnsafe<number>()
         const tail: Array<string> = []
         const fiber = yield* Effect.forkScoped(
-          WorkerRuntime.runWorker(planInternal, { env, transport }).pipe(
+          WorkerRuntime.runWorker(planInternal, { env }).pipe(
+            Effect.provideService(Protocol.WorkerTransportRef, transport),
             Effect.ensuring(Deferred.succeed(exitDeferred, 0))
           ),
           { startImmediately: true }
@@ -1087,7 +1091,8 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
       const crashAllSpawner: Planner.CustomWorkerSpawner = Effect.fnUntraced(function*(env, transport) {
         const exitDeferred = Deferred.makeUnsafe<number>()
         const fiber = yield* Effect.forkScoped(
-          WorkerRuntime.runWorker(crashPlanInternal, { env, transport }).pipe(
+          WorkerRuntime.runWorker(crashPlanInternal, { env }).pipe(
+            Effect.provideService(Protocol.WorkerTransportRef, transport),
             Effect.ensuring(Deferred.succeed(exitDeferred, 0))
           ),
           { startImmediately: true }
@@ -1146,7 +1151,8 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
       const spawner: Planner.CustomWorkerSpawner = Effect.fnUntraced(function*(env, transport) {
         const exitDeferred = Deferred.makeUnsafe<number>()
         const fiber = yield* Effect.forkScoped(
-          WorkerRuntime.runWorker(planInternal, { env, transport }).pipe(
+          WorkerRuntime.runWorker(planInternal, { env }).pipe(
+            Effect.provideService(Protocol.WorkerTransportRef, transport),
             Effect.ensuring(Deferred.succeed(exitDeferred, 0))
           ),
           { startImmediately: true }
@@ -1521,7 +1527,8 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
       const c4Spawner: Planner.CustomWorkerSpawner = Effect.fnUntraced(function*(env, transport) {
         const exitDeferred = Deferred.makeUnsafe<number>()
         const fiber = yield* Effect.forkScoped(
-          WorkerRuntime.runWorker(c4Internal, { env, transport }).pipe(
+          WorkerRuntime.runWorker(c4Internal, { env }).pipe(
+            Effect.provideService(Protocol.WorkerTransportRef, transport),
             Effect.ensuring(Deferred.succeed(exitDeferred, 0))
           ),
           { startImmediately: true }
@@ -2105,6 +2112,7 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
             `import { Effect } from "effect"`,
             `import * as Engine from ${JSON.stringify(pathSvc.join(kurogoPkgDir, "src/testing/internal/engine.ts"))}`,
             `import * as Planner from ${JSON.stringify(pathSvc.join(kurogoPkgDir, "src/testing/internal/planner.ts"))}`,
+            `import * as Reporter from ${JSON.stringify(pathSvc.join(kurogoPkgDir, "src/testing/Reporter.ts"))}`,
             `import config from "./rel-art.config.ts"`,
             `const received = []`,
             `await Effect.runPromise(`,
@@ -2122,12 +2130,16 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
             `        execPath: process.execPath,`,
             `        execArgv: []`,
             `      }`,
-            `    },`,
-            `    () => Effect.void,`,
-            `    (captured) => Effect.sync(() => {`,
-            `      received.push({ path: captured.artifact.path, text: new TextDecoder().decode(captured.data) })`,
-            `    })`,
-            `  ).pipe(Effect.provide(NodeServices.layer))`,
+            `    }`,
+            `  ).pipe(`,
+            `    Effect.provideService(Reporter.TestReporter, Reporter.TestReporter.of({`,
+            `      onEvent: () => Effect.void,`,
+            `      onArtifact: (captured) => Effect.sync(() => {`,
+            `        received.push({ path: captured.artifact.path, text: new TextDecoder().decode(captured.data) })`,
+            `      })`,
+            `    })),`,
+            `    Effect.provide(NodeServices.layer)`,
+            `  )`,
             `)`,
             `console.log(JSON.stringify(received))`,
             ""
@@ -2393,5 +2405,84 @@ describe("Multi-worker real OS processes over loopback TCP", () => {
       const blockedB = precReport.results.find((r) => r.name === "blocked b")!
       assert.strictEqual(blockedA.annotations?.brokenGlobalKey, "seen-before-fail")
       assert.strictEqual(blockedB.annotations?.brokenGlobalKey, "seen-before-fail")
+    }))
+
+  it.live("isolates internal runner DI refs and TestReporter from user test Context and disposes unused PrestartedWorkerPoolRef", () =>
+    Effect.gen(function*() {
+      // 1. Multi-worker tests do not observe outer WorkerTransportRef, WorkerSpawnerRef, PrestartedWorkerPoolRef, or TestReporter
+      const leakSpec = Spec.suite("context-isolation", [
+        Spec.test("worker test sees clean Context", () =>
+          Effect.gen(function*() {
+            const reporterOpt = yield* Effect.serviceOption(Reporter.TestReporter)
+            const spawner = yield* Planner.WorkerSpawnerRef
+            const transport = yield* Protocol.WorkerTransportRef
+            const prestarted = yield* Planner.PrestartedWorkerPoolRef
+            Assert.isTrue(Option.isNone(reporterOpt))
+            Assert.isUndefined(spawner)
+            Assert.isUndefined(transport)
+            Assert.isUndefined(prestarted)
+          })),
+        Spec.test("second worker test sees clean Context", () =>
+          Effect.gen(function*() {
+            const reporterOpt = yield* Effect.serviceOption(Reporter.TestReporter)
+            const spawner = yield* Planner.WorkerSpawnerRef
+            const transport = yield* Protocol.WorkerTransportRef
+            Assert.isTrue(Option.isNone(reporterOpt))
+            Assert.isUndefined(spawner)
+            Assert.isUndefined(transport)
+          }))
+      ])
+
+      const mw = yield* runInMemoryMultiWorker(Runner.plan({ specs: [leakSpec] }), {
+        workers: 2,
+        concurrency: 2
+      })
+      assert.strictEqual(mw.report.passed, 2)
+      assert.strictEqual(mw.report.failed, 0)
+
+      // 2. Single-worker engine also omits TestReporter & PrestartedWorkerPoolRef and disposes unused prestarted pools
+      let disposeCount = 0
+      let claimed = false
+      const dummyPool: Planner.PrestartedWorkerPool = {
+        workerCount: 2,
+        port: 0,
+        server: undefined as unknown as SocketServer.SocketServer["Service"],
+        serverScope: Scope.makeUnsafe(),
+        workersProcScope: Scope.makeUnsafe(),
+        authToken: "dummy",
+        handles: [],
+        dispose: Effect.sync(() => {
+          if (claimed) return
+          claimed = true
+          disposeCount += 1
+        }),
+        tryClaim: (expected) => {
+          if (claimed || expected !== 2) return false
+          claimed = true
+          return true
+        }
+      }
+
+      const singleSpec = Spec.test("single-worker test sees clean Context", () =>
+        Effect.gen(function*() {
+          const reporterOpt = yield* Effect.serviceOption(Reporter.TestReporter)
+          const prestarted = yield* Planner.PrestartedWorkerPoolRef
+          Assert.isTrue(Option.isNone(reporterOpt))
+          Assert.isUndefined(prestarted)
+        }))
+
+      const singleReport = yield* Engine.executePlan(
+        Planner.getPlanInternal(Runner.plan({ specs: [singleSpec] })),
+        { workers: 1 }
+      ).pipe(
+        Effect.provideService(Planner.PrestartedWorkerPoolRef, dummyPool),
+        Effect.provide(Reporter.silent)
+      )
+      assert.strictEqual(singleReport.passed, 1)
+      assert.strictEqual(disposeCount, 1)
+      // Once disposed, tryClaim returns false and repeated dispose is a no-op
+      assert.isFalse(dummyPool.tryClaim(2))
+      yield* dummyPool.dispose
+      assert.strictEqual(disposeCount, 1)
     }))
 })

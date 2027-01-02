@@ -659,7 +659,7 @@ export const testCommand = Command.make("test", {
 }).pipe(
   Command.withDescription("Sync or verify test manifests and execute your typed kurogo/testing plan."),
   Command.withHandler(Effect.fnUntraced(function*(flags) {
-    const runtime = yield* CliRuntime.CliRuntimeRef
+    const runtime = yield* CliRuntime.CliRuntime
     const configPath = yield* resolveConfigPath(flags.config, runtime.cwd)
     const hasLoader = flags.import.length > 0 || CliRuntime.hasNodeLoader(runtime.execArgv, runtime.env)
 
@@ -909,7 +909,6 @@ export const testCommand = Command.make("test", {
           ...(Option.isSome(flags.workers) ? { workers: flags.workers.value } : {}),
           ...(Option.isSome(flags.concurrency) ? { concurrency: flags.concurrency.value } : {}),
           ...(workerEntry !== undefined ? { workerEntry } : {}),
-          ...(prestartedWorkers !== undefined ? { _prestartedWorkers: prestartedWorkers } : {}),
           ...(preRunErrors.length > 0 ? { preRunErrors } : {})
         }
 
@@ -998,7 +997,6 @@ export const testCommand = Command.make("test", {
         }
 
         const plannedRun = precomputedPlan ?? Planner.planTests(planInternal, runOpts)
-        const execOpts: Planner.RunOptionsInternal = { ...runOpts, _plannedRun: plannedRun }
 
         const previousRun = lastRun !== undefined ? LastRun.toPreviousRunMap(lastRun) : undefined
         const terminalOptions: Reporter.TerminalOptions = {
@@ -1021,13 +1019,12 @@ export const testCommand = Command.make("test", {
           terminalOptions
         )
 
-        const executeEffect = Effect.flatMap(Reporter.TestReporter, (reporter) =>
-          Engine.executePlan<unknown>(
-            planInternal,
-            execOpts,
-            (event) => reporter.onEvent(event),
-            reporter.onArtifact
-          )).pipe(Effect.provide(reporterLayer))
+        const executeEffect = Engine.executePlan<unknown>(planInternal, runOpts, plannedRun).pipe(
+          Effect.provide(reporterLayer),
+          prestartedWorkers !== undefined
+            ? Effect.provideService(Planner.PrestartedWorkerPoolRef, prestartedWorkers)
+            : (eff) => eff
+        )
 
         const providedEffect = config.layer !== undefined
           ? executeEffect.pipe(Effect.provide(config.layer))

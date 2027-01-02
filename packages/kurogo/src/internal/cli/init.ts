@@ -156,7 +156,7 @@ export const initCommand = Command.make("init", {
   Command.withHandler(Effect.fnUntraced(function*(flags) {
     const fs = yield* FileSystem.FileSystem
     const pathSvc = yield* Path.Path
-    const runtime = yield* CliRuntime.CliRuntimeRef
+    const runtime = yield* CliRuntime.CliRuntime
     const hasLoader = flags.import.length > 0 || CliRuntime.hasNodeLoader(runtime.execArgv, runtime.env)
 
     const rootDir = pathSvc.resolve(runtime.cwd)

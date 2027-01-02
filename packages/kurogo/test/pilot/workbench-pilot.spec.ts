@@ -1177,6 +1177,88 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
           Assert.strictEquals(hungDiag.ariaSnapshotTimedOut, true)
         })
       ).pipe(Effect.provide(NodeServices.layer))
+    })),
+
+  Spec.test("resolves live RunnerHooksRef when Play is created in a test-tier fixture and isolates onPlayFailure from TestClock/mock FileSystem", () =>
+    Effect.gen(function*() {
+      // 1. Play created at test-tier still records steps and detects un-yielded steps via live RunnerHooksRef
+      const TestTierPlay = Fixture.test(
+        "pilot/test-tier-play",
+        Layer.effect(
+          Play.Play,
+          Effect.flatMap(BrowserPool.BrowserPool, (pool) => Play.open(pool, { url: "http://127.0.0.1:3000/status" }))
+        )
+      )
+
+      const unawaitedSpec = Spec.suite("test-tier-play-hooks", [
+        Spec.test("detects un-yielded step on test-tier Play", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            yield* play.expect(Locator.css(".status")).toBeVisible()
+            void play.click(Locator.css(".status"))
+          }))
+      ]).pipe(Spec.provide(TestTierPlay), Spec.provide(SharedMockPool))
+
+      const unawaitedReport = yield* Runner.run(Runner.plan({ specs: [unawaitedSpec] })).pipe(
+        Effect.provide(Reporter.silent)
+      )
+      Assert.strictEquals(unawaitedReport.failed, 1)
+      const unawaitedRes = unawaitedReport.results[0]
+      Assert.defined(unawaitedRes)
+      Assert.hasTag(unawaitedRes.failure, "InvariantViolation")
+      Assert.hasTag(unawaitedRes.failure.reasons[0], "UnawaitedOperation")
+      Assert.isTrue(unawaitedRes.steps.some((s) => s.kind === "play" && s.status === "passed"))
+
+      // 2. Play failing inside inner Effect.scoped under TestClock + mock FileSystem does not hang or write to mock FS
+      let mockFsWrites = 0
+      const mockFs = FileSystem.makeNoop({
+        makeDirectory: () =>
+          Effect.sync(() => {
+            mockFsWrites += 1
+          }),
+        writeFile: () =>
+          Effect.sync(() => {
+            mockFsWrites += 1
+          })
+      })
+      const MockFsFixture = Fixture.test("pilot/mock-fs", Layer.succeed(FileSystem.FileSystem, mockFs))
+      const capturedArtifacts: Array<Reporter.CapturedArtifact> = []
+
+      const scopedFailSpec = Spec.suite("scoped-play-testclock", [
+        Spec.test("captures diagnostics via runner context when inner Play.open fails", () =>
+          Effect.gen(function*() {
+            const pool = yield* BrowserPool.BrowserPool
+            return yield* Effect.scoped(
+              Effect.gen(function*() {
+                const play = yield* Play.open(pool, { url: "http://127.0.0.1:3000/status" })
+                return yield* play.run(Effect.fail("boom"), "failing step")
+              })
+            )
+          }))
+      ]).pipe(
+        Spec.provide(MockFsFixture),
+        Spec.provide(SharedMockPool),
+        Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock())),
+        Spec.artifacts("on-failure")
+      )
+
+      const scopedReport = yield* Runner.run(
+        Runner.plan({ specs: [scopedFailSpec], artifactsDir: "/tmp/should-not-hit-mock-fs" })
+      ).pipe(
+        Effect.provideService(
+          Reporter.TestReporter,
+          Reporter.TestReporter.of({
+            onEvent: () => Effect.void,
+            onArtifact: (captured) =>
+              Effect.sync(() => {
+                capturedArtifacts.push(captured)
+              })
+          })
+        )
+      )
+      Assert.strictEquals(scopedReport.failed, 1)
+      Assert.strictEquals(mockFsWrites, 0)
+      Assert.isTrue(capturedArtifacts.some((a) => a.artifact.name === "failure-diagnostics.json"))
     }))
 ])
 

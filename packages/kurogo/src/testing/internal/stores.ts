@@ -1,5 +1,4 @@
 import * as Cause from "effect/Cause"
-import type * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
@@ -17,7 +16,7 @@ import * as Scope from "effect/Scope"
 import * as AppServer from "../AppServer.ts"
 import * as Fixture from "../Fixture.ts"
 import * as Play from "../Play.ts"
-import type * as Reporter from "../Reporter.ts"
+import * as Reporter from "../Reporter.ts"
 import * as Ast from "./ast.ts"
 import * as Classify from "./classify.ts"
 import type * as Protocol from "./protocol.ts"
@@ -218,9 +217,9 @@ export const isOwnedByOuterScope = (
 export const interruptWithLiveTimeout = Effect.fnUntraced(
   function*(
     fiber: Fiber.Fiber<unknown, unknown>,
-    liveClock: Clock.Clock,
     budgetMs: number
   ): Effect.fn.Return<boolean> {
+    const liveClock = yield* Runtime.getRunnerLiveClock
     const interruptFiber = yield* Effect.forkDetach(Fiber.interrupt(fiber))
     const race = yield* Effect.raceFirst(
       Effect.as(Fiber.join(interruptFiber), true),
@@ -235,7 +234,6 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
   function*(
     scope: Scope.Closeable,
     exit: Exit.Exit<unknown, unknown>,
-    liveClock: Clock.Clock,
     teardownMs: number,
     fixtureId?: string | undefined
   ): Effect.fn.Return<Reporter.TestFailure | undefined> {
@@ -251,6 +249,7 @@ export const closeScopeWithLiveTimeout = Effect.fnUntraced(
       yield* Scope.close(scope, exit)
       return undefined
     }
+    const liveClock = yield* Runtime.getRunnerLiveClock
     const closeFiber = yield* Effect.forkDetach(Effect.exit(Scope.close(scope, exit)))
     const raceResult = yield* Effect.raceFirst(
       Effect.map(Fiber.join(closeFiber), (closeExit) => ({ _tag: "Closed" as const, closeExit })),
@@ -325,7 +324,6 @@ export interface FixtureBuildEnv {
     { readonly fixture: Ast.FixtureInternal; readonly matrixScopeKey: string }
   >
   readonly platformContext: Context.Context<unknown>
-  readonly liveClock: Clock.Clock
   readonly defaultBuildTimeoutMs: number
   readonly defaultTeardownMs: number
   readonly defaultTestTimeoutMs: number
@@ -333,7 +331,6 @@ export interface FixtureBuildEnv {
   readonly nextInlineId: () => number
   readonly overrideIds: WeakMap<Ast.FixtureInternal, number>
   readonly nextOverrideId: () => number
-  readonly emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>
   readonly onAppServer: (server: AppServer.AppServer["Service"]) => Effect.Effect<void>
   readonly remoteGlobal?: RemoteGlobalBridge | undefined
   readonly workerId?: number | undefined
@@ -656,12 +653,11 @@ export const buildFixtureInStores = (
   matrixScopeKey: string,
   stores: TierStoreBundle,
   tierContexts: TierContexts,
-  attemptHooksContext: Context.Context<never>,
   env: FixtureBuildEnv,
   suiteBindingKey?: string | undefined,
   suiteBindingKeys?: ReadonlyMap<Ast.FixtureInternal, string> | undefined,
   activeKeys: ReadonlySet<string> = new Set()
-): Effect.Effect<FixtureContextResult> =>
+): Effect.Effect<FixtureContextResult, never, Reporter.TestReporter> =>
   Effect.suspend(() => {
     const ov = env.overridesById.get(rawFixture.id)
     const fixture = ov !== undefined ? ov.fixture : rawFixture
@@ -701,24 +697,25 @@ export const buildFixtureInStores = (
       }
       const branchMeta = effectiveMatrixKey.length > 0 ? { branch: effectiveMatrixKey } : {}
       const workerMeta = env.workerId !== undefined ? { workerId: env.workerId } : {}
-      return env.emit({
-        _tag: "FixtureFailed",
-        fixtureId: fixture.id,
-        tier: fixture.tier,
-        durationMs: 0,
-        failure,
-        ...branchMeta,
-        ...workerMeta
-      }).pipe(
-        Effect.as(
-          {
-            tierContexts: emptyTierContexts,
-            appServers: [],
-            failure,
-            blocked: isSharedTier
-          } satisfies FixtureContextResult
+      return Effect.flatMap(Reporter.TestReporter, (reporter) =>
+        reporter.onEvent({
+          _tag: "FixtureFailed",
+          fixtureId: fixture.id,
+          tier: fixture.tier,
+          durationMs: 0,
+          failure,
+          ...branchMeta,
+          ...workerMeta
+        })).pipe(
+          Effect.as(
+            {
+              tierContexts: emptyTierContexts,
+              appServers: [],
+              failure,
+              blocked: isSharedTier
+            } satisfies FixtureContextResult
+          )
         )
-      )
     }
 
     const nextActiveKeys = new Set(activeKeys)
@@ -812,7 +809,6 @@ export const buildFixtureInStores = (
               upMatrixKey,
               stores,
               buildTierContexts,
-              attemptHooksContext,
               env,
               undefined,
               suiteBindingKeys,
@@ -833,7 +829,10 @@ export const buildFixtureInStores = (
             }
           }
 
-          const buildStartMs = env.liveClock.currentTimeMillisUnsafe()
+          const reporter = yield* Reporter.TestReporter
+          const liveClock = yield* Runtime.getRunnerLiveClock
+          const attemptHooks = yield* Runtime.RunnerHooksRef
+          const buildStartMs = liveClock.currentTimeMillisUnsafe()
           const { buildTimeoutMs, rawBuildTimeoutMs } = resolveBuildTimeoutMs(
             fixture,
             env.defaultBuildTimeoutMs,
@@ -853,7 +852,9 @@ export const buildFixtureInStores = (
           // Attempt-tier layers receive full per-attempt RunnerHooksRef; wider/test tiers
           // receive an annotation-collecting RunnerHooksRef cached on TierBuildRecord.
           const effectiveServices = fixture.tier === "attempt"
-            ? Context.merge(env.platformContext, Context.merge(attemptHooksContext, ambientForTier))
+            ? attemptHooks !== undefined
+              ? Context.add(Context.merge(env.platformContext, ambientForTier), Runtime.RunnerHooksRef, attemptHooks)
+              : Context.merge(env.platformContext, ambientForTier)
             : Context.add(
               Context.merge(env.platformContext, ambientForTier),
               Runtime.RunnerHooksRef,
@@ -908,7 +909,7 @@ export const buildFixtureInStores = (
             : fixture.globalKind !== undefined
             ? buildGlobalFixtureEffect(fixture.globalKind, store, effectiveServices)
             : Layer.buildWithMemoMap(fixture.layer, makeBuildMemoMap(store), store.scope).pipe(
-              Effect.provideContext(effectiveServices)
+              Effect.updateContext((_: Context.Context<never>) => effectiveServices)
             )
 
           let timedOut = false
@@ -923,16 +924,16 @@ export const buildFixtureInStores = (
                     Effect.raceFirst(
                       Effect.map(Fiber.join(buildFiber), (ex) => ({ _tag: "Done" as const, exit: ex })),
                       Effect.map(
-                        env.liveClock.sleep(Duration.millis(buildTimeoutMs)),
+                        liveClock.sleep(Duration.millis(buildTimeoutMs)),
                         () => ({ _tag: "Timeout" as const })
                       )
                     )
                   ).pipe(
-                    Effect.onInterrupt(() => interruptWithLiveTimeout(buildFiber, env.liveClock, buildTeardownMs))
+                    Effect.onInterrupt(() => interruptWithLiveTimeout(buildFiber, buildTeardownMs))
                   )
                   if (race._tag === "Timeout") {
                     timedOut = true
-                    yield* interruptWithLiveTimeout(buildFiber, env.liveClock, buildTeardownMs)
+                    yield* interruptWithLiveTimeout(buildFiber, buildTeardownMs)
                     return Exit.fail(undefined)
                   }
                   return race.exit
@@ -941,7 +942,7 @@ export const buildFixtureInStores = (
               : Effect.exit(buildEffect)
           )
 
-          const buildDurationMs = Math.max(0, env.liveClock.currentTimeMillisUnsafe() - buildStartMs)
+          const buildDurationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - buildStartMs)
           const branchMeta = effectiveMatrixKey.length > 0 ? { branch: effectiveMatrixKey } : {}
           const workerMeta = env.workerId !== undefined ? { workerId: env.workerId } : {}
 
@@ -953,7 +954,7 @@ export const buildFixtureInStores = (
               tier: fixture.tier,
               message: `Fixture "${fixture.id}" build timed out after ${rawBuildTimeoutMs}ms`
             }
-            yield* env.emit({
+            yield* reporter.onEvent({
               _tag: "FixtureFailed",
               fixtureId: fixture.id,
               tier: fixture.tier,
@@ -983,7 +984,7 @@ export const buildFixtureInStores = (
               tier: fixture.tier,
               message: Cause.pretty(buildExit.cause)
             }
-            yield* env.emit({
+            yield* reporter.onEvent({
               _tag: "FixtureFailed",
               fixtureId: fixture.id,
               tier: fixture.tier,
@@ -1017,7 +1018,7 @@ export const buildFixtureInStores = (
 
           if (isSharedTier && !isRemoteGlobal) {
             const services = fixture.unlabeled === true ? extractProvidedServices(buildExit.value) : []
-            yield* env.emit({
+            yield* reporter.onEvent({
               _tag: "FixtureBuilt",
               fixtureId: fixture.id,
               tier: fixture.tier,

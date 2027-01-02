@@ -8,7 +8,6 @@ import * as Effect from "effect/Effect"
 import * as Base64 from "effect/encoding/Base64"
 import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
-import * as FileSystem from "effect/FileSystem"
 import * as Predicate from "effect/Predicate"
 import * as Pull from "effect/Pull"
 import * as Queue from "effect/Queue"
@@ -19,12 +18,13 @@ import * as Schedule from "effect/Schedule"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import * as Fixture from "../Fixture.ts"
-import type * as Reporter from "../Reporter.ts"
+import * as Reporter from "../Reporter.ts"
 import type * as Ast from "./ast.ts"
 import * as Attempt from "./attempt.ts"
 import * as Classify from "./classify.ts"
 import * as Planner from "./planner.ts"
 import * as Protocol from "./protocol.ts"
+import * as Runtime from "./runtime.ts"
 import * as Scheduler from "./scheduler.ts"
 import * as Stores from "./stores.ts"
 
@@ -55,7 +55,6 @@ const setWorkerExitCode = (code: number): void => {
 /** @internal */
 export interface RunWorkerOptions {
   readonly env?: Protocol.WorkerEnvConfig | undefined
-  readonly transport?: Protocol.WorkerTransport | undefined
 }
 
 /**
@@ -73,20 +72,27 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
   const workerEnv = options?.env ?? Protocol.readWorkerEnv()
   if (workerEnv === undefined) return
 
+  const customTransport = yield* Protocol.WorkerTransportRef
   // Clear worker env vars in real OS worker processes so nested Runner.runCli calls
   // or child kurogo invocations inside tests do not reconnect to this worker's coordinator.
-  if (options?.transport === undefined) {
+  if (customTransport === undefined) {
     Protocol.clearWorkerEnv()
   }
 
-  const basePlatformContext = yield* Effect.context<RPlatform>()
-  const liveClock = yield* Clock.Clock
+  const basePlatformContext = (yield* Effect.context<RPlatform>()).pipe(
+    Context.omit(
+      Reporter.TestReporter,
+      Planner.WorkerSpawnerRef,
+      Protocol.WorkerTransportRef,
+      Planner.PrestartedWorkerPoolRef
+    )
+  )
+  const liveClock = yield* Runtime.getRunnerLiveClock
   const platformContext = Context.add(basePlatformContext, Fixture.WorkerInfo, {
     index: workerEnv.workerIndex,
     count: workerEnv.workerCount
   }) as Context.Context<unknown>
-  const fsOption = Context.getOption(platformContext, FileSystem.FileSystem)
-  const transport = options?.transport ?? Protocol.loadNodeSocketTransport()
+  const transport = customTransport ?? Protocol.loadNodeSocketTransport()
 
   yield* Effect.scoped(
     Effect.gen(function*() {
@@ -96,7 +102,7 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         yield* Console.error(
           `Worker #${workerEnv.workerId} failed to connect to coordinator on port ${workerEnv.port}: ${socketResult.failure.message}`
         ).pipe(Effect.ignore)
-        if (options?.transport === undefined) {
+        if (customTransport === undefined) {
           setWorkerExitCode(1)
         }
         return
@@ -467,7 +473,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         const workerTd = yield* Stores.closeScopeWithLiveTimeout(
           entry.workerStore.scope,
           scopeExit,
-          liveClock,
           entry.workerStore.teardownBudgetMs,
           `${matrixKey}:worker`
         )
@@ -475,7 +480,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         const globalTd = yield* Stores.closeScopeWithLiveTimeout(
           entry.globalStore.scope,
           scopeExit,
-          liveClock,
           entry.globalStore.teardownBudgetMs,
           `${matrixKey}:global`
         )
@@ -493,7 +497,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
         return yield* Stores.closeScopeWithLiveTimeout(
           entry.store.scope,
           scopeExit,
-          liveClock,
           entry.store.teardownBudgetMs,
           entry.fixtureId
         )
@@ -736,6 +739,24 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
           )
         }
 
+      const workerReporter = Reporter.TestReporter.of({
+        onEvent: emitEvent,
+        ...(init.captureArtifacts === true
+          ? {
+            onArtifact: (captured: Reporter.CapturedArtifact) =>
+              sendSafe({
+                _tag: "Artifact",
+                testId: captured.testId,
+                attempt: captured.attempt,
+                artifact: captured.artifact,
+                ...(captured.artifact.path === undefined
+                  ? { dataBase64: Base64.encode(captured.data) }
+                  : {})
+              }).pipe(Effect.asVoid)
+          }
+          : {})
+      })
+
       const runSingleTest = Effect.fnUntraced(
         function*(
           planned: Planner.PlannedTest,
@@ -795,7 +816,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
           const buildEnv: Omit<Stores.FixtureBuildEnv, "onAppServer"> = {
             overridesById: planned.overridesById,
             platformContext,
-            liveClock,
             defaultBuildTimeoutMs,
             defaultTeardownMs,
             defaultTestTimeoutMs: testTimeoutMs,
@@ -803,7 +823,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
             nextInlineId: () => ++inlineCounter,
             overrideIds,
             nextOverrideId: () => ++overrideCounter,
-            emit: emitEvent,
             remoteGlobal,
             workerId: workerEnv.workerId
           }
@@ -893,29 +912,14 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
                           },
                           getOuterScopes: collectOuterScopes,
                           buildEnv,
-                          fsOption,
                           artifactsRoot,
                           cliSeed: init.options.seed,
                           cliReplay: init.options.replay,
                           teardownMs: attemptTeardownMs,
                           onSecondaryTeardownFailure: (td) => {
                             unitTeardownFailures.push(td)
-                          },
-                          ...(init.captureArtifacts === true
-                            ? {
-                              onArtifact: (captured: Reporter.CapturedArtifact) =>
-                                sendSafe({
-                                  _tag: "Artifact",
-                                  testId: captured.testId,
-                                  attempt: captured.attempt,
-                                  artifact: captured.artifact,
-                                  ...(captured.artifact.path === undefined
-                                    ? { dataBase64: Base64.encode(captured.data) }
-                                    : {})
-                                }).pipe(Effect.asVoid)
-                            }
-                            : {})
-                        })
+                          }
+                        }).pipe(Effect.provideService(Reporter.TestReporter, workerReporter))
                         return {
                           outcome: attemptOutcome,
                           attemptDurationMs: Math.max(0, liveClock.currentTimeMillisUnsafe() - attemptStartMs)
@@ -1001,7 +1005,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
                     const testTdFailure = yield* Stores.closeScopeWithLiveTimeout(
                       testStore.scope,
                       testScopeExit,
-                      liveClock,
                       testStore.teardownBudgetMs
                     )
                     if (testTdFailure !== undefined) {
@@ -1179,7 +1182,7 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
             Effect.as(Deferred.await(shutdownDeferred), "Shutdown" as const)
           )
           if (unitRace === "Shutdown") {
-            yield* Stores.interruptWithLiveTimeout(unitFiber, liveClock, unitTeardownBudgetMs)
+            yield* Stores.interruptWithLiveTimeout(unitFiber, unitTeardownBudgetMs)
             break
           }
         }
@@ -1214,7 +1217,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
       const workerTd = yield* Stores.closeScopeWithLiveTimeout(
         workerStore.scope,
         Exit.void,
-        liveClock,
         workerStore.teardownBudgetMs,
         `worker#${workerEnv.workerId}`
       )
@@ -1223,7 +1225,6 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
       const globalTd = yield* Stores.closeScopeWithLiveTimeout(
         globalStore.scope,
         Exit.void,
-        liveClock,
         globalStore.teardownBudgetMs,
         `worker#${workerEnv.workerId}:global`
       )
@@ -1242,5 +1243,5 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
 
       yield* Fiber.interrupt(readerFiber)
     })
-  )
+  ).pipe(Effect.provideService(Runtime.RunnerLiveClock, liveClock))
 })

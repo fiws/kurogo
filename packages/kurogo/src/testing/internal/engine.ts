@@ -4,18 +4,19 @@ import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
-import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Pull from "effect/Pull"
 import * as Schedule from "effect/Schedule"
 import type * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
-import type * as Reporter from "../Reporter.ts"
+import * as Reporter from "../Reporter.ts"
 import type * as Ast from "./ast.ts"
 import * as Attempt from "./attempt.ts"
 import * as Classify from "./classify.ts"
 import * as Planner from "./planner.ts"
+import * as Protocol from "./protocol.ts"
+import * as Runtime from "./runtime.ts"
 import * as Scheduler from "./scheduler.ts"
 import * as Stores from "./stores.ts"
 import * as TerminalReporter from "./terminalReporter.ts"
@@ -40,15 +41,24 @@ const maxTeardownMs = (
 export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   plan: Planner.RunPlanInternal,
   options: Planner.RunOptionsInternal,
-  emit: (event: Reporter.RunnerEvent) => Effect.Effect<void>,
-  onArtifact?: ((artifact: Reporter.CapturedArtifact) => Effect.Effect<void>) | undefined
-): Effect.fn.Return<Reporter.RunReport, never, RPlatform> {
-  const platformContext = yield* Effect.context<RPlatform>()
-  const liveClock = yield* Clock.Clock
-  const fsOption = Context.getOption(platformContext, FileSystem.FileSystem)
+  precomputedPlan?: Planner.PlannedRun | undefined
+): Effect.fn.Return<Reporter.RunReport, never, RPlatform | Reporter.TestReporter> {
+  const reporter = yield* Reporter.TestReporter
+  const emit = (event: Reporter.RunnerEvent): Effect.Effect<void> => reporter.onEvent(event)
+  const platformContext = (yield* Effect.context<RPlatform>()).pipe(
+    Context.omit(
+      Reporter.TestReporter,
+      Planner.WorkerSpawnerRef,
+      Protocol.WorkerTransportRef,
+      Planner.PrestartedWorkerPoolRef
+    )
+  )
+  const liveClock = yield* Runtime.getRunnerLiveClock
   const runStartMs = liveClock.currentTimeMillisUnsafe()
+  const customSpawner = yield* Planner.WorkerSpawnerRef
+  const prestartedWorkers = yield* Planner.PrestartedWorkerPoolRef
 
-  const plannedRun = options._plannedRun ?? Planner.planTests(plan, options)
+  const plannedRun = precomputedPlan ?? Planner.planTests(plan, options)
   const preRunFailures = [...plannedRun.preRunFailures]
   const teardownFailures: Array<Reporter.TestFailure> = []
   const effectiveWorkers = options.workers ?? plan.defaultWorkers
@@ -68,7 +78,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     const hasClockConflictBail = options.bail === true &&
       schedule.skippedOrInvalidTests.some((t) => t.config.skipReason === undefined)
 
-    if (schedule.runnableTests.length > 0 && !hasClockConflictBail && options._workerSpawner === undefined) {
+    if (schedule.runnableTests.length > 0 && !hasClockConflictBail && customSpawner === undefined) {
       if (options.workerEntry === undefined) {
         preRunFailures.push({
           _tag: "PreRunViolation",
@@ -76,11 +86,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
           message:
             `Multi-worker execution (workers=${effectiveWorkers}) requires \`workerEntry\` when called programmatically via Runner.run/Runner.stream. Use \`kurogo test --workers ${effectiveWorkers}\`, \`Runner.runCli(plan)\`, or provide \`workerEntry\` in RunOptions.`
         })
-      } else if (
-        Option.isNone(
-          Context.getOption(platformContext as Context.Context<unknown>, ChildProcessSpawner.ChildProcessSpawner)
-        )
-      ) {
+      } else if (Option.isNone(yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner))) {
         preRunFailures.push({
           _tag: "PreRunViolation",
           phase: "pre-run",
@@ -103,18 +109,16 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         plan,
         options,
         plannedRun,
-        emit,
         indexed,
-        schedule,
-        onArtifact
-      )
+        schedule
+      ).pipe(Effect.provideService(Runtime.RunnerLiveClock, liveClock))
     }
   }
 
   // Dispose any prestarted multi-worker pool immediately when taking the single-worker
   // or pre-run failure path so idle worker processes do not linger during execution.
-  if (options._prestartedWorkers !== undefined) {
-    yield* options._prestartedWorkers.dispose
+  if (prestartedWorkers !== undefined) {
+    yield* prestartedWorkers.dispose
   }
 
   const suiteCounts = TerminalReporter.computeSuiteCounts(tests)
@@ -338,7 +342,9 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
 
   const runSingleTest = Effect.fnUntraced(
-    function*(planned: Planner.PlannedTest): Effect.fn.Return<Reporter.TestResult, typeof BAIL_SIGNAL> {
+    function*(
+      planned: Planner.PlannedTest
+    ): Effect.fn.Return<Reporter.TestResult, typeof BAIL_SIGNAL, Reporter.TestReporter> {
       if (bailed) return yield* Effect.fail(BAIL_SIGNAL)
 
       if (planned.config.skipReason !== undefined) {
@@ -440,15 +446,13 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
       const buildEnv: Omit<Stores.FixtureBuildEnv, "onAppServer"> = {
         overridesById: planned.overridesById,
         platformContext: platformContext as Context.Context<unknown>,
-        liveClock,
         defaultBuildTimeoutMs,
         defaultTeardownMs,
         defaultTestTimeoutMs: testTimeoutMs,
         inlineIds,
         nextInlineId: () => ++inlineCounter,
         overrideIds,
-        nextOverrideId: () => ++overrideCounter,
-        emit
+        nextOverrideId: () => ++overrideCounter
       }
 
       const collectOuterScopes = (): ReadonlyArray<Scope.Scope> => {
@@ -494,7 +498,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         )
         : undefined
 
-      const attemptLoop: Effect.Effect<void, typeof BAIL_SIGNAL> = Effect.gen(function*() {
+      const attemptLoop: Effect.Effect<void, typeof BAIL_SIGNAL, Reporter.TestReporter> = Effect.gen(function*() {
         while (true) {
           if (bailed) {
             if (attemptNumber === 0) return yield* Effect.fail(BAIL_SIGNAL)
@@ -533,15 +537,13 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                     },
                     getOuterScopes: collectOuterScopes,
                     buildEnv,
-                    fsOption,
                     artifactsRoot,
                     cliSeed: options.seed,
                     cliReplay: options.replay,
                     teardownMs: attemptTeardownMs,
                     onSecondaryTeardownFailure: (td) => {
                       teardownFailures.push(td)
-                    },
-                    ...(onArtifact !== undefined ? { onArtifact } : {})
+                    }
                   })
                   return {
                     outcome: attemptOutcome,
@@ -630,7 +632,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                 const suiteTd = yield* Stores.closeScopeWithLiveTimeout(
                   entry.store.scope,
                   sharedScopeExit,
-                  liveClock,
                   entry.store.teardownBudgetMs,
                   item.fixtureId
                 )
@@ -649,7 +650,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                 const matrixWorkerTd = yield* Stores.closeScopeWithLiveTimeout(
                   entry.workerStore.scope,
                   sharedScopeExit,
-                  liveClock,
                   entry.workerStore.teardownBudgetMs,
                   `${item.key}:worker`
                 )
@@ -659,7 +659,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
                 const matrixGlobalTd = yield* Stores.closeScopeWithLiveTimeout(
                   entry.globalStore.scope,
                   sharedScopeExit,
-                  liveClock,
                   entry.globalStore.teardownBudgetMs,
                   `${item.key}:global`
                 )
@@ -684,7 +683,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               const testTdFailure = yield* Stores.closeScopeWithLiveTimeout(
                 testStore.scope,
                 testScopeExit,
-                liveClock,
                 testStore.teardownBudgetMs
               )
               if (testTdFailure !== undefined) {
@@ -757,7 +755,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
     }
   }
 
-  const executeUnit = (unit: Planner.ExecutionUnit): Effect.Effect<void, typeof BAIL_SIGNAL> => {
+  const executeUnit = (unit: Planner.ExecutionUnit): Effect.Effect<void, typeof BAIL_SIGNAL, Reporter.TestReporter> => {
     switch (unit._tag) {
       case "Test":
         return Effect.gen(function*() {
@@ -858,7 +856,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               const td = yield* Stores.closeScopeWithLiveTimeout(
                 entry.store.scope,
                 scopeExit,
-                liveClock,
                 entry.store.teardownBudgetMs,
                 entry.fixtureId
               )
@@ -871,7 +868,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               const workerTd = yield* Stores.closeScopeWithLiveTimeout(
                 entry.workerStore.scope,
                 scopeExit,
-                liveClock,
                 entry.workerStore.teardownBudgetMs,
                 `${item.key}:worker`
               )
@@ -879,7 +875,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
               const globalTd = yield* Stores.closeScopeWithLiveTimeout(
                 entry.globalStore.scope,
                 scopeExit,
-                liveClock,
                 entry.globalStore.teardownBudgetMs,
                 `${item.key}:global`
               )
@@ -891,7 +886,6 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         const workerTd = yield* Stores.closeScopeWithLiveTimeout(
           workerStore.scope,
           scopeExit,
-          liveClock,
           workerStore.teardownBudgetMs,
           "worker"
         )
@@ -900,13 +894,13 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
         const globalTd = yield* Stores.closeScopeWithLiveTimeout(
           globalStore.scope,
           scopeExit,
-          liveClock,
           globalStore.teardownBudgetMs,
           "global"
         )
         if (globalTd !== undefined) teardownFailures.push(globalTd)
       })
-    )
+    ),
+    Effect.provideService(Runtime.RunnerLiveClock, liveClock)
   )
 
   let passed = 0
