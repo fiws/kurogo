@@ -99,7 +99,7 @@ const hashChangeStream = Stream.callback<string>(
   })
 )
 
-export const ReportAppMessage = UiSchema.TaggedEnum({
+const ReportAppMessage = UiSchema.TaggedEnum({
   ChangedStatusFilter: { status: StatusFilter },
   ChangedTagFilter: { tag: Schema.NullOr(Schema.String) },
   OpenedFilterMenu: {},
@@ -207,7 +207,7 @@ const renderStatusBar = <M>(
   )
 }
 
-export const ReportAppNoDeps = Html.component({
+const ReportAppNoDeps = Html.component({
   name: "ReportApp",
   props: Schema.Struct({}),
   model: Schema.Struct({

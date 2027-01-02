@@ -1,0 +1,45 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "treatConfigHintsAsErrors": true,
+  "workspaces": {
+    ".": {
+      "project": [
+        "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
+        "!repos/**"
+      ],
+      "vitest": {
+        "entry": []
+      },
+      "ignoreDependencies": [
+        "@effect/language-service"
+      ]
+    },
+    "packages/kurogo": {
+      "entry": [
+        "browser-scripts/entries/*.ts!",
+        "examples/*.ts",
+        "test/kurogo.config.ts",
+        "typetest/**/*.tst.ts"
+      ],
+      "ignoreDependencies": [
+        "@context-dot-dev/blood-browser",
+        "tinybrowser"
+      ]
+    },
+    "packages/docs-site": {
+      "entry": [
+        "src/entry.server.ts!"
+      ],
+      "ignoreDependencies": [
+        "@fontsource-variable/inter",
+        "@fontsource-variable/jetbrains-mono"
+      ]
+    },
+    "packages/report-ui": {
+      "ignoreDependencies": [
+        "@fontsource-variable/inter",
+        "@fontsource-variable/jetbrains-mono"
+      ]
+    }
+  }
+}

@@ -1,8 +1,8 @@
 import * as Schema from "effect/Schema"
 import * as Query from "effect/ui/Query"
-import { ArtifactContent, FixtureRecord, ReportBundle, ReportMeta } from "kurogo/testing/HtmlReporter"
+import { ArtifactContent, FixtureRecord, ReportBundle } from "kurogo/testing/HtmlReporter"
 
-export { ArtifactContent, FixtureRecord, ReportBundle, ReportMeta }
+export { ArtifactContent, FixtureRecord, ReportBundle }
 
 export const StatusFilter = Schema.Literals([
   "all",

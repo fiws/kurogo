@@ -36,8 +36,7 @@ const assignSeq = (
   return seq
 }
 
-/** @internal */
-export const computeCapacityKey = (
+const computeCapacityKey = (
   fixture: Ast.FixtureInternal,
   overridesById: ReadonlyMap<string, Planner.ScopedOverride>,
   inlineIds: WeakMap<Ast.FixtureInternal, number>,

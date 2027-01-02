@@ -46,14 +46,12 @@ const loadRpcModules = () =>
     ]).then(([RpcClient, RpcServer, RpcSerialization]) => ({ RpcClient, RpcServer, RpcSerialization }))
   )
 
-/** @internal */
-export interface FixtureAnnotationGroup {
+interface FixtureAnnotationGroup {
   readonly key: string
   readonly entries: ReadonlyArray<readonly [string, string]>
 }
 
-/** @internal */
-export interface TierBuildRecord {
+interface TierBuildRecord {
   readonly tierContexts?: TierContexts | undefined
   readonly appServers?: ReadonlyArray<AppServer.AppServer["Service"]> | undefined
   readonly annotations?: ReadonlyArray<FixtureAnnotationGroup> | undefined
@@ -85,8 +83,7 @@ export type TierContexts = ReadonlyArray<{
 /** @internal */
 export const emptyTierContexts: TierContexts = []
 
-/** @internal */
-export const addToTierContexts = (
+const addToTierContexts = (
   contexts: TierContexts,
   tier: Fixture.Tier,
   added: Context.Context<never>,

@@ -120,7 +120,7 @@ const renderLogLines = <M>(h: Html.H<M>, text: string) =>
     )
   )
 
-export const ArtifactViewerNoDeps = Html.component({
+const ArtifactViewerNoDeps = Html.component({
   name: "ArtifactViewer",
   props: Schema.Struct({
     artifacts: Schema.Array(ArtifactEntry)

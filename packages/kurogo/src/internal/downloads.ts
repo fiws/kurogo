@@ -11,8 +11,7 @@ import * as InternalProtos from "./protos.ts"
 
 type DownloadOutcome = InternalDrivers.DownloadOutcome
 
-/** @internal */
-export interface DownloadEntry {
+interface DownloadEntry {
   readonly download: Download.Download
   readonly complete: (filePath: string | undefined) => void
   readonly cancel: () => void

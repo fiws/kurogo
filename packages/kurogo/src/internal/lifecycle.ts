@@ -80,10 +80,8 @@ export const acquireRemote = <A, E>(options: {
  * Default timeout applied to best-effort protocol teardown RPCs so closing a
  * page, context, or browser cannot hang indefinitely when the remote end stops
  * responding.
- *
- * @internal
  */
-export const DEFAULT_CLEANUP_TIMEOUT: Duration.Input = "2 seconds"
+const DEFAULT_CLEANUP_TIMEOUT: Duration.Input = "2 seconds"
 
 /**
  * Runs a best-effort cleanup effect with a bounded timeout and ignores any

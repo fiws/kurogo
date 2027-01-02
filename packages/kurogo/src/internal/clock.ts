@@ -13,9 +13,6 @@ import * as InternalErrors from "./errors.ts"
 import * as BrowserScripts from "./generated/browserScripts.ts"
 
 /** @internal */
-export type { ClockMode }
-
-/** @internal */
 export type TimeInput = DateTime.DateTime.Input
 
 /** @internal */
@@ -24,8 +21,7 @@ export interface ClockOptions {
   readonly mode?: ClockMode | undefined
 }
 
-/** @internal */
-export interface ClockState {
+interface ClockState {
   readonly mode: ClockMode
   readonly currentTimeMillis: number
   readonly pendingTimerCount: number

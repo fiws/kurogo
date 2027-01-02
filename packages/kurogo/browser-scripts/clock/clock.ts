@@ -17,7 +17,7 @@ import {
   type TimerEntry
 } from "./timers.ts"
 
-export interface BrowserClockController {
+interface BrowserClockController {
   readonly generation: number
   readonly getState: () => BrowserClockSnapshot
   readonly sync: (next: BrowserClockConfig) => BrowserClockSnapshot

@@ -28,8 +28,7 @@ export const SpecTypeId = "~kurogo/testing/Spec" as const
 /** @internal */
 export const PlayPresetTypeId = "~kurogo/testing/PlayPreset" as const
 
-/** @internal */
-export const FixtureInternalSymbol = Symbol.for("kurogo/testing/FixtureInternal")
+const FixtureInternalSymbol = Symbol.for("kurogo/testing/FixtureInternal")
 
 const SpecNodeSymbol = Symbol.for("kurogo/testing/SpecNode")
 
@@ -125,8 +124,7 @@ export type TransformKind =
   | { readonly _tag: "DetectLeakedFibers"; readonly enabled: boolean }
   | { readonly _tag: "Priority"; readonly weight: number }
 
-/** @internal */
-export type MatrixEntryInternal =
+type MatrixEntryInternal =
   | { readonly _tag: "Fixture"; readonly fixture: FixtureInternal }
   | { readonly _tag: "Override"; readonly override: FixtureOverrideInternal }
 
@@ -339,8 +337,7 @@ export const mergePlayPresetConfig = (
   }
 }
 
-/** @internal */
-export const FixtureVariance = {
+const FixtureVariance = {
   _Out: (_: unknown) => undefined,
   _E: (_: never) => _,
   _In: (_: never) => _,
