@@ -1,18 +1,19 @@
-import type {
-  ActionPointResult,
-  BoundingBoxReadValue,
-  BrowserPoint,
-  FillActionResult,
-  LocatorOpMap,
-  LocatorOpName,
-  LocatorSpec,
-  LocatorWaitState,
-  SelectOptionCriterion,
-  SelectOptionResult,
-  StrictReadResult,
-  WaitForResult
+import {
+  type ActionPointResult,
+  type BoundingBoxReadValue,
+  type BrowserPoint,
+  type FillActionResult,
+  injectFilePayloadsOnElement,
+  type LocatorOpMap,
+  type LocatorOpName,
+  type LocatorSpec,
+  type LocatorWaitState,
+  type SelectOptionCriterion,
+  type SelectOptionResult,
+  type StrictReadResult,
+  type WaitForResult
 } from "../../src/internal/browserProtocol.ts"
-import { waitUntil } from "../shared/waitUntil.ts"
+import { thenOr, waitUntil } from "../shared/waitUntil.ts"
 import {
   checkHitTarget,
   formatElementPreview,
@@ -28,31 +29,41 @@ import { resolve } from "./resolve.ts"
 const waitForProbe = <T>(
   probe: () => T | Promise<T | undefined> | undefined,
   fallback: () => T
-): T | Promise<T> => {
-  const res = waitUntil(probe)
-  if (
-    res !== null &&
-    (typeof res === "object" || typeof res === "function") &&
-    typeof (res as PromiseLike<T | undefined>).then === "function"
-  ) {
-    return (res as Promise<T | undefined>).then((v) => v !== undefined ? v : fallback())
-  }
-  return res !== undefined ? (res as T) : fallback()
-}
+): T | Promise<T> => thenOr(waitUntil(probe), (v) => v !== undefined ? v : fallback())
+
+type StrictWaitResult =
+  | { readonly status: "ok"; readonly element: Element }
+  | { readonly status: "multiple"; readonly count: number; readonly matches: ReadonlyArray<string> }
+  | { readonly status: "none" }
+
+const strictWait = (spec: LocatorSpec): StrictWaitResult | Promise<StrictWaitResult> =>
+  waitForProbe<StrictWaitResult>(
+    () => {
+      const els = resolve(document, spec)
+      if (els.length === 0) return undefined
+      if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
+      return { status: "ok", element: els[0] }
+    },
+    () => ({ status: "none" })
+  )
 
 const strictRead = <T>(
   spec: LocatorSpec,
   read: (el: Element) => T
 ): StrictReadResult<T> | Promise<StrictReadResult<T>> =>
-  waitForProbe<StrictReadResult<T>>(
-    () => {
-      const els = resolve(document, spec)
-      if (els.length === 0) return undefined
-      if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
-      return { status: "ok", value: read(els[0]) }
-    },
-    () => ({ status: "none" })
-  )
+  thenOr(strictWait(spec), (found) => found.status === "ok" ? { status: "ok", value: read(found.element) } : found)
+
+export const strictEval = <T>(
+  spec: LocatorSpec,
+  fn: (el: Element) => T | Promise<T>
+): StrictReadResult<T> | Promise<StrictReadResult<T>> =>
+  thenOr(strictWait(spec), (found) =>
+    found.status === "ok"
+      ? thenOr(fn(found.element), (value) => ({ status: "ok", value }))
+      : found)
+
+const isElementChecked = (el: Element): boolean =>
+  Boolean((el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true")
 
 const waitForOp = (spec: LocatorSpec, targetState: LocatorWaitState): WaitForResult | Promise<WaitForResult> => {
   let lastCount = targetState === "detached" || targetState === "hidden" ? 1 : 0
@@ -108,7 +119,8 @@ const actionPointOp = (
   force: boolean,
   requireEnabled: boolean,
   pos: BrowserPoint | null,
-  toTop: boolean
+  toTop: boolean,
+  targetChecked?: boolean | undefined
 ): ActionPointResult | Promise<ActionPointResult> => {
   let lastFailure: ActionPointResult = { status: "none" }
   let scrolledEl: Element | null = null
@@ -124,6 +136,9 @@ const actionPointOp = (
     if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
     const el = els[0]
     if (!el.isConnected) return record({ status: "none" })
+    if (targetChecked !== undefined && isElementChecked(el) === targetChecked) {
+      return { status: "already-satisfied" }
+    }
     const fail = (status: "not-visible" | "disabled"): ActionPointResult => ({
       status,
       preview: formatElementPreview(el)
@@ -153,6 +168,9 @@ const actionPointOp = (
           return { status: "multiple", count: curEls.length, matches: formatElementPreviews(curEls) }
         }
         if (curEls[0] !== el) return { status: "none" }
+        if (targetChecked !== undefined && isElementChecked(el) === targetChecked) {
+          return { status: "already-satisfied" }
+        }
         if (measured ? !hasVisibleStyle(el) : !isVisible(el)) return fail("not-visible")
         if (requireEnabled && isDisabled(el)) return fail("disabled")
       }
@@ -184,7 +202,12 @@ const actionPointOp = (
     if (force) return finish(false)
 
     const handleStableResult = (res: ActionPointResult): ActionPointResult | undefined => {
-      if (res.status === "ok" || res.status === "multiple" || res.status === "unstable") {
+      if (
+        res.status === "ok" ||
+        res.status === "already-satisfied" ||
+        res.status === "multiple" ||
+        res.status === "unstable"
+      ) {
         return res
       }
       return record(res)
@@ -351,9 +374,14 @@ export const locatorOps: OpHandlers = {
   selectOption: selectOptionOp,
   isEnabled: (spec) => strictRead(spec, (el) => !isDisabled(el)),
   isDisabled: (spec) => strictRead(spec, (el) => isDisabled(el)),
-  isChecked: (spec) =>
-    strictRead(spec, (el) => Boolean((el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true")),
-  boundingBox: (spec) => strictRead(spec, readBoundingBox),
+  isChecked: (spec) => strictRead(spec, isElementChecked),
+  boundingBox: (spec, scroll) =>
+    strictRead(spec, (el) => {
+      if (scroll === true && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+      }
+      return readBoundingBox(el)
+    }),
   textContent: (spec) => strictRead(spec, (el) => el.textContent),
   innerText: (spec) => strictRead(spec, (el) => (el as HTMLElement).innerText ?? ""),
   innerHTML: (spec) => strictRead(spec, (el) => el.innerHTML),
@@ -377,5 +405,6 @@ export const locatorOps: OpHandlers = {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
       }
       return undefined
-    })
+    }),
+  injectFilePayloads: (spec, payloads) => strictRead(spec, (el) => injectFilePayloadsOnElement(el, payloads))
 }

@@ -10,7 +10,77 @@
 export const STRICT_MODE_ENVELOPE_TAG = "__kurogo_locator_envelope__" as const
 
 /** @internal */
+export const RESOLVE_HANDLE_SENTINEL_KEY = "__kurogo_resolve_handle__" as const
+
+/** @internal */
 export const HELPER_GLOBAL_KEY = "__kurogo_locator_v4" as const
+
+/** @internal */
+export interface SerializedFilePayload {
+  readonly name: string
+  readonly mimeType: string
+  readonly base64: string
+}
+
+/** @internal */
+export type InjectFilePayloadsResult =
+  | { readonly status: "ok" }
+  | { readonly status: "not-file-input" }
+  | { readonly status: "not-multiple" }
+  | { readonly status: "unsupported"; readonly description: string }
+
+/**
+ * Self-contained browser-side function that validates and injects serialized
+ * file payloads into `<input type="file">` using the element's own realm.
+ *
+ * Must remain self-contained (no external helper references) because
+ * `files.ts` serializes it via `Function.prototype.toString` for standalone
+ * `FileChooser.setFiles` calls as well as bundling it into locator scripts.
+ *
+ * @internal
+ */
+export const injectFilePayloadsOnElement = function(
+  el: Element,
+  payloads: ReadonlyArray<SerializedFilePayload>
+): InjectFilePayloadsResult {
+  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
+  const HTMLInput = win.HTMLInputElement || (globalThis as any).HTMLInputElement
+  if (
+    typeof HTMLInput !== "function" ||
+    !(el instanceof HTMLInput) ||
+    String((el as HTMLInputElement).type || "").toLowerCase() !== "file"
+  ) {
+    return { status: "not-file-input" }
+  }
+  if (payloads.length > 1 && !(el as HTMLInputElement).multiple) {
+    return { status: "not-multiple" }
+  }
+  const DataTransferCtor = win.DataTransfer || (globalThis as any).DataTransfer
+  const FileCtor = win.File || (globalThis as any).File
+  const EventCtor = win.Event || (globalThis as any).Event
+  const Uint8ArrayCtor = win.Uint8Array || (globalThis as any).Uint8Array
+  if (typeof DataTransferCtor !== "function" || typeof FileCtor !== "function") {
+    return {
+      status: "unsupported",
+      description: "DataTransfer or File constructor is unavailable in this browsing context"
+    }
+  }
+  const dt = new DataTransferCtor()
+  const decode = typeof win.atob === "function" ? win.atob.bind(win) : globalThis.atob
+  for (let i = 0; i < payloads.length; i++) {
+    const item = payloads[i]
+    const bin = decode(item.base64)
+    const bytes = new Uint8ArrayCtor(bin.length)
+    for (let j = 0; j < bin.length; j++) {
+      bytes[j] = bin.charCodeAt(j)
+    }
+    dt.items.add(new FileCtor([bytes], item.name, { type: item.mimeType || "" }))
+  }
+  ;(el as HTMLInputElement).files = dt.files
+  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
+  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
+  return { status: "ok" }
+}
 
 /** @internal */
 export interface SerializedTextMatcher {
@@ -97,7 +167,15 @@ export interface WaitForResult {
 
 /** @internal */
 export interface ActionPointResult {
-  readonly status: "none" | "multiple" | "not-visible" | "disabled" | "obscured" | "unstable" | "ok"
+  readonly status:
+    | "none"
+    | "multiple"
+    | "not-visible"
+    | "disabled"
+    | "obscured"
+    | "unstable"
+    | "already-satisfied"
+    | "ok"
   readonly count?: number | undefined
   readonly matches?: ReadonlyArray<string> | undefined
   readonly preview?: string | undefined
@@ -165,7 +243,13 @@ export interface LocatorOpMap {
     readonly result: WaitForResult
   }
   readonly actionPoint: {
-    readonly args: readonly [force: boolean, requireEnabled: boolean, pos: BrowserPoint | null, toTop: boolean]
+    readonly args: readonly [
+      force: boolean,
+      requireEnabled: boolean,
+      pos: BrowserPoint | null,
+      toTop: boolean,
+      targetChecked?: boolean | undefined
+    ]
     readonly result: ActionPointResult
   }
   readonly fill: {
@@ -189,7 +273,7 @@ export interface LocatorOpMap {
     readonly result: StrictReadResult<boolean>
   }
   readonly boundingBox: {
-    readonly args: readonly []
+    readonly args: readonly [scroll?: true]
     readonly result: StrictReadResult<BoundingBoxReadValue | null>
   }
   readonly textContent: {
@@ -223,6 +307,10 @@ export interface LocatorOpMap {
   readonly scrollIntoView: {
     readonly args: readonly []
     readonly result: StrictReadResult<undefined>
+  }
+  readonly injectFilePayloads: {
+    readonly args: readonly [payloads: ReadonlyArray<SerializedFilePayload>]
+    readonly result: StrictReadResult<InjectFilePayloadsResult>
   }
 }
 

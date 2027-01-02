@@ -2,27 +2,16 @@ import * as Effect from "effect/Effect"
 import * as Base64 from "effect/encoding/Base64"
 import * as BrowserError from "../BrowserError.ts"
 import type * as Locator from "../Locator.ts"
+import { injectFilePayloadsOnElement, type SerializedFilePayload } from "./browserProtocol.ts"
 import * as InternalErrors from "./errors.ts"
 import * as InternalJs from "./js.ts"
 
-/** @internal */
-export interface SerializedFilePayload {
-  readonly name: string
-  readonly mimeType: string
-  readonly base64: string
-}
+export type { SerializedFilePayload }
 
 /** @internal */
 export type NormalizedFileInput =
   | { readonly _tag: "Paths"; readonly paths: ReadonlyArray<string> }
   | { readonly _tag: "Payloads"; readonly payloads: ReadonlyArray<Locator.FilePayload> }
-
-/** @internal */
-export type InjectFilePayloadsResult =
-  | { readonly status: "ok" }
-  | { readonly status: "not-file-input" }
-  | { readonly status: "not-multiple" }
-  | { readonly status: "unsupported"; readonly description: string }
 
 /** @internal */
 export const isFilePayload = (u: unknown): u is Locator.FilePayload =>
@@ -126,85 +115,6 @@ export const serializeFilePayloads = (
     mimeType: payload.mimeType ?? "",
     base64: Base64.encode(payload.buffer)
   }))
-
-/**
- * Browser-side function for `ElementHandle.evaluate(fn, [fileCount])` that
- * validates the resolved element is an `<input type="file">` (and supports
- * `multiple` when `fileCount > 1`) in the element's own realm.
- *
- * @internal
- */
-export const validateFileInputElement = function(
-  el: Element,
-  fileCount: number
-): InjectFilePayloadsResult {
-  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
-  const HTMLInput = win.HTMLInputElement || (globalThis as any).HTMLInputElement
-  if (
-    typeof HTMLInput !== "function" ||
-    !(el instanceof HTMLInput) ||
-    String((el as HTMLInputElement).type || "").toLowerCase() !== "file"
-  ) {
-    return { status: "not-file-input" }
-  }
-  if (fileCount > 1 && !(el as HTMLInputElement).multiple) {
-    return { status: "not-multiple" }
-  }
-  return { status: "ok" }
-}
-
-/**
- * Browser-side function for `ElementHandle.evaluate(fn, [serialized])` where
- * the resolved element is passed as the first argument.
- *
- * Uses `el.ownerDocument?.defaultView ?? globalThis` so `instanceof`,
- * `DataTransfer`, `File`, and `Event` stay in the element's own realm even
- * across same-origin iframes.
- *
- * @internal
- */
-export const injectFilePayloadsOnElement = function(
-  el: Element,
-  payloads: ReadonlyArray<SerializedFilePayload>
-): InjectFilePayloadsResult {
-  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
-  const HTMLInput = win.HTMLInputElement || (globalThis as any).HTMLInputElement
-  if (
-    typeof HTMLInput !== "function" ||
-    !(el instanceof HTMLInput) ||
-    String((el as HTMLInputElement).type || "").toLowerCase() !== "file"
-  ) {
-    return { status: "not-file-input" }
-  }
-  if (payloads.length > 1 && !(el as HTMLInputElement).multiple) {
-    return { status: "not-multiple" }
-  }
-  const DataTransferCtor = win.DataTransfer || (globalThis as any).DataTransfer
-  const FileCtor = win.File || (globalThis as any).File
-  const EventCtor = win.Event || (globalThis as any).Event
-  const Uint8ArrayCtor = win.Uint8Array || (globalThis as any).Uint8Array
-  if (typeof DataTransferCtor !== "function" || typeof FileCtor !== "function") {
-    return {
-      status: "unsupported",
-      description: "DataTransfer or File constructor is unavailable in this browsing context"
-    }
-  }
-  const dt = new DataTransferCtor()
-  const decode = typeof win.atob === "function" ? win.atob.bind(win) : globalThis.atob
-  for (let i = 0; i < payloads.length; i++) {
-    const item = payloads[i]
-    const bin = decode(item.base64)
-    const bytes = new Uint8ArrayCtor(bin.length)
-    for (let j = 0; j < bin.length; j++) {
-      bytes[j] = bin.charCodeAt(j)
-    }
-    dt.items.add(new FileCtor([bytes], item.name, { type: item.mimeType || "" }))
-  }
-  ;(el as HTMLInputElement).files = dt.files
-  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
-  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
-  return { status: "ok" }
-}
 
 /**
  * Browser-side function declaration for `Runtime.callFunctionOn` (CDP) and
