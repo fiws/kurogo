@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, pipe, Schedule, Schema } from "effect"
+import { Context, Duration, Effect, Layer, pipe, Schedule, Schema } from "effect"
 import type * as HttpServer from "effect/http/HttpServer"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import { Rpc, type RpcClient, type RpcClientError, RpcGroup, RpcMiddleware } from "effect/rpc"
@@ -440,6 +440,23 @@ describe("kurogo/testing compile-time guarantees", () => {
 
     const unprovidedPlan = Runner.plan({ specs: [needsPool] })
     expect(unprovidedPlan).type.toBe<Runner.RunPlan<BrowserPool.BrowserPool>>()
+
+    const planWithBuildTimeout = Runner.plan({
+      specs: needsPool.pipe(Spec.provide(poolFixture)),
+      defaultBuildTimeout: "45 seconds"
+    })
+    expect(planWithBuildTimeout).type.toBe<Runner.RunPlan<never>>()
+
+    const planWithInfiniteBuildTimeout = Runner.plan({
+      specs: needsPool.pipe(Spec.provide(poolFixture)),
+      defaultBuildTimeout: Duration.infinity
+    })
+    expect(planWithInfiniteBuildTimeout).type.toBe<Runner.RunPlan<never>>()
+
+    expect(Runner.plan).type.not.toBeCallableWith({
+      specs: [needsPool],
+      defaultBuildTimeout: true
+    })
 
     // Spec.override introducing FsDep propagates into Spec and RunPlan<FsDep>
     const fsOverride = Fixture.override(dbWorkerFixture, dbLayerNeedingFs)

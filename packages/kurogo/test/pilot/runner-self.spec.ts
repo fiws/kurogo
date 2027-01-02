@@ -1,5 +1,19 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
-import { Cause, Console, Context, Deferred, Effect, Exit, Fiber, Layer, Ref, Schedule, Schema, Stream } from "effect"
+import {
+  Cause,
+  Console,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Ref,
+  Schedule,
+  Schema,
+  Stream
+} from "effect"
 import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import { Rpc, type RpcClient, type RpcClientError, RpcGroup } from "effect/rpc"
@@ -1240,6 +1254,106 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           Assert.strictEquals(testFail.tier, "test")
           Assert.includes(testFail.message, "timed out after 60ms")
         }
+      })),
+
+    Spec.test("applies plan defaultBuildTimeout to shared tiers while preserving explicit overrides, Duration.infinity opt-out, and per-test fallback", () =>
+      Effect.gen(function*() {
+        const hungProvideShared = Spec.suite("hung-provideShared", [
+          Spec.test("t1", () => Effect.void),
+          Spec.test("t2", () => Effect.void)
+        ]).pipe(Spec.provideShared(Layer.effectDiscard(Effect.never)), Spec.sequential)
+
+        const hungBeforeAll = Spec.suite("hung-beforeAll", [
+          Spec.test("t1", () => Effect.void)
+        ]).pipe(Spec.beforeAll(Effect.never))
+
+        const hungSuite = Spec.test("hung-suite", () => Effect.void).pipe(
+          Spec.provide(Fixture.suite("test/hung-default-suite", Layer.effectDiscard(Effect.never)))
+        )
+
+        const hungWorker = Spec.test("hung-worker", () => Effect.void).pipe(
+          Spec.provide(Fixture.worker("test/hung-default-worker", Layer.effectDiscard(Effect.never)))
+        )
+
+        const hungGlobal = Spec.test("hung-global", () => Effect.void).pipe(
+          Spec.provide(Fixture.globalSetup("test/hung-default-global", Effect.never))
+        )
+
+        const timeoutReport = yield* Runner.run(
+          Runner.plan({
+            specs: [hungProvideShared, hungBeforeAll, hungSuite, hungWorker, hungGlobal],
+            defaultBuildTimeout: "60 millis"
+          })
+        ).pipe(Effect.provide(Reporter.silent))
+
+        Assert.strictEquals(timeoutReport.blocked, 6)
+        Assert.strictEquals(timeoutReport.failed, 0)
+
+        const [shared1, shared2, beforeAllRes, suiteRes, workerRes, globalRes] = timeoutReport.results
+        Assert.strictEquals(shared1?.failure?._tag, "FixtureBuildFailure")
+        if (shared1?.failure?._tag === "FixtureBuildFailure") {
+          Assert.strictEquals(shared1.failure.tier, "suite")
+          Assert.includes(shared1.failure.message, "timed out after 60ms")
+        }
+        Assert.strictEquals(shared2?.failure?._tag, "BlockedByFixture")
+
+        for (
+          const [res, expectedTier] of [
+            [beforeAllRes, "suite"],
+            [suiteRes, "suite"],
+            [workerRes, "worker"],
+            [globalRes, "global"]
+          ] as const
+        ) {
+          Assert.strictEquals(res?.failure?._tag, "FixtureBuildFailure")
+          if (res?.failure?._tag === "FixtureBuildFailure") {
+            Assert.strictEquals(res.failure.tier, expectedTier)
+            Assert.includes(res.failure.message, "timed out after 60ms")
+          }
+        }
+
+        // Explicit buildTimeout, Duration.infinity opt-out, and attempt/test tier fallback to test timeout
+        const overrideSpecs = [
+          Spec.test("explicit buildTimeout overrides defaultBuildTimeout", () => Effect.void).pipe(
+            Spec.provideShared(Layer.effectDiscard(Effect.sleep("90 millis")), { buildTimeout: "500 millis" })
+          ),
+          Spec.test("Duration.infinity disables defaultBuildTimeout per fixture", () => Effect.void).pipe(
+            Spec.provideShared(Layer.effectDiscard(Effect.sleep("90 millis")), { buildTimeout: Duration.infinity })
+          ),
+          Spec.test("attempt-tier provideEach falls back to test timeout, not defaultBuildTimeout", () => Effect.void)
+            .pipe(
+              Spec.provideEach(Layer.effectDiscard(Effect.sleep("90 millis"))),
+              Spec.timeout("500 millis")
+            ),
+          Spec.test("test-tier fixture falls back to test timeout, not defaultBuildTimeout", () => Effect.void).pipe(
+            Spec.provide(Fixture.test("test/slow-test-tier", Layer.effectDiscard(Effect.sleep("90 millis")))),
+            Spec.timeout("500 millis")
+          )
+        ]
+
+        const overrideReport = yield* Runner.run(
+          Runner.plan({
+            specs: overrideSpecs,
+            defaultBuildTimeout: "40 millis"
+          })
+        ).pipe(Effect.provide(Reporter.silent))
+        Assert.strictEquals(overrideReport.passed, 4)
+        Assert.strictEquals(overrideReport.failed, 0)
+        Assert.strictEquals(overrideReport.blocked, 0)
+
+        // Plan-level defaultBuildTimeout: Duration.infinity disables shared build timeouts
+        const unboundedReport = yield* Runner.run(
+          Runner.plan({
+            specs: [
+              Spec.test("unbounded shared setup", () => Effect.void).pipe(
+                Spec.provideShared(Layer.effectDiscard(Effect.sleep("90 millis")))
+              )
+            ],
+            defaultBuildTimeout: Duration.infinity
+          })
+        ).pipe(Effect.provide(Reporter.silent))
+        Assert.strictEquals(unboundedReport.passed, 1)
+        Assert.strictEquals(unboundedReport.failed, 0)
       })),
 
     Spec.test("excludes concurrency queue wait from test durationMs", () =>

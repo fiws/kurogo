@@ -551,7 +551,8 @@ export const launch: (
     defaultTimeout: options?.defaultTimeout,
     downloadsPath: options?.downloadsPath,
     tempDownloadsRoot,
-    fs
+    fs,
+    cleanup: launched.cleanup
   }).pipe(
     Effect.provideService(CdpClient.CdpClient, launched.cdp),
     InternalCdpBrowser.enrichEarlyCdpExit(launched, "BloodBrowser")

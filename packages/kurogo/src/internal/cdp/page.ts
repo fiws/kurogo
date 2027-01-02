@@ -173,12 +173,14 @@ export const makePage = Effect.fnUntraced(function*(options: {
   readonly initialInterceptors?: ReadonlyArray<InternalIntercept.InterceptorEntry> | undefined
   readonly initialInitScripts?: ReadonlyArray<InternalInitScripts.ContextInitScript> | undefined
   readonly defaultTimeout?: Duration.Duration | undefined
+  readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
   readonly getClosedTarget?: (() => "browser" | "context" | undefined) | undefined
   readonly closeTarget?: Effect.Effect<void> | undefined
   readonly onDocumentLoaded?: ((url: string) => Effect.Effect<void>) | undefined
   readonly onClose?: (() => void) | undefined
 }): Effect.fn.Return<PageHandle, BrowserError.BrowserError, Scope.Scope> {
   const { rootCdp, targetId, context, contextOptions, defaultTimeout } = options
+  const cleanup = options.cleanup ?? InternalLifecycle.makeCleanupRunner()
   const pageScope = yield* Scope.Scope
   let closed = false
 
@@ -246,7 +248,8 @@ export const makePage = Effect.fnUntraced(function*(options: {
   const cdpIntercept = CdpIntercept.makeCdpInterceptDriver(cdp, {
     getOopifSessions: () => Array.from(oopifSessions.values()),
     isClosed: isPageClosed,
-    ensureOpen
+    ensureOpen,
+    cleanup
   })
 
   const enableFileChooserInterception: Effect.Effect<void, BrowserError.BrowserError> = Effect.gen(function*() {
@@ -263,11 +266,11 @@ export const makePage = Effect.fnUntraced(function*(options: {
 
   const disableFileChooserInterception: Effect.Effect<void> = Effect.suspend(() => {
     const tasks: Array<Effect.Effect<void>> = [
-      InternalLifecycle.bestEffortCleanup(cdp.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }))
+      cleanup.runSecondary(cdp.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }))
     ]
     for (const session of oopifSessions.values()) {
       tasks.push(
-        InternalLifecycle.bestEffortCleanup(session.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }))
+        cleanup.runSecondary(session.send(CdpPage.setInterceptFileChooserDialog, { enabled: false }))
       )
     }
     return tasks.length === 1 ? tasks[0] : Effect.all(tasks, { concurrency: "unbounded", discard: true })
@@ -392,7 +395,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     return closeEventScopes.pipe(
       Effect.andThen(closeOopifScopes),
       Effect.andThen(
-        options.closeTarget ?? InternalLifecycle.bestEffortCleanup(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
+        options.closeTarget ?? cleanup.run(rootCdp.send(Cdp.Target.closeTarget, { targetId }))
       )
     )
   })
@@ -453,7 +456,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
             ? Effect.sync(() => {
               targetIds.set(frameId, { session, identifier: res.identifier })
             })
-            : InternalLifecycle.bestEffortCleanup(
+            : cleanup.runSecondary(
               session.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier: res.identifier })
             )
         ),
@@ -492,12 +495,12 @@ export const makePage = Effect.fnUntraced(function*(options: {
       const record = activeCdpInitScripts.get(identifier)
       activeCdpInitScripts.delete(identifier)
       const tasks: Array<Effect.Effect<void>> = [
-        InternalLifecycle.bestEffortCleanup(cdp.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier }))
+        cleanup.runSecondary(cdp.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier }))
       ]
       if (record !== undefined) {
         for (const entry of record.oopifIds.values()) {
           tasks.push(
-            InternalLifecycle.bestEffortCleanup(
+            cleanup.runSecondary(
               entry.session.send(CdpPage.removeScriptToEvaluateOnNewDocument, { identifier: entry.identifier })
             )
           )

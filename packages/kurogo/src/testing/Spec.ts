@@ -84,9 +84,9 @@ export interface ProvideLayerOptions<CH extends Fixture.ClockMode = "any"> {
   readonly clock?: CH | undefined
   /** Scheduler concurrency permits acquired before an attempt's timeout starts. */
   readonly capacity?: Fixture.ResourceCapacity | undefined
-  /** Maximum live-clock duration allowed to run setup. */
+  /** Maximum live-clock duration allowed to run setup. `provideShared` and `beforeAll` default to `Runner.plan`'s `defaultBuildTimeout` (`"30 seconds"`); `provideEach` and `beforeEach` fall back to the test's `timeout`. Pass `Duration.infinity` to disable. */
   readonly buildTimeout?: Duration.Input | undefined
-  /** Maximum live-clock grace period allowed for Scope teardown finalizers. */
+  /** Maximum live-clock grace period allowed for Scope teardown finalizers. Defaults to `Runner.plan`'s `defaultTeardownTimeout` (`"15 seconds"`). */
   readonly teardownTimeout?: Duration.Input | undefined
 }
 
@@ -621,7 +621,10 @@ const wrapInlineLayer = (
       ...(options?.buildTimeout !== undefined ? { buildTimeout: options.buildTimeout } : {}),
       ...(options?.teardownTimeout !== undefined ? { teardownTimeout: options.teardownTimeout } : {})
     },
-    { explicitId: false }
+    {
+      explicitId: false,
+      ...(options?.label === undefined ? { unlabeled: true } : {})
+    }
   )
   return Ast.makeSpecObject(self.name, {
     _tag: "Provide",

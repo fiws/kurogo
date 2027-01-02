@@ -52,12 +52,14 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
   readonly downloadsPath?: string | undefined
   readonly tempDownloadsRoot?: string | undefined
   readonly fs?: FileSystem.FileSystem | undefined
+  readonly cleanup?: InternalLifecycle.CleanupRunner | undefined
 }): Effect.fn.Return<Browser.Browser, BrowserError.BrowserError, Scope.Scope | CdpClient.CdpClient> {
   const cdp = yield* CdpClient.CdpClient
   const browserScope = yield* Scope.Scope
   const defaultTimeout = options?.defaultTimeout !== undefined
     ? Duration.fromInputUnsafe(options.defaultTimeout)
     : undefined
+  const cleanup = options?.cleanup ?? InternalLifecycle.makeCleanupRunner()
 
   const activeContexts = new Map<string | undefined, CdpContext.ContextHandle>()
   const downloadTracker = InternalDownloads.makeDownloadTracker()
@@ -147,6 +149,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
     defaultTimeout,
     downloadDir: defaultDownloadDir,
     scope: browserScope,
+    cleanup,
     isBrowserClosed: () => closed,
     isTargetDestroyed: (targetId) => destroyedTargets.has(targetId),
     onClose: () => {
@@ -211,8 +214,9 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             release: ({ browserContextId }) =>
               handle !== undefined
                 ? handle.close.pipe(Effect.ignore)
-                : InternalLifecycle.bestEffortCleanup(cdp.send(Target.disposeBrowserContext, { browserContextId }))
+                : cleanup.run(cdp.send(Target.disposeBrowserContext, { browserContextId }))
           })
+          cleanup.reset()
 
           if (acceptDownloads === false) {
             yield* cdp.send(CdpBrowser.setDownloadBehavior, {
@@ -238,6 +242,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
             defaultTimeout,
             downloadDir: contextDownloadDir,
             scope: ctxScope,
+            cleanup,
             isBrowserClosed: () => closed,
             isTargetDestroyed: (targetId) => destroyedTargets.has(targetId),
             onClose: () => {
@@ -635,6 +640,7 @@ export const connectCdp = (
 /** @internal */
 export interface LaunchedCdpPipeProcess {
   readonly cdp: CdpClient.CdpClient
+  readonly cleanup: InternalLifecycle.CleanupRunner
   readonly executablePath: string
   readonly handle: ChildProcessSpawner.ChildProcessHandle
   readonly stderrFiber: Fiber.Fiber<void, never>
@@ -717,6 +723,7 @@ export const launchCdpPipeProcess: (options: {
   const cdp = yield* CdpClient.make({ timeout: options.cdpTimeout }).pipe(
     Effect.provideService(CdpTransport.CdpTransport, transport)
   )
+  const cleanup = InternalLifecycle.makeCleanupRunner(InternalLifecycle.resolveCleanupTimeout(resolvedForceKill))
 
   // Send Browser.close before tearing down the pipe/child process so Chromium
   // exits cleanly in ~15ms (especially after downloads, where headless Chrome
@@ -726,6 +733,7 @@ export const launchCdpPipeProcess: (options: {
     : Math.min(250, Math.max(0, Duration.toMillis(Duration.fromInputUnsafe(resolvedForceKill))))
   yield* Effect.addFinalizer(() =>
     Effect.gen(function*() {
+      if (cleanup.isTimedOut()) return
       const running = yield* handle.isRunning.pipe(Effect.catch(() => Effect.succeed(false)))
       if (!running) return
       if (closeGraceMs === 0) {
@@ -744,6 +752,7 @@ export const launchCdpPipeProcess: (options: {
 
   return {
     cdp,
+    cleanup,
     executablePath: options.executablePath,
     handle,
     stderrFiber,

@@ -532,6 +532,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
   const serializedOptions = Protocol.serializeRunOptions(options)
 
   // Compute coordinator global & multi-tier worker teardown budgets
+  const defaultBuildTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultBuildTimeout))
   const defaultTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultTeardownTimeout))
   const rootGlobalFixtures: Array<Ast.FixtureInternal> = []
   const matrixGlobalTeardownByKey = new Map<string, number>()
@@ -1007,12 +1008,10 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
 
             const fixtureScope = Scope.forkUnsafe(store.scope, "sequential")
             const buildStartMs = liveClock.currentTimeMillisUnsafe()
-            const rawBuildTimeoutMs = fixture.buildTimeout !== undefined
-              ? Duration.toMillis(Duration.fromInputUnsafe(fixture.buildTimeout))
-              : undefined
-            const buildTimeoutMs = rawBuildTimeoutMs !== undefined
-              ? rawBuildTimeoutMs + (fixture.buildTimeoutGraceMs ?? 0)
-              : undefined
+            const { buildTimeoutMs, rawBuildTimeoutMs } = Stores.resolveBuildTimeoutMs(
+              fixture,
+              defaultBuildTimeoutMs
+            )
             const buildTeardownMs = fixture.teardownTimeout !== undefined
               ? Duration.toMillis(Duration.fromInputUnsafe(fixture.teardownTimeout))
               : store.teardownBudgetMs

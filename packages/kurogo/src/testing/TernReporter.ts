@@ -6,11 +6,15 @@
  * raw-mode stdin handling, works over SSH, and remains in Tern's scrollback
  * after the test run finishes.
  *
- * Built to Tern's native design language (`font: "sans"`): a full-width header
- * row with orbiting activity indicator and elapsed timer, a 4-tile headline
- * `stats` strip, a stacked `meter` bar (with hatched flaky segments), a live
- * shimmering active-test strip driven by `TestStarted`, suite-grouped
- * collapsible `section`s with inline progress rings and right-aligned tabular
+ * Built to Tern's native design language (`font: "sans"`): a measure-capped
+ * layout with a crisp header row (accent mark, run metadata, status badge,
+ * orbiting activity indicator, and elapsed timer), a balanced 4-tile headline
+ * `stats` strip, a slim stacked `meter` bar (with hatched flaky segments), a
+ * live shimmering active-test strip driven by `TestStarted`, a separated
+ * fixtures disclosure group, a column-aligned suite table of collapsible
+ * `section`s with status icons, clickable spec file links, compact glass
+ * `hovercard`s with clickable `file:line` source links, pass ratios, and
+ * slow-aware right-aligned tabular
  * durations, and tailored failure `card`s featuring clickable source links,
  * native word-highlighted `diff`s, folded `stacktrace`s, `trace` step rails,
  * and clickable `attachment` artifact chips.
@@ -19,6 +23,7 @@
  * @stability experimental
  * @since 0.4.0
  */
+import * as Clock from "effect/Clock"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
 import * as Ref from "effect/Ref"
@@ -124,6 +129,13 @@ interface TspSpan {
   readonly fx?: "shimmer" | "pulse" | "none" | undefined
 }
 
+type TspSpans = string | ReadonlyArray<TspSpan | string>
+
+interface TspKvItem {
+  readonly k: TspSpans
+  readonly v: TspSpans
+}
+
 type TspTone =
   | "neutral"
   | "accent"
@@ -134,6 +146,12 @@ type TspTone =
   | "pending"
   | "muted"
   | "user"
+
+interface TspHoverNode {
+  readonly k: string
+  readonly p?: Readonly<Record<string, unknown>> | undefined
+  readonly c?: ReadonlyArray<TspHoverNode> | undefined
+}
 
 interface TspNode {
   readonly id: string
@@ -248,18 +266,36 @@ export const encodeStylesheet = (
 ): ReadonlyArray<string> => encodeMessage("s", JSON.stringify({ sf, name, css }), options)
 
 const DEFAULT_SURFACE_CSS = [
-  ".kurogo-root { display: flex; flex-direction: column; gap: 12px; padding: 14px 18px 16px; box-sizing: border-box; }",
-  "[data-role='kurogo.hdr'] { padding-bottom: 10px; box-shadow: inset 0 -1px 0 var(--l1); }",
-  "[data-role='kurogo.bar'] { margin-top: -2px; }",
+  ".kurogo-root { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 14px; max-width: 1000px; width: 100%; box-sizing: border-box; }",
+  "[data-role='kurogo.hdr'] { padding-bottom: 10px; box-shadow: inset 0 -1px 0 var(--l2); }",
+  "[data-role='kurogo.bar'] { margin-top: -2px; padding-bottom: 2px; }",
   "[data-role='kurogo.live'] { padding: 6px 10px; border-radius: var(--r-ctl); background: var(--sf-shade); box-shadow: inset 0 0 0 1px var(--l1); }",
-  ".kurogo-root .sf-section { margin-left: -4px; }",
+  "[data-role='kurogo.fixtures'] { padding-bottom: 8px; box-shadow: inset 0 -1px 0 var(--l2); }",
+  "[data-role='kurogo.thead'] { padding: 2px 8px 6px 22px; font-size: 11.5px; font-weight: 500; color: var(--t3); box-shadow: inset 0 -1px 0 var(--l2); }",
+  ".kurogo-root .sf-section { margin-left: 0; }",
+  "[data-role='kurogo.suite'] { box-shadow: inset 0 -1px 0 var(--l1); padding: 2px 0; }",
+  "[data-role='kurogo.suite']:last-child { box-shadow: none; }",
+  "[data-role='kurogo.suite'][data-tone='error'] { box-shadow: inset 2px 0 0 var(--bad), inset 0 -1px 0 var(--l1); padding-left: 6px; background: rgb(from var(--bad) r g b / 4%); }",
+  "[data-role='kurogo.suite'][data-tone='error']:last-child { box-shadow: inset 2px 0 0 var(--bad); }",
+  "[data-role='kurogo.suite'][data-tone='warning'] { box-shadow: inset 2px 0 0 var(--warn), inset 0 -1px 0 var(--l1); padding-left: 6px; }",
+  "[data-role='kurogo.suite'][data-tone='warning']:last-child { box-shadow: inset 2px 0 0 var(--warn); }",
+  ".kurogo-root .sf-section-head { padding-top: 3px; padding-bottom: 3px; padding-right: 8px; border-radius: var(--r-chip); }",
   ".kurogo-root .sf-section-head > .sf-head { flex: 1; min-width: 0; }",
-  "[data-role='kurogo.row'] { padding: 3px 4px; min-height: calc(var(--sf-lh) + 4px); box-shadow: inset 0 -1px 0 var(--l1); }",
-  "[data-role='kurogo.row']:last-child { box-shadow: none; }",
-  "[data-role='kurogo.row'][data-tone='warning'] { padding-left: 8px; box-shadow: inset 2px 0 0 var(--warn), inset 0 -1px 0 var(--l1); }",
-  "[data-role='kurogo.row'][data-tone='warning']:last-child { box-shadow: inset 2px 0 0 var(--warn); }",
-  "[data-role='kurogo.dur'] { min-width: 7ch; text-align: right; flex-shrink: 0; }",
-  "[data-role='kurogo.foot'] { padding-top: 6px; box-shadow: inset 0 1px 0 var(--l1); }"
+  ".kurogo-root .sf-section-body { gap: 2px; padding-top: 3px; padding-bottom: 6px; }",
+  ".kurogo-root .sf-section-body > .sf-card { margin: 4px 0; }",
+  "[data-role='kurogo.row'] { padding: 2px 8px 2px 4px; min-height: calc(var(--sf-lh) + 4px); border-radius: var(--r-chip); }",
+  "[data-role='kurogo.row']:hover { background: var(--l1); }",
+  "[data-role='kurogo.row'][data-tone='warning'] { padding-left: 8px; box-shadow: inset 2px 0 0 var(--warn); }",
+  "[data-role='kurogo.testname'] { color: var(--t2); }",
+  "[data-role='kurogo.row'] .sf-link { color: inherit; }",
+  "[data-role='kurogo.row'] .sf-link:hover { color: var(--t1); }",
+  "[data-role='kurogo.file'] { max-width: 24ch; text-align: right; flex-shrink: 0; }",
+  "[data-role='kurogo.file'] .sf-link { color: var(--t3); }",
+  "[data-role='kurogo.file'] .sf-link:hover { color: var(--accent-ink); }",
+  "[data-role='kurogo.counts'] { min-width: 7ch; text-align: right; flex-shrink: 0; }",
+  "[data-role='kurogo.dur'] { min-width: 8ch; text-align: right; flex-shrink: 0; }",
+  "[data-role='kurogo.foot'] { margin-top: 2px; padding-top: 8px; box-shadow: inset 0 1px 0 var(--l2); }",
+  "@media (max-width: 720px) { [data-role='kurogo.file'] { display: none; } }"
 ].join(" ")
 
 /**
@@ -351,32 +387,104 @@ const formatDuration = (ms: number): string => {
   return `${mins}m ${secs}s`
 }
 
-const durationSpanStyle = (ms: number, slowThresholdMs: number): string => {
-  if (ms >= slowThresholdMs * 5) return "warning mono"
-  if (ms >= slowThresholdMs) return "muted mono"
+const durationSpanStyle = (ms: number, slowThresholdMs: number, failed = false): string => {
+  if (failed && ms >= slowThresholdMs) return "error mono"
+  if (ms >= slowThresholdMs * 3) return "strong warning mono"
+  if (ms >= slowThresholdMs) return "warning mono"
   return "dim mono"
 }
 
 const plural = (n: number, singular: string, pluralForm = `${singular}s`): string =>
   `${n} ${n === 1 ? singular : pluralForm}`
 
-const suiteSegmentsOf = (path: ReadonlyArray<string>): ReadonlyArray<string> =>
-  path.length > 1 ? path.slice(0, -1) : ["Tests"]
+const splitMatrixPath = (
+  path: ReadonlyArray<string>
+): { readonly branch: string | undefined; readonly suites: ReadonlyArray<string>; readonly leaf: string } => {
+  if (path.length === 0) {
+    return { branch: undefined, suites: [], leaf: "" }
+  }
+  if (path.length >= 2 && path[0]!.startsWith("[") && path[0]!.endsWith("]")) {
+    return {
+      branch: path[0]!.slice(1, -1),
+      suites: path.slice(1, -1),
+      leaf: path[path.length - 1]!
+    }
+  }
+  return {
+    branch: undefined,
+    suites: path.slice(0, -1),
+    leaf: path[path.length - 1]!
+  }
+}
 
 const testLeafNameOf = (result: Reporter.TestResult): string => result.path[result.path.length - 1] ?? result.name
 
+const extractPlayDetails = (
+  failure: Extract<Reporter.TestFailure, { readonly _tag: "PlayStepFailure" }>
+): { readonly pageUrl: string | undefined; readonly cause: string } => {
+  const lines = failure.message.split(/\r?\n/)
+  let pageUrl: string | undefined = undefined
+  const causeLines: Array<string> = []
+  let inBoilerplate = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (i === 0 && line.startsWith("Play failed at step ")) continue
+    if (line.startsWith("Page URL: ")) {
+      pageUrl = line.slice("Page URL: ".length).trim()
+      continue
+    }
+    if (/^\s+[✓✗]\s+\d+\.\s+/.test(line)) continue
+    if (
+      line === "Pending held requests:" ||
+      line === "Uncaught page errors:" ||
+      line === "Console errors:"
+    ) {
+      inBoilerplate = true
+      continue
+    }
+    if (inBoilerplate) {
+      if (line.trim() === "" || line.startsWith("  - ")) continue
+      inBoilerplate = false
+    }
+    if (line.trim().length > 0 || causeLines.length > 0) {
+      causeLines.push(line)
+    }
+  }
+  while (causeLines.length > 0 && causeLines[causeLines.length - 1]!.trim() === "") {
+    causeLines.pop()
+  }
+  return { pageUrl, cause: causeLines.join("\n") || failure.message }
+}
+
 interface ParsedLocation {
   readonly display: string
+  readonly rawPath?: string | undefined
+  readonly displayPath?: string | undefined
+  readonly fileName?: string | undefined
+  readonly line?: string | undefined
   readonly href?: string | undefined
   readonly fn?: string | undefined
 }
 
-const stripFileScheme = (raw: string): string => raw.startsWith("file://") ? raw.slice("file://".length) : raw
+const stripFileScheme = (raw: string): string => {
+  if (!raw.startsWith("file://")) return raw
+  try {
+    return decodeURIComponent(new URL(raw).pathname)
+  } catch {
+    return raw.slice("file://".length)
+  }
+}
 
 const relativizePath = (filePath: string, cwd: string | undefined): string => {
   if (cwd === undefined || cwd.length === 0) return filePath
   const prefix = cwd.endsWith("/") ? cwd : `${cwd}/`
   return filePath.startsWith(prefix) ? filePath.slice(prefix.length) : filePath
+}
+
+const baseNameOf = (filePath: string): string => {
+  const idx = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"))
+  return idx >= 0 ? filePath.slice(idx + 1) : filePath
 }
 
 const CALL_SITE_PAREN_RE = /^(.*?)\s*\((.+?):(\d+)(?::(\d+))?\)$/
@@ -396,7 +504,7 @@ const parseLocation = (raw: string, cwd: string | undefined): ParsedLocation => 
     const isFile = !rawPath.startsWith("node:") && rawPath !== "<anonymous>"
     return {
       display: `${displayPath}:${line}`,
-      ...(isFile ? { href: `${rawPath}:${line}` } : {}),
+      ...(isFile ? { rawPath, displayPath, fileName: baseNameOf(rawPath), line, href: `${rawPath}:${line}` } : {}),
       ...(fn.length > 0 ? { fn } : {})
     }
   }
@@ -408,7 +516,7 @@ const parseLocation = (raw: string, cwd: string | undefined): ParsedLocation => 
     const isFile = !rawPath.startsWith("node:") && rawPath !== "<anonymous>"
     return {
       display: `${displayPath}:${line}`,
-      ...(isFile ? { href: `${rawPath}:${line}` } : {})
+      ...(isFile ? { rawPath, displayPath, fileName: baseNameOf(rawPath), line, href: `${rawPath}:${line}` } : {})
     }
   }
   return { display: relativizePath(stripFileScheme(cleaned), cwd) }
@@ -555,7 +663,7 @@ interface TraceLine {
   readonly id: string
   readonly icon?: string | undefined
   readonly title: string
-  readonly target?: string | undefined
+  readonly target?: string | ReadonlyArray<TspSpan> | undefined
   readonly detail?: string | undefined
   readonly status: "pending" | "running" | "done" | "error"
   readonly took?: number | undefined
@@ -571,14 +679,14 @@ const collectStepTraceLines = (
     if (out.length >= MAX_STEP_LINES) return
     const prefix = depth > 0 ? `${"› ".repeat(Math.min(depth, 3))}` : ""
     const status = step.status === "passed" ? "done" : step.status === "failed" ? "error" : "pending"
-    const loc = step.status !== "passed" && step.callSite !== undefined
-      ? parseLocation(step.callSite, cwd).display
+    const locSpan = step.status !== "passed" && step.callSite !== undefined
+      ? makeLocationSpan(step.callSite, cwd)
       : undefined
     out.push({
       id: `s${out.length}`,
       ...(step.kind === "play" ? { icon: "globe" } : {}),
       title: `${prefix}${step.label}`,
-      ...(loc !== undefined ? { target: loc } : {}),
+      ...(locSpan !== undefined && locSpan.t.length > 0 ? { target: [locSpan] } : {}),
       status,
       took: Math.max(0, Math.round(step.durationMs))
     })
@@ -599,9 +707,11 @@ interface Counts {
 interface StatsContext {
   readonly counts: Counts
   readonly total: number
+  readonly plannedSuites: number
   readonly suiteCount: number
   readonly failedSuites: number
   readonly activeCount: number
+  readonly workers: number
   readonly assertions: number
   readonly runnerErrors: number
   readonly finished: boolean
@@ -635,6 +745,8 @@ const makeStatsItems = (ctx: StatsContext) => {
     failedSubParts.push("clean")
   }
 
+  const showingSuitesTile = counts.blocked === 0 && counts.skipped === 0
+  const displaySuites = Math.max(ctx.suiteCount, ctx.plannedSuites)
   const thirdTile = counts.blocked > 0
     ? {
       label: "Blocked",
@@ -642,33 +754,54 @@ const makeStatsItems = (ctx: StatsContext) => {
       tone: "warning" as TspTone,
       sub: counts.skipped > 0 ? `${counts.skipped} skipped` : "fixture failure"
     }
-    : {
+    : counts.skipped > 0
+    ? {
       label: "Skipped",
       value: String(counts.skipped),
-      ...(counts.skipped > 0 ? { tone: "muted" as TspTone } : {}),
-      ...(counts.flaky > 0 ? { sub: `${counts.flaky} flaky` } : {})
+      tone: "muted" as TspTone,
+      sub: counts.flaky > 0 ? `${counts.flaky} flaky` : "excluded"
     }
+    : {
+      label: "Suites",
+      value: String(displaySuites),
+      ...(ctx.assertions > 0
+        ? { sub: plural(ctx.assertions, "assertion") }
+        : done > 0
+        ? { sub: "all clean" }
+        : ctx.total > 0
+        ? { sub: plural(ctx.total, "test") }
+        : {})
+    }
+
+  const durationSubParts: Array<string> = []
+  if (ctx.finished) {
+    if (!showingSuitesTile) {
+      if (ctx.assertions > 0) durationSubParts.push(plural(ctx.assertions, "assertion"))
+      if (ctx.suiteCount > 0) durationSubParts.push(plural(ctx.suiteCount, "suite"))
+    } else {
+      if (done > 0 && ctx.durationMs > 0) {
+        durationSubParts.push(`avg ${formatDuration(ctx.durationMs / done)}`)
+      }
+      if (ctx.workers > 1) {
+        durationSubParts.push(plural(ctx.workers, "worker"))
+      } else if (durationSubParts.length === 0 && done > 0) {
+        durationSubParts.push(plural(done, "test"))
+      }
+    }
+  }
 
   const fourthTile = ctx.finished
     ? {
       label: "Duration",
       value: formatDuration(ctx.durationMs),
-      ...(ctx.assertions > 0
-        ? {
-          sub: `${plural(ctx.assertions, "assertion")}${
-            ctx.suiteCount > 0 ? ` · ${plural(ctx.suiteCount, "suite")}` : ""
-          }`
-        }
-        : ctx.suiteCount > 0
-        ? { sub: plural(ctx.suiteCount, "suite") }
-        : {})
+      ...(durationSubParts.length > 0 ? { sub: durationSubParts.join(" · ") } : {})
     }
     : {
       label: "Progress",
       value: denom > 0 ? `${Math.round((done / denom) * 100)}%` : String(done),
       ...(ctx.activeCount > 0 ? { tone: "accent" as TspTone } : {}),
       sub: ctx.activeCount > 0
-        ? `${ctx.activeCount} running${ctx.suiteCount > 0 ? ` · ${plural(ctx.suiteCount, "suite")}` : ""}`
+        ? `${ctx.activeCount} running${ctx.workers > 1 ? ` · ${plural(ctx.workers, "worker")}` : ""}`
         : denom > 0
         ? `${done} of ${denom} done`
         : "starting"
@@ -721,34 +854,190 @@ const makeMeterProps = (counts: Counts, total: number) => {
   const pct = done > 0 ? Math.round((done / denom) * 100) : 0
   return {
     style: "bar",
-    size: "md",
+    size: "sm",
     parts: makeMeterParts(counts, denom),
     label: `${pct}%`,
     total: `${done} / ${Math.max(total, done)}`
   }
 }
 
+const mergedIntervalsMs = (intervals: ReadonlyArray<readonly [number, number]>): number => {
+  if (intervals.length === 0) return 0
+  const sorted = intervals.slice().sort((a, b) => a[0] - b[0])
+  let [curStart, curEnd] = sorted[0]!
+  let total = 0
+  for (let i = 1; i < sorted.length; i++) {
+    const [start, end] = sorted[i]!
+    if (start <= curEnd) {
+      if (end > curEnd) curEnd = end
+    } else {
+      total += curEnd - curStart
+      curStart = start
+      curEnd = end
+    }
+  }
+  return total + (curEnd - curStart)
+}
+
+interface SuiteFileInfo {
+  readonly fileName: string
+  readonly displayPath: string
+  readonly href: string
+}
+
 interface SuiteState {
   readonly id: string
+  readonly branch?: string | undefined
   readonly segments: ReadonlyArray<string>
   readonly label: string
+  readonly file?: SuiteFileInfo | undefined
   readonly passed: number
   readonly flaky: number
   readonly failed: number
   readonly blocked: number
   readonly skipped: number
+  readonly assertions: number
   readonly durationMs: number
+  readonly maxTestDurationMs: number
+  readonly slowest?: { readonly name: string; readonly durationMs: number } | undefined
+  readonly intervals: ReadonlyArray<readonly [number, number]>
   readonly expanded: boolean
 }
 
-const makeSuiteRingProps = (suite: SuiteState) => {
-  const done = suite.passed + suite.failed + suite.blocked + suite.skipped
-  const denom = Math.max(done, 1)
-  return {
-    style: "ring",
-    size: "sm",
-    parts: makeMeterParts(suite, denom)
+const makeSuiteFileSpans = (file: SuiteFileInfo | undefined): ReadonlyArray<TspSpan> =>
+  file !== undefined
+    ? [{ t: file.fileName, s: "muted", href: file.href }]
+    : []
+
+const countSteps = (steps: ReadonlyArray<Reporter.StepNode>): { readonly total: number; readonly failed: number } => {
+  let total = 0
+  let failed = 0
+  for (const step of steps) {
+    total += 1
+    if (step.status === "failed") failed += 1
+    if (step.children.length > 0) {
+      const sub = countSteps(step.children)
+      total += sub.total
+      failed += sub.failed
+    }
   }
+  return { total, failed }
+}
+
+const makeSuiteHovercard = (suite: SuiteState): TspHoverNode => {
+  const total = suite.passed + suite.failed + suite.blocked + suite.skipped
+  const kvItems: Array<TspKvItem> = []
+  if (suite.file !== undefined) {
+    kvItems.push({
+      k: "File",
+      v: [{ t: suite.file.displayPath, s: "path" }]
+    })
+  }
+  if (suite.assertions > 0) {
+    kvItems.push({ k: "Assertions", v: [{ t: String(suite.assertions), s: "mono" }] })
+  }
+  if (suite.slowest !== undefined && total > 1) {
+    kvItems.push({
+      k: "Slowest",
+      v: [
+        { t: suite.slowest.name },
+        { t: ` (${formatDuration(suite.slowest.durationMs)})`, s: "muted mono" }
+      ]
+    })
+  }
+  return {
+    k: "col",
+    p: { gap: "sm" },
+    c: [
+      { k: "text", p: { spans: makeSuiteNameSpans(suite) } },
+      ...(kvItems.length > 0 ? [{ k: "kv", p: { layout: "grid", items: kvItems } }] : [])
+    ]
+  }
+}
+
+const makeTestHovercard = (
+  result: Reporter.TestResult,
+  parsedSite: ParsedLocation,
+  reason?: string | undefined
+): TspHoverNode => {
+  const kvItems: Array<TspKvItem> = []
+  if (parsedSite.display.length > 0 && parsedSite.display !== "<unknown>") {
+    kvItems.push({
+      k: "Source",
+      v: [{ t: parsedSite.display, s: "path" }]
+    })
+  }
+  if (result.assertionCount > 0) {
+    kvItems.push({ k: "Assertions", v: [{ t: String(result.assertionCount), s: "mono" }] })
+  }
+  if (result.steps.length > 0) {
+    const stepCounts = countSteps(result.steps)
+    const stepSpans: Array<TspSpan> = [{ t: plural(stepCounts.total, "step"), s: "mono" }]
+    if (stepCounts.failed > 0) {
+      stepSpans.push({ t: " · ", s: "dim" }, { t: `${stepCounts.failed} failed`, s: "warning mono" })
+    }
+    kvItems.push({ k: "Steps", v: stepSpans })
+  }
+  if (result.attempts > 1) {
+    kvItems.push({ k: "Attempts", v: [{ t: String(result.attempts), s: "warning mono" }] })
+  }
+  if (result.workerId !== undefined) {
+    kvItems.push({ k: "Worker", v: [{ t: `w${result.workerId}`, s: "mono" }] })
+  }
+  if (result.tags.length > 0) {
+    kvItems.push({ k: "Tags", v: [{ t: result.tags.join(", "), s: "muted mono" }] })
+  }
+  if (reason !== undefined && reason.length > 0) {
+    kvItems.push({ k: "Reason", v: [{ t: reason, s: "muted" }] })
+  }
+
+  return {
+    k: "col",
+    p: { gap: "sm" },
+    c: [
+      { k: "text", p: { spans: [{ t: result.path.join(" › "), s: "strong" }] } },
+      ...(kvItems.length > 0 ? [{ k: "kv", p: { layout: "grid", items: kvItems } }] : [])
+    ]
+  }
+}
+
+const makeFixtureHovercard = (
+  event: Extract<Reporter.RunnerEvent, { readonly _tag: "FixtureBuilt" }>
+): TspHoverNode => {
+  const kvItems: Array<TspKvItem> = [
+    { k: "Tier", v: [{ t: event.tier, s: "mono" }] }
+  ]
+  if (event.workerId !== undefined) {
+    kvItems.push({ k: "Worker", v: [{ t: `w${event.workerId}`, s: "mono" }] })
+  }
+  if (event.branch !== undefined) {
+    kvItems.push({ k: "Branch", v: [{ t: event.branch, s: "info" }] })
+  }
+  if (event.services !== undefined && event.services.length > 0) {
+    kvItems.push({ k: "Services", v: [{ t: event.services.join(", "), s: "muted mono" }] })
+  }
+  return {
+    k: "col",
+    p: { gap: "sm" },
+    c: [
+      { k: "text", p: { spans: [{ t: event.fixtureId, s: "strong" }] } },
+      { k: "kv", p: { layout: "grid", items: kvItems } }
+    ]
+  }
+}
+
+const makeSuiteIconProps = (suite: SuiteState): { readonly name: string; readonly tone: TspTone } => {
+  if (suite.failed > 0) return { name: "x-circle", tone: "error" }
+  if (suite.blocked > 0) return { name: "warn", tone: "warning" }
+  if (suite.flaky > 0) return { name: "repeat", tone: "warning" }
+  if (suite.passed > 0) return { name: "check", tone: "success" }
+  return { name: "minus", tone: "muted" }
+}
+
+const makeSuiteTone = (suite: SuiteState): TspTone | undefined => {
+  if (suite.failed > 0) return "error"
+  if (suite.blocked > 0 || suite.flaky > 0) return "warning"
+  return undefined
 }
 
 const makeSuiteNameSpans = (suite: SuiteState): ReadonlyArray<TspSpan> => {
@@ -757,29 +1046,43 @@ const makeSuiteNameSpans = (suite: SuiteState): ReadonlyArray<TspSpan> => {
     : suite.blocked > 0
     ? "strong warning"
     : "strong"
+  const spans: Array<TspSpan> = []
+  if (suite.branch !== undefined) {
+    spans.push({ t: suite.branch, s: "info" }, { t: " › ", s: "dim" })
+  }
   if (suite.segments.length <= 1) {
-    return [{ t: suite.label, s: leafStyle }]
+    spans.push({ t: suite.segments[0] ?? suite.label, s: leafStyle })
+    return spans
   }
   const ancestors = suite.segments.slice(0, -1).join(" › ")
   const leaf = suite.segments[suite.segments.length - 1]!
-  return [
-    { t: `${ancestors} › `, s: "muted" },
+  spans.push(
+    { t: `${ancestors} › `, s: "dim" },
     { t: leaf, s: leafStyle }
-  ]
+  )
+  return spans
 }
 
 const makeSuiteCountSpans = (suite: SuiteState): ReadonlyArray<TspSpan> => {
+  const total = suite.passed + suite.failed + suite.blocked + suite.skipped
+  if (total === 0) return []
+  const allCleanPass = suite.failed === 0 && suite.blocked === 0 && suite.skipped === 0 && suite.flaky === 0
+  if (allCleanPass) {
+    return [{ t: `${suite.passed}/${total}`, s: "success mono" }]
+  }
+  if (suite.skipped === total) {
+    return [{ t: `${suite.skipped} skipped`, s: "muted mono" }]
+  }
   const spans: Array<TspSpan> = []
-  const cleanPassed = Math.max(0, suite.passed - suite.flaky)
   const push = (t: string, s: string) => {
-    if (spans.length > 0) spans.push({ t: "  ", s: "dim" })
+    if (spans.length > 0) spans.push({ t: " · ", s: "dim" })
     spans.push({ t, s })
   }
-  if (cleanPassed > 0) push(`✓ ${cleanPassed}`, "success mono")
-  if (suite.flaky > 0) push(`↻ ${suite.flaky}`, "warning mono")
-  if (suite.failed > 0) push(`✗ ${suite.failed}`, "error mono")
-  if (suite.blocked > 0) push(`! ${suite.blocked}`, "warning mono")
-  if (suite.skipped > 0) push(`− ${suite.skipped}`, "muted mono")
+  if (suite.failed > 0) push(`${suite.failed} failed`, "error mono")
+  if (suite.flaky > 0) push(`${suite.flaky} flaky`, "warning mono")
+  if (suite.blocked > 0) push(`${suite.blocked} blocked`, "warning mono")
+  if (suite.skipped > 0) push(`${suite.skipped} skipped`, "muted mono")
+  push(`${suite.passed}/${total}`, "muted mono")
   return spans
 }
 
@@ -787,7 +1090,7 @@ const makeFixtureCountSpans = (built: number, failed: number): ReadonlyArray<Tsp
   const spans: Array<TspSpan> = []
   if (built > 0) spans.push({ t: `${built} ready`, s: "info mono" })
   if (failed > 0) {
-    if (spans.length > 0) spans.push({ t: "  ", s: "dim" })
+    if (spans.length > 0) spans.push({ t: " · ", s: "dim" })
     spans.push({ t: `${failed} failed`, s: "error mono" })
   }
   return spans
@@ -795,14 +1098,18 @@ const makeFixtureCountSpans = (built: number, failed: number): ReadonlyArray<Tsp
 
 const makeHeaderTitleSpans = (
   title: string,
-  meta: string | undefined
-): ReadonlyArray<TspSpan> =>
-  meta !== undefined && meta.length > 0
-    ? [
-      { t: title, s: "title" },
-      { t: `   ${meta}`, s: "muted" }
-    ]
-    : [{ t: title, s: "title" }]
+  meta: string | undefined,
+  markTone: "accent" | "success" | "error" | "muted" = "accent"
+): ReadonlyArray<TspSpan> => {
+  const spans: Array<TspSpan> = [
+    { t: "◆ ", s: markTone },
+    { t: title, s: "title" }
+  ]
+  if (meta !== undefined && meta.length > 0) {
+    spans.push({ t: `   ${meta}`, s: "muted" })
+  }
+  return spans
+}
 
 const formatInvariantReason = (
   reason: Reporter.InvariantReason,
@@ -897,13 +1204,34 @@ const buildFailureCard = (
   }
 
   // Inline metadata row with clickable file location.
-  const metaItems: Array<{ readonly k: string; readonly v: TspSpan | ReadonlyArray<TspSpan> | string }> = []
+  const metaItems: Array<TspKvItem> = []
   if (failure !== undefined) {
-    metaItems.push({ k: "failure", v: { t: failure._tag, s: "error mono" } })
-    metaItems.push({ k: "phase", v: { t: failure.phase, s: "mono" } })
+    metaItems.push({ k: "failure", v: [{ t: failure._tag, s: "error mono" }] })
+    if (failure.phase !== "execution") {
+      metaItems.push({ k: "phase", v: [{ t: failure.phase, s: "mono" }] })
+    }
+    if (failure._tag === "UnexpectedDomainError" && failure.tag !== undefined && failure.tag.length > 0) {
+      metaItems.push({ k: "error", v: [{ t: failure.tag, s: "error mono" }] })
+    }
+    if (
+      (failure._tag === "FixtureBuildFailure" ||
+        failure._tag === "FixtureCrashed" ||
+        failure._tag === "BlockedByFixture") &&
+      failure.fixtureId.length > 0
+    ) {
+      metaItems.push({ k: "fixture", v: [{ t: failure.fixtureId, s: "strong" }] })
+    }
+    if (failure._tag === "TeardownFailure") {
+      if (failure.fixtureId !== undefined && failure.fixtureId.length > 0) {
+        metaItems.push({ k: "fixture", v: [{ t: failure.fixtureId, s: "strong" }] })
+      }
+      if (failure.timedOut) {
+        metaItems.push({ k: "status", v: [{ t: "timed out", s: "warning mono" }] })
+      }
+    }
   }
   if (extras?.durationMs !== undefined) {
-    metaItems.push({ k: "time", v: { t: formatDuration(extras.durationMs), s: "mono" } })
+    metaItems.push({ k: "time", v: [{ t: formatDuration(extras.durationMs), s: "mono" }] })
   }
   const locationRaw = failure !== undefined && failure._tag === "AssertionFailure" && failure.callSite !== undefined
     ? failure.callSite
@@ -911,10 +1239,10 @@ const buildFailureCard = (
     ? extras.site
     : undefined
   if (locationRaw !== undefined) {
-    metaItems.push({ k: "at", v: makeLocationSpan(locationRaw, cwd) })
+    metaItems.push({ k: "at", v: [makeLocationSpan(locationRaw, cwd)] })
   }
   if (extras?.tags !== undefined && extras.tags.length > 0) {
-    metaItems.push({ k: "tags", v: { t: extras.tags.join(", "), s: "muted mono" } })
+    metaItems.push({ k: "tags", v: [{ t: extras.tags.join(", "), s: "muted mono" }] })
   }
   if (metaItems.length > 0) {
     children.push({
@@ -991,8 +1319,8 @@ const buildFailureCard = (
               p: {
                 layout: "grid",
                 items: [
-                  { k: "Expected", v: { t: failure.expected, s: "ins code" } },
-                  { k: "Actual", v: { t: failure.actual, s: "del code" } }
+                  { k: "Expected", v: [{ t: failure.expected, s: "ins code" }] },
+                  { k: "Actual", v: [{ t: failure.actual, s: "del code" }] }
                 ]
               }
             })
@@ -1001,31 +1329,39 @@ const buildFailureCard = (
         break
       }
       case "PlayStepFailure": {
+        const { cause, pageUrl } = extractPlayDetails(failure)
+        const playMetaItems: Array<TspKvItem> = [
+          { k: "step", v: [{ t: `#${failure.stepIndex + 1}`, s: "mono" }] },
+          { k: "action", v: [{ t: failure.stepLabel, s: "strong" }] }
+        ]
+        if (pageUrl !== undefined && pageUrl.length > 0) {
+          const isOpenableUrl = pageUrl.startsWith("http://") ||
+            pageUrl.startsWith("https://") ||
+            pageUrl.startsWith("file://")
+          playMetaItems.push({
+            k: "url",
+            v: [{ t: pageUrl, s: "info mono", ...(isOpenableUrl ? { href: pageUrl } : {}) }]
+          })
+        }
         children.push({
           id: `${id}.playmeta`,
           k: "kv",
-          p: {
-            layout: "inline",
-            items: [
-              { k: "step", v: { t: `#${failure.stepIndex + 1}`, s: "mono" } },
-              { k: "action", v: { t: failure.stepLabel, s: "strong" } }
-            ]
-          }
+          p: { layout: "inline", items: playMetaItems }
         })
-        if (failure.message.includes("\n")) {
+        if (cause.includes("\n")) {
           children.push({
             id: `${id}.msg`,
             k: "code",
-            p: { lang: "text", text: failure.message, preview: { lines: 14 } }
+            p: { lang: "text", text: cause, preview: { lines: 14 } }
           })
         } else {
           children.push({
             id: `${id}.msg`,
             k: "text",
-            p: { text: failure.message }
+            p: { spans: [{ t: cause, s: "strong" }] }
           })
         }
-        const diagItems: Array<{ readonly k: string; readonly v: TspSpan }> = []
+        const diagItems: Array<TspKvItem> = []
         if (failure.pendingRequests.length > 0) {
           const shown = failure.pendingRequests.slice(0, MAX_LIST_ITEMS).join("\n")
           const more = failure.pendingRequests.length > MAX_LIST_ITEMS
@@ -1033,7 +1369,7 @@ const buildFailureCard = (
             : ""
           diagItems.push({
             k: `Pending (${failure.pendingRequests.length})`,
-            v: { t: `${shown}${more}`, s: "warning mono" }
+            v: [{ t: `${shown}${more}`, s: "warning mono" }]
           })
         }
         if (failure.pageErrors.length > 0) {
@@ -1043,7 +1379,7 @@ const buildFailureCard = (
             : ""
           diagItems.push({
             k: `Page errors (${failure.pageErrors.length})`,
-            v: { t: `${shown}${more}`, s: "error mono" }
+            v: [{ t: `${shown}${more}`, s: "error mono" }]
           })
         }
         if (failure.consoleErrors.length > 0) {
@@ -1053,7 +1389,7 @@ const buildFailureCard = (
             : ""
           diagItems.push({
             k: `Console (${failure.consoleErrors.length})`,
-            v: { t: `${shown}${more}`, s: "error mono" }
+            v: [{ t: `${shown}${more}`, s: "error mono" }]
           })
         }
         if (diagItems.length > 0) {
@@ -1086,9 +1422,11 @@ const buildFailureCard = (
           p: {
             layout: "inline",
             items: [
-              { k: "runs", v: { t: String(failure.runs), s: "mono" } },
-              { k: "shrinks", v: { t: String(failure.shrinks), s: "mono" } },
-              ...(failure.replay !== undefined ? [{ k: "replay", v: { t: failure.replay, s: "code" } }] : [])
+              { k: "runs", v: [{ t: String(failure.runs), s: "mono" }] },
+              { k: "shrinks", v: [{ t: String(failure.shrinks), s: "mono" }] },
+              ...(failure.replay !== undefined
+                ? [{ k: "replay", v: [{ t: `kurogo test --replay ${failure.replay}`, s: "code" }] }]
+                : [])
             ]
           }
         })
@@ -1100,18 +1438,18 @@ const buildFailureCard = (
         break
       }
       case "TimeoutFailure": {
-        const items: Array<{ readonly k: string; readonly v: TspSpan }> = [
-          { k: "budget", v: { t: formatDuration(failure.budgetMs), s: "warning mono" } }
+        const items: Array<TspKvItem> = [
+          { k: "budget", v: [{ t: formatDuration(failure.budgetMs), s: "warning mono" }] }
         ]
         if (failure.activeStep !== undefined) {
-          items.push({ k: "active step", v: { t: failure.activeStep, s: "strong" } })
+          items.push({ k: "active step", v: [{ t: failure.activeStep, s: "strong" }] })
         }
         if (failure.liveFibers.length > 0) {
           const shown = failure.liveFibers.slice(0, MAX_LIST_ITEMS).map((f) => `#${f}`).join(", ")
           const more = failure.liveFibers.length > MAX_LIST_ITEMS
             ? ` (+${failure.liveFibers.length - MAX_LIST_ITEMS} more)`
             : ""
-          items.push({ k: `live fibers (${failure.liveFibers.length})`, v: { t: `${shown}${more}`, s: "mono" } })
+          items.push({ k: `live fibers (${failure.liveFibers.length})`, v: [{ t: `${shown}${more}`, s: "mono" }] })
         }
         children.push({
           id: `${id}.timeout`,
@@ -1254,6 +1592,7 @@ const buildFailureCard = (
     headMetaParts.push(formatDuration(extras.durationMs))
   }
 
+  const cardHref = locationRaw !== undefined ? parseLocation(locationRaw, cwd).href : undefined
   return {
     id,
     k: "card",
@@ -1262,6 +1601,7 @@ const buildFailureCard = (
       head: title,
       ...(headMetaParts.length > 0 ? { meta: headMetaParts.join(" · ") } : {}),
       ...(endId !== undefined ? { end: endId } : {}),
+      ...(cardHref !== undefined ? { href: cardHref } : {}),
       tone: "error",
       status: "error",
       collapsible: true,
@@ -1282,6 +1622,10 @@ interface ReporterState {
   readonly seq: number
   readonly chunkSeq: number
   readonly total: number
+  readonly workers: number
+  readonly seed?: number | undefined
+  readonly plannedSuites: number
+  readonly resultsHeaderCreated: boolean
   readonly passed: number
   readonly flaky: number
   readonly failed: number
@@ -1291,6 +1635,7 @@ interface ReporterState {
   readonly itemSeq: number
   readonly liveCreated: boolean
   readonly activeTests: ReadonlyMap<string, ActiveTest>
+  readonly testStartMs: ReadonlyMap<string, number>
   readonly fixturesCreated: boolean
   readonly fixturesBuilt: number
   readonly fixturesFailed: number
@@ -1338,6 +1683,7 @@ export const layer = (
       const keep = options?.keep ?? true
       const showPassed = options?.showPassed ?? true
       const slowThresholdMs = options?.slowThresholdMs ?? DEFAULT_SLOW_THRESHOLD_MS
+      const liveClock = yield* Clock.Clock
       const cwd = getCwd()
 
       const stateRef = yield* Ref.make<ReporterState>({
@@ -1345,6 +1691,10 @@ export const layer = (
         seq: 0,
         chunkSeq: 0,
         total: 0,
+        workers: 1,
+        seed: undefined,
+        plannedSuites: 0,
+        resultsHeaderCreated: false,
         passed: 0,
         flaky: 0,
         failed: 0,
@@ -1354,6 +1704,7 @@ export const layer = (
         itemSeq: 0,
         liveCreated: false,
         activeTests: new Map(),
+        testStartMs: new Map(),
         fixturesCreated: false,
         fixturesBuilt: 0,
         fixturesFailed: 0,
@@ -1377,11 +1728,28 @@ export const layer = (
         yield* writeMessages(encodeFrame(surfaceId, seq, ops, { apcLimit, chunkId }))
       })
 
-      const ensureOpened = Effect.fnUntraced(function*(totalTests: number, workers?: number | undefined) {
+      const ensureOpened = Effect.fnUntraced(function*(
+        totalTests: number,
+        workers?: number | undefined,
+        seed?: number | undefined,
+        plannedSuites?: number | undefined
+      ) {
+        const effectiveWorkers = workers ?? 1
+        const effectivePlannedSuites = plannedSuites ?? 0
         const shouldOpen = yield* Ref.modify(stateRef, (s) =>
           s.opened
             ? [false, s] as const
-            : [true, { ...s, opened: true, total: totalTests }] as const)
+            : [
+              true,
+              {
+                ...s,
+                opened: true,
+                total: totalTests,
+                workers: effectiveWorkers,
+                seed,
+                plannedSuites: effectivePlannedSuites
+              }
+            ] as const)
         if (!shouldOpen) return
 
         yield* writeMessages(
@@ -1405,7 +1773,8 @@ export const layer = (
         const initialCounts: Counts = { passed: 0, flaky: 0, failed: 0, blocked: 0, skipped: 0 }
         const headerMetaParts: Array<string> = []
         if (totalTests > 0) headerMetaParts.push(plural(totalTests, "test"))
-        if (workers !== undefined && workers > 1) headerMetaParts.push(plural(workers, "worker"))
+        if (effectiveWorkers > 1) headerMetaParts.push(plural(effectiveWorkers, "worker"))
+        if (seed !== undefined) headerMetaParts.push(`seed ${seed}`)
         const headerMeta = headerMetaParts.length > 0 ? headerMetaParts.join(" · ") : undefined
 
         const root: TspNode = {
@@ -1425,7 +1794,7 @@ export const layer = (
                     {
                       id: "hdr.title",
                       k: "text",
-                      p: { spans: makeHeaderTitleSpans(title, headerMeta) }
+                      p: { spans: makeHeaderTitleSpans(title, headerMeta, "accent") }
                     },
                     {
                       id: "hdr.end",
@@ -1458,9 +1827,11 @@ export const layer = (
                     items: makeStatsItems({
                       counts: initialCounts,
                       total: totalTests,
+                      plannedSuites: effectivePlannedSuites,
                       suiteCount: 0,
                       failedSuites: 0,
                       activeCount: 0,
+                      workers: effectiveWorkers,
                       assertions: 0,
                       runnerErrors: 0,
                       finished: false,
@@ -1482,12 +1853,13 @@ export const layer = (
                 },
                 {
                   id: "fixtures",
-                  k: "col"
+                  k: "col",
+                  p: { role: "kurogo.fixtures" }
                 },
                 {
                   id: "results",
                   k: "col",
-                  p: { gap: "sm" }
+                  p: { gap: "none", role: "kurogo.results" }
                 },
                 {
                   id: "errors",
@@ -1519,19 +1891,26 @@ export const layer = (
       const onEvent = Effect.fnUntraced(function*(event: Reporter.RunnerEvent) {
         switch (event._tag) {
           case "RunStarted": {
-            yield* ensureOpened(event.totalTests, event.workers)
+            const plannedSuites = event.suiteCounts !== undefined ? Object.keys(event.suiteCounts).length : 0
+            yield* ensureOpened(event.totalTests, event.workers, event.seed, plannedSuites)
             return
           }
           case "TestStarted": {
+            const nowMs = liveClock.currentTimeMillisUnsafe()
             yield* ensureOpened(0)
             const snap = yield* Ref.modify(stateRef, (s) => {
               const nextActive = new Map(s.activeTests)
               nextActive.set(event.id, { id: event.id, path: event.path, attempt: event.attempt })
+              const nextTestStartMs = new Map(s.testStartMs)
+              if (!nextTestStartMs.has(event.id)) {
+                nextTestStartMs.set(event.id, nowMs)
+              }
               const createLive = !s.liveCreated
               const nextState: ReporterState = {
                 ...s,
                 liveCreated: true,
-                activeTests: nextActive
+                activeTests: nextActive,
+                testStartMs: nextTestStartMs
               }
               return [
                 {
@@ -1614,9 +1993,11 @@ export const layer = (
                 items: makeStatsItems({
                   counts: snap.state,
                   total: snap.state.total,
+                  plannedSuites: snap.state.plannedSuites,
                   suiteCount: snap.state.suites.size,
                   failedSuites: countFailedSuites(snap.state.suites),
                   activeCount: snap.activeTests.size,
+                  workers: snap.state.workers,
                   assertions: snap.state.assertions,
                   runnerErrors: 0,
                   finished: false,
@@ -1654,13 +2035,22 @@ export const layer = (
             })
 
             const labelSpans: Array<TspSpan> = event.branch !== undefined
-              ? [{ t: `${event.branch} › `, s: "muted" }, { t: event.fixtureId }]
+              ? [{ t: event.branch, s: "info" }, { t: " › ", s: "dim" }, { t: event.fixtureId }]
               : [{ t: event.fixtureId }]
+            if (event.services !== undefined && event.services.length > 0) {
+              labelSpans.push({ t: ` (${event.services.join(", ")})`, s: "muted" })
+            }
 
             const row: TspNode = {
               id: info.id,
               k: "row",
-              p: { justify: "between", align: "center", gap: "sm", role: "kurogo.row" },
+              p: {
+                justify: "between",
+                align: "center",
+                gap: "sm",
+                role: "kurogo.row",
+                hovercard: makeFixtureHovercard(event)
+              },
               c: [
                 {
                   id: `${info.id}.l`,
@@ -1668,13 +2058,17 @@ export const layer = (
                   p: { gap: "sm", align: "center", grow: 1 },
                   c: [
                     { id: `${info.id}.i`, k: "icon", p: { name: "check", tone: "info" } },
-                    { id: `${info.id}.n`, k: "text", p: { spans: labelSpans, truncate: "middle" } }
+                    {
+                      id: `${info.id}.n`,
+                      k: "text",
+                      p: { role: "kurogo.testname", spans: labelSpans, truncate: "middle" }
+                    }
                   ]
                 },
                 {
                   id: `${info.id}.r`,
                   k: "row",
-                  p: { gap: "sm", align: "center", shrink: 0 },
+                  p: { gap: "md", align: "center", shrink: 0 },
                   c: [
                     {
                       id: `${info.id}.t`,
@@ -1689,7 +2083,10 @@ export const layer = (
                       k: "text",
                       p: {
                         role: "kurogo.dur",
-                        spans: [{ t: formatDuration(event.durationMs), s: "dim mono" }]
+                        spans: [{
+                          t: formatDuration(event.durationMs),
+                          s: durationSpanStyle(event.durationMs, slowThresholdMs)
+                        }]
                       }
                     }
                   ]
@@ -1731,19 +2128,22 @@ export const layer = (
                         {
                           id: "fx.sec.right",
                           k: "row",
-                          p: { gap: "sm", align: "center", shrink: 0 },
+                          p: { gap: "md", align: "center", shrink: 0 },
                           c: [
                             {
                               id: "fx.sec.counts",
                               k: "text",
-                              p: { spans: makeFixtureCountSpans(info.built, info.failed) }
+                              p: { role: "kurogo.counts", spans: makeFixtureCountSpans(info.built, info.failed) }
                             },
                             {
                               id: "fx.sec.dur",
                               k: "text",
                               p: {
                                 role: "kurogo.dur",
-                                spans: [{ t: formatDuration(info.durationMs), s: "dim mono" }]
+                                spans: [{
+                                  t: formatDuration(info.durationMs),
+                                  s: durationSpanStyle(info.durationMs, slowThresholdMs)
+                                }]
                               }
                             }
                           ]
@@ -1757,7 +2157,12 @@ export const layer = (
             } else {
               ops.push(
                 ["set", "fx.sec.counts", { spans: makeFixtureCountSpans(info.built, info.failed) }],
-                ["set", "fx.sec.dur", { spans: [{ t: formatDuration(info.durationMs), s: "dim mono" }] }],
+                ["set", "fx.sec.dur", {
+                  spans: [{
+                    t: formatDuration(info.durationMs),
+                    s: durationSpanStyle(info.durationMs, slowThresholdMs)
+                  }]
+                }],
                 ["add", info.id, "fx.sec", null, row]
               )
             }
@@ -1827,12 +2232,12 @@ export const layer = (
                         {
                           id: "fx.sec.right",
                           k: "row",
-                          p: { gap: "sm", align: "center", shrink: 0 },
+                          p: { gap: "md", align: "center", shrink: 0 },
                           c: [
                             {
                               id: "fx.sec.counts",
                               k: "text",
-                              p: { spans: makeFixtureCountSpans(info.built, info.failed) }
+                              p: { role: "kurogo.counts", spans: makeFixtureCountSpans(info.built, info.failed) }
                             },
                             {
                               id: "fx.sec.dur",
@@ -1840,7 +2245,10 @@ export const layer = (
                               p: {
                                 role: "kurogo.dur",
                                 spans: info.durationMs > 0
-                                  ? [{ t: formatDuration(info.durationMs), s: "dim mono" }]
+                                  ? [{
+                                    t: formatDuration(info.durationMs),
+                                    s: durationSpanStyle(info.durationMs, slowThresholdMs)
+                                  }]
                                   : []
                               }
                             }
@@ -1865,11 +2273,22 @@ export const layer = (
             return
           }
           case "TestFinished": {
+            const nowMs = liveClock.currentTimeMillisUnsafe()
             yield* ensureOpened(0)
             const r = event.result
-            const segments = suiteSegmentsOf(r.path)
-            const key = segments.join(" › ")
+            const { branch, suites } = splitMatrixPath(r.path)
+            const segments = suites.length > 0 ? suites : ["Tests"]
+            const key = branch !== undefined ? `[${branch}] › ${segments.join(" › ")}` : segments.join(" › ")
             const leafName = testLeafNameOf(r)
+            const parsedSite = parseLocation(r.site, cwd)
+            const candidateSuiteFile: SuiteFileInfo | undefined = parsedSite.rawPath !== undefined &&
+                parsedSite.fileName !== undefined
+              ? {
+                fileName: parsedSite.fileName,
+                displayPath: parsedSite.displayPath ?? parsedSite.fileName,
+                href: parsedSite.rawPath
+              }
+              : undefined
 
             const info = yield* Ref.modify(stateRef, (s) => {
               const nextItem = s.itemSeq + 1
@@ -1882,21 +2301,46 @@ export const layer = (
 
               const nextActive = new Map(s.activeTests)
               nextActive.delete(r.id)
+              const nextTestStartMs = new Map(s.testStartMs)
+              const startMs = nextTestStartMs.get(r.id)
+              nextTestStartMs.delete(r.id)
 
               const prevSuite = s.suites.get(key)
               const isNewSuite = prevSuite === undefined
+              const createResultsHeader = !s.resultsHeaderCreated
               const needsExpand = r.status === "failed" || r.status === "blocked"
               const suiteId = prevSuite?.id ?? `suite.${nextItem}`
+              const nextIntervals = startMs !== undefined
+                ? [
+                  ...(prevSuite?.intervals ?? []),
+                  [startMs, Math.max(nowMs, startMs + Math.max(0, r.durationMs))] as const
+                ]
+                : (prevSuite?.intervals ?? [])
+              const nextMaxTestDurationMs = Math.max(prevSuite?.maxTestDurationMs ?? 0, r.durationMs)
+              const suiteDurationMs = nextIntervals.length > 0
+                ? Math.max(mergedIntervalsMs(nextIntervals), nextMaxTestDurationMs)
+                : nextMaxTestDurationMs
+              const suiteFile = prevSuite?.file ?? candidateSuiteFile
+              const nextSuiteSlowest = r.status !== "skipped" &&
+                  (prevSuite?.slowest === undefined || r.durationMs > prevSuite.slowest.durationMs)
+                ? { name: leafName, durationMs: r.durationMs }
+                : prevSuite?.slowest
               const nextSuite: SuiteState = {
                 id: suiteId,
+                ...(branch !== undefined ? { branch } : {}),
                 segments,
                 label: key,
+                ...(suiteFile !== undefined ? { file: suiteFile } : {}),
                 passed: (prevSuite?.passed ?? 0) + (r.status === "passed" ? 1 : 0),
                 flaky: (prevSuite?.flaky ?? 0) + (r.flaky === true ? 1 : 0),
                 failed: (prevSuite?.failed ?? 0) + (r.status === "failed" ? 1 : 0),
                 blocked: (prevSuite?.blocked ?? 0) + (r.status === "blocked" ? 1 : 0),
                 skipped: (prevSuite?.skipped ?? 0) + (r.status === "skipped" ? 1 : 0),
-                durationMs: (prevSuite?.durationMs ?? 0) + r.durationMs,
+                assertions: (prevSuite?.assertions ?? 0) + r.assertionCount,
+                durationMs: suiteDurationMs,
+                maxTestDurationMs: nextMaxTestDurationMs,
+                ...(nextSuiteSlowest !== undefined ? { slowest: nextSuiteSlowest } : {}),
+                intervals: nextIntervals,
                 expanded: (prevSuite?.expanded ?? false) || needsExpand
               }
               const nextSuites = new Map(s.suites)
@@ -1919,10 +2363,15 @@ export const layer = (
                 {
                   rowId: `res.${nextItem}`,
                   isNewSuite,
+                  createResultsHeader,
                   suite: nextSuite,
+                  prevTone: prevSuite !== undefined ? makeSuiteTone(prevSuite) : undefined,
+                  fileAddedNow: prevSuite?.file === undefined && suiteFile !== undefined,
                   expandNow: !(prevSuite?.expanded ?? false) && needsExpand,
                   counts,
                   total: s.total,
+                  plannedSuites: s.plannedSuites,
+                  workers: s.workers,
                   suiteCount: nextSuites.size,
                   failedSuites: countFailedSuites(nextSuites),
                   assertions: nextAssertions,
@@ -1932,6 +2381,7 @@ export const layer = (
                 {
                   ...s,
                   itemSeq: nextItem,
+                  resultsHeaderCreated: true,
                   passed: nextPassed,
                   flaky: nextFlaky,
                   failed: nextFailed,
@@ -1939,6 +2389,7 @@ export const layer = (
                   skipped: nextSkipped,
                   assertions: nextAssertions,
                   activeTests: nextActive,
+                  testStartMs: nextTestStartMs,
                   suites: nextSuites,
                   slowest: nextSlowest
                 }
@@ -1953,9 +2404,11 @@ export const layer = (
                   items: makeStatsItems({
                     counts: info.counts,
                     total: info.total,
+                    plannedSuites: info.plannedSuites,
                     suiteCount: info.suiteCount,
                     failedSuites: info.failedSuites,
                     activeCount: info.activeTests.size,
+                    workers: info.workers,
                     assertions: info.assertions,
                     runnerErrors: 0,
                     finished: false,
@@ -2005,8 +2458,8 @@ export const layer = (
                     p: {
                       layout: "inline",
                       items: [
-                        { k: "attempts", v: { t: String(r.attempts), s: "warning mono" } },
-                        { k: "at", v: makeLocationSpan(r.site, cwd) }
+                        { k: "attempts", v: [{ t: String(r.attempts), s: "warning mono" }] },
+                        { k: "at", v: [makeLocationSpan(r.site, cwd)] }
                       ]
                     }
                   })
@@ -2035,6 +2488,7 @@ export const layer = (
                     head: leafName,
                     meta: `passed on attempt ${r.attempts} · ${formatDuration(r.durationMs)}`,
                     end: `${info.rowId}.end`,
+                    ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}),
                     tone: "warning",
                     status: "done",
                     collapsible: true,
@@ -2063,7 +2517,17 @@ export const layer = (
                 childNode = {
                   id: info.rowId,
                   k: "row",
-                  p: { justify: "between", align: "center", gap: "sm", role: "kurogo.row" },
+                  p: {
+                    justify: "between",
+                    align: "center",
+                    gap: "sm",
+                    role: "kurogo.row",
+                    ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}),
+                    ...(parsedSite.display.length > 0 && parsedSite.display !== "<unknown>"
+                      ? { title: parsedSite.display }
+                      : {}),
+                    hovercard: makeTestHovercard(r, parsedSite)
+                  },
                   c: [
                     {
                       id: `${info.rowId}.l`,
@@ -2075,11 +2539,11 @@ export const layer = (
                           id: `${info.rowId}.n`,
                           k: "text",
                           p: {
-                            text: leafName,
-                            truncate: "end",
-                            ...(r.site.length > 0 && r.site !== "<unknown>"
-                              ? { title: parseLocation(r.site, cwd).display }
-                              : {})
+                            role: "kurogo.testname",
+                            ...(parsedSite.href !== undefined
+                              ? { spans: [{ t: leafName, href: parsedSite.href }] }
+                              : { text: leafName }),
+                            truncate: "end"
                           }
                         }
                       ]
@@ -2087,7 +2551,7 @@ export const layer = (
                     {
                       id: `${info.rowId}.r`,
                       k: "row",
-                      p: { gap: "sm", align: "center", shrink: 0 },
+                      p: { gap: "md", align: "center", shrink: 0 },
                       c: rightChildren
                     }
                   ]
@@ -2095,14 +2559,26 @@ export const layer = (
               }
             } else if (r.status === "skipped") {
               if (showPassed) {
-                const labelSpans: Array<TspSpan> = [{ t: leafName, s: "muted" }]
+                const labelSpans: Array<TspSpan> = [
+                  { t: leafName, s: "muted", ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}) }
+                ]
                 if (r.skipReason !== undefined && r.skipReason.length > 0) {
                   labelSpans.push({ t: `  — ${r.skipReason}`, s: "dim" })
                 }
                 childNode = {
                   id: info.rowId,
                   k: "row",
-                  p: { justify: "between", align: "center", gap: "sm", role: "kurogo.row" },
+                  p: {
+                    justify: "between",
+                    align: "center",
+                    gap: "sm",
+                    role: "kurogo.row",
+                    ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}),
+                    ...(parsedSite.display.length > 0 && parsedSite.display !== "<unknown>"
+                      ? { title: parsedSite.display }
+                      : {}),
+                    hovercard: makeTestHovercard(r, parsedSite, r.skipReason)
+                  },
                   c: [
                     {
                       id: `${info.rowId}.l`,
@@ -2118,15 +2594,36 @@ export const layer = (
                 }
               }
             } else if (r.status === "blocked") {
-              const reason = r.failure !== undefined ? firstLineOf(r.failure.message) : ""
-              const labelSpans: Array<TspSpan> = [{ t: leafName }]
+              const fxId =
+                r.failure !== undefined && "fixtureId" in r.failure && typeof r.failure.fixtureId === "string"
+                  ? r.failure.fixtureId
+                  : undefined
+              const reason = fxId !== undefined
+                ? `fixture "${fxId}"`
+                : r.failure !== undefined
+                ? firstLineOf(r.failure.message)
+                : ""
+              const labelSpans: Array<TspSpan> = [
+                { t: leafName, ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}) }
+              ]
               if (reason.length > 0) {
                 labelSpans.push({ t: `  — ${reason}`, s: "muted" })
               }
               childNode = {
                 id: info.rowId,
                 k: "row",
-                p: { justify: "between", align: "center", gap: "sm", role: "kurogo.row", tone: "warning" },
+                p: {
+                  justify: "between",
+                  align: "center",
+                  gap: "sm",
+                  role: "kurogo.row",
+                  tone: "warning",
+                  ...(parsedSite.href !== undefined ? { href: parsedSite.href } : {}),
+                  ...(parsedSite.display.length > 0 && parsedSite.display !== "<unknown>"
+                    ? { title: parsedSite.display }
+                    : {}),
+                  hovercard: makeTestHovercard(r, parsedSite, reason)
+                },
                 c: [
                   {
                     id: `${info.rowId}.l`,
@@ -2152,19 +2649,54 @@ export const layer = (
               })
             }
 
+            if (info.createResultsHeader) {
+              ops.push([
+                "add",
+                "results.hdr",
+                "results",
+                null,
+                {
+                  id: "results.hdr",
+                  k: "row",
+                  p: { justify: "between", align: "center", gap: "md", role: "kurogo.thead" },
+                  c: [
+                    { id: "results.hdr.suite", k: "text", p: { text: "Suite" } },
+                    {
+                      id: "results.hdr.r",
+                      k: "row",
+                      p: { gap: "md", align: "center", shrink: 0 },
+                      c: [
+                        { id: "results.hdr.tests", k: "text", p: { role: "kurogo.counts", text: "Tests" } },
+                        { id: "results.hdr.dur", k: "text", p: { role: "kurogo.dur", text: "Duration" } }
+                      ]
+                    }
+                  ]
+                }
+              ])
+            }
+
             if (info.isNewSuite) {
               const sid = info.suite.id
+              const suiteTone = makeSuiteTone(info.suite)
               const suiteHead: TspNode = {
                 id: `${sid}.head`,
                 k: "row",
-                p: { justify: "between", align: "center", gap: "md" },
+                p: {
+                  justify: "between",
+                  align: "center",
+                  gap: "md",
+                  ...(info.suite.file !== undefined
+                    ? { href: info.suite.file.href, title: info.suite.file.displayPath }
+                    : {}),
+                  hovercard: makeSuiteHovercard(info.suite)
+                },
                 c: [
                   {
                     id: `${sid}.left`,
                     k: "row",
                     p: { gap: "sm", align: "center", grow: 1 },
                     c: [
-                      { id: `${sid}.ring`, k: "meter", p: makeSuiteRingProps(info.suite) },
+                      { id: `${sid}.ic`, k: "icon", p: { ...makeSuiteIconProps(info.suite), shrink: 0 } },
                       {
                         id: `${sid}.name`,
                         k: "text",
@@ -2175,16 +2707,32 @@ export const layer = (
                   {
                     id: `${sid}.right`,
                     k: "row",
-                    p: { gap: "sm", align: "center", shrink: 0 },
+                    p: { gap: "md", align: "center", shrink: 0 },
                     c: [
-                      { id: `${sid}.counts`, k: "text", p: { spans: makeSuiteCountSpans(info.suite) } },
+                      {
+                        id: `${sid}.file`,
+                        k: "text",
+                        p: {
+                          role: "kurogo.file",
+                          truncate: "middle",
+                          spans: makeSuiteFileSpans(info.suite.file)
+                        }
+                      },
+                      {
+                        id: `${sid}.counts`,
+                        k: "text",
+                        p: { role: "kurogo.counts", spans: makeSuiteCountSpans(info.suite) }
+                      },
                       {
                         id: `${sid}.dur`,
                         k: "text",
                         p: {
                           role: "kurogo.dur",
                           spans: info.suite.durationMs > 0
-                            ? [{ t: formatDuration(info.suite.durationMs), s: "dim mono" }]
+                            ? [{
+                              t: formatDuration(info.suite.durationMs),
+                              s: durationSpanStyle(info.suite.durationMs, slowThresholdMs, info.suite.failed > 0)
+                            }]
                             : []
                         }
                       }
@@ -2202,6 +2750,8 @@ export const layer = (
                   k: "section",
                   p: {
                     key: sid,
+                    role: "kurogo.suite",
+                    ...(suiteTone !== undefined ? { tone: suiteTone } : {}),
                     head: `${sid}.head`,
                     collapsible: true,
                     collapsed: !info.suite.expanded
@@ -2211,20 +2761,40 @@ export const layer = (
               ])
             } else {
               const sid = info.suite.id
+              const nextTone = makeSuiteTone(info.suite)
               ops.push(
-                ["set", `${sid}.ring`, makeSuiteRingProps(info.suite)],
+                [
+                  "set",
+                  `${sid}.head`,
+                  {
+                    ...(info.fileAddedNow && info.suite.file !== undefined
+                      ? { href: info.suite.file.href, title: info.suite.file.displayPath }
+                      : {}),
+                    hovercard: makeSuiteHovercard(info.suite)
+                  }
+                ],
+                ["set", `${sid}.ic`, makeSuiteIconProps(info.suite)],
                 ["set", `${sid}.name`, { spans: makeSuiteNameSpans(info.suite) }],
+                ...(info.fileAddedNow
+                  ? [["set", `${sid}.file`, { spans: makeSuiteFileSpans(info.suite.file) }] as TspOp]
+                  : []),
                 ["set", `${sid}.counts`, { spans: makeSuiteCountSpans(info.suite) }],
                 [
                   "set",
                   `${sid}.dur`,
                   {
                     spans: info.suite.durationMs > 0
-                      ? [{ t: formatDuration(info.suite.durationMs), s: "dim mono" }]
+                      ? [{
+                        t: formatDuration(info.suite.durationMs),
+                        s: durationSpanStyle(info.suite.durationMs, slowThresholdMs, info.suite.failed > 0)
+                      }]
                       : []
                   }
                 ]
               )
+              if (nextTone !== info.prevTone && nextTone !== undefined) {
+                ops.push(["set", sid, { tone: nextTone }])
+              }
               if (info.expandNow) {
                 ops.push(["set", sid, { collapsed: false }])
               }
@@ -2249,11 +2819,14 @@ export const layer = (
             const metaParts: Array<string> = []
             if (rep.total > 0) metaParts.push(plural(rep.total, "test"))
             if (suiteCount > 0) metaParts.push(plural(suiteCount, "suite"))
-            if (rep.seed !== undefined) metaParts.push(`seed ${rep.seed}`)
+            if (snap.workers > 1) metaParts.push(plural(snap.workers, "worker"))
+            const finalSeed = rep.seed ?? snap.seed
+            if (finalSeed !== undefined) metaParts.push(`seed ${finalSeed}`)
 
+            const markTone = hasErrors ? "error" : rep.total === 0 ? "muted" : "success"
             const ops: Array<TspOp> = [
               ["del", "hdr.spin"],
-              ["set", "hdr.title", { spans: makeHeaderTitleSpans(title, metaParts.join(" · ")) }],
+              ["set", "hdr.title", { spans: makeHeaderTitleSpans(title, metaParts.join(" · "), markTone) }],
               [
                 "set",
                 "hdr.status",
@@ -2281,7 +2854,7 @@ export const layer = (
                   id: "hdr.time",
                   k: "text",
                   p: {
-                    spans: [{ t: formatDuration(rep.durationMs), s: "muted mono" }]
+                    spans: [{ t: formatDuration(rep.durationMs), s: "strong mono" }]
                   }
                 }
               ],
@@ -2292,9 +2865,11 @@ export const layer = (
                   items: makeStatsItems({
                     counts: rep,
                     total: rep.total,
+                    plannedSuites: snap.plannedSuites,
                     suiteCount,
                     failedSuites,
                     activeCount: 0,
+                    workers: snap.workers,
                     assertions: totalAssertions,
                     runnerErrors,
                     finished: true,

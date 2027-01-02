@@ -334,6 +334,7 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
       }
 
       const artifactsRoot = init.options.artifactsDir ?? plan.artifactsDir
+      const defaultBuildTimeoutMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultBuildTimeout))
       const defaultTeardownMs = Duration.toMillis(Duration.fromInputUnsafe(plan.defaultTeardownTimeout))
       const effectiveConcurrency = init.options.concurrency ?? plan.defaultConcurrency
       const finiteConcurrency = Number.isFinite(effectiveConcurrency)
@@ -795,6 +796,7 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
             overridesById: planned.overridesById,
             platformContext,
             liveClock,
+            defaultBuildTimeoutMs,
             defaultTeardownMs,
             defaultTestTimeoutMs: testTimeoutMs,
             inlineIds,

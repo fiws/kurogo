@@ -233,9 +233,9 @@ export interface FixtureOptions<C extends ClockMode = "any"> {
   readonly clock?: C | undefined
   /** Scheduler concurrency permits acquired before an attempt's timeout starts. */
   readonly capacity?: ResourceCapacity | undefined
-  /** Maximum live-clock duration allowed to build this fixture layer. */
+  /** Maximum live-clock duration allowed to build this fixture layer. Shared (`suite`, `worker`, `global`) tiers default to `Runner.plan`'s `defaultBuildTimeout` (`"30 seconds"`); `test` and `attempt` tiers fall back to the test's `timeout`. Pass `Duration.infinity` to disable. */
   readonly buildTimeout?: Duration.Input | undefined
-  /** Maximum live-clock grace period allowed for Scope teardown finalizers. */
+  /** Maximum live-clock grace period allowed for Scope teardown finalizers. Defaults to `Runner.plan`'s `defaultTeardownTimeout` (`"15 seconds"`). */
   readonly teardownTimeout?: Duration.Input | undefined
 }
 
