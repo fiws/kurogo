@@ -767,6 +767,33 @@ export const makePlayNetwork = (
     return Effect.succeed(meta)
   }
 
+  const inspectClaimedEntry = Effect.fnUntraced(function*(
+    assertionName: string,
+    def: Network.RequestDef<any, any, any, any>,
+    entry: Runtime.HeldRequestEntry | Runtime.RecordedRequestEntry,
+    check: ((request: Network.MatchedRequest<any>) => unknown) | undefined,
+    restore: Runtime.Restore,
+    notifyOnSuccess = true
+  ) {
+    const checkExit = yield* Effect.exit(
+      restore(
+        Effect.tap(
+          decodeMatchedRequest(def, entry.request, assertionName),
+          (matched) => runCheck(assertionName, def.name, matched, check)
+        )
+      )
+    )
+    if (Exit.isFailure(checkExit)) {
+      entry.inspecting = false
+      yield* rt.network.notifyWaiters()
+      return yield* Effect.failCause(checkExit.cause)
+    }
+    entry.inspected = true
+    entry.inspecting = false
+    if (notifyOnSuccess) yield* rt.network.notifyWaiters()
+    return checkExit.value
+  })
+
   const resolveClaimedEntry = <EAction, RAction>(
     assertionName: string,
     defName: string,
@@ -948,24 +975,8 @@ export const makePlayNetwork = (
                 })
               )
             )
-            const checkExit = yield* Effect.exit(
-              restore(
-                Effect.gen(function*() {
-                  const matched = yield* decodeMatchedRequest(def, entry.request, "Network.expect")
-                  yield* runCheck("Network.expect", def.name, matched, check)
-                  return matched
-                })
-              )
-            )
-            if (Exit.isFailure(checkExit)) {
-              entry.inspecting = false
-              yield* rt.network.notifyWaiters()
-              return yield* Effect.failCause(checkExit.cause)
-            }
-            entry.inspected = true
-            entry.inspecting = false
-            yield* rt.network.notifyWaiters()
-            return makeHeldRequest(rt.network, entry, def, checkExit.value)
+            const matched = yield* inspectClaimedEntry("Network.expect", def, entry, check, restore)
+            return makeHeldRequest(rt.network, entry, def, matched)
           })
         ),
         `Network.expect(${def.name})`,
@@ -1083,24 +1094,8 @@ export const makePlayNetwork = (
             }
             const entry = visible[0]
             entry.inspecting = true
-            const checkExit = yield* Effect.exit(
-              restore(
-                Effect.gen(function*() {
-                  const matched = yield* decodeMatchedRequest(def, entry.request, "Network.expectExact")
-                  yield* runCheck("Network.expectExact", def.name, matched, check)
-                  return matched
-                })
-              )
-            )
-            if (Exit.isFailure(checkExit)) {
-              entry.inspecting = false
-              yield* rt.network.notifyWaiters()
-              return yield* Effect.failCause(checkExit.cause)
-            }
-            entry.inspected = true
-            entry.inspecting = false
-            yield* rt.network.notifyWaiters()
-            return makeHeldRequest(rt.network, entry, def, checkExit.value)
+            const matched = yield* inspectClaimedEntry("Network.expectExact", def, entry, check, restore)
+            return makeHeldRequest(rt.network, entry, def, matched)
           })
         ),
         `Network.expectExact(${def.name})`,
@@ -1137,24 +1132,7 @@ export const makePlayNetwork = (
                 })
               )
             }
-            const entry = waitResult.entry
-            const checkExit = yield* Effect.exit(
-              restore(
-                Effect.gen(function*() {
-                  const matched = yield* decodeMatchedRequest(def, entry.request, "Network.expectRecorded")
-                  yield* runCheck("Network.expectRecorded", def.name, matched, check)
-                  return matched
-                })
-              )
-            )
-            if (Exit.isFailure(checkExit)) {
-              entry.inspecting = false
-              yield* rt.network.notifyWaiters()
-              return yield* Effect.failCause(checkExit.cause)
-            }
-            entry.inspected = true
-            entry.inspecting = false
-            return checkExit.value
+            return yield* inspectClaimedEntry("Network.expectRecorded", def, waitResult.entry, check, restore, false)
           })
         ),
         `Network.expectRecorded(${def.name})`,
