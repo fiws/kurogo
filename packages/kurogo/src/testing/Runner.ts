@@ -335,6 +335,8 @@ export interface RunOptions {
 export interface CliOptions extends RunOptions {
   /** Emit machine-readable JSON output (`RunReport` or `ListReport`). */
   readonly json: boolean
+  /** Show full passing suite trees, ready fixtures, and banner in terminal output. */
+  readonly verbose?: boolean | undefined
   /** Optional output file or directory path for a self-contained HTML test report. */
   readonly html?: string | undefined
   /** Print CLI usage help and exit without running tests. */
@@ -482,15 +484,17 @@ export const formatHelp = (): string =>
     "      --artifacts-dir <dir>  Directory where failure artifacts are written",
     "      --html <path>          Write a self-contained HTML report to this file or directory",
     "      --list                 List matched tests without building fixtures or running tests",
+    "  -v, --verbose              Show full suite trees, fixtures, and progress banner",
     "      --json                 Emit machine-readable JSON output",
     "  -h, --help                 Show this help message and exit"
   ].join("\n")
 
 /**
  * Parses standard CLI arguments (`--filter`/`-f`, `--tag`/`-t`, `--workers`/`-w`,
- * `--seed`, `--replay`, `--forbid-only`, `--bail`/`-x`, `--json`, `--list`,
- * `--help`/`-h`, `--artifacts-dir`, `--concurrency`/`-c`), recording any
- * unknown or malformed flags in {@link CliOptions.errors}.
+ * `--seed`, `--replay`, `--forbid-only`, `--bail`/`-x`, `--verbose`/`-v`,
+ * `--json`, `--html`, `--list`, `--help`/`-h`, `--artifacts-dir`,
+ * `--concurrency`/`-c`), recording any unknown or malformed flags in
+ * {@link CliOptions.errors}.
  *
  * @stability experimental
  * @category cli
@@ -505,6 +509,7 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
   let forbidOnly = false
   let bail = false
   let json = false
+  let verbose = false
   let html: string | undefined = undefined
   let listMode = false
   let help = false
@@ -636,6 +641,11 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
         if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         json = true
         break
+      case "--verbose":
+      case "-v":
+        if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
+        verbose = true
+        break
       case "--list":
         if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         listMode = true
@@ -666,6 +676,7 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
     ...(replay !== undefined ? { replay } : {}),
     ...(forbidOnly ? { forbidOnly: true } : {}),
     ...(bail ? { bail: true } : {}),
+    ...(verbose ? { verbose: true } : {}),
     ...(help ? { help: true } : {}),
     ...(listMode ? { list: true } : {}),
     ...(artifactsDir !== undefined ? { artifactsDir } : {}),
@@ -942,9 +953,15 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
     }
   }
 
-  const baseReporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
-    ((cli.json ? Reporter.json : Reporter.terminal) as Layer.Layer<Reporter.TestReporter, ERep, RRep>)
   const cwd = readRuntimeCwd()
+  const isNarrowed = cli.filter !== undefined || cli.tag !== undefined || cli.files !== undefined
+  const defaultTerminalLayer = Reporter.terminalWith({
+    ...(cwd !== undefined ? { cwd } : {}),
+    verbosity: cli.verbose === true ? "verbose" : "compact",
+    showMatched: isNarrowed
+  })
+  const baseReporterLayer: Layer.Layer<Reporter.TestReporter, ERep, RRep> = options?.reporter ??
+    ((cli.json ? Reporter.json : defaultTerminalLayer) as Layer.Layer<Reporter.TestReporter, ERep, RRep>)
   const workerEntry = options?.workerEntry ?? readDefaultScriptWorkerEntry(options?.argv === undefined)
   const preRunErrors: Array<string> = [...cli.errors]
   let htmlReporterLayer: Layer.Layer<Reporter.TestReporter> | undefined = undefined

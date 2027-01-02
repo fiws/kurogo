@@ -74,6 +74,7 @@ export interface RunOptionsInternal {
   readonly filter?: string | ReadonlyArray<string> | undefined
   readonly tag?: string | ReadonlyArray<string> | undefined
   readonly files?: string | ReadonlyArray<string> | undefined
+  readonly testKeys?: ReadonlyArray<string> | undefined
   readonly cwd?: string | undefined
   readonly seed?: number | undefined
   readonly replay?: string | undefined
@@ -90,6 +91,8 @@ export interface RunOptionsInternal {
   readonly _workerSpawner?: CustomWorkerSpawner | undefined
   /** Internal CLI hook: Effect-managed worker pool pre-started in parallel with config loading. */
   readonly _prestartedWorkers?: PrestartedWorkerPool | undefined
+  /** Internal CLI hook: precomputed plan to avoid running `planTests` twice. */
+  readonly _plannedRun?: PlannedRun | undefined
 }
 
 /** @internal */
@@ -163,6 +166,7 @@ export interface PlannedRun {
   readonly plannedTests: ReadonlyArray<PlannedTest>
   readonly tests: ReadonlyArray<ListedTest>
   readonly totalTests: number
+  readonly hasActiveOnly: boolean
   readonly specFiles: ReadonlySet<string>
   readonly preRunFailures: ReadonlyArray<Reporter.TestFailure>
 }
@@ -1011,7 +1015,9 @@ export const planTests = (
     }
   }
 
+  const keySet = options.testKeys !== undefined ? new Set(options.testKeys) : undefined
   const matched = flattened.tests.filter((t) =>
+    (keySet === undefined || keySet.has(Runtime.stableTestKey(t.path))) &&
     matchesFilter(t, options.filter) &&
     matchesTag(t, options.tag) &&
     matchesFiles(t, options.files, options.cwd)
@@ -1037,6 +1043,7 @@ export const planTests = (
     plannedTests: filtered,
     tests: listedTests,
     totalTests: listedTests.length,
+    hasActiveOnly,
     specFiles: flattened.specFiles,
     preRunFailures
   }

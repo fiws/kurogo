@@ -4,11 +4,13 @@ import * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
 import * as Ref from "effect/Ref"
 import type * as Reporter from "../Reporter.ts"
+import * as TestingRuntime from "./runtime.ts"
 
 const ESC = String.fromCharCode(27)
 const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*m`, "g")
 const MAX_STEP_LINES = 24
 const MAX_LIST_ITEMS = 10
+const MAX_COMPACT_ITEMS = 20
 const DEFAULT_WIDTH = 92
 const MIN_WIDTH = 76
 const MAX_WIDTH = 100
@@ -18,6 +20,25 @@ export interface TerminalFormatterOptions {
   readonly color?: boolean | undefined
   readonly width?: number | undefined
   readonly cwd?: string | undefined
+  readonly verbosity?: Reporter.TerminalVerbosity | undefined
+  readonly previousRun?:
+    | ReadonlyMap<string, Reporter.PreviousTestOutcome>
+    | Readonly<Record<string, Reporter.PreviousTestOutcome>>
+    | undefined
+  readonly showMatched?: boolean | undefined
+}
+
+const isPreviousRunMap = (
+  prev: ReadonlyMap<string, Reporter.PreviousTestOutcome> | Readonly<Record<string, Reporter.PreviousTestOutcome>>
+): prev is ReadonlyMap<string, Reporter.PreviousTestOutcome> =>
+  typeof prev.get === "function" && typeof prev.has === "function"
+
+const normalizePreviousRun = (
+  prev: TerminalFormatterOptions["previousRun"]
+): ReadonlyMap<string, Reporter.PreviousTestOutcome> | undefined => {
+  if (prev === undefined) return undefined
+  if (isPreviousRunMap(prev)) return prev
+  return new Map(Object.entries(prev))
 }
 
 interface RuntimeProcess {
@@ -425,6 +446,9 @@ interface TerminalState {
   readonly width: number
   readonly cwd: string | undefined
   readonly palette: Palette
+  readonly verbosity: Reporter.TerminalVerbosity
+  readonly previousRun: ReadonlyMap<string, Reporter.PreviousTestOutcome> | undefined
+  readonly showMatched: boolean
   readonly workers: number
   readonly seed: number | undefined
   readonly suiteCounts: ReadonlyMap<string, number> | undefined
@@ -435,6 +459,8 @@ interface TerminalState {
   readonly testStartMs: Map<string, number>
   readonly suiteIntervals: Map<string, Array<readonly [number, number]>>
   readonly bufferedSuites: Map<string, Array<Reporter.TestResult>>
+  readonly seenSuites: Set<string>
+  readonly completedResults: Array<Reporter.TestResult>
   readonly flushedFailures: Array<Reporter.TestResult>
   readonly flushedSuiteCount: number
 }
@@ -443,6 +469,9 @@ const makeInitialState = (options?: TerminalFormatterOptions | undefined): Termi
   width: detectWidth(options?.width),
   cwd: detectCwd(options?.cwd),
   palette: makePalette(options?.color ?? detectColor()),
+  verbosity: options?.verbosity ?? "compact",
+  previousRun: normalizePreviousRun(options?.previousRun),
+  showMatched: options?.showMatched === true,
   workers: 1,
   seed: undefined,
   suiteCounts: undefined,
@@ -453,6 +482,8 @@ const makeInitialState = (options?: TerminalFormatterOptions | undefined): Termi
   testStartMs: new Map(),
   suiteIntervals: new Map(),
   bufferedSuites: new Map(),
+  seenSuites: new Set(),
+  completedResults: [],
   flushedFailures: [],
   flushedSuiteCount: 0
 })
@@ -1051,6 +1082,629 @@ const renderFailureBox = (
   out.push("")
 }
 
+const formatCompactPath = (c: Palette, path: ReadonlyArray<string>, boldLeaf = false): string => {
+  const { branch, leaf, suites } = splitMatrixPath(path)
+  const parts: Array<string> = []
+  if (branch !== undefined) parts.push(c.cyan(branch))
+  if (suites.length > 0) parts.push(c.dim(suites.join(" › ")))
+  const styledLeaf = boldLeaf ? c.bold(leaf) : leaf
+  return parts.length > 0 ? `${parts.join(c.dim(" › "))}${c.dim(" › ")}${styledLeaf}` : styledLeaf
+}
+
+const appendCompactStackOrMessage = (
+  c: Palette,
+  cwd: string | undefined,
+  message: string,
+  out: Array<string>
+): void => {
+  const parsed = parseStackTrace(message, cwd)
+  if (parsed !== undefined) {
+    for (const line of parsed.header.split(/\r?\n/)) {
+      out.push(`  ${c.bold(line)}`)
+    }
+    out.push(`  ${c.dim("stacktrace:")}`)
+    let hidden = 0
+    for (const fr of parsed.frames) {
+      if (fr.app) {
+        if (hidden > 0) {
+          out.push(`    ${c.dim(`⋯ ${hidden} library frame${hidden === 1 ? "" : "s"}`)}`)
+          hidden = 0
+        }
+        out.push(`    ${c.red("❯")} ${fr.fn.length > 0 ? `${c.bold(fr.fn)}  ` : ""}${c.cyan(fr.loc)}`)
+      } else {
+        hidden += 1
+      }
+    }
+    if (hidden > 0) {
+      out.push(`    ${c.dim(`⋯ ${hidden} library frame${hidden === 1 ? "" : "s"}`)}`)
+    }
+  } else {
+    for (const line of message.split(/\r?\n/)) {
+      out.push(`  ${line}`)
+    }
+  }
+}
+
+const renderCompactSystemFailure = (
+  state: TerminalState,
+  badge: string,
+  failure: Reporter.TestFailure,
+  out: Array<string>
+): void => {
+  const c = state.palette
+  const titleDetail = failure._tag === "TeardownFailure" && failure.fixtureId !== undefined
+    ? `${failure.fixtureId}${failure.timedOut ? " (timed out)" : ""}`
+    : failure._tag
+  out.push(`${c.boldRed(badge)}  ${c.bold(titleDetail)} ${c.dim(`(@${failure.phase})`)}`)
+  for (const line of failure.message.split(/\r?\n/)) {
+    out.push(`  ${line}`)
+  }
+  out.push("")
+}
+
+const renderCompactFixtureFailure = (
+  state: TerminalState,
+  fx: Extract<PendingFixture, { readonly kind: "failed" }>,
+  out: Array<string>
+): void => {
+  const c = state.palette
+  const count = state.blockedCountByFixture.get(fx.fixtureId) ?? 0
+  const suites = Array.from(state.blockedSuitesByFixture.get(fx.fixtureId) ?? [])
+  const meta = [
+    c.red(fx.failure._tag),
+    fx.tier !== undefined ? c.dim(fx.tier) : undefined,
+    fx.branch !== undefined ? c.cyan(fx.branch) : undefined,
+    fx.workerId !== undefined ? c.dim(`w${fx.workerId}`) : undefined
+  ].filter((x): x is string => x !== undefined)
+
+  out.push(`${c.boldMagenta("FIXTURE")}  ${c.bold(fx.fixtureId)}  ${meta.join(c.dim(" · "))}`)
+  for (const line of fx.failure.message.split(/\r?\n/)) {
+    out.push(`  ${c.boldRed(line)}`)
+  }
+  if (count > 0) {
+    const suiteList = suites.length > 0 ? ` in ${suites.join(", ")}` : ""
+    out.push(`  ${c.magenta(`blocked ${count} test${count === 1 ? "" : "s"}${suiteList}`)}`)
+  }
+  out.push("")
+}
+
+type FailureDeltaTag = "regression" | "new" | undefined
+
+const renderCompactFailure = (
+  state: TerminalState,
+  index: number,
+  total: number,
+  r: Reporter.TestResult,
+  deltaTag: FailureDeltaTag,
+  out: Array<string>
+): void => {
+  const c = state.palette
+  const f = r.failure
+  const pathLabel = formatCompactPath(c, r.path, true)
+  const rawSite = f !== undefined && f._tag === "AssertionFailure" && f.callSite !== undefined
+    ? f.callSite
+    : r.site
+  const site = formatLocation(rawSite, state.cwd)
+
+  const deltaSuffix = deltaTag === "regression"
+    ? ` ${c.boldYellow("[regression]")}`
+    : deltaTag === "new"
+    ? ` ${c.cyan("[new]")}`
+    : ""
+
+  out.push(`${c.boldRed("FAIL")} ${c.boldRed(`[${index}/${total}]`)} ${pathLabel}${deltaSuffix}`)
+  const meta = [
+    site.length > 0 ? c.cyan(site) : undefined,
+    f !== undefined ? c.red(f._tag) : undefined,
+    f !== undefined && f.phase !== "execution" ? c.dim(`@${f.phase}`) : undefined,
+    c.dim(fmtMs(r.durationMs)),
+    r.attempts > 1 ? c.yellow(`${r.attempts} attempts`) : undefined,
+    r.workerId !== undefined ? c.dim(`w${r.workerId}`) : undefined
+  ].filter((x): x is string => x !== undefined)
+  if (meta.length > 0) {
+    out.push(`  ${meta.join(c.dim(" · "))}`)
+  }
+
+  if (f !== undefined) {
+    switch (f._tag) {
+      case "PlayStepFailure": {
+        const { cause, pageUrl } = extractPlayDetails(f)
+        for (const line of cause.split(/\r?\n/)) {
+          out.push(`  ${c.bold(line)}`)
+        }
+        if (pageUrl !== undefined && pageUrl.length > 0) {
+          out.push(`  ${c.dim("url:")} ${c.cyan(pageUrl)}`)
+        }
+
+        if (r.steps.length === 0 && f.transcript.length > 0) {
+          out.push(`  ${c.dim("play transcript:")}`)
+          for (const step of f.transcript.slice(0, MAX_STEP_LINES)) {
+            const icon = step.status === "passed" ? c.green("✓") : c.red("✕")
+            const label = `${step.index + 1}. ${step.label}`
+            const styled = step.status === "passed" ? c.dim(label) : label
+            out.push(`    ${icon} ${styled} ${c.dim(`(${fmtMs(step.durationMs)})`)}`)
+          }
+        }
+
+        if (f.pendingRequests.length > 0 || f.pageErrors.length > 0 || f.consoleErrors.length > 0) {
+          out.push(`  ${c.dim("browser diagnostics:")}`)
+          const appendDiag = (label: string, items: ReadonlyArray<string>, colorFn: (s: string) => string) => {
+            for (const item of items.slice(0, MAX_LIST_ITEMS)) {
+              out.push(`    ${colorFn(`${label}:`)} ${colorFn(item)}`)
+            }
+            if (items.length > MAX_LIST_ITEMS) {
+              out.push(`    ${c.dim(`… (+${items.length - MAX_LIST_ITEMS} more ${label})`)}`)
+            }
+          }
+          appendDiag("pending", f.pendingRequests, c.yellow)
+          appendDiag("page err", f.pageErrors, c.red)
+          appendDiag("console", f.consoleErrors, (s) => s)
+        }
+        break
+      }
+
+      case "AssertionFailure": {
+        if (f.operator === "Assert.fail") {
+          const reason = f.label ?? f.actual
+          for (const line of reason.split(/\r?\n/)) {
+            out.push(`  ${c.bold(line)}`)
+          }
+          break
+        }
+        const heading = f.label !== undefined ? `${f.operator} — ${f.label}` : f.operator
+        for (const line of heading.split(/\r?\n/)) {
+          out.push(`  ${c.bold(line)}`)
+        }
+        if (f.diff !== undefined && f.diff.length > 0 && isLineDiff(f.diff)) {
+          out.push(`  ${c.dim("diff")} (${c.green("- expected")}, ${c.red("+ actual")}):`)
+          for (const line of f.diff.split(/\r?\n/)) {
+            if (line.startsWith("--- ") || line.startsWith("+++ ")) continue
+            out.push(`    ${colorDiffLine(c, line)}`)
+          }
+        } else {
+          if (f.diff !== undefined && f.diff.length > 0) {
+            for (const line of f.diff.split(/\r?\n/)) {
+              out.push(`  ${c.yellow(line)}`)
+            }
+          }
+          out.push(`  ${c.green("expected:")} ${f.expected}`)
+          out.push(`  ${c.red("actual:")} ${f.actual}`)
+        }
+        break
+      }
+
+      case "PropertyFalsified": {
+        out.push(
+          `  ${
+            c.bold(
+              `Falsified after ${f.runs} run${f.runs === 1 ? "" : "s"} (${f.shrinks} shrink${
+                f.shrinks === 1 ? "" : "s"
+              })`
+            )
+          }`
+        )
+        for (const line of f.message.split(/\r?\n/)) {
+          out.push(`  ${line}`)
+        }
+        if (f.replay !== undefined && f.replay.length > 0) {
+          out.push(`  ${c.dim("reproduce:")} ${c.cyan(`kurogo test --replay ${f.replay}`)}`)
+        }
+        break
+      }
+
+      case "TimeoutFailure": {
+        for (const line of f.message.split(/\r?\n/)) {
+          out.push(`  ${c.bold(line)}`)
+        }
+        out.push(`  ${c.dim("budget:")} ${c.yellow(fmtMs(f.budgetMs))}`)
+        if (f.activeStep !== undefined && f.activeStep.length > 0) {
+          out.push(`  ${c.dim("active step:")} ${f.activeStep}`)
+        }
+        if (f.liveFibers.length > 0) {
+          const shown = f.liveFibers.slice(0, MAX_LIST_ITEMS).map((id) => `#${id}`).join(", ")
+          const more = f.liveFibers.length > MAX_LIST_ITEMS
+            ? ` (+${f.liveFibers.length - MAX_LIST_ITEMS} more)`
+            : ""
+          out.push(`  ${c.dim(`live fibers (${f.liveFibers.length}):`)} ${c.dim(`${shown}${more}`)}`)
+        }
+        break
+      }
+
+      case "InvariantViolation": {
+        if (f.reasons.length > 0) {
+          for (const reason of f.reasons) {
+            switch (reason._tag) {
+              case "VacuousTest":
+                out.push(`  ${c.yellow("vacuous:")} No assertions recorded in "${reason.testName}"`)
+                break
+              case "UnawaitedOperation":
+                out.push(`  ${c.boldRed("unawaited:")} ${reason.operations.length} un-yielded Play step(s)`)
+                for (const op of reason.operations.slice(0, MAX_LIST_ITEMS)) {
+                  const loc = formatLocation(op.callSite, state.cwd)
+                  out.push(`    ${c.dim("•")} ${op.label}${loc.length > 0 ? `  ${c.cyan(loc)}` : ""}`)
+                }
+                break
+              case "LeakedFiber": {
+                const summary = reason.fibers
+                  .slice(0, MAX_LIST_ITEMS)
+                  .map((fib) => `#${fib.fiberId} (${fib.blockedOn})`)
+                  .join(", ")
+                out.push(`  ${c.boldRed("leaked fibers:")} ${summary}`)
+                break
+              }
+              case "ClockDeadlock":
+                out.push(
+                  `  ${c.boldRed("clock deadlock:")} ${reason.blockedFibers.length} fiber(s) blocked on sleeps (${
+                    reason.pendingSleepsMs.slice(0, 6).map(fmtMs).join(", ")
+                  })`
+                )
+                break
+              case "LiveWaitInVirtualClock":
+                out.push(`  ${c.boldRed("virtual clock:")} Live wait detected on fiber #${reason.fiberId}`)
+                break
+            }
+          }
+        } else {
+          for (const line of f.message.split(/\r?\n/)) {
+            out.push(`  ${line}`)
+          }
+        }
+        break
+      }
+
+      case "UnexpectedDomainError": {
+        if (f.tag !== undefined && f.tag.length > 0) {
+          out.push(`  ${c.dim("error:")} ${c.boldRed(f.tag)}`)
+        }
+        appendCompactStackOrMessage(c, state.cwd, f.message, out)
+        break
+      }
+
+      case "FixtureCrashed":
+      case "FixtureBuildFailure":
+      case "BlockedByFixture": {
+        out.push(`  ${c.dim("fixture:")} ${c.bold(f.fixtureId)}`)
+        appendCompactStackOrMessage(c, state.cwd, f.message, out)
+        break
+      }
+
+      case "TeardownFailure": {
+        if (f.fixtureId !== undefined) {
+          out.push(
+            `  ${c.dim("fixture:")} ${c.bold(f.fixtureId)}${f.timedOut ? ` ${c.yellow("(timed out)")}` : ""}`
+          )
+        }
+        appendCompactStackOrMessage(c, state.cwd, f.message, out)
+        break
+      }
+
+      case "DefectFailure":
+      case "PreRunViolation": {
+        appendCompactStackOrMessage(c, state.cwd, f.message, out)
+        break
+      }
+    }
+  }
+
+  if (r.steps.length > 0) {
+    const flat: Array<FlatStep> = []
+    flattenSteps(r.steps, 0, flat)
+    out.push(`  ${c.dim("steps:")}`)
+    const { ancestors, omitted, tail } = selectTrailingSteps(flat, MAX_STEP_LINES)
+    const renderStepLine = ({ depth, step }: FlatStep) => {
+      const icon = step.status === "passed" ? c.green("✓") : step.status === "interrupted" ? c.yellow("⊘") : c.red("✕")
+      const indent = "  ".repeat(depth)
+      const text = step.status === "passed" ? c.dim(step.label) : step.label
+      const loc = step.status !== "passed" && step.callSite !== undefined
+        ? formatLocation(step.callSite, state.cwd)
+        : ""
+      const locPart = loc.length > 0 ? `  ${c.cyan(loc)}` : ""
+      out.push(`    ${indent}${icon} ${text} ${c.dim(`(${fmtMs(step.durationMs)})`)}${locPart}`)
+    }
+    for (const item of ancestors) {
+      renderStepLine(item)
+    }
+    if (omitted > 0) {
+      const omitIndent = "  ".repeat(ancestors.length)
+      out.push(`    ${omitIndent}${c.dim(`⋯ ${omitted} earlier step${omitted === 1 ? "" : "s"}`)}`)
+    }
+    for (const item of tail) {
+      renderStepLine(item)
+    }
+  }
+
+  if (r.priorFailures !== undefined && r.priorFailures.length > 0) {
+    out.push(`  ${c.dim("prior attempts:")}`)
+    for (const pf of r.priorFailures) {
+      const msg = firstLineOf(pf.failure.message) || pf.failure._tag
+      out.push(`    ${c.dim(`#${pf.attempt} (${fmtMs(pf.durationMs)})`)} ${c.red(pf.failure._tag)}: ${msg}`)
+    }
+  }
+
+  if (r.artifacts.length > 0) {
+    out.push(`  ${c.dim("artifacts:")}`)
+    for (const art of r.artifacts) {
+      const location = art.path !== undefined ? c.cyan(art.path) : art.name
+      out.push(`    ${c.dim(art.mediaType)} ${c.dim(fmtBytes(art.bytes))} ${location}`)
+    }
+  }
+
+  out.push("")
+}
+
+const pushCompactSection = <T>(
+  c: Palette,
+  heading: string,
+  items: ReadonlyArray<T>,
+  renderItem: (item: T, out: Array<string>) => void,
+  out: Array<string>
+): void => {
+  if (items.length === 0) return
+  out.push(heading)
+  const shown = items.slice(0, MAX_COMPACT_ITEMS)
+  for (const item of shown) {
+    renderItem(item, out)
+  }
+  if (items.length > MAX_COMPACT_ITEMS) {
+    out.push(`  ${c.dim(`… (+${items.length - MAX_COMPACT_ITEMS} more)`)}`)
+  }
+  out.push("")
+}
+
+const renderCompactPriorFailures = (c: Palette, r: Reporter.TestResult, out: Array<string>): void => {
+  for (const pf of r.priorFailures ?? []) {
+    const rawMsg = firstLineOf(pf.failure.message) || pf.failure._tag
+    out.push(`    ${c.dim(`#${pf.attempt} failed (${fmtMs(pf.durationMs)}): ${rawMsg}`)}`)
+  }
+}
+
+const renderCompactFinished = (
+  s: TerminalState,
+  rep: Reporter.RunReport
+): { readonly logLines: Array<string>; readonly errLines: Array<string> } => {
+  const c = s.palette
+  const logs: Array<string> = []
+  const errs: Array<string> = []
+  const results = rep.results.length > 0 ? rep.results : s.completedResults
+  const failures = results.filter((r) => r.status === "failed")
+  const prevMap = s.previousRun
+  const shown = new Set<Reporter.TestResult>()
+
+  if (prevMap !== undefined) {
+    const fixed: Array<{ readonly result: Reporter.TestResult; readonly prev: Reporter.PreviousTestOutcome }> = []
+    for (const r of results) {
+      if (r.status !== "passed") continue
+      const prev = prevMap.get(TestingRuntime.stableTestKey(r.path))
+      if (prev !== undefined && (prev.status === "failed" || prev.status === "blocked")) {
+        fixed.push({ result: r, prev })
+        shown.add(r)
+      }
+    }
+    pushCompactSection(
+      c,
+      c.boldGreen(`fixed (${fixed.length})`),
+      fixed,
+      ({ prev, result: r }, out) => {
+        const was = prev.failureTag ?? prev.status
+        const flakyNote = r.flaky === true ? ` ${c.dim("·")} ${c.yellow(`flaky (attempt ${r.attempts})`)}` : ""
+        const assertionsNote = r.assertionCount > 0
+          ? ` ${c.dim("·")} ${c.dim(`${r.assertionCount} assertion${r.assertionCount === 1 ? "" : "s"}`)}`
+          : ""
+        out.push(
+          `  ${c.green("✓")} ${formatCompactPath(c, r.path)}  ${styleDur(c, r.durationMs)}${assertionsNote} ${
+            c.dim(`(was ${was})`)
+          }${flakyNote}`
+        )
+        if (r.flaky === true) renderCompactPriorFailures(c, r, out)
+      },
+      logs
+    )
+  }
+
+  const flakyItems = results.filter((r) => !shown.has(r) && r.status === "passed" && r.flaky === true)
+  for (const r of flakyItems) shown.add(r)
+  pushCompactSection(
+    c,
+    c.boldYellow(`flaky (${flakyItems.length})`),
+    flakyItems,
+    (r, out) => {
+      out.push(
+        `  ${c.yellow("↻")} ${formatCompactPath(c, r.path)}  ${c.yellow(`flaky (attempt ${r.attempts})`)}  ${
+          styleDur(c, r.durationMs)
+        }`
+      )
+      renderCompactPriorFailures(c, r, out)
+    },
+    logs
+  )
+
+  if (prevMap !== undefined) {
+    const newItems: Array<Reporter.TestResult> = []
+    const changedItems: Array<{ readonly result: Reporter.TestResult; readonly note: string }> = []
+    for (const r of results) {
+      if (shown.has(r) || (r.status !== "passed" && r.status !== "skipped")) continue
+      const prev = prevMap.get(TestingRuntime.stableTestKey(r.path))
+      if (prev === undefined) {
+        newItems.push(r)
+        shown.add(r)
+      } else if (prev.status === "skipped" && r.status === "passed") {
+        changedItems.push({ result: r, note: "was skipped" })
+        shown.add(r)
+      } else if (prev.status !== "skipped" && r.status === "skipped") {
+        changedItems.push({ result: r, note: `was ${prev.failureTag ?? prev.status}` })
+        shown.add(r)
+      } else if (
+        prev.status === "passed" &&
+        r.status === "passed" &&
+        prev.assertionCount !== undefined &&
+        prev.assertionCount !== r.assertionCount
+      ) {
+        changedItems.push({ result: r, note: `${prev.assertionCount} → ${r.assertionCount} assertions` })
+        shown.add(r)
+      }
+    }
+
+    pushCompactSection(
+      c,
+      c.boldCyan(`new (${newItems.length})`),
+      newItems,
+      (r, out) => {
+        if (r.status === "skipped") {
+          const reason = r.skipReason !== undefined && r.skipReason.length > 0 ? ` — ${r.skipReason}` : ""
+          out.push(`  ${c.dim("○")} ${formatCompactPath(c, r.path)}  ${c.dim(`skip${reason}`)}`)
+        } else {
+          const assertionsNote = r.assertionCount > 0
+            ? ` ${c.dim("·")} ${c.dim(`${r.assertionCount} assertion${r.assertionCount === 1 ? "" : "s"}`)}`
+            : ""
+          out.push(
+            `  ${c.green("✓")} ${formatCompactPath(c, r.path)}  ${styleDur(c, r.durationMs)}${assertionsNote}`
+          )
+        }
+      },
+      logs
+    )
+
+    pushCompactSection(
+      c,
+      c.dim(`changed (${changedItems.length})`),
+      changedItems,
+      ({ note, result: r }, out) => {
+        if (r.status === "skipped") {
+          const reason = r.skipReason !== undefined && r.skipReason.length > 0 ? ` — ${r.skipReason}` : ""
+          out.push(`  ${c.dim("○")} ${formatCompactPath(c, r.path)}  ${c.dim(`skip${reason}`)} ${c.dim(`(${note})`)}`)
+        } else {
+          out.push(
+            `  ${c.green("✓")} ${formatCompactPath(c, r.path)}  ${styleDur(c, r.durationMs)} ${c.dim(`(${note})`)}`
+          )
+        }
+      },
+      logs
+    )
+  }
+
+  if (s.showMatched) {
+    const matchedPassed = results.filter((r) => !shown.has(r) && r.status === "passed")
+    for (const r of matchedPassed) shown.add(r)
+    pushCompactSection(
+      c,
+      c.dim(`passed (${matchedPassed.length})`),
+      matchedPassed,
+      (r, out) => {
+        out.push(`  ${c.green("✓")} ${formatCompactPath(c, r.path)}  ${styleDur(c, r.durationMs)}`)
+      },
+      logs
+    )
+
+    const matchedSkipped = results.filter((r) => !shown.has(r) && r.status === "skipped")
+    for (const r of matchedSkipped) shown.add(r)
+    pushCompactSection(
+      c,
+      c.dim(`skipped (${matchedSkipped.length})`),
+      matchedSkipped,
+      (r, out) => {
+        const reason = r.skipReason !== undefined && r.skipReason.length > 0 ? ` — ${r.skipReason}` : ""
+        out.push(`  ${c.dim("○")} ${formatCompactPath(c, r.path)}  ${c.dim(`skip${reason}`)}`)
+      },
+      logs
+    )
+  }
+
+  if (rep.total === 0 && rep.preRunFailures.length === 0) {
+    logs.push(c.dim("No tests matched."))
+  }
+
+  for (const pre of rep.preRunFailures) {
+    renderCompactSystemFailure(s, "PRE-RUN", pre, errs)
+  }
+  for (const fx of s.failedFixtures) {
+    renderCompactFixtureFailure(s, fx, errs)
+  }
+
+  const failedFixtureIds = new Set(s.failedFixtures.map((fx) => fx.fixtureId))
+  const orphanBlocked = results.filter((r) => {
+    if (r.status !== "blocked") return false
+    const fxId = r.failure !== undefined && "fixtureId" in r.failure && Predicate.isString(r.failure.fixtureId)
+      ? r.failure.fixtureId
+      : undefined
+    return fxId === undefined || !failedFixtureIds.has(fxId)
+  })
+  pushCompactSection(
+    c,
+    c.boldMagenta(`BLOCKED (${orphanBlocked.length})`),
+    orphanBlocked,
+    (r, out) => {
+      const reason = r.failure !== undefined ? firstLineOf(r.failure.message) : ""
+      const note = reason.length > 0 ? ` ${c.dim(`— ${reason}`)}` : ""
+      out.push(`  ${c.magenta("⊘")} ${formatCompactPath(c, r.path)}${note}`)
+    },
+    errs
+  )
+
+  const taggedFailures: Array<
+    { readonly result: Reporter.TestResult; readonly deltaTag: FailureDeltaTag; readonly rank: number }
+  > = failures.map((r) => {
+    if (prevMap === undefined) return { result: r, deltaTag: undefined, rank: 2 }
+    const prev = prevMap.get(TestingRuntime.stableTestKey(r.path))
+    if (prev === undefined) return { result: r, deltaTag: "new", rank: 1 }
+    if (prev.status === "passed") return { result: r, deltaTag: "regression", rank: 0 }
+    return { result: r, deltaTag: undefined, rank: 2 }
+  })
+  if (prevMap !== undefined) {
+    taggedFailures.sort((a, b) => a.rank - b.rank)
+  }
+  for (let i = 0; i < taggedFailures.length; i++) {
+    const item = taggedFailures[i]!
+    renderCompactFailure(s, i + 1, taggedFailures.length, item.result, item.deltaTag, errs)
+  }
+
+  for (const td of rep.teardownFailures) {
+    renderCompactSystemFailure(s, "TEARDOWN", td, errs)
+  }
+
+  const runnerErrors = rep.preRunFailures.length + rep.teardownFailures.length
+  const hasErr = rep.failed + rep.blocked + runnerErrors > 0
+  const assertions = results.reduce((n, r) => n + r.assertionCount, 0)
+  const suiteCount = s.seenSuites.size > 0
+    ? s.seenSuites.size
+    : new Set(results.map((r) => suiteKeyOf(r.path))).size
+  const seed = rep.seed ?? s.seed
+
+  const summaryParts: Array<string> = []
+  if (rep.passed > 0) {
+    const flk = rep.flaky > 0 ? ` ${c.yellow(`(${rep.flaky} flaky)`)}` : ""
+    summaryParts.push(`${c.green(`${rep.passed} passed`)}${flk}`)
+  }
+  if (rep.failed > 0) summaryParts.push(c.boldRed(`${rep.failed} failed`))
+  if (rep.blocked > 0) summaryParts.push(c.magenta(`${rep.blocked} blocked`))
+  if (rep.skipped > 0) summaryParts.push(c.dim(`${rep.skipped} skipped`))
+  if (runnerErrors > 0) {
+    summaryParts.push(c.boldRed(`${runnerErrors} runner error${runnerErrors === 1 ? "" : "s"}`))
+  }
+  if (!hasErr) {
+    if (rep.total === 0) {
+      summaryParts.push(c.dim("0 tests"))
+    } else {
+      if (assertions > 0) summaryParts.push(c.dim(`${assertions} assertion${assertions === 1 ? "" : "s"}`))
+      if (suiteCount > 0) summaryParts.push(c.dim(`${suiteCount} suite${suiteCount === 1 ? "" : "s"}`))
+    }
+  }
+  if (seed !== undefined) {
+    summaryParts.push(c.dim(`seed ${seed}`))
+  }
+
+  const summaryLine = `${hasErr ? c.boldRed("FAIL") : c.boldGreen("PASS")}  ${summaryParts.join(c.dim(" · "))}  ${
+    c.dim("in")
+  } ${c.bold(fmtMs(rep.durationMs))}`
+
+  if (hasErr) {
+    errs.push(summaryLine)
+  } else {
+    logs.push(summaryLine)
+  }
+
+  return { logLines: logs, errLines: errs }
+}
+
 /** @internal */
 export const makeTerminalConsole = (
   options?: TerminalFormatterOptions | undefined
@@ -1075,23 +1729,26 @@ export const makeTerminalConsole = (
           }
           yield* Ref.set(stateRef, nextState)
 
-          const c = nextState.palette
-          const leftHead = `${c.boldCyan("◆")} ${c.bold("kurogo test")}`
-          const metaParts: Array<string> = [
-            `${event.totalTests} test${event.totalTests === 1 ? "" : "s"}`
-          ]
-          if (workers > 1) metaParts.push(`${workers} workers`)
-          if (event.seed !== undefined) metaParts.push(`seed ${event.seed}`)
-          const rightHead = metaParts.map((m) => c.dim(m)).join(` ${c.dim("│")} `)
-          yield* Console.log(
-            ["", spread(leftHead, rightHead, nextState.width), c.dim("━".repeat(nextState.width))].join("\n")
-          )
+          if (nextState.verbosity === "verbose") {
+            const c = nextState.palette
+            const leftHead = `${c.boldCyan("◆")} ${c.bold("kurogo test")}`
+            const metaParts: Array<string> = [
+              `${event.totalTests} test${event.totalTests === 1 ? "" : "s"}`
+            ]
+            if (workers > 1) metaParts.push(`${workers} workers`)
+            if (event.seed !== undefined) metaParts.push(`seed ${event.seed}`)
+            const rightHead = metaParts.map((m) => c.dim(m)).join(` ${c.dim("│")} `)
+            yield* Console.log(
+              ["", spread(leftHead, rightHead, nextState.width), c.dim("━".repeat(nextState.width))].join("\n")
+            )
+          }
           return
         }
 
         case "FixtureBuilt": {
           if (event.tier !== "global" && event.tier !== "worker" && event.tier !== "suite") return
           yield* Ref.update(stateRef, (s) => {
+            if (s.verbosity !== "verbose") return s
             s.pendingFixtures.push({
               kind: "ready",
               fixtureId: event.fixtureId,
@@ -1116,7 +1773,9 @@ export const makeTerminalConsole = (
               workerId: event.workerId,
               failure: event.failure
             }
-            s.pendingFixtures.push(entry)
+            if (s.verbosity === "verbose") {
+              s.pendingFixtures.push(entry)
+            }
             s.failedFixtures.push(entry)
             return s
           })
@@ -1126,7 +1785,7 @@ export const makeTerminalConsole = (
         case "TestStarted": {
           const nowMs = liveClock.currentTimeMillisUnsafe()
           yield* Ref.update(stateRef, (s) => {
-            if (!s.testStartMs.has(event.id)) {
+            if (s.verbosity === "verbose" && !s.testStartMs.has(event.id)) {
               s.testStartMs.set(event.id, nowMs)
             }
             return s
@@ -1159,6 +1818,16 @@ export const makeTerminalConsole = (
             }
 
             const key = suiteKeyOf(r.path)
+            s.seenSuites.add(key)
+
+            if (s.verbosity !== "verbose") {
+              s.completedResults.push(r)
+              if (r.status === "failed") {
+                s.flushedFailures.push(r)
+              }
+              return [undefined, s] as const
+            }
+
             const startMs = s.testStartMs.get(r.id)
             if (startMs !== undefined) {
               s.testStartMs.delete(r.id)
@@ -1196,6 +1865,10 @@ export const makeTerminalConsole = (
         case "RunFinished": {
           const rep = event.report
           const { errLines, logLines } = yield* Ref.modify(stateRef, (s) => {
+            if (s.verbosity !== "verbose") {
+              return [renderCompactFinished(s, rep), s] as const
+            }
+
             const logs: Array<string> = []
             const errs: Array<string> = []
             let flushedSuiteCount = s.flushedSuiteCount

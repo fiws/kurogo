@@ -48,7 +48,7 @@ export const executePlan = Effect.fnUntraced(function*<RPlatform = never>(
   const fsOption = Context.getOption(platformContext, FileSystem.FileSystem)
   const runStartMs = liveClock.currentTimeMillisUnsafe()
 
-  const plannedRun = Planner.planTests(plan, options)
+  const plannedRun = options._plannedRun ?? Planner.planTests(plan, options)
   const preRunFailures = [...plannedRun.preRunFailures]
   const teardownFailures: Array<Reporter.TestFailure> = []
   const effectiveWorkers = options.workers ?? plan.defaultWorkers

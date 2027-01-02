@@ -2341,19 +2341,19 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.includes(errText, "1 passed (1 flaky)")
 
         // Diff + step tree
-        Assert.includes(errText, "├─ diff  (- expected  + actual)")
-        Assert.includes(errText, "├─ steps")
+        Assert.includes(errText, "diff (- expected, + actual):")
+        Assert.includes(errText, "steps:")
         Assert.includes(errText, "compare payload")
 
         // Timeout live fibers + active step
-        Assert.includes(errText, "├─ live fibers (")
+        Assert.includes(errText, "live fibers (")
         Assert.includes(errText, "await backend")
 
         // Property runs/shrinks
         Assert.includes(errText, "Falsified after")
 
         // Prior attempts on permanently failing retried test
-        Assert.includes(errText, "├─ prior attempts")
+        Assert.includes(errText, "prior attempts:")
         Assert.includes(errText, "failed attempt 1")
       })),
 
@@ -2365,6 +2365,8 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.equals(Runner.parseArgs(["--list"]), { json: false, errors: [], list: true })
         Assert.equals(Runner.parseArgs(["--bail"]), { json: false, errors: [], bail: true })
         Assert.equals(Runner.parseArgs(["-x"]), { json: false, errors: [], bail: true })
+        Assert.equals(Runner.parseArgs(["--verbose"]), { json: false, errors: [], verbose: true })
+        Assert.equals(Runner.parseArgs(["-v"]), { json: false, errors: [], verbose: true })
         Assert.equals(Runner.parseArgs(["--replay", "tok-1"]), {
           json: false,
           errors: [],
@@ -2486,6 +2488,34 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const decodedList = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Runner.ListReport))(listJsonLogs)
         Assert.strictEquals(decodedList.total, 2)
         Assert.strictEquals(decodedList.skipped, 0)
+
+        // 5b. Runner.runCli defaults to compact output, shows matched rows on -f, and prints full trees on -v/--verbose
+        const compactPlan = Runner.plan({
+          specs: Spec.suite("cli-density", [
+            Spec.testSync("first", () => Assert.strictEquals(1, 1)),
+            Spec.testSync("second", () => Assert.strictEquals(2, 2))
+          ])
+        })
+        const runCompactCli = Effect.fnUntraced(
+          function*(argv: ReadonlyArray<string>) {
+            yield* Runner.runCli(compactPlan, { argv, setExitCode: false })
+            const lines = yield* TestConsole.logLines
+            return lines.map(String).join("\n")
+          },
+          Effect.provide(TestConsole.layer)
+        )
+        const defaultLogs = yield* runCompactCli([])
+        Assert.includes(defaultLogs, "PASS  2 passed")
+        Assert.strictEquals(defaultLogs.includes("◆ kurogo test"), false)
+        Assert.strictEquals(defaultLogs.includes("passed ("), false)
+
+        const filteredLogs = yield* runCompactCli(["-f", "first"])
+        Assert.includes(filteredLogs, "passed (1)")
+        Assert.includes(filteredLogs, "cli-density › first")
+
+        const verboseLogs = yield* runCompactCli(["-v"])
+        Assert.includes(verboseLogs, "◆ kurogo test")
+        Assert.includes(verboseLogs, "✓ first")
 
         // 6. Runtime multi-value OR semantics on Runner.run
         const multiRunReport = yield* Runner.run(listPlan, {
@@ -2675,7 +2705,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const ansiRe = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g")
         const stripAnsi = (s: string): string => s.replace(ansiRe, "")
 
-        const { errText, logText } = yield* Effect.gen(function*() {
+        const compact = yield* Effect.gen(function*() {
           yield* Runner.run(plan, { seed: 777 }).pipe(Effect.provide(Reporter.terminal))
           const logs = yield* TestConsole.logLines
           const errs = yield* TestConsole.errorLines
@@ -2683,25 +2713,44 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             logText: stripAnsi(logs.map(String).join("\n")),
             errText: stripAnsi(errs.map(String).join("\n"))
           }
-        }).pipe(Effect.provide(TestConsole.layer))
+        }).pipe(Effect.provide(Layer.fresh(TestConsole.layer)))
+
+        const verbose = yield* Effect.gen(function*() {
+          yield* Runner.run(plan, { seed: 777 }).pipe(
+            Effect.provide(Reporter.terminalWith({ verbosity: "verbose", programStatus: false }))
+          )
+          const logs = yield* TestConsole.logLines
+          const errs = yield* TestConsole.errorLines
+          return {
+            logText: stripAnsi(logs.map(String).join("\n")),
+            errText: stripAnsi(errs.map(String).join("\n"))
+          }
+        }).pipe(Effect.provide(Layer.fresh(TestConsole.layer)))
 
         const emptyLogText = yield* Effect.gen(function*() {
           yield* Runner.run(plan, { filter: "never-matches-anything-xyz" }).pipe(Effect.provide(Reporter.terminal))
           const emptyLogs = yield* TestConsole.logLines
           return stripAnsi(emptyLogs.map(String).join("\n"))
-        }).pipe(Effect.provide(TestConsole.layer))
+        }).pipe(Effect.provide(Layer.fresh(TestConsole.layer)))
 
-        Assert.includes(logText, "● rep/ok-run")
-        Assert.includes(logText, "✕ rep/bad-run")
-        Assert.includes(errText, "╭─ FIXTURE  rep/bad-run")
-        Assert.includes(errText, "blocked 2 tests in uses bad run")
-        const blckLines = logText.split("\n").filter((line) => line.includes("⊘ "))
+        // Compact default omits ready fixtures and individual blocked rows while preserving fixture failure + impact
+        Assert.isFalse(compact.logText.includes("rep/ok-run"))
+        Assert.includes(compact.errText, "FIXTURE  rep/bad-run")
+        Assert.includes(compact.errText, "blocked 2 tests in uses bad run")
+        Assert.includes(compact.errText, "seed 777")
+        Assert.includes(emptyLogText, "No tests matched.")
+
+        // Verbose opt-in renders ready fixtures, boxed fixture failure, and single-line blocked rows
+        Assert.includes(verbose.logText, "● rep/ok-run")
+        Assert.includes(verbose.logText, "✕ rep/bad-run")
+        Assert.includes(verbose.errText, "╭─ FIXTURE  rep/bad-run")
+        Assert.includes(verbose.errText, "blocked 2 tests in uses bad run")
+        const blckLines = verbose.logText.split("\n").filter((line) => line.includes("⊘ "))
         Assert.strictEquals(blckLines.length, 2)
         for (const line of blckLines) {
           Assert.isFalse(line.includes("second detail line"))
         }
-        Assert.includes(logText, "seed 777")
-        Assert.includes(emptyLogText, "No tests matched.")
+        Assert.includes(verbose.logText, "seed 777")
       }))
   ]),
 

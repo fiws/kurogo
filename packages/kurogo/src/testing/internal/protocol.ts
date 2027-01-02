@@ -133,6 +133,7 @@ export interface SerializedRunOptions {
   readonly filter?: StringOrArray | undefined
   readonly tag?: StringOrArray | undefined
   readonly files?: StringOrArray | undefined
+  readonly testKeys?: ReadonlyArray<string> | undefined
   readonly cwd?: string | undefined
   readonly seed?: number | undefined
   readonly replay?: string | undefined
@@ -147,6 +148,7 @@ export const serializeRunOptions = (options: Planner.RunOptionsInternal): Serial
   ...(options.filter !== undefined ? { filter: options.filter } : {}),
   ...(options.tag !== undefined ? { tag: options.tag } : {}),
   ...(options.files !== undefined ? { files: options.files } : {}),
+  ...(options.testKeys !== undefined ? { testKeys: options.testKeys } : {}),
   ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
   ...(options.seed !== undefined ? { seed: options.seed } : {}),
   ...(options.replay !== undefined ? { replay: options.replay } : {}),

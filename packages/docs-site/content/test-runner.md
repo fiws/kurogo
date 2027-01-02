@@ -458,8 +458,10 @@ Use `kurogo init` and `kurogo test` with `kurogo.config.ts`. Passing positional 
 | `--html <path>`         |       | Write a self-contained HTML report to this file or directory (composable)             |
 | `--report-url <url>`    |       | Hosted HTML report URL for deep links in GitHub Actions Step Summaries                |
 | `--reporter <name>`     |       | Override reporter (`auto`, `tern`, `terminal`, `github`, `html`, `json`, or `silent`) |
+| `--verbose`             | `-v`  | Show full passing suite trees, ready fixtures, and progress banner in terminal output |
+| `--failed`              |       | Run only tests that failed or were blocked in the previous local run                  |
 | `--list`                |       | List matched tests without starting servers or browsers                               |
-| `--json`                |       | Output a structured JSON report to stdout (great for CI and agents)                   |
+| `--json`                |       | Output a compact structured JSON report to stdout (great for CI and agents)           |
 | `--sync` / `--no-sync`  |       | Sync manifests before running (defaults to sync locally, check in CI)                 |
 | `--check`               |       | Verify manifests and `checkFiles` coverage without running tests                      |
 | `--sync-only`           |       | Regenerate configured manifests and exit without running tests                        |
@@ -474,6 +476,12 @@ pnpm kurogo init
 
 # Preview which tests would run without launching browsers
 pnpm kurogo test --list
+
+# Re-run only tests that failed or were blocked in the previous run
+pnpm kurogo test --failed
+
+# Show full passing suite trees and ready fixtures in terminal output
+pnpm kurogo test --verbose
 
 # Run a single spec file or directory through kurogo.config.ts
 pnpm kurogo test test/checkout.spec.ts

@@ -846,7 +846,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
           // TerminalReporter output includes active step and interrupted Play step with elapsed time
           Assert.includes(errText, `active step: ${expectedLabel}`)
-          Assert.includes(errText, "├─ steps")
+          Assert.includes(errText, "steps:")
           Assert.includes(errText, "✓ given.page")
           Assert.includes(errText, `⊘ ${expectedLabel}`)
 
