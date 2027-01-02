@@ -8,9 +8,9 @@ import * as Semaphore from "effect/Semaphore"
 import * as BrowserError from "../BrowserError.ts"
 import type * as Page from "../Page.ts"
 import type { BrowserClockCommand, BrowserClockConfig, BrowserClockSnapshot, ClockMode } from "./browserProtocol.ts"
+import * as BrowserScripts from "./browserScripts.ts"
 import * as InternalDrivers from "./drivers.ts"
 import * as InternalErrors from "./errors.ts"
-import * as BrowserScripts from "./generated/browserScripts.ts"
 
 /** @internal */
 export type TimeInput = DateTime.DateTime.Input

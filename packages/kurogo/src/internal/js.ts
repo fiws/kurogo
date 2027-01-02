@@ -7,10 +7,10 @@ import * as Schema from "effect/Schema"
 import type * as BrowserContext from "../BrowserContext.ts"
 import * as BrowserError from "../BrowserError.ts"
 import type * as Frame from "../Frame.ts"
+import * as BrowserScripts from "./browserScripts.ts"
 import type * as InternalDrivers from "./drivers.ts"
 import * as InternalEncoding from "./encoding.ts"
 import * as InternalErrors from "./errors.ts"
-import * as BrowserScripts from "./generated/browserScripts.ts"
 
 const POLL_DELAYS: ReadonlyArray<Duration.Duration> = [
   Duration.millis(2),

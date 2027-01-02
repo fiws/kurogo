@@ -56,7 +56,7 @@ If you run individual steps directly, run `pnpm docgen` before `pnpm docs:build`
 ## Common Commands
 
 - `pnpm lint-fix` — auto-fix oxlint issues and format with `dprint`
-- `pnpm codegen` — regenerate CDP/BiDi protocol modules and bundled browser scripts (if `codegen:check` fails)
+- `pnpm codegen` — regenerate CDP/BiDi protocol modules (if `codegen:check` fails)
 - `pnpm test --run <path>` — run targeted Vitest tests
 - `pnpm test:kurogo <path>` — run targeted `*.spec.ts` suites with the kurogo test runner
 - `pnpm test-types` — run `tstyche` type tests

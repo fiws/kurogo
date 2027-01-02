@@ -1,12 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
 import * as Bundler from "@kurogo/script-bundler/Bundler"
+import * as DevLoader from "@kurogo/script-bundler/DevLoader"
 import * as Main from "@kurogo/script-bundler/main"
 import * as Cause from "effect/Cause"
 import * as CliOutput from "effect/cli/CliOutput"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
-import * as FileSystem from "effect/FileSystem"
 import * as Layer from "effect/Layer"
 import * as Path from "effect/Path"
 import * as Runtime from "effect/Runtime"
@@ -207,36 +207,122 @@ describe("@kurogo/script-bundler", () => {
       })
     ))
 
-  it.effect("produces identical output to the checked-in kurogo browserScripts.ts", () =>
+  it.effect("scriptgen CLI --format esm emits static ESM constants and removes stale .js.map", () =>
+    withTempDir((dir) =>
+      Effect.gen(function*() {
+        const entryFile = NodePath.join(dir, "entry.ts")
+        const outFile = NodePath.join(dir, "dist/browserScripts.js")
+        const staleMapFile = `${outFile}.map`
+        NodeFs.writeFileSync(entryFile, `export default (x: number) => x + 5\n`)
+        NodeFs.mkdirSync(NodePath.dirname(outFile), { recursive: true })
+        NodeFs.writeFileSync(staleMapFile, `{"version":3}`)
+
+        const created = yield* runCli([
+          "--entry",
+          `ADD_FIVE=${entryFile}`,
+          "--format",
+          "esm",
+          "--out",
+          outFile
+        ])
+        assert.strictEqual(created.exitCode, 0)
+        assert.isFalse(NodeFs.existsSync(staleMapFile))
+
+        const content = NodeFs.readFileSync(outFile, "utf8")
+        assert.include(content, "export const ADD_FIVE = ")
+        assert.isFalse(content.includes("await"))
+        assert.isFalse(content.includes("DevLoader"))
+
+        const checkFresh = yield* runCli([
+          "--entry",
+          `ADD_FIVE=${entryFile}`,
+          "--format",
+          "esm",
+          "--out",
+          outFile,
+          "--check"
+        ])
+        assert.strictEqual(checkFresh.exitCode, 0)
+      })
+    ))
+
+  it.effect("DevLoader.loadCachedScripts caches bundles on disk and invalidates when transitive inputs change", () =>
+    withTempDir((dir) =>
+      Effect.gen(function*() {
+        const helperFile = NodePath.join(dir, "helper.ts")
+        const entryFile = NodePath.join(dir, "entry.ts")
+        const cacheFile = NodePath.join(dir, "cache/scripts.json")
+
+        NodeFs.writeFileSync(helperFile, `export const FACTOR = 2\n`)
+        NodeFs.writeFileSync(
+          entryFile,
+          `import { FACTOR } from "./helper.ts"\nexport default (x: number) => x * FACTOR\n`
+        )
+
+        const loadOptions = {
+          entries: [{ name: "SCALE_EXPR", input: entryFile }],
+          cacheFile
+        } as const
+
+        // First load: cache miss, bundles and writes cache
+        const first = yield* DevLoader.loadCachedScripts(loadOptions)
+        assert.isFalse(first.fromCache)
+        assert.isTrue(NodeFs.existsSync(cacheFile))
+        const firstFn = new Function(`return (${first.scripts[0].expression});`)() as (x: number) => number
+        assert.strictEqual(firstFn(5), 10)
+
+        // Second load without edits: cache hit
+        const second = yield* DevLoader.loadCachedScripts(loadOptions)
+        assert.isTrue(second.fromCache)
+        assert.strictEqual(second.scripts[0].expression, first.scripts[0].expression)
+
+        // Edit transitive dependency: cache invalidates automatically and rebundles
+        NodeFs.writeFileSync(helperFile, `export const FACTOR = 300\n`)
+        const third = yield* DevLoader.loadCachedScripts(loadOptions)
+        assert.isFalse(third.fromCache)
+        const thirdFn = new Function(`return (${third.scripts[0].expression});`)() as (x: number) => number
+        assert.strictEqual(thirdFn(5), 1500)
+      }).pipe(Effect.provide(NodeServices.layer))
+    ))
+
+  it.effect("bundles all kurogo browser scripts deterministically for both DevLoader and esm", () =>
     Effect.gen(function*() {
-      const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       const repoRoot = path.resolve(import.meta.dirname, "../../../..")
       const tsconfig = path.join(repoRoot, "packages/kurogo/browser-scripts/tsconfig.json")
-      const generatedPath = path.join(repoRoot, "packages/kurogo/src/internal/generated/browserScripts.ts")
-      const existing = yield* fs.readFileString(generatedPath)
-      const rebuilt = yield* Bundler.generateModule(
-        [
-          {
-            name: "DOM_WAIT_UNTIL_EXPR",
-            input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/waitUntil.ts")
-          },
-          {
-            name: "LOCATOR_HELPER_EXPR",
-            input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/locatorHelper.ts")
-          },
-          {
-            name: "CLOCK_INSTALL_EXPR",
-            input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/clockInstall.ts")
-          },
-          {
-            name: "CLOCK_INVOKE_EXPR",
-            input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/clockInvoke.ts")
-          }
-        ],
-        { tsconfig }
-      )
-      assert.strictEqual(rebuilt, existing)
-      assert.isFalse(rebuilt.includes("__kurogo_script__"))
+      const entries = [
+        {
+          name: "DOM_WAIT_UNTIL_EXPR",
+          input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/waitUntil.ts")
+        },
+        {
+          name: "LOCATOR_HELPER_EXPR",
+          input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/locatorHelper.ts")
+        },
+        {
+          name: "CLOCK_INSTALL_EXPR",
+          input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/clockInstall.ts")
+        },
+        {
+          name: "CLOCK_INVOKE_EXPR",
+          input: path.join(repoRoot, "packages/kurogo/browser-scripts/entries/clockInvoke.ts")
+        }
+      ] as const
+
+      const esmFirst = yield* Bundler.generateEsmModule(entries, { tsconfig })
+      const esmSecond = yield* Bundler.generateEsmModule(entries, { tsconfig })
+      assert.strictEqual(esmFirst, esmSecond)
+      assert.isFalse(esmFirst.includes("__kurogo_script__"))
+      assert.isFalse(esmFirst.includes("DevLoader"))
+
+      const devScripts = yield* Effect.promise(() => DevLoader.loadKurogoBrowserScripts(repoRoot))
+      assert.isAbove(devScripts.DOM_WAIT_UNTIL_EXPR.length, 0)
+      assert.isAbove(devScripts.LOCATOR_HELPER_EXPR.length, 0)
+      assert.isAbove(devScripts.CLOCK_INSTALL_EXPR.length, 0)
+      assert.isAbove(devScripts.CLOCK_INVOKE_EXPR.length, 0)
+
+      const viteModule = yield* Effect.promise(() => DevLoader.bundleKurogoRuntimeModule(repoRoot))
+      assert.strictEqual(viteModule.code, esmFirst)
+      assert.isAbove(viteModule.watchFiles.length, 4)
     }).pipe(Effect.provide(NodeServices.layer)))
 })
