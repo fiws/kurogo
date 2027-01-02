@@ -4,8 +4,372 @@ import { Spec } from "kurogo/testing"
 import { createFakeDate } from "../browser-scripts/clock/fakeDate.ts"
 import { normalizeDelay, pickEarliestDue, type TimerEntry } from "../browser-scripts/clock/timers.ts"
 import { createLocatorHelper } from "../browser-scripts/locator/helper.ts"
+import {
+  getAccessibleText,
+  implicitRole,
+  matchesAccessibleName,
+  resolveLabelledByText,
+  ROLE_SELECTORS
+} from "../browser-scripts/locator/role.ts"
 import { compileMatcher, cssStr, extractRegexNeedle, normalizeText } from "../browser-scripts/locator/text.ts"
 import { waitUntil } from "../browser-scripts/shared/waitUntil.ts"
+
+interface MockNode {
+  readonly nodeType: number
+  nodeValue?: string
+  tagName?: string
+  namespaceURI?: string | undefined
+  attrs?: Record<string, string>
+  style?: { display?: string | undefined; visibility?: string | undefined } | undefined
+  parentNode: MockNode | MockShadowRoot | null
+  parentElement: MockNode | null
+  childNodes: Array<MockNode>
+  children: Array<MockNode>
+  firstElementChild: MockNode | null
+  nextElementSibling: MockNode | null
+  ownerDocument: MockDoc | null
+  isConnected: boolean
+  value?: string
+  label?: string | undefined
+  open?: boolean
+  multiple?: boolean
+  size?: number
+  list?: MockNode | null
+  labels?: Array<MockNode>
+  control?: MockNode | null
+  caption?: MockNode | null
+  shadowRoot?: MockShadowRoot | null
+  selectedOptions?: Array<MockNode>
+  options?: Array<MockNode>
+  selectedIndex?: number
+  assignedNodes?: (opts?: { flatten?: boolean }) => Array<MockNode>
+  readonly textContent: string
+  getAttribute: (name: string) => string | null
+  hasAttribute: (name: string) => boolean
+  getRootNode: () => MockDoc | MockShadowRoot | MockNode | null
+  matches: (selector: string) => boolean
+  closest: (selector: string) => MockNode | null
+  getBoundingClientRect: () => { left: number; top: number; width: number; height: number }
+  querySelector: (selector: string) => MockNode | null
+  querySelectorAll: (selector: string) => Array<MockNode>
+}
+
+interface MockShadowRoot {
+  readonly nodeType: 11
+  readonly host: MockNode
+  readonly childNodes: Array<MockNode>
+  readonly children: Array<MockNode>
+  getElementById: (id: string) => MockNode | null
+  querySelectorAll: (selector: string) => Array<MockNode>
+}
+
+interface MockDoc {
+  readonly nodeType: 9
+  readonly defaultView: { getComputedStyle: (el: MockNode) => { display: string; visibility: string } }
+  documentElement: MockNode | null
+  getElementById: (id: string) => MockNode | null
+  getElementsByTagName: (tag: string) => Array<MockNode>
+  querySelectorAll: (selector: string) => Array<MockNode>
+}
+
+const MOCK_BLOCK_TAGS = new Set([
+  "article",
+  "aside",
+  "blockquote",
+  "caption",
+  "details",
+  "dialog",
+  "div",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hr",
+  "legend",
+  "li",
+  "main",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "search",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "ul"
+])
+
+const makeText = (value: string): MockNode => ({
+  nodeType: 3,
+  nodeValue: value,
+  parentNode: null,
+  parentElement: null,
+  childNodes: [],
+  children: [],
+  firstElementChild: null,
+  nextElementSibling: null,
+  ownerDocument: null,
+  isConnected: true,
+  textContent: value,
+  getAttribute: () => null,
+  hasAttribute: () => false,
+  getRootNode: () => null,
+  matches: () => false,
+  closest: () => null,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+  querySelector: () => null,
+  querySelectorAll: () => []
+})
+
+const matchesSimpleSelector = (el: MockNode, selector: string): boolean => {
+  if (el.nodeType !== 1) return false
+  const tag = (el.tagName || "").toLowerCase()
+  for (const rawPart of selector.split(",")) {
+    const part = rawPart.trim()
+    if (!part) continue
+    if (part === "*") return true
+    const tagMatch = /^([a-z0-9-]+)?(\[[^\]]+\])*$/i.exec(part)
+    if (!tagMatch) continue
+    const wantTag = tagMatch[1]?.toLowerCase()
+    if (wantTag && wantTag !== tag) continue
+    let ok = true
+    const attrRe = /\[([a-z0-9-]+)(?:="([^"]*)"(\s+i)?)?\]/gi
+    let m: RegExpExecArray | null
+    while ((m = attrRe.exec(part)) !== null) {
+      const attrName = m[1].toLowerCase()
+      const wantVal = m[2]
+      const ci = Boolean(m[3])
+      if (wantVal === undefined) {
+        if (!el.hasAttribute(attrName)) {
+          ok = false
+          break
+        }
+      } else {
+        const actual = el.getAttribute(attrName)
+        if (actual === null) {
+          ok = false
+          break
+        }
+        if (ci ? actual.toLowerCase() !== wantVal.toLowerCase() : actual !== wantVal) {
+          ok = false
+          break
+        }
+      }
+    }
+    if (ok) return true
+  }
+  return false
+}
+
+const makeMockDom = () => {
+  const byId = new Map<string, MockNode>()
+  const allElements: Array<MockNode> = []
+
+  const computedVisibility = (el: MockNode): string => {
+    let cur: MockNode | null = el
+    while (cur) {
+      if (cur.style?.visibility) return cur.style.visibility
+      cur = cur.parentElement
+    }
+    return "visible"
+  }
+
+  const doc: MockDoc = {
+    nodeType: 9,
+    defaultView: {
+      getComputedStyle: (el) => {
+        const tag = (el.tagName || "").toLowerCase()
+        const display = el.style?.display ??
+          (el.hasAttribute("hidden") ? "none" : MOCK_BLOCK_TAGS.has(tag) ? "block" : "inline")
+        return {
+          display,
+          visibility: computedVisibility(el)
+        }
+      }
+    },
+    get documentElement(): MockNode {
+      const roots = allElements.filter((e) => e.parentNode === null && e.getRootNode() === doc)
+      return {
+        nodeType: 1,
+        tagName: "HTML",
+        parentNode: null,
+        parentElement: null,
+        childNodes: roots,
+        children: roots,
+        firstElementChild: roots[0] ?? null,
+        nextElementSibling: null,
+        ownerDocument: doc,
+        isConnected: true,
+        textContent: "",
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        getRootNode: () => doc,
+        matches: () => false,
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      }
+    },
+    getElementById: (id) => byId.get(id) ?? null,
+    getElementsByTagName: (tag) => {
+      const lower = tag.toLowerCase()
+      return allElements.filter((e) => lower === "*" || (e.tagName || "").toLowerCase() === lower)
+    },
+    querySelectorAll: (sel) => allElements.filter((e) => e.getRootNode() === doc && matchesSimpleSelector(e, sel))
+  }
+
+  const h = (
+    tag: string,
+    opts: {
+      readonly attrs?: Record<string, string>
+      readonly namespaceURI?: string
+      readonly style?: { display?: string; visibility?: string }
+      readonly children?: ReadonlyArray<MockNode | string>
+      readonly shadowChildren?: ReadonlyArray<MockNode | string>
+      readonly value?: string
+      readonly label?: string
+      readonly open?: boolean
+      readonly multiple?: boolean
+      readonly size?: number
+      readonly assigned?: ReadonlyArray<MockNode | string>
+    } = {}
+  ): MockNode => {
+    const attrs: Record<string, string> = {}
+    if (opts.attrs) {
+      for (const [k, v] of Object.entries(opts.attrs)) attrs[k.toLowerCase()] = v
+    }
+    const childNodes: Array<MockNode> = (opts.children ?? []).map((c) => typeof c === "string" ? makeText(c) : c)
+    const elementChildren = childNodes.filter((c) => c.nodeType === 1)
+    const el: MockNode = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      namespaceURI: opts.namespaceURI ?? (tag.toLowerCase() === "svg" ? "http://www.w3.org/2000/svg" : undefined),
+      attrs,
+      style: opts.style,
+      parentNode: null,
+      parentElement: null,
+      childNodes,
+      children: elementChildren,
+      firstElementChild: elementChildren[0] ?? null,
+      nextElementSibling: null,
+      ownerDocument: doc,
+      isConnected: true,
+      value: opts.value ?? "",
+      label: opts.label ?? attrs.label,
+      open: opts.open ?? Object.hasOwn(attrs, "open"),
+      multiple: opts.multiple ?? Object.hasOwn(attrs, "multiple"),
+      size: opts.size ?? (Object.hasOwn(attrs, "size") ? Number(attrs.size) : 0),
+      shadowRoot: null,
+      get textContent(): string {
+        return childNodes.map((c) => c.textContent).join("")
+      },
+      getAttribute: (name: string) => {
+        const lower = name.toLowerCase()
+        return Object.hasOwn(attrs, lower) ? attrs[lower] : null
+      },
+      hasAttribute: (name: string) => Object.hasOwn(attrs, name.toLowerCase()),
+      getRootNode: () => doc,
+      matches: (sel: string) => matchesSimpleSelector(el, sel),
+      closest: (sel: string) => {
+        let cur: MockNode | null = el
+        while (cur) {
+          if (matchesSimpleSelector(cur, sel)) return cur
+          cur = cur.parentElement
+        }
+        return null
+      },
+      getBoundingClientRect: () =>
+        el.style?.display === "none" || el.hasAttribute("hidden")
+          ? { left: 0, top: 0, width: 0, height: 0 }
+          : { left: 0, top: 0, width: 100, height: 30 },
+      querySelector: (sel: string) => {
+        const found = el.querySelectorAll(sel)
+        return found[0] ?? null
+      },
+      querySelectorAll: (sel: string) => {
+        const out: Array<MockNode> = []
+        const walk = (node: MockNode) => {
+          for (const kid of node.children) {
+            if (matchesSimpleSelector(kid, sel)) out.push(kid)
+            walk(kid)
+          }
+        }
+        walk(el)
+        return out
+      }
+    }
+    if (opts.assigned !== undefined) {
+      const assignedNodes = opts.assigned.map((c) => typeof c === "string" ? makeText(c) : c)
+      el.assignedNodes = () => assignedNodes
+    }
+    for (const c of childNodes) {
+      c.parentNode = el
+      c.parentElement = el
+    }
+    for (let i = 0; i < elementChildren.length; i++) {
+      elementChildren[i].nextElementSibling = elementChildren[i + 1] ?? null
+    }
+    if (opts.shadowChildren !== undefined) {
+      const sNodes = opts.shadowChildren.map((c) => typeof c === "string" ? makeText(c) : c)
+      const sEls = sNodes.filter((c) => c.nodeType === 1)
+      const shadowById = new Map<string, MockNode>()
+      const collectShadow = (node: MockNode, sr: MockShadowRoot) => {
+        const id = node.getAttribute("id")
+        if (id) {
+          shadowById.set(id, node)
+          byId.delete(id)
+        }
+        node.getRootNode = () => sr
+        for (const kid of node.children) collectShadow(kid, sr)
+      }
+      const sr: MockShadowRoot = {
+        nodeType: 11,
+        host: el,
+        childNodes: sNodes,
+        children: sEls,
+        getElementById: (id) => shadowById.get(id) ?? null,
+        querySelectorAll: (sel) => {
+          const out: Array<MockNode> = []
+          const walk = (nodes: ReadonlyArray<MockNode>) => {
+            for (const n of nodes) {
+              if (n.nodeType !== 1) continue
+              if (matchesSimpleSelector(n, sel)) out.push(n)
+              walk(n.children)
+            }
+          }
+          walk(sEls)
+          return out
+        }
+      }
+      for (const sc of sNodes) {
+        sc.parentNode = sr
+        sc.parentElement = null
+        collectShadow(sc, sr)
+      }
+      el.shadowRoot = sr
+    }
+    if (attrs.id) byId.set(attrs.id, el)
+    allElements.push(el)
+    return el
+  }
+
+  return { doc, h }
+}
 
 export default Spec.suite("kurogo/browser-scripts", [
   Spec.testSync("compiles string and regex text matchers directly from TypeScript modules", () => {
@@ -51,6 +415,599 @@ export default Spec.suite("kurogo/browser-scripts", [
     Assert.strictEquals(typeof helper.resolveSingle, "function")
     Assert.strictEquals(typeof helper.call, "function")
     Assert.strictEquals(typeof helper.run, "function")
+  }),
+
+  Spec.testSync("maps HTML-AAM implicit roles and keeps ROLE_SELECTORS in sync with implicitRole", () => {
+    const { doc, h } = makeMockDom()
+    const helper = createLocatorHelper()
+
+    const thColScope = h("th", { attrs: { scope: "col" }, children: ["Email"] })
+    const thColGroup = h("th", { attrs: { scope: "colgroup" }, children: ["Contact"] })
+    const thRowScope = h("th", { attrs: { scope: "row" }, children: ["Total"] })
+    const thRowGroup = h("th", { attrs: { scope: "rowgroup" }, children: ["Q1"] })
+    const thInThead = h("th", { children: ["Name"] })
+    const thInTheadWithCornerTd = h("th", { children: ["Score"] })
+    h("thead", { children: [h("tr", { children: [h("td"), thInThead, thInTheadWithCornerTd] })] })
+    const thAllThRow = h("th", { children: ["NoTheadCol"] })
+    const thRowWithTd = h("th", { children: ["InferredRow"] })
+    const thMatrixColA = h("th", { children: ["MatrixColA"] })
+    const thMatrixColB = h("th", { children: ["MatrixColB"] })
+    h("tbody", {
+      children: [
+        h("tr", { children: [thAllThRow, h("th", { children: ["Second"] })] }),
+        h("tr", { children: [h("td"), thMatrixColA, thMatrixColB] }),
+        h("tr", { children: [thRowWithTd, h("td", { children: ["42"] })] })
+      ]
+    })
+
+    const thead = h("thead")
+    const tbody = h("tbody")
+    const tfoot = h("tfoot")
+    const caption = h("caption", { children: ["Users"] })
+    const tableEl = h("table", { children: [caption, thead, tbody, tfoot] })
+
+    // Presentational table and list inheritance + multi-token grid container
+    const presTd = h("td", { children: ["Layout"] })
+    const presTh = h("th", { children: ["LayoutH"] })
+    const presTr = h("tr", { children: [presTh, presTd] })
+    h("table", { attrs: { role: "presentation" }, children: [presTr] })
+    const gridCellCase = h("td", { children: ["GridCell"] })
+    h("table", { attrs: { role: "custom GRID" }, children: [h("tr", { children: [gridCellCase] })] })
+    const nonListLi = h("li", { children: ["TabItem"] })
+    h("ul", { attrs: { role: "tablist" }, children: [nonListLi] })
+
+    const topHeader = h("header", { children: ["Site Header"] })
+    const topFooter = h("footer", { children: ["Site Footer"] })
+    const scopedHeader = h("header", { children: ["Article Header"] })
+    const scopedFooter = h("footer", { children: ["Article Footer"] })
+    const shadowHeader = h("header", { children: ["Shadow Card Header"] })
+    const shadowCard = h("div", { shadowChildren: [shadowHeader] })
+    const scopedUnnamedAside = h("aside", { children: ["Inline note"] })
+    const scopedNamedAside = h("aside", { attrs: { "aria-label": "Author Bio" }, children: ["Bio"] })
+    const article = h("article", {
+      children: [scopedHeader, scopedFooter, shadowCard, scopedUnnamedAside, scopedNamedAside]
+    })
+    const uppercaseMainFooter = h("footer", { children: ["Main Footer"] })
+    h("div", { attrs: { role: "MAIN" }, children: [uppercaseMainFooter] })
+    const aside = h("aside", { children: ["Sidebar"] })
+    const searchEl = h("search", { children: ["Search"] })
+
+    const namedSection = h("section", { attrs: { "aria-label": "Billing" } })
+    const labelledHeading = h("h2", { attrs: { id: "sec-h" }, children: ["Profile"] })
+    const labelledSection = h("section", { attrs: { "aria-labelledby": "sec-h" } })
+    const unnamedSection = h("section")
+    const namedForm = h("form", { attrs: { "aria-label": "Login" } })
+    const unnamedForm = h("form")
+
+    const summaryFirst = h("summary", { children: ["Toggle"] })
+    const summarySecond = h("summary", { children: ["Extra"] })
+    const details = h("details", { open: true, children: [summaryFirst, summarySecond] })
+    const closedSummary = h("summary", { children: ["Closed"] })
+    h("details", { children: [closedSummary] })
+    const orphanSummary = h("summary", { children: ["Orphan"] })
+
+    const dl = h("datalist", { attrs: { id: "cities" } })
+    const comboInput = h("input", { attrs: { type: "text", list: "cities" } })
+    const searchComboInput = h("input", { attrs: { type: "search", list: "cities" } })
+    const plainSearchInput = h("input", { attrs: { type: "search" } })
+    const plainTextInput = h("input", { attrs: { type: "text", list: "missing" } })
+    const shadowInputWithOuterList = h("input", { attrs: { type: "text", list: "cities" } })
+    h("div", { shadowChildren: [shadowInputWithOuterList] })
+
+    const areaLink = h("area", { attrs: { href: "/map", alt: "Map" } })
+    const areaNoHref = h("area")
+    const menuList = h("menu")
+    const fieldset = h("fieldset", { children: [h("legend", { children: ["Shipping"] })] })
+    const optgroup = h("optgroup")
+    const address = h("address")
+    const hgroup = h("hgroup")
+    const hr = h("hr")
+    const progress = h("progress")
+    const meter = h("meter")
+    const output = h("output")
+    const figure = h("figure", { children: [h("figcaption", { children: ["Chart"] })] })
+    const blockquote = h("blockquote")
+    const paragraph = h("p")
+    const code = h("code")
+    const em = h("em")
+    const strong = h("strong")
+    const del = h("del")
+    const strike = h("s")
+    const ins = h("ins")
+    const sub = h("sub")
+    const sup = h("sup")
+    const time = h("time")
+    const dfn = h("dfn")
+    const dt = h("dt")
+    const dd = h("dd")
+    const math = h("math")
+    const svg = h("svg")
+    const htmlEl = h("html")
+    const decorativeImg = h("img", { attrs: { alt: "" } })
+    const fallbackRoleEl = h("div", { attrs: { role: "not-a-role button" }, children: ["Fallback"] })
+    const invalidBtnRole = h("button", { attrs: { role: "not-a-role" }, children: ["NativeBtn"] })
+    const customRoleEl = h("div", { attrs: { role: "custom-widget" }, children: ["Custom"] })
+
+    const cases: ReadonlyArray<readonly [MockNode, string]> = [
+      [thColScope, "columnheader"],
+      [thColGroup, "columnheader"],
+      [thInThead, "columnheader"],
+      [thInTheadWithCornerTd, "columnheader"],
+      [thAllThRow, "columnheader"],
+      [thMatrixColA, "columnheader"],
+      [thMatrixColB, "columnheader"],
+      [thRowScope, "rowheader"],
+      [thRowGroup, "rowheader"],
+      [thRowWithTd, "rowheader"],
+      [presTd, ""],
+      [presTh, ""],
+      [presTr, ""],
+      [gridCellCase, "gridcell"],
+      [nonListLi, ""],
+      [caption, "caption"],
+      [thead, "rowgroup"],
+      [tbody, "rowgroup"],
+      [tfoot, "rowgroup"],
+      [tableEl, "table"],
+      [topHeader, "banner"],
+      [topFooter, "contentinfo"],
+      [scopedHeader, "generic"],
+      [scopedFooter, "generic"],
+      [shadowHeader, "generic"],
+      [uppercaseMainFooter, "generic"],
+      [scopedUnnamedAside, "generic"],
+      [scopedNamedAside, "complementary"],
+      [article, "article"],
+      [aside, "complementary"],
+      [searchEl, "search"],
+      [namedSection, "region"],
+      [labelledSection, "region"],
+      [unnamedSection, "generic"],
+      [namedForm, "form"],
+      [unnamedForm, ""],
+      [summaryFirst, "button"],
+      [summarySecond, ""],
+      [orphanSummary, ""],
+      [details, "group"],
+      [fieldset, "group"],
+      [optgroup, "group"],
+      [address, "group"],
+      [hgroup, "group"],
+      [dl, "listbox"],
+      [comboInput, "combobox"],
+      [searchComboInput, "combobox"],
+      [plainSearchInput, "searchbox"],
+      [plainTextInput, "textbox"],
+      [shadowInputWithOuterList, "textbox"],
+      [areaLink, "link"],
+      [areaNoHref, ""],
+      [menuList, "list"],
+      [hr, "separator"],
+      [progress, "progressbar"],
+      [meter, "meter"],
+      [output, "status"],
+      [figure, "figure"],
+      [blockquote, "blockquote"],
+      [paragraph, "paragraph"],
+      [code, "code"],
+      [em, "emphasis"],
+      [strong, "strong"],
+      [del, "deletion"],
+      [strike, "deletion"],
+      [ins, "insertion"],
+      [sub, "subscript"],
+      [sup, "superscript"],
+      [time, "time"],
+      [dfn, "term"],
+      [dt, "term"],
+      [dd, "definition"],
+      [math, "math"],
+      [svg, "graphics-document"],
+      [htmlEl, "document"],
+      [decorativeImg, "presentation"],
+      [labelledHeading, "heading"],
+      [fallbackRoleEl, "button"],
+      [invalidBtnRole, "button"],
+      [customRoleEl, "custom-widget"]
+    ]
+
+    for (const [node, expectedRole] of cases) {
+      Assert.strictEquals(implicitRole(node as unknown as Element), expectedRole)
+      if (expectedRole && !node.hasAttribute("role")) {
+        const selector = ROLE_SELECTORS[expectedRole]
+        Assert.defined(selector)
+        Assert.isTrue(matchesSimpleSelector(node, selector))
+      }
+    }
+
+    // Verify end-to-end Locator.role resolution for columnheader, rowheader, and <details>/<summary> expanded
+    const emailCols = helper.resolve(doc as unknown as Document, {
+      _tag: "Role",
+      role: "columnheader",
+      options: { name: { kind: "regex", value: "^email$", flags: "i" } }
+    })
+    Assert.strictEquals(emailCols.length, 1)
+    Assert.strictEquals(emailCols[0], thColScope as unknown as Element)
+
+    const totalRows = helper.resolve(doc as unknown as Document, {
+      _tag: "Role",
+      role: "rowheader",
+      options: { name: { kind: "regex", value: "^total$", flags: "i" } }
+    })
+    Assert.strictEquals(totalRows.length, 1)
+    Assert.strictEquals(totalRows[0], thRowScope as unknown as Element)
+
+    const expandedSummaries = helper.resolve(doc as unknown as Document, {
+      _tag: "Role",
+      role: "button",
+      options: { name: { kind: "string", value: "Toggle", exact: true }, expanded: true }
+    })
+    Assert.strictEquals(expandedSummaries.length, 1)
+    Assert.strictEquals(expandedSummaries[0], summaryFirst as unknown as Element)
+
+    const collapsedSummaries = helper.resolve(doc as unknown as Document, {
+      _tag: "Role",
+      role: "button",
+      options: { name: { kind: "string", value: "Closed", exact: true }, expanded: false }
+    })
+    Assert.strictEquals(collapsedSummaries.length, 1)
+    Assert.strictEquals(collapsedSummaries[0], closedSummary as unknown as Element)
+
+    // Verify native <fieldset><legend>, <table><caption>, and <figure><figcaption> names
+    Assert.isTrue(
+      matchesAccessibleName(
+        fieldset as unknown as Element,
+        compileMatcher({ kind: "string", value: "Shipping", exact: true }),
+        false
+      )
+    )
+    Assert.isTrue(
+      matchesAccessibleName(
+        tableEl as unknown as Element,
+        compileMatcher({ kind: "string", value: "Users", exact: true }),
+        false
+      )
+    )
+    Assert.isTrue(
+      matchesAccessibleName(
+        figure as unknown as Element,
+        compileMatcher({ kind: "string", value: "Chart", exact: true }),
+        false
+      )
+    )
+  }),
+
+  Spec.testSync("excludes aria-hidden, inert, and hidden descendants from accessible names", () => {
+    const { doc, h } = makeMockDom()
+    const helper = createLocatorHelper()
+
+    // Issue #67 exact case: <button role="tab">Active<span aria-hidden="true">4</span></button>
+    const tab = h("button", {
+      attrs: { role: "tab" },
+      children: ["\n  Active", h("span", { attrs: { "aria-hidden": "true" }, children: ["4"] }), "\n"]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(tab as unknown as Element)), "Active")
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Role",
+        role: "tab",
+        options: { name: { kind: "regex", value: "^active$", flags: "i" } }
+      }).length,
+      1
+    )
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Role",
+        role: "tab",
+        options: { name: { kind: "string", value: "Active4", exact: true } }
+      }).length,
+      0
+    )
+
+    // Nested aria-hidden (aria-hidden="false" inside aria-hidden="true" stays hidden) + inert + uppercase TRUE
+    const complexBtn = h("button", {
+      children: [
+        "Alerts",
+        h("span", {
+          attrs: { "aria-hidden": "TRUE" },
+          children: [h("span", { attrs: { "aria-hidden": "false" }, children: ["99"] })]
+        }),
+        h("span", { attrs: { inert: "" }, children: ["ignored"] }),
+        h("span", { style: { display: "none" }, children: ["css-none"] }),
+        h("span", {
+          style: { visibility: "hidden" },
+          children: ["vis-hidden", h("span", { style: { visibility: "visible" }, children: [" Now"] })]
+        }),
+        h("style", { children: [".x { color: red }"] })
+      ]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(complexBtn as unknown as Element)), "Alerts Now")
+
+    // Re-hidden visibility:hidden grandchild inside visibility:visible child inside visibility:hidden root
+    const visRootBtn = h("button", {
+      style: { visibility: "hidden" },
+      children: [
+        "Outer",
+        h("span", {
+          style: { visibility: "visible" },
+          children: [" Mid", h("span", { style: { visibility: "hidden" }, children: [" Secret"] })]
+        })
+      ]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(visRootBtn as unknown as Element)), "Outer Mid")
+
+    // Hidden <br> and hidden <slot> are ignored
+    const hiddenBrBtn = h("button", {
+      children: [
+        "Ac",
+        h("br", { attrs: { "aria-hidden": "true" } }),
+        "ti",
+        h("br", { style: { display: "none" } }),
+        "ve"
+      ]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(hiddenBrBtn as unknown as Element)), "Active")
+    const hiddenSlotBtn = h("button", {
+      shadowChildren: [h("slot", { style: { visibility: "hidden" }, children: ["HiddenFallback"] }), "Visible"]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(hiddenSlotBtn as unknown as Element)), "Visible")
+
+    // Icon-only button with aria-hidden glyph falls through to title
+    const closeBtn = h("button", {
+      attrs: { title: "Close" },
+      children: [h("span", { attrs: { "aria-hidden": "true" }, children: ["×"] })]
+    })
+    Assert.isTrue(
+      matchesAccessibleName(
+        closeBtn as unknown as Element,
+        compileMatcher({ kind: "string", value: "Close", exact: true }),
+        false
+      )
+    )
+
+    // Title-named landmarks/containers do not get shadowed by inner content; prohibited roles have empty name
+    const titledSection = h("section", {
+      attrs: { title: "Billing" },
+      children: [h("p", { children: ["Balance $10"] })]
+    })
+    Assert.isTrue(
+      matchesAccessibleName(
+        titledSection as unknown as Element,
+        compileMatcher({ kind: "string", value: "Billing", exact: true }),
+        false
+      )
+    )
+    Assert.isFalse(
+      matchesAccessibleName(
+        titledSection as unknown as Element,
+        compileMatcher({ kind: "string", value: "Balance $10" }),
+        false
+      )
+    )
+    const titledForm = h("form", {
+      attrs: { title: "Login" },
+      children: [h("button", { children: ["Sign in"] })]
+    })
+    Assert.isTrue(
+      matchesAccessibleName(
+        titledForm as unknown as Element,
+        compileMatcher({ kind: "string", value: "Login", exact: true }),
+        false
+      )
+    )
+    const prohibitedDiv = h("div", { attrs: { "aria-label": "Secret" }, children: ["Visible"] })
+    Assert.isFalse(
+      matchesAccessibleName(
+        prohibitedDiv as unknown as Element,
+        compileMatcher({ kind: "string", value: "Secret" }),
+        false
+      )
+    )
+    Assert.isTrue(
+      matchesAccessibleName(
+        prohibitedDiv as unknown as Element,
+        compileMatcher({ kind: "string", value: "", exact: true }),
+        false
+      )
+    )
+
+    // Child with prohibited role ignores aria-labelledby when computing parent name
+    h("span", { attrs: { id: "other-lbl" }, children: ["Wrong"] })
+    const btnWithProhibitedChild = h("button", {
+      children: [h("span", { attrs: { "aria-labelledby": "other-lbl" }, children: ["Real"] })]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(btnWithProhibitedChild as unknown as Element)), "Real")
+
+    // Image alt, SVG <title> (excluding <desc>), and inline SVG aria-label spacing
+    const imgBtn = h("button", {
+      children: [h("img", { attrs: { alt: "Save" } }), h("img", { attrs: { alt: "" } })]
+    })
+    Assert.isTrue(
+      matchesAccessibleName(
+        imgBtn as unknown as Element,
+        compileMatcher({ kind: "string", value: "Save", exact: true }),
+        false
+      )
+    )
+    const svgBtn = h("button", {
+      children: [h("svg", { attrs: { role: "img", "aria-label": "Search" } }), "Results"]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(svgBtn as unknown as Element)), "Search Results")
+    const svgTitleBtn = h("button", {
+      children: [
+        h("svg", {
+          children: [
+            h("title", { namespaceURI: "http://www.w3.org/2000/svg", children: ["Close"] }),
+            h("desc", { namespaceURI: "http://www.w3.org/2000/svg", children: ["Closes dialog"] })
+          ]
+        })
+      ]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(svgTitleBtn as unknown as Element)), "Close")
+    const svgStandalone = h("svg", {
+      children: [
+        h("title", { namespaceURI: "http://www.w3.org/2000/svg", children: ["Revenue"] }),
+        h("desc", { namespaceURI: "http://www.w3.org/2000/svg", children: ["Quarterly breakdown"] })
+      ]
+    })
+    Assert.isTrue(
+      matchesAccessibleName(
+        svgStandalone as unknown as Element,
+        compileMatcher({ kind: "string", value: "Revenue", exact: true }),
+        false
+      )
+    )
+    Assert.isFalse(
+      matchesAccessibleName(
+        svgStandalone as unknown as Element,
+        compileMatcher({ kind: "string", value: "Quarterly" }),
+        false
+      )
+    )
+
+    // Block vs inline spacing & <br>
+    const inlineBtn = h("button", { children: [h("b", { children: ["Ac"] }), "tive"] })
+    Assert.strictEquals(normalizeText(getAccessibleText(inlineBtn as unknown as Element)), "Active")
+    const row = h("tr", {
+      children: [
+        h("td", { style: { display: "table-cell" }, children: ["Alice"] }),
+        h("td", { style: { display: "table-cell" }, children: ["Admin"] })
+      ]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(row as unknown as Element)), "Alice Admin")
+    const brBtn = h("button", { children: ["Line 1", h("br"), "Line 2"] })
+    Assert.strictEquals(normalizeText(getAccessibleText(brBtn as unknown as Element)), "Line 1 Line 2")
+
+    // Hidden <label>/<legend>/<caption> are excluded; visible ones still apply
+    const emailInput = h("input", { attrs: { id: "email-in", type: "email" } })
+    const hiddenEmailLabel = h("label", {
+      attrs: { for: "email-in" },
+      style: { display: "none" },
+      children: ["Old"]
+    })
+    const emailLabel = h("label", {
+      attrs: { for: "email-in" },
+      children: ["Email ", h("span", { attrs: { "aria-hidden": "true" }, children: ["*"] })]
+    })
+    hiddenEmailLabel.control = emailInput
+    emailLabel.control = emailInput
+    emailInput.labels = [hiddenEmailLabel, emailLabel]
+    Assert.isTrue(
+      matchesAccessibleName(
+        emailInput as unknown as Element,
+        compileMatcher({ kind: "string", value: "Email", exact: true }),
+        true
+      )
+    )
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Label",
+        matcher: { kind: "string", value: "Old", exact: true }
+      }).length,
+      0
+    )
+    Assert.strictEquals(
+      helper.resolve(doc as unknown as Document, {
+        _tag: "Label",
+        matcher: { kind: "string", value: "Email", exact: true }
+      }).length,
+      1
+    )
+
+    const fieldsetHiddenLegend = h("fieldset", {
+      attrs: { title: "Fallback Group" },
+      children: [h("legend", { style: { display: "none" }, children: ["Hidden Legend"] })]
+    })
+    Assert.isTrue(
+      matchesAccessibleName(
+        fieldsetHiddenLegend as unknown as Element,
+        compileMatcher({ kind: "string", value: "Fallback Group", exact: true }),
+        false
+      )
+    )
+
+    const optUs = h("option", { label: "United States", children: ["US"] })
+    const countrySelect = h("select", { children: [optUs] })
+    countrySelect.options = [optUs]
+    countrySelect.selectedIndex = 0
+    const countryLabel = h("label", { children: ["Country ", countrySelect] })
+    countryLabel.control = countrySelect
+    countrySelect.labels = [countryLabel]
+    Assert.isTrue(
+      matchesAccessibleName(
+        countrySelect as unknown as Element,
+        compileMatcher({ kind: "string", value: "Country", exact: true }),
+        true
+      )
+    )
+
+    // Embedded password value excluded; select option label used
+    const pwBtn = h("button", {
+      children: ["Key ", h("input", { attrs: { type: "password" }, value: "s3cr3t" })]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(pwBtn as unknown as Element)), "Key")
+
+    // aria-labelledby with hidden target, embedded img/input/select/textarea/title, ancestor wrapper, self-ref, circular
+    h("span", {
+      attrs: { id: "lbl-hidden" },
+      style: { display: "none" },
+      children: ["Secret ", h("span", { attrs: { "aria-hidden": "true" }, children: ["(x)"] })]
+    })
+    const labelledBtn = h("button", { attrs: { "aria-labelledby": "lbl-hidden" }, children: ["Ignored"] })
+    Assert.strictEquals(resolveLabelledByText(labelledBtn as unknown as Element, doc as unknown as Document), "Secret")
+
+    h("img", { attrs: { id: "ref-img", alt: "Download" } })
+    h("input", { attrs: { id: "ref-qty", type: "number" }, value: "5" })
+    const refSelOptA = h("option", { children: ["EUR"] })
+    const refSelOptB = h("option", { label: "USD", children: ["$"] })
+    const refSel = h("select", { attrs: { id: "ref-unit" }, children: [refSelOptA, refSelOptB] })
+    refSel.selectedOptions = [refSelOptB]
+    h("textarea", { attrs: { id: "ref-note" }, value: "Updated", children: ["Default"] })
+    h("span", { attrs: { id: "ref-title", title: "More info" } })
+    const comboRefBtn = h("button", {
+      attrs: { "aria-labelledby": "ref-img ref-qty ref-unit ref-note ref-title" }
+    })
+    Assert.strictEquals(
+      resolveLabelledByText(comboRefBtn as unknown as Element, doc as unknown as Document),
+      "Download 5 USD Updated More info"
+    )
+
+    // Ancestor aria-labelledby skips the labelled control itself (and its typed value)
+    const wrappedInput = h("input", {
+      attrs: { id: "wrapped-in", "aria-labelledby": "wrapped-field" },
+      value: "Alice"
+    })
+    h("div", { attrs: { id: "wrapped-field" }, children: ["Name:", wrappedInput] })
+    Assert.strictEquals(resolveLabelledByText(wrappedInput as unknown as Element, doc as unknown as Document), "Name:")
+
+    h("span", { attrs: { id: "prefix" }, children: ["Delete"] })
+    const selfRefBtn = h("button", {
+      attrs: { id: "self-btn", "aria-labelledby": "prefix self-btn" },
+      children: ["Row 1"]
+    })
+    Assert.strictEquals(
+      resolveLabelledByText(selfRefBtn as unknown as Element, doc as unknown as Document),
+      "Delete Row 1"
+    )
+
+    const cycA = h("div", { attrs: { id: "cyc-a", "aria-labelledby": "cyc-b" }, children: ["Alpha"] })
+    h("div", { attrs: { id: "cyc-b", "aria-labelledby": "cyc-a" }, children: ["Beta"] })
+    Assert.strictEquals(resolveLabelledByText(cycA as unknown as Element, doc as unknown as Document), "Beta")
+
+    // Shadow DOM ID boundary isolation + <slot> assigned text
+    const shadowRefBtn = h("button", { attrs: { "aria-labelledby": "prefix" }, children: ["Local"] })
+    h("div", { shadowChildren: [shadowRefBtn] })
+    Assert.strictEquals(resolveLabelledByText(shadowRefBtn as unknown as Element, doc as unknown as Document), "")
+
+    const slotBtn = h("button", {
+      shadowChildren: [
+        h("slot", {
+          assigned: ["Slotted", h("span", { attrs: { "aria-hidden": "true" }, children: ["7"] })],
+          children: ["Fallback"]
+        })
+      ]
+    })
+    Assert.strictEquals(normalizeText(getAccessibleText(slotBtn as unknown as Element)), "Slotted")
   }),
 
   Spec.testSync("supports FakeDate and deterministic timer ordering helpers", () => {
