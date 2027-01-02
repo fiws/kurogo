@@ -861,4 +861,112 @@ describe("TernReporter", () => {
         assert.deepStrictEqual(third, { label: "Suites", value: "2", sub: "4 assertions" })
       }
     }))
+
+  it.effect("preserves open parent Spec.step and trailing in-flight Play step on TimeoutFailure past 24 entries", () =>
+    Effect.gen(function*() {
+      const childSteps: Array<Reporter.StepNode> = Array.from({ length: 26 }, (_, i) => ({
+        kind: "play" as const,
+        label: `Locator.click [Step ${i + 1}]`,
+        status: "passed" as const,
+        durationMs: 5,
+        children: []
+      }))
+      childSteps.push({
+        kind: "play",
+        label: "Page.goto \"http://127.0.0.1:3000/slow\"",
+        status: "interrupted",
+        durationMs: 59_800,
+        callSite: "/repo/test/slow.spec.ts:18:5",
+        children: []
+      })
+      const steps: Array<Reporter.StepNode> = [
+        {
+          kind: "step",
+          label: "reload checkout flow",
+          status: "interrupted",
+          durationMs: 60_000,
+          callSite: "/repo/test/slow.spec.ts:12:5",
+          children: childSteps
+        }
+      ]
+
+      const timedOutResult: Reporter.TestResult = {
+        id: "t-timeout-play",
+        path: ["e2e", "reloads page"],
+        name: "e2e > reloads page",
+        tags: [],
+        site: "/repo/test/slow.spec.ts:10:3",
+        status: "failed",
+        attempts: 1,
+        durationMs: 60_000,
+        assertionCount: 0,
+        failure: {
+          _tag: "TimeoutFailure",
+          phase: "execution",
+          budgetMs: 60_000,
+          activeStep: "reload checkout flow, Page.goto \"http://127.0.0.1:3000/slow\"",
+          liveFibers: ["42"],
+          message:
+            "Test timed out after 60000ms during `reload checkout flow, Page.goto \"http://127.0.0.1:3000/slow\"`"
+        },
+        steps,
+        artifacts: []
+      }
+
+      const chunks: Array<string> = []
+      yield* Effect.gen(function*() {
+        const rep = yield* Reporter.TestReporter
+        yield* rep.onEvent({ _tag: "RunStarted", totalTests: 1, workers: 1 })
+        yield* rep.onEvent({ _tag: "TestStarted", id: timedOutResult.id, path: timedOutResult.path, attempt: 1 })
+        yield* rep.onEvent({ _tag: "TestFinished", result: timedOutResult })
+        yield* rep.onEvent({
+          _tag: "RunFinished",
+          report: {
+            total: 1,
+            passed: 0,
+            failed: 1,
+            skipped: 0,
+            blocked: 0,
+            flaky: 0,
+            durationMs: 60_000,
+            results: [timedOutResult],
+            preRunFailures: [],
+            teardownFailures: []
+          }
+        })
+      }).pipe(
+        Effect.provide(
+          TernReporter.layer({
+            surfaceId: "kurogo-timeout-play",
+            programStatus: false,
+            write: (chunk) =>
+              Effect.sync(() => {
+                chunks.push(chunk)
+              })
+          })
+        )
+      )
+
+      const frames = reassemble(chunks)
+        .filter((m) => m.verb === "f")
+        .map((m) => JSON.parse(m.body) as { ops: ReadonlyArray<ReadonlyArray<unknown>> })
+      const addedNodes = frames.flatMap((f) => f.ops.filter((op) => op[0] === "add").map((op) => op[4] as TspNodeLike))
+      const traceNode = addedNodes.flatMap((n) => collectNodes(n, (x) => x.k === "trace" && x.p?.title === "Steps"))[0]
+      assert.isDefined(traceNode)
+      const lines = (traceNode?.p?.lines ?? []) as ReadonlyArray<{
+        readonly id?: string
+        readonly title?: string
+        readonly status?: string
+        readonly took?: number
+      }>
+      assert.strictEqual(lines.length, 24)
+      assert.strictEqual(lines[0]?.id, "s0")
+      assert.strictEqual(lines[0]?.title, "reload checkout flow")
+      assert.strictEqual(lines[0]?.status, "pending")
+      const last = lines[lines.length - 1]
+      assert.strictEqual(last?.id, "s23")
+      assert.strictEqual(last?.title, "› Page.goto \"http://127.0.0.1:3000/slow\"")
+      assert.strictEqual(last?.status, "pending")
+      assert.strictEqual(last?.took, 59_800)
+    }))
 })

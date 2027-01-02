@@ -152,6 +152,17 @@ export const relativizeCallSite = (raw: string, cwd: string | undefined): string
 export type RunnerStepKind = "step" | "play"
 
 /** @internal */
+export interface ActivePlayStepHandle {
+  readonly setLabel: (label: string) => void
+  readonly finish: (
+    status: "passed" | "failed" | "interrupted",
+    label?: string | undefined,
+    durationMs?: number | undefined
+  ) => void
+  readonly cancel: () => void
+}
+
+/** @internal */
 export interface RunnerHooks {
   readonly withStep: <A, E, R>(
     meta: {
@@ -161,6 +172,7 @@ export interface RunnerHooks {
     },
     effect: Effect.Effect<A, E, R>
   ) => Effect.Effect<A, E, R>
+  readonly beginPlayStep: (label: string, callSite: string | undefined) => ActivePlayStepHandle
   readonly onPlayStep: (record: StepRecord, callSite: string | undefined) => void
   readonly trackPendingOp: (kind: "play-step", label: string, callSite: string) => number
   readonly settlePendingOp: (id: number) => void

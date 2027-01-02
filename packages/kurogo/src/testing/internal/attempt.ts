@@ -306,8 +306,45 @@ export const executeAttempt = Effect.fnUntraced(function*(
     number,
     { readonly kind: "play-step"; readonly label: string; readonly callSite: string }
   >()
-  // Refcounted map handles duplicate concurrent/nested step labels safely
-  const activeStepLabelCounts = new Map<string, number>()
+  interface InFlightStep {
+    readonly kind: Runtime.RunnerStepKind
+    label: string
+    readonly startMs: number
+    readonly callSite: string | undefined
+    readonly bucket: Array<Reporter.StepNode>
+    readonly children: Array<Reporter.StepNode>
+    finished: boolean
+  }
+  const inFlightSteps = new Set<InFlightStep>()
+  const collectActiveStepLabels = (): ReadonlyArray<string> | undefined => {
+    if (inFlightSteps.size === 0) return undefined
+    const seen = new Set<string>()
+    const labels: Array<string> = []
+    for (const entry of inFlightSteps) {
+      if (!seen.has(entry.label)) {
+        seen.add(entry.label)
+        labels.push(entry.label)
+      }
+    }
+    return labels.length > 0 ? labels : undefined
+  }
+  const flushRemainingInFlightSteps = (atMs: number): void => {
+    if (inFlightSteps.size === 0) return
+    const remaining = Array.from(inFlightSteps)
+    for (const entry of remaining) {
+      if (entry.finished) continue
+      entry.finished = true
+      inFlightSteps.delete(entry)
+      entry.bucket.push({
+        kind: entry.kind,
+        label: entry.label,
+        status: "interrupted",
+        durationMs: Math.max(0, atMs - entry.startMs),
+        ...(entry.callSite !== undefined ? { callSite: entry.callSite } : {}),
+        children: entry.children
+      })
+    }
+  }
   const appServerSet = new Set<AppServer.AppServer["Service"]>()
   const serverCrashDeferred = Deferred.makeUnsafe<AppServer.ServerStartupError>()
   const crashWatchScope = Scope.makeUnsafe()
@@ -358,35 +395,86 @@ export const executeAttempt = Effect.fnUntraced(function*(
         meta: { readonly kind: Runtime.RunnerStepKind; readonly label: string; readonly callSite?: string | undefined },
         effect: Effect.Effect<A, E, R>
       ): Effect.Effect<A, E, R> =>
-        Effect.suspend(() => {
-          const children: Array<Reporter.StepNode> = []
-          const childHooks = makeScopedHooks(children)
-          const start = liveClock.currentTimeMillisUnsafe()
-          activeStepLabelCounts.set(meta.label, (activeStepLabelCounts.get(meta.label) ?? 0) + 1)
-          return Effect.provideService(effect, Runtime.RunnerHooksRef, childHooks).pipe(
-            Effect.onExit((exit) =>
-              Effect.sync(() => {
-                const count = activeStepLabelCounts.get(meta.label) ?? 1
-                if (count <= 1) activeStepLabelCounts.delete(meta.label)
-                else activeStepLabelCounts.set(meta.label, count - 1)
-                const durationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - start)
-                const status: Reporter.StepNode["status"] = Exit.isSuccess(exit)
-                  ? "passed"
-                  : Cause.hasInterruptsOnly(exit.cause)
-                  ? "interrupted"
-                  : "failed"
-                bucket.push({
-                  kind: meta.kind,
-                  label: meta.label,
-                  status,
-                  durationMs,
-                  ...(meta.callSite !== undefined ? { callSite: meta.callSite } : {}),
-                  children
+        Effect.uninterruptibleMask((restore) =>
+          Effect.suspend(() => {
+            const children: Array<Reporter.StepNode> = []
+            const childHooks = makeScopedHooks(children)
+            const entry: InFlightStep = {
+              kind: meta.kind,
+              label: meta.label,
+              startMs: liveClock.currentTimeMillisUnsafe(),
+              callSite: meta.callSite,
+              bucket,
+              children,
+              finished: false
+            }
+            inFlightSteps.add(entry)
+            return Effect.provideService(restore(effect), Runtime.RunnerHooksRef, childHooks).pipe(
+              Effect.onExit((exit) =>
+                Effect.sync(() => {
+                  if (entry.finished) return
+                  entry.finished = true
+                  inFlightSteps.delete(entry)
+                  const durationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - entry.startMs)
+                  const status: Reporter.StepNode["status"] = Exit.isSuccess(exit)
+                    ? "passed"
+                    : Cause.hasInterruptsOnly(exit.cause)
+                    ? "interrupted"
+                    : "failed"
+                  bucket.push({
+                    kind: entry.kind,
+                    label: entry.label,
+                    status,
+                    durationMs,
+                    ...(entry.callSite !== undefined ? { callSite: entry.callSite } : {}),
+                    children
+                  })
                 })
-              })
+              )
             )
-          )
-        }),
+          })
+        ),
+      beginPlayStep: (label, callSite) => {
+        const entry: InFlightStep = {
+          kind: "play",
+          label,
+          startMs: liveClock.currentTimeMillisUnsafe(),
+          callSite,
+          bucket,
+          children: [],
+          finished: false
+        }
+        inFlightSteps.add(entry)
+        return {
+          setLabel: (nextLabel) => {
+            if (!entry.finished) {
+              entry.label = nextLabel
+            }
+          },
+          finish: (status, finalLabel, durationMs) => {
+            if (entry.finished) return
+            entry.finished = true
+            inFlightSteps.delete(entry)
+            const resolvedLabel = finalLabel ?? entry.label
+            const resolvedDurationMs = durationMs !== undefined
+              ? Math.max(0, durationMs)
+              : Math.max(0, liveClock.currentTimeMillisUnsafe() - entry.startMs)
+            bucket.push({
+              kind: "play",
+              label: resolvedLabel,
+              status,
+              durationMs: resolvedDurationMs,
+              ...(entry.callSite !== undefined ? { callSite: entry.callSite } : {}),
+              children: []
+            })
+          },
+          cancel: () => {
+            if (entry.finished) return
+            entry.finished = true
+            inFlightSteps.delete(entry)
+          }
+        }
+      },
       onPlayStep: (record, callSite) => {
         bucket.push({
           kind: "play",
@@ -411,9 +499,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
       onPlayFailure: Effect.fnUntraced(function*(ctx, page: Page.Page) {
         if (!shouldCaptureOnFailure() || diagnosticsCaptured) return
         diagnosticsCaptured = true
-        const activeSteps = activeStepLabelCounts.size > 0
-          ? Array.from(activeStepLabelCounts.keys())
-          : abortedActiveSteps
+        const activeSteps = collectActiveStepLabels() ?? abortedActiveSteps
         yield* capturePageDiagnostics(
           page,
           "failure",
@@ -711,12 +797,12 @@ export const executeAttempt = Effect.fnUntraced(function*(
 
     if (outcome._tag === "Timeout") {
       bodyTimedOutOrAborted = true
+      const abortAtMs = liveClock.currentTimeMillisUnsafe()
       const liveIds = Array.from(liveFibers).map((f) => String(f.id))
-      abortedActiveSteps = activeStepLabelCounts.size > 0
-        ? Array.from(activeStepLabelCounts.keys())
-        : undefined
+      abortedActiveSteps = collectActiveStepLabels()
       const activeStep = abortedActiveSteps !== undefined ? abortedActiveSteps.join(", ") : undefined
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
       attemptFailure = {
         _tag: "TimeoutFailure",
@@ -724,24 +810,24 @@ export const executeAttempt = Effect.fnUntraced(function*(
         budgetMs: timeoutMs,
         ...(activeStep !== undefined ? { activeStep } : {}),
         liveFibers: liveIds,
-        message: `Test timed out after ${timeoutMs}ms${activeStep !== undefined ? ` during "${activeStep}"` : ""}`
+        message: `Test timed out after ${timeoutMs}ms${activeStep !== undefined ? ` during \`${activeStep}\`` : ""}`
       }
       closeExit = Exit.fail(attemptFailure)
     } else if (outcome._tag === "Crash") {
       bodyTimedOutOrAborted = true
-      abortedActiveSteps = activeStepLabelCounts.size > 0
-        ? Array.from(activeStepLabelCounts.keys())
-        : undefined
+      const abortAtMs = liveClock.currentTimeMillisUnsafe()
+      abortedActiveSteps = collectActiveStepLabels()
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
       attemptFailure = toCrashFailure(outcome.error)
       closeExit = Exit.fail(attemptFailure)
     } else if (outcome._tag === "Deadlock") {
       bodyTimedOutOrAborted = true
-      abortedActiveSteps = activeStepLabelCounts.size > 0
-        ? Array.from(activeStepLabelCounts.keys())
-        : undefined
+      const abortAtMs = liveClock.currentTimeMillisUnsafe()
+      abortedActiveSteps = collectActiveStepLabels()
       yield* Stores.interruptWithLiveTimeout(bodyFiber, liveClock, teardownMs)
+      flushRemainingInFlightSteps(abortAtMs)
       bodyFiberRef = undefined
       const reasons: ReadonlyArray<Reporter.InvariantReason> = [{
         _tag: "ClockDeadlock",

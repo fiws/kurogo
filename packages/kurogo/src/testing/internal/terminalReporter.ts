@@ -336,11 +336,51 @@ const flattenSteps = (
   out: Array<FlatStep>
 ): void => {
   for (const step of steps) {
-    if (out.length >= MAX_STEP_LINES) return
     out.push({ step, depth })
     if (step.children.length > 0) {
       flattenSteps(step.children, depth + 1, out)
     }
+  }
+}
+
+const findOpenAncestors = <T extends { readonly depth: number }>(
+  flat: ReadonlyArray<T>,
+  index: number
+): Array<T> => {
+  const ancestors: Array<T> = []
+  let neededDepth = flat[index]!.depth - 1
+  for (let i = index - 1; i >= 0 && neededDepth >= 0; i--) {
+    const item = flat[i]!
+    if (item.depth === neededDepth) {
+      ancestors.push(item)
+      neededDepth -= 1
+    }
+  }
+  ancestors.reverse()
+  return ancestors
+}
+
+const selectTrailingSteps = <T extends { readonly depth: number }>(
+  flat: ReadonlyArray<T>,
+  maxLines: number
+): {
+  readonly ancestors: ReadonlyArray<T>
+  readonly omitted: number
+  readonly tail: ReadonlyArray<T>
+} => {
+  if (flat.length <= maxLines) {
+    return { ancestors: [], omitted: 0, tail: flat }
+  }
+  let tailStart = flat.length - maxLines
+  let ancestors = findOpenAncestors(flat, tailStart)
+  while (tailStart < flat.length - 1 && ancestors.length + (flat.length - tailStart) > maxLines) {
+    tailStart += 1
+    ancestors = findOpenAncestors(flat, tailStart)
+  }
+  return {
+    ancestors,
+    omitted: Math.max(0, tailStart - ancestors.length),
+    tail: flat.slice(tailStart)
   }
 }
 
@@ -962,7 +1002,8 @@ const renderFailureBox = (
     flattenSteps(r.steps, 0, flat)
     out.push(border)
     out.push(tee("steps"))
-    for (const { depth, step } of flat) {
+    const { ancestors, omitted, tail } = selectTrailingSteps(flat, MAX_STEP_LINES)
+    const renderStepLine = ({ depth, step }: FlatStep) => {
       const icon = step.status === "passed" ? c.green("✓") : step.status === "interrupted" ? c.yellow("⊘") : c.red("✕")
       const indent = "  ".repeat(depth)
       const text = step.status === "passed" ? c.dim(step.label) : step.label
@@ -971,6 +1012,16 @@ const renderFailureBox = (
         : ""
       const locPart = loc.length > 0 ? `  ${c.cyan(loc)}` : ""
       out.push(`${border}  ${indent}${icon} ${text}  ${c.dim(fmtMs(step.durationMs))}${locPart}`)
+    }
+    for (const item of ancestors) {
+      renderStepLine(item)
+    }
+    if (omitted > 0) {
+      const omitIndent = "  ".repeat(ancestors.length)
+      out.push(`${border}  ${omitIndent}${c.dim(`⋯ ${omitted} earlier step${omitted === 1 ? "" : "s"}`)}`)
+    }
+    for (const item of tail) {
+      renderStepLine(item)
     }
   }
 
