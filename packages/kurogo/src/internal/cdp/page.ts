@@ -4,6 +4,7 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
@@ -1018,19 +1019,20 @@ export const makePage = Effect.fnUntraced(function*(options: {
     )
   ]
 
-  if (contextOptions?.viewport != null) {
+  const initialViewport = contextOptions?.viewport
+  if (Predicate.isNotNullish(initialViewport)) {
     setupTasks.push(
       cdp.send(Emulation.setDeviceMetricsOverride, {
-        width: contextOptions.viewport.width,
-        height: contextOptions.viewport.height,
-        deviceScaleFactor: contextOptions.viewport.deviceScaleFactor ?? 1,
-        mobile: contextOptions.viewport.isMobile ?? false
+        width: initialViewport.width,
+        height: initialViewport.height,
+        deviceScaleFactor: initialViewport.deviceScaleFactor ?? 1,
+        mobile: initialViewport.isMobile ?? false
       }).pipe(CdpErrors.mapCdpError, Effect.asVoid)
     )
-    if (contextOptions.viewport.hasTouch !== undefined) {
+    if (initialViewport.hasTouch !== undefined) {
       setupTasks.push(
         cdp.send(Emulation.setTouchEmulationEnabled, {
-          enabled: contextOptions.viewport.hasTouch
+          enabled: initialViewport.hasTouch
         }).pipe(CdpErrors.mapCdpError, Effect.asVoid)
       )
     }

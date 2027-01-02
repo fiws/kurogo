@@ -4,6 +4,7 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import * as BrowsingContext from "../../bidi-protocol/BrowsingContext.ts"
@@ -645,8 +646,9 @@ export const makePage = Effect.fnUntraced(function*(options: {
     )
 
   // Apply page-scoped context options (viewport & extraHeaders)
-  if (contextOptions?.viewport != null) {
-    yield* setViewport(contextOptions.viewport)
+  const initialViewport = contextOptions?.viewport
+  if (Predicate.isNotNullish(initialViewport)) {
+    yield* setViewport(initialViewport)
   }
   if (contextOptions?.extraHeaders !== undefined) {
     yield* setExtraHeaders(contextOptions.extraHeaders)
