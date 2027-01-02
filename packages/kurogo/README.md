@@ -62,7 +62,7 @@ import { specs } from "./test/specs.gen.ts"
 const appServer = AppServer.command("app/Web", {
   command: "pnpm",
   args: ["dev", "--port", "0"],
-  ready: { _tag: "LogUrl", pattern: /Local:\s+(https?:\/\/\S+)/ }
+  ready: AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/)
 })
 
 const chromium = PlayFixture.chromium({
