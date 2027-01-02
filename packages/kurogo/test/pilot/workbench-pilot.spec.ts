@@ -656,6 +656,97 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       Assert.includes(matchingWarn, "locale")
       Assert.includes(matchingWarn, "colorScheme")
       Assert.includes(matchingWarn, "already open")
+    })),
+
+  Spec.test("PlayPreset.extend and adjacent coalescing honor context.viewport null, overrides, and undefined preservation alongside withAppServer", () =>
+    Effect.gen(function*() {
+      const commands: Array<SentCommand> = []
+      const pool = Fixture.worker(
+        "pilot/ViewportMergePool",
+        Layer.unwrap(
+          Effect.map(
+            makeMockBrowser(
+              makeCdpNavigationHandler({
+                handleSetContent: true,
+                extra: (cmd) => {
+                  commands.push(cmd)
+                  return undefined
+                }
+              })
+            ),
+            (mock) =>
+              BrowserPool.layerFromBrowser({
+                defaultContext: { viewport: PlayFixture.defaultViewport, userAgent: "PoolAgent/1.0" }
+              }).pipe(Layer.provide(mock.layer))
+          )
+        ),
+        { clock: "live" }
+      ).pipe(PlayFixture.withAppServer(AppServer.external("pilot/ViewportServer", "http://127.0.0.1:4568")))
+
+      const basePreset = PlayFixture.open({
+        url: "/app",
+        viewport: { width: 1280, height: 800 }
+      })
+
+      const runOne = Effect.fnUntraced(function*(label: string, spec: Spec.Spec<BrowserPool.BrowserPool, "live">) {
+        const startIdx = commands.length
+        const report = yield* Runner.run(
+          Runner.plan({ specs: [spec.pipe(Spec.provide(pool))] })
+        ).pipe(Effect.provide(Reporter.silent))
+        Assert.strictEquals(report.passed, 1, label)
+        const slice = commands.slice(startIdx)
+        return {
+          viewports: slice
+            .filter((c) => c.method === "Emulation.setDeviceMetricsOverride")
+            .map((c) => ({ width: c.params?.width, height: c.params?.height })),
+          userAgents: slice
+            .filter((c) => c.method === "Emulation.setUserAgentOverride")
+            .map((c) => c.params?.userAgent),
+          navUrls: slice
+            .filter((c) => c.method === "Page.navigate")
+            .map((c) => c.params?.url)
+        }
+      })
+
+      // 1. Base preset extended with context.viewport: null clears base top-level viewport AND pool default
+      const extendedNull = yield* runOne(
+        "extend context viewport null",
+        Spec.test("ok", () => Effect.asVoid(Play.Play)).pipe(
+          Spec.provide(basePreset.extend({ context: { viewport: null } }))
+        )
+      )
+      Assert.equals(extendedNull.viewports, [])
+      Assert.equals(extendedNull.userAgents, ["PoolAgent/1.0"])
+      Assert.equals(extendedNull.navUrls, ["http://127.0.0.1:4568/app"])
+
+      // 2. Base preset extended with context.viewport: { ... } overrides base top-level viewport in a single RPC
+      const extendedContextVp = yield* runOne(
+        "extend context viewport override",
+        Spec.test("ok", () => Effect.asVoid(Play.Play)).pipe(
+          Spec.provide(basePreset.extend({ context: { viewport: { width: 390, height: 844 } } }))
+        )
+      )
+      Assert.equals(extendedContextVp.viewports, [{ width: 390, height: 844 }])
+
+      // 3. Base preset extended with context.viewport: undefined preserves base viewport and merges sibling context fields
+      const extendedUndefinedVp = yield* runOne(
+        "extend context viewport undefined",
+        Spec.test("ok", () => Effect.asVoid(Play.Play)).pipe(
+          Spec.provide(basePreset.extend({ context: { viewport: undefined, userAgent: "Extended/1.0" } }))
+        )
+      )
+      Assert.equals(extendedUndefinedVp.viewports, [{ width: 1280, height: 800 }])
+      Assert.equals(extendedUndefinedVp.userAgents, ["Extended/1.0"])
+
+      // 4. Adjacent coalesced PlayPreset with context.viewport: null clears outer basePreset viewport
+      const coalescedNull = yield* runOne(
+        "coalesced context viewport null",
+        Spec.test("ok", () => Effect.asVoid(Play.Play)).pipe(
+          Spec.provide(PlayFixture.open({ context: { viewport: null } })),
+          Spec.provide(basePreset)
+        )
+      )
+      Assert.equals(coalescedNull.viewports, [])
     }))
 ])
 

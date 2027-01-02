@@ -3768,7 +3768,7 @@ export default Spec.merge([
           }).pipe(Effect.provide(Layer.merge(mock.layer, poolLayer)))
         })),
 
-      Spec.test("Play.open folds top-level viewport into pool.newPage without duplicate RPCs and honors context viewport: null", () =>
+      Spec.test("Play.open folds top-level viewport into pool.newPage without duplicate RPCs, preserves sibling context options, and honors context viewport: null", () =>
         Effect.gen(function*() {
           const mock = yield* makeMockBrowser()
           const poolLayer = BrowserPool.layerFromBrowser({
@@ -3780,13 +3780,19 @@ export default Spec.merge([
 
             // 1. Omitted viewport inherits pool default (1280x720)
             yield* Effect.scoped(Play.open(pool))
-            // 2. Top-level viewport folds into pool.newPage (single Emulation.setDeviceMetricsOverride, no 1280x720 then 390x844)
-            yield* Effect.scoped(Play.open(pool, { viewport: { width: 390, height: 844 } }))
+            // 2. Top-level viewport folds into pool.newPage (single Emulation.setDeviceMetricsOverride) while preserving sibling context options
+            yield* Effect.scoped(
+              Play.open(pool, {
+                viewport: { width: 390, height: 844 },
+                context: { userAgent: "MobileAgent/1.0" }
+              })
+            )
             // 3. context.viewport: null suppresses viewport emulation completely
             yield* Effect.scoped(Play.open(pool, { context: { viewport: null } }))
 
             const cmds = yield* mock.sentCommands
             const vpCmds = cmds.filter((c) => c.method === "Emulation.setDeviceMetricsOverride")
+            const uaCmds = cmds.filter((c) => c.method === "Emulation.setUserAgentOverride")
             Assert.strictEquals(vpCmds.length, 2)
             Assert.equals(
               vpCmds.map((c) => ({ width: c.params?.width, height: c.params?.height })),
@@ -3795,6 +3801,8 @@ export default Spec.merge([
                 { width: 390, height: 844 }
               ]
             )
+            Assert.strictEquals(uaCmds.length, 1)
+            Assert.strictEquals(uaCmds[0]?.params?.userAgent, "MobileAgent/1.0")
           }).pipe(Effect.provide(Layer.merge(mock.layer, poolLayer)))
         })),
 

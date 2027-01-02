@@ -9,6 +9,7 @@ import type * as Schedule from "effect/Schedule"
 import type * as Schema from "effect/Schema"
 import type * as BrowserContext from "../../BrowserContext.ts"
 import * as Intercept from "../../Intercept.ts"
+import * as InternalDrivers from "../../internal/drivers.ts"
 import * as InternalEncoding from "../../internal/encoding.ts"
 import type * as Page from "../../Page.ts"
 import type * as Fixture from "../Fixture.ts"
@@ -286,8 +287,14 @@ export const mergePlayPresetConfig = (
     }
     : {}
 
+  const mergedViewport = o.viewport !== undefined
+    ? o.viewport
+    : override.context?.viewport !== undefined
+    ? undefined
+    : b.viewport
+
   const mergedOptions: Play.PlayOptions<unknown, unknown, unknown> = {
-    ...(o.viewport !== undefined ? { viewport: o.viewport } : b.viewport !== undefined ? { viewport: b.viewport } : {}),
+    ...(mergedViewport !== undefined ? { viewport: mergedViewport } : {}),
     ...(mergedExtraHeaders !== undefined ? { extraHeaders: mergedExtraHeaders } : {}),
     ...(mergedCookies.length > 0 ? { cookies: mergedCookies } : {}),
     ...(o.storageState !== undefined
@@ -315,15 +322,14 @@ export const mergePlayPresetConfig = (
     ...navFields
   }
 
+  const mergedContextBase = InternalDrivers.mergeContextOptions(base.context, override.context)
   const mergedContextExtraHeaders = mergeHeadersInput(base.context?.extraHeaders, override.context?.extraHeaders)
-  const mergedContext: BrowserContext.ContextOptions | undefined =
-    base.context !== undefined || override.context !== undefined
-      ? {
-        ...base.context,
-        ...override.context,
-        ...(mergedContextExtraHeaders !== undefined ? { extraHeaders: mergedContextExtraHeaders } : {})
-      }
-      : undefined
+  const mergedContext: BrowserContext.ContextOptions | undefined = mergedContextBase !== undefined
+    ? {
+      ...mergedContextBase,
+      ...(mergedContextExtraHeaders !== undefined ? { extraHeaders: mergedContextExtraHeaders } : {})
+    }
+    : undefined
 
   return {
     options: mergedOptions,

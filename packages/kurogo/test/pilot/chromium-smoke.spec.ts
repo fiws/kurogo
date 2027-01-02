@@ -4,7 +4,8 @@ import { Locator } from "kurogo"
 import { Play, PlayFixture, Spec } from "kurogo/testing"
 
 const ChromiumPool = PlayFixture.chromium({
-  sandbox: !process.env.CI
+  sandbox: !process.env.CI,
+  defaultContext: { userAgent: "KurogoSmoke/1.0" }
 })
 
 const SmokePlay = PlayFixture.open({
@@ -48,11 +49,19 @@ export const chromiumSmokeSpec = Spec.suite("Chromium smoke", [
   ]).pipe(Spec.provide(SmokePlay)),
 
   Spec.suite("default desktop viewport", [
-    Spec.test("defaults to 1280x720 when viewport is omitted", () =>
+    Spec.test("defaults to 1280x720 while preserving sibling defaultContext options", () =>
       Effect.gen(function*() {
         const play = yield* Play.Play
-        const size = yield* play.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
-        Assert.equals(size, PlayFixture.defaultViewport)
+        const info = yield* play.page.evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+          userAgent: navigator.userAgent
+        }))
+        Assert.equals(
+          { width: info.width, height: info.height },
+          { width: PlayFixture.defaultViewport.width, height: PlayFixture.defaultViewport.height }
+        )
+        Assert.strictEquals(info.userAgent, "KurogoSmoke/1.0")
       }))
   ]).pipe(Spec.provide(PlayFixture.open({ failOnPageError: true })))
 ]).pipe(

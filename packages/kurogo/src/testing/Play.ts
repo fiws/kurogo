@@ -345,9 +345,14 @@ export interface PendingRequest {
  */
 export interface SetupOptions<RRoutes = never, RDialogs = never, RFailure = never> {
   /**
-   * Viewport dimensions and device metrics applied before navigation. When
-   * omitted, pages inherit the pool's `defaultContext.viewport` (`1280×720` on
-   * `PlayFixture` pools; the browser's native window size on raw `BrowserPool`s).
+   * Viewport dimensions and device metrics applied before navigation.
+   *
+   * When omitted, {@link open} inherits the pool's `defaultContext.viewport`
+   * (`1280×720` on `PlayFixture` pools; the browser's native window size on raw
+   * `BrowserPool`s), while {@link make} and {@link Play.given} keep the
+   * existing page's viewport. On {@link open}, `viewport` is folded into
+   * `pool.newPage` context options so it applies once at page creation
+   * (including popups and extra tabs opened from that context).
    */
   readonly viewport?: Page.Viewport | undefined
   readonly extraHeaders?: Page.HeadersInput | undefined
@@ -1111,9 +1116,11 @@ export const make: {
  * **Details**
  *
  * Accepts all {@link PlayOptions} plus `context` (`BrowserContext.ContextOptions`)
- * forwarded when acquiring the isolated page from `pool`. End-of-scope checks
- * and `onFailure` hooks run before routes unregister and before the page is
- * closed and returned to the pool.
+ * forwarded when acquiring the isolated page from `pool`. When top-level
+ * `viewport` is specified, it is folded into the `pool.newPage` context options
+ * so viewport emulation applies once at page creation (including tabs and popups).
+ * End-of-scope checks and `onFailure` hooks run before routes unregister and
+ * before the page is closed and returned to the pool.
  *
  * @see {@link make} to attach a play cursor to an existing {@link Page.Page}
  * @see {@link Play} for the cursor methods

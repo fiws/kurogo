@@ -91,7 +91,7 @@ const DEFAULT_MAX_PAGES_PER_BROWSER = 16
  * @category constants
  * @since 0.4.3
  */
-export const defaultViewport: Page.Viewport = { width: 1280, height: 720 }
+export const defaultViewport: Page.Viewport = Object.freeze({ width: 1280, height: 720 })
 
 type ExtractRoutesR<O> = "routes" extends keyof O
   ? Exclude<O["routes"], undefined> extends infer U

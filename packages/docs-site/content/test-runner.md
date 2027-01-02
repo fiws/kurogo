@@ -20,8 +20,7 @@ import { Play, PlayFixture, Spec } from "kurogo/testing"
 
 const checkoutPlay = PlayFixture.open({
   url: "/checkout",
-  failOnPageError: true,
-  viewport: { width: 1280, height: 800 }
+  failOnPageError: true
 })
 
 export default Spec.suite("checkout", [
