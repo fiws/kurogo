@@ -25,6 +25,7 @@ import cdpProtocolProtocol from "./cdp-protocol/Protocol.spec.ts"
 import cdpCdpclient from "./cdp/CdpClient.spec.ts"
 import cdpCdpdiscovery from "./cdp/CdpDiscovery.spec.ts"
 import cdpCdperror from "./cdp/CdpError.spec.ts"
+import cdpCdpinput from "./cdp/CdpInput.spec.ts"
 import cdpCdptransport from "./cdp/CdpTransport.spec.ts"
 import pilotChromiumSmoke from "./pilot/chromium-smoke.spec.ts"
 import pilotRunnerSelf from "./pilot/runner-self.spec.ts"
@@ -57,6 +58,7 @@ export const specs = [
   cdpCdpclient,
   cdpCdpdiscovery,
   cdpCdperror,
+  cdpCdpinput,
   cdpCdptransport,
   pilotChromiumSmoke,
   pilotRunnerSelf,

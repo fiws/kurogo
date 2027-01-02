@@ -266,6 +266,22 @@ const sendEventsPipelined = (
     })
   )
 
+const PIPELINE_CHUNK_SIZE = 64
+
+const sendEventsPipelinedChunked = Effect.fnUntraced(function*(
+  events: ReadonlyArray<Effect.Effect<void, BrowserError.BrowserError>>,
+  chunkSize: number = PIPELINE_CHUNK_SIZE
+): Effect.fn.Return<void, BrowserError.BrowserError> {
+  if (events.length === 0) return
+  if (events.length <= chunkSize) {
+    yield* sendEventsPipelined(events)
+    return
+  }
+  for (let offset = 0; offset < events.length; offset += chunkSize) {
+    yield* sendEventsPipelined(events.slice(offset, offset + chunkSize))
+  }
+})
+
 // Pipeline mouseMoved + mousePressed + mouseReleased in strict FIFO wire order so
 // Chromium flushes the coalesced mouseMoved immediately instead of waiting for the
 // next 60Hz BeginMainFrame (~16.7ms).
@@ -416,35 +432,64 @@ export const makeKeyboard = (
     return mask
   }
 
+  const buildKeyDownEvent = (
+    desc: KeyDefinition,
+    modBit: number,
+    modifiers: number
+  ): Effect.Effect<void, BrowserError.BrowserError> => {
+    const shifted = (modifiers & 8) !== 0 && desc.shiftKey !== undefined
+    const effectiveKey = shifted ? desc.shiftKey! : desc.key
+    const baseText = shifted ? desc.shiftKey : desc.text
+    const text = (modifiers & ~8) !== 0 ? undefined : baseText
+    return cdp.send(Input.dispatchKeyEvent, {
+      type: baseText !== undefined ? "keyDown" : "rawKeyDown",
+      modifiers,
+      key: effectiveKey,
+      code: desc.code,
+      windowsVirtualKeyCode: desc.keyCode,
+      ...(desc.location !== undefined ? { location: desc.location } : {}),
+      ...(text !== undefined ? { text } : {}),
+      ...(baseText !== undefined ? { unmodifiedText: baseText } : {})
+    }).pipe(
+      CdpErrors.mapCdpError,
+      Effect.tap(() =>
+        Effect.sync(() => {
+          if (modBit !== 0) heldModifierCodes.add(desc.code)
+        })
+      )
+    )
+  }
+
+  const buildKeyUpEvent = (
+    desc: KeyDefinition,
+    modBit: number,
+    modifiers: number
+  ): Effect.Effect<void, BrowserError.BrowserError> => {
+    const shifted = (modifiers & 8) !== 0 && desc.shiftKey !== undefined
+    const effectiveKey = shifted ? desc.shiftKey! : desc.key
+    return cdp.send(Input.dispatchKeyEvent, {
+      type: "keyUp",
+      modifiers,
+      key: effectiveKey,
+      code: desc.code,
+      windowsVirtualKeyCode: desc.keyCode,
+      ...(desc.location !== undefined ? { location: desc.location } : {})
+    }).pipe(
+      CdpErrors.mapCdpError,
+      Effect.tap(() =>
+        Effect.sync(() => {
+          if (modBit !== 0) heldModifierCodes.delete(desc.code)
+        })
+      )
+    )
+  }
+
   const down = (key: string): Effect.Effect<void, BrowserError.BrowserError> => {
     const desc = describeKey(key)
     const modBit = modifierBitForCode(desc.code)
     return ensureOpen.pipe(
       Effect.andThen(
-        Effect.suspend(() => {
-          const modifiers = getModifiersMask() | modBit
-          const shifted = (modifiers & 8) !== 0 && desc.shiftKey !== undefined
-          const effectiveKey = shifted ? desc.shiftKey! : desc.key
-          const baseText = shifted ? desc.shiftKey : desc.text
-          const text = (modifiers & ~8) !== 0 ? undefined : baseText
-          return cdp.send(Input.dispatchKeyEvent, {
-            type: baseText !== undefined ? "keyDown" : "rawKeyDown",
-            modifiers,
-            key: effectiveKey,
-            code: desc.code,
-            windowsVirtualKeyCode: desc.keyCode,
-            ...(desc.location !== undefined ? { location: desc.location } : {}),
-            ...(text !== undefined ? { text } : {}),
-            ...(baseText !== undefined ? { unmodifiedText: baseText } : {})
-          }).pipe(
-            CdpErrors.mapCdpError,
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (modBit !== 0) heldModifierCodes.add(desc.code)
-              })
-            )
-          )
-        })
+        Effect.suspend(() => buildKeyDownEvent(desc, modBit, getModifiersMask() | modBit))
       )
     )
   }
@@ -454,26 +499,7 @@ export const makeKeyboard = (
     const modBit = modifierBitForCode(desc.code)
     return ensureOpen.pipe(
       Effect.andThen(
-        Effect.suspend(() => {
-          const modifiers = getModifiersMask(modBit !== 0 ? desc.code : undefined)
-          const shifted = (modifiers & 8) !== 0 && desc.shiftKey !== undefined
-          const effectiveKey = shifted ? desc.shiftKey! : desc.key
-          return cdp.send(Input.dispatchKeyEvent, {
-            type: "keyUp",
-            modifiers,
-            key: effectiveKey,
-            code: desc.code,
-            windowsVirtualKeyCode: desc.keyCode,
-            ...(desc.location !== undefined ? { location: desc.location } : {})
-          }).pipe(
-            CdpErrors.mapCdpError,
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (modBit !== 0) heldModifierCodes.delete(desc.code)
-              })
-            )
-          )
-        })
+        Effect.suspend(() => buildKeyUpEvent(desc, modBit, getModifiersMask(modBit !== 0 ? desc.code : undefined)))
       )
     )
   }
@@ -481,12 +507,27 @@ export const makeKeyboard = (
   const press = (
     key: string,
     options?: { readonly delay?: Duration.Input | undefined }
-  ): Effect.Effect<void, BrowserError.BrowserError> =>
-    InternalLifecycle.pressWithDelay({
+  ): Effect.Effect<void, BrowserError.BrowserError> => {
+    if (options?.delay === undefined) {
+      const desc = describeKey(key)
+      const modBit = modifierBitForCode(desc.code)
+      return ensureOpen.pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            sendEventsPipelined([
+              buildKeyDownEvent(desc, modBit, getModifiersMask() | modBit),
+              buildKeyUpEvent(desc, modBit, getModifiersMask(modBit !== 0 ? desc.code : undefined))
+            ])
+          )
+        )
+      )
+    }
+    return InternalLifecycle.pressWithDelay({
       down: down(key),
       up: up(key),
-      delay: options?.delay
+      delay: options.delay
     })
+  }
 
   const type = Effect.fnUntraced(function*(
     text: string | Redacted.Redacted<string>,
@@ -494,9 +535,24 @@ export const makeKeyboard = (
   ): Effect.fn.Return<void, BrowserError.BrowserError> {
     yield* ensureOpen
     const raw = InternalEncoding.revealSecret(text)
-    for (const ch of raw) {
-      yield* press(ch, options)
+    if (raw.length === 0) return
+    if (options?.delay !== undefined) {
+      for (const ch of raw) {
+        yield* press(ch, options)
+      }
+      return
     }
+    const baseModifiers = getModifiersMask()
+    const events: Array<Effect.Effect<void, BrowserError.BrowserError>> = []
+    for (const ch of raw) {
+      const desc = describeKey(ch)
+      const modBit = modifierBitForCode(desc.code)
+      events.push(
+        buildKeyDownEvent(desc, modBit, baseModifiers | modBit),
+        buildKeyUpEvent(desc, modBit, modBit !== 0 ? getModifiersMask(desc.code) : baseModifiers)
+      )
+    }
+    yield* sendEventsPipelinedChunked(events)
   })
 
   const insertText = (text: string | Redacted.Redacted<string>): Effect.Effect<void, BrowserError.BrowserError> =>
@@ -526,6 +582,9 @@ export const makeMouse = (
     return mask
   }
 
+  // Pipeline multi-step mouseMoved events in bounded FIFO chunks to avoid per-step
+  // 60Hz BeginMainFrame stalls; Chromium's compositor may coalesce intermediate
+  // mousemove deliveries while always delivering the final coordinates.
   const move = Effect.fnUntraced(function*(
     x: number,
     y: number,
@@ -533,20 +592,42 @@ export const makeMouse = (
   ): Effect.fn.Return<void, BrowserError.BrowserError> {
     yield* ensureOpen
     const steps = Math.max(1, options?.steps ?? 1)
+    const buttons = getButtonsMask()
+    if (steps === 1) {
+      yield* cdp.send(Input.dispatchMouseEvent, {
+        type: "mouseMoved",
+        x,
+        y,
+        buttons
+      }).pipe(CdpErrors.mapCdpError)
+      currentX = x
+      currentY = y
+      return
+    }
     const startX = currentX
     const startY = currentY
+    const events: Array<Effect.Effect<void, BrowserError.BrowserError>> = []
     for (let i = 1; i <= steps; i++) {
       const nextX = startX + ((x - startX) * i) / steps
       const nextY = startY + ((y - startY) * i) / steps
-      yield* cdp.send(Input.dispatchMouseEvent, {
-        type: "mouseMoved",
-        x: nextX,
-        y: nextY,
-        buttons: getButtonsMask()
-      }).pipe(CdpErrors.mapCdpError)
-      currentX = nextX
-      currentY = nextY
+      events.push(
+        cdp.send(Input.dispatchMouseEvent, {
+          type: "mouseMoved",
+          x: nextX,
+          y: nextY,
+          buttons
+        }).pipe(
+          CdpErrors.mapCdpError,
+          Effect.tap(() =>
+            Effect.sync(() => {
+              currentX = nextX
+              currentY = nextY
+            })
+          )
+        )
+      )
     }
+    yield* sendEventsPipelinedChunked(events)
   })
 
   const down = (options?: {
