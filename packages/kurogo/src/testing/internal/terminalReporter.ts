@@ -336,7 +336,6 @@ const flattenSteps = (
   out: Array<FlatStep>
 ): void => {
   for (const step of steps) {
-    if (out.length >= MAX_STEP_LINES) return
     out.push({ step, depth })
     if (step.children.length > 0) {
       flattenSteps(step.children, depth + 1, out)
@@ -962,7 +961,12 @@ const renderFailureBox = (
     flattenSteps(r.steps, 0, flat)
     out.push(border)
     out.push(tee("steps"))
-    for (const { depth, step } of flat) {
+    const omitted = flat.length > MAX_STEP_LINES ? flat.length - MAX_STEP_LINES : 0
+    if (omitted > 0) {
+      out.push(`${border}  ${c.dim(`⋯ ${omitted} earlier step${omitted === 1 ? "" : "s"}`)}`)
+    }
+    const visible = omitted > 0 ? flat.slice(-MAX_STEP_LINES) : flat
+    for (const { depth, step } of visible) {
       const icon = step.status === "passed" ? c.green("✓") : step.status === "interrupted" ? c.yellow("⊘") : c.red("✕")
       const indent = "  ".repeat(depth)
       const text = step.status === "passed" ? c.dim(step.label) : step.label

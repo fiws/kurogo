@@ -669,14 +669,13 @@ interface TraceLine {
   readonly took?: number | undefined
 }
 
-const collectStepTraceLines = (
+const collectAllStepTraceLines = (
   steps: ReadonlyArray<Reporter.StepNode>,
   depth: number,
   cwd: string | undefined,
   out: Array<TraceLine>
 ): void => {
   for (const step of steps) {
-    if (out.length >= MAX_STEP_LINES) return
     const prefix = depth > 0 ? `${"› ".repeat(Math.min(depth, 3))}` : ""
     const status = step.status === "passed" ? "done" : step.status === "failed" ? "error" : "pending"
     const locSpan = step.status !== "passed" && step.callSite !== undefined
@@ -691,8 +690,22 @@ const collectStepTraceLines = (
       took: Math.max(0, Math.round(step.durationMs))
     })
     if (step.children.length > 0) {
-      collectStepTraceLines(step.children, depth + 1, cwd, out)
+      collectAllStepTraceLines(step.children, depth + 1, cwd, out)
     }
+  }
+}
+
+const collectStepTraceLines = (
+  steps: ReadonlyArray<Reporter.StepNode>,
+  depth: number,
+  cwd: string | undefined,
+  out: Array<TraceLine>
+): void => {
+  const all: Array<TraceLine> = []
+  collectAllStepTraceLines(steps, depth, cwd, all)
+  const visible = all.length > MAX_STEP_LINES ? all.slice(-MAX_STEP_LINES) : all
+  for (const line of visible) {
+    out.push(line)
   }
 }
 

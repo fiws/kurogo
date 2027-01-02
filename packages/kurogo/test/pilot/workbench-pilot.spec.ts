@@ -1,6 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
-import { Context, Effect, FileSystem, Layer, Logger, Schema } from "effect"
+import { Context, Deferred, Effect, FileSystem, Layer, Logger, Schema } from "effect"
 import * as Assert from "effect/testing/Assert"
+import * as TestConsole from "effect/testing/TestConsole"
 import { Command, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Case } from "effect/ui/testing"
@@ -747,6 +748,235 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
         )
       )
       Assert.equals(coalescedNull.viewports, [])
+    })),
+
+  Spec.test("records and prints in-flight Play step labels and elapsed times on TimeoutFailure", () =>
+    Effect.gen(function*() {
+      const baseNav = makeCdpNavigationHandler({
+        handleSetContent: true,
+        extra: (cmd) => {
+          if (cmd.method !== "Runtime.callFunctionOn") return undefined
+          const decl = String(cmd.params?.functionDeclaration ?? "")
+          const body = probeBody(decl)
+          const op = getLocatorOp(cmd.params)
+          if (op === "count") return okNum(0)
+          if (body.includes("anyVisible")) return okObj({ count: 0, anyVisible: false })
+          if (decl.includes("doctype") || decl.includes("outerHTML")) {
+            return okStr("<html><body><main>Reloading</main></body></html>")
+          }
+          return undefined
+        }
+      })
+
+      const makeHungNavPool = (id: string) =>
+        Fixture.worker(
+          id,
+          Layer.unwrap(
+            Effect.map(
+              makeControllableCdpBrowser((cmd, helpers) => {
+                if (cmd.method === "Page.navigate" && String(cmd.params?.url ?? "").includes("/hang")) {
+                  helpers.hold()
+                  return true
+                }
+                const custom = baseNav(cmd, helpers.pushEvent)
+                if (custom === undefined) return false
+                if ("error" in custom) {
+                  helpers.error(custom.error)
+                } else {
+                  helpers.reply(custom.result)
+                }
+                return true
+              }),
+              (mock) => BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+            )
+          ),
+          { clock: "live" }
+        )
+
+      const ansiRe = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g")
+      const stripAnsi = (s: string): string => s.replace(ansiRe, "")
+
+      // 1. Direct play.goto(..., { waitUntil: "networkidle" }) hang + TerminalReporter + failure diagnostics
+      const gotoHangSpec = Spec.suite("goto hang", [
+        Spec.test("times out while play.goto is pending", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            yield* play.given()
+            yield* play.goto("http://127.0.0.1:3000/hang", { waitUntil: "networkidle" })
+          }))
+      ]).pipe(
+        Spec.provide(PlayFixture.open()),
+        Spec.provide(makeHungNavPool("pilot/HungGotoPool")),
+        Spec.timeout("70 millis"),
+        Spec.teardownTimeout("1000 millis"),
+        Spec.artifacts("on-failure")
+      )
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const fs = yield* FileSystem.FileSystem
+          const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "kurogo-play-timeout-" })
+          const { errText, report } = yield* Effect.gen(function*() {
+            const rep = yield* Runner.run(Runner.plan({ specs: [gotoHangSpec], artifactsDir: tmpDir })).pipe(
+              Effect.provide(Reporter.terminal)
+            )
+            const errs = yield* TestConsole.errorLines
+            return { report: rep, errText: stripAnsi(errs.map(String).join("\n")) }
+          }).pipe(Effect.provide(TestConsole.layer))
+
+          Assert.strictEquals(report.failed, 1)
+          const res = report.results[0]
+          Assert.defined(res)
+          Assert.strictEquals(res.failure?._tag, "TimeoutFailure")
+          if (res.failure?._tag !== "TimeoutFailure") return
+
+          const expectedLabel = "Page.goto \"http://127.0.0.1:3000/hang\""
+          Assert.strictEquals(res.failure.activeStep, expectedLabel)
+          Assert.includes(res.failure.message, expectedLabel)
+
+          Assert.strictEquals(res.steps.length, 2)
+          Assert.strictEquals(res.steps[0]?.kind, "play")
+          Assert.strictEquals(res.steps[0]?.label, "given.page")
+          Assert.strictEquals(res.steps[0]?.status, "passed")
+          Assert.strictEquals(res.steps[1]?.kind, "play")
+          Assert.strictEquals(res.steps[1]?.label, expectedLabel)
+          Assert.strictEquals(res.steps[1]?.status, "interrupted")
+          Assert.greaterThan(res.steps[1]?.durationMs ?? 0, 20)
+          Assert.defined(res.steps[1]?.callSite)
+
+          // TerminalReporter output includes active step and interrupted Play step with elapsed time
+          Assert.includes(errText, `active step: ${expectedLabel}`)
+          Assert.includes(errText, "├─ steps")
+          Assert.includes(errText, "✓ given.page")
+          Assert.includes(errText, `⊘ ${expectedLabel}`)
+
+          // Diagnostics artifact also captures the in-flight Play step label
+          const diagArt = res.artifacts.find((a) => a.name === "failure-diagnostics.json")
+          Assert.defined(diagArt?.path)
+          const parsed = JSON.parse(yield* fs.readFileString(diagArt.path)) as {
+            readonly activeSteps?: ReadonlyArray<string>
+          }
+          Assert.equals(parsed.activeSteps, [expectedLabel])
+        })
+      ).pipe(Effect.provide(NodeServices.layer))
+
+      // 2. Nested inside Spec.step, concurrent in-flight Play steps, scoped inPopup entry hang,
+      //    uninterruptible play.run hang, and >24 step tail preservation in TerminalReporter
+      const releaseUninterruptible = yield* Deferred.make<void>()
+      const multiScenarioSpec = Spec.suite("in-flight play timeout scenarios", [
+        Spec.test("nested play.goto inside Spec.step", () =>
+          Spec.step(
+            "load dashboard",
+            Effect.gen(function*() {
+              const play = yield* Play.Play
+              yield* play.given()
+              yield* play.goto("http://127.0.0.1:3000/hang/dashboard", { waitUntil: "networkidle" })
+            })
+          )),
+        Spec.test("concurrent in-flight Play steps", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            yield* Effect.all([
+              play.goto("http://127.0.0.1:3000/hang/a", { waitUntil: "networkidle" }),
+              play.expect(Locator.css(".missing")).toBeVisible({ timeout: "5 seconds" })
+            ], { concurrency: "unbounded" })
+          })),
+        Spec.test("inPopup waiting for popup that never opens", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            yield* play.inPopup(play.run(Effect.void, "trigger popup"), () => Effect.void)
+          })),
+        Spec.test("uninterruptible play.run flushes interrupted step", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            yield* play.run(Effect.uninterruptible(Deferred.await(releaseUninterruptible)), "uninterruptible play work")
+          })).pipe(Spec.teardownTimeout("60 millis")),
+        Spec.test("preserves trailing timed-out Play step past 24 earlier steps", () =>
+          Effect.gen(function*() {
+            const play = yield* Play.Play
+            for (let i = 1; i <= 26; i++) {
+              yield* play.run(Effect.void, `completed step ${i}`)
+            }
+            yield* play.goto("http://127.0.0.1:3000/hang/tail", { waitUntil: "networkidle" })
+          }))
+      ]).pipe(
+        Spec.sequential,
+        Spec.provide(PlayFixture.open()),
+        Spec.provide(makeHungNavPool("pilot/HungMultiPool")),
+        Spec.timeout("70 millis"),
+        Spec.teardownTimeout("1000 millis")
+      )
+
+      const { errText: multiErrText, report: multiReport } = yield* Effect.gen(function*() {
+        const rep = yield* Runner.run(Runner.plan({ specs: [multiScenarioSpec] })).pipe(
+          Effect.provide(Reporter.terminal),
+          Effect.ensuring(Deferred.succeed(releaseUninterruptible, undefined))
+        )
+        const errs = yield* TestConsole.errorLines
+        return { report: rep, errText: stripAnsi(errs.map(String).join("\n")) }
+      }).pipe(Effect.provide(TestConsole.layer))
+
+      Assert.strictEquals(multiReport.failed, 5)
+
+      // 2a. Nested Spec.step -> child Play step
+      const nestedRes = multiReport.results.find((r) => r.name.includes("nested play.goto"))
+      Assert.defined(nestedRes)
+      Assert.strictEquals(nestedRes.failure?._tag, "TimeoutFailure")
+      if (nestedRes.failure?._tag === "TimeoutFailure") {
+        Assert.includes(nestedRes.failure.activeStep ?? "", "load dashboard")
+        Assert.includes(nestedRes.failure.activeStep ?? "", "Page.goto \"http://127.0.0.1:3000/hang/dashboard\"")
+      }
+      const outerStep = nestedRes.steps.find((s) => s.kind === "step" && s.label === "load dashboard")
+      Assert.defined(outerStep)
+      Assert.strictEquals(outerStep.status, "interrupted")
+      const innerGoto = outerStep.children.find((s) =>
+        s.kind === "play" && s.label === "Page.goto \"http://127.0.0.1:3000/hang/dashboard\""
+      )
+      Assert.defined(innerGoto)
+      Assert.strictEquals(innerGoto.status, "interrupted")
+      Assert.greaterThan(innerGoto.durationMs, 20)
+
+      // 2b. Concurrent in-flight Play steps
+      const concRes = multiReport.results.find((r) => r.name.includes("concurrent in-flight"))
+      Assert.defined(concRes)
+      Assert.strictEquals(concRes.failure?._tag, "TimeoutFailure")
+      if (concRes.failure?._tag === "TimeoutFailure") {
+        Assert.includes(concRes.failure.activeStep ?? "", "Page.goto \"http://127.0.0.1:3000/hang/a\"")
+        Assert.includes(concRes.failure.activeStep ?? "", "Expect.visible \".missing\"")
+      }
+      const interruptedConc = concRes.steps.filter((s) => s.status === "interrupted")
+      Assert.strictEquals(interruptedConc.length, 2)
+      Assert.isTrue(interruptedConc.some((s) => s.label === "Page.goto \"http://127.0.0.1:3000/hang/a\""))
+      Assert.isTrue(interruptedConc.some((s) => s.label === "Expect.visible \".missing\""))
+
+      // 2c. Scoped inPopup hang
+      const popupRes = multiReport.results.find((r) => r.name.includes("inPopup waiting"))
+      Assert.defined(popupRes)
+      Assert.strictEquals(popupRes.failure?._tag, "TimeoutFailure")
+      if (popupRes.failure?._tag === "TimeoutFailure") {
+        Assert.strictEquals(popupRes.failure.activeStep, "inPopup")
+      }
+      Assert.isTrue(popupRes.steps.some((s) => s.label === "trigger popup" && s.status === "passed"))
+      const interruptedPopup = popupRes.steps.find((s) => s.label === "inPopup" && s.status === "interrupted")
+      Assert.defined(interruptedPopup)
+      Assert.greaterThan(interruptedPopup.durationMs, 20)
+
+      // 2d. Uninterruptible play.run hang still flushed into steps with elapsed time
+      const unintRes = multiReport.results.find((r) => r.name.includes("uninterruptible play.run"))
+      Assert.defined(unintRes)
+      Assert.strictEquals(unintRes.failure?._tag, "TimeoutFailure")
+      if (unintRes.failure?._tag === "TimeoutFailure") {
+        Assert.strictEquals(unintRes.failure.activeStep, "uninterruptible play work")
+      }
+      const flushedStep = unintRes.steps.find((s) =>
+        s.kind === "play" && s.label === "uninterruptible play work" && s.status === "interrupted"
+      )
+      Assert.defined(flushedStep)
+      Assert.greaterThan(flushedStep.durationMs, 20)
+
+      // 2e. Tail preservation in TerminalReporter past 24 steps
+      Assert.includes(multiErrText, "⋯ 3 earlier steps")
+      Assert.includes(multiErrText, "⊘ Page.goto \"http://127.0.0.1:3000/hang/tail\"")
     }))
 ])
 

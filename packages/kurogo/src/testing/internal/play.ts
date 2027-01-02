@@ -749,13 +749,18 @@ const makeCursor = (
     durationMs: number,
     error: unknown,
     site: Error,
-    targetPage: Page.Page = page
+    targetPage: Page.Page = page,
+    stepHandle?: Runtime.ActivePlayStepHandle | undefined
   ): Effect.fn.Return<never, Play.PlayError> {
     const activeHooks = yield* Runtime.RunnerHooksRef
     const pageUrl = yield* readPageUrl(targetPage)
     const record: Runtime.StepRecord = { index: stepIndex, label: stepLabel, durationMs, status: "failed" }
     rt.recordStep(record)
-    ;(activeHooks ?? rt.runnerHooks)?.onPlayStep(record, Runtime.formatCallSite(site))
+    if (stepHandle !== undefined) {
+      stepHandle.finish("failed", stepLabel, durationMs)
+    } else {
+      ;(activeHooks ?? rt.runnerHooks)?.onPlayStep(record, Runtime.formatCallSite(site))
+    }
     const playError = Runtime.pinStack(
       buildPlayError(errorFactory, rt, stepIndex, stepLabel, error, pageUrl),
       site
@@ -772,7 +777,8 @@ const makeCursor = (
     stepIndex: number,
     stepLabel: string,
     durationMs: number,
-    site: Error
+    site: Error,
+    stepHandle?: Runtime.ActivePlayStepHandle | undefined
   ): Effect.Effect<void, Play.PlayError> =>
     Effect.suspend(() => {
       const mismatches = rt.dialogs.getMismatches(page)
@@ -785,17 +791,17 @@ const makeCursor = (
           actual: formatted.actual,
           ...(formatted.cause !== undefined ? { cause: formatted.cause } : {})
         })
-        return failStep(stepIndex, stepLabel, durationMs, err, site)
+        return failStep(stepIndex, stepLabel, durationMs, err, site, page, stepHandle)
       }
 
       const fatalPageError = rt.consumeFatalPageError(page)
       if (fatalPageError !== undefined) {
-        return failStep(stepIndex, stepLabel, durationMs, toPageError(fatalPageError), site)
+        return failStep(stepIndex, stepLabel, durationMs, toPageError(fatalPageError), site, page, stepHandle)
       }
 
       const fatalConsoleError = rt.consumeFatalConsoleError(page)
       if (fatalConsoleError !== undefined) {
-        return failStep(stepIndex, stepLabel, durationMs, toConsoleError(fatalConsoleError), site)
+        return failStep(stepIndex, stepLabel, durationMs, toConsoleError(fatalConsoleError), site, page, stepHandle)
       }
 
       return Effect.void
@@ -833,49 +839,75 @@ const makeCursor = (
       }
     }
 
-    const stepped = Effect.gen(function*() {
+    const stepped = Effect.suspend(() => {
       settleOp()
-      const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
-      const knownLabel = explicitLabel ?? Runtime.getStepLabel(effect)
-      const recordedLabels: Array<string> = []
+      return Effect.gen(function*() {
+        const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
+        const knownLabel = explicitLabel ?? Runtime.getStepLabel(effect)
+        const recordedLabels: Array<string> = []
+        const formatLabel = (base: string): string => prefix !== undefined ? `${prefix} > ${base}` : base
+        const currentLabel = (): string =>
+          formatLabel(knownLabel ?? (recordedLabels.length > 0 ? recordedLabels.join(" -> ") : "<effect>"))
 
-      const withRecorder = knownLabel !== undefined
-        ? Effect.provideService(effect, InternalStepRecorder.StepRecorder, undefined)
-        : Effect.provideService(effect, InternalStepRecorder.StepRecorder, {
-          record: (label) => {
-            if (
-              recordedLabels[recordedLabels.length - 1] !== label &&
-              recordedLabels.length < MAX_RECORDED_LABELS
-            ) {
-              recordedLabels.push(label)
+        const stepHandle = activeHooks?.beginPlayStep(currentLabel(), callSiteStr)
+
+        return yield* Effect.gen(function*() {
+          const withRecorder = knownLabel !== undefined
+            ? Effect.provideService(effect, InternalStepRecorder.StepRecorder, undefined)
+            : Effect.provideService(effect, InternalStepRecorder.StepRecorder, {
+              record: (label) => {
+                if (
+                  recordedLabels[recordedLabels.length - 1] !== label &&
+                  recordedLabels.length < MAX_RECORDED_LABELS
+                ) {
+                  recordedLabels.push(label)
+                  stepHandle?.setLabel(currentLabel())
+                }
+              }
+            })
+
+          const [duration, exit] = yield* Effect.timed(
+            Effect.exit(applyTimeout(rt.raceFatalError(withRecorder, page)))
+          )
+          const durationMs = Duration.toMillis(duration)
+          const stepLabel = currentLabel()
+
+          if (Exit.isFailure(exit)) {
+            if (Cause.hasInterruptsOnly(exit.cause)) {
+              stepHandle?.finish("interrupted", stepLabel)
+              return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
             }
+            const err = Cause.squash(exit.cause)
+            if (errorFactory.is(err)) {
+              stepHandle?.cancel()
+              return yield* Effect.fail(err)
+            }
+            return yield* failStep(rt.nextStepIndex(), stepLabel, durationMs, err, site, page, stepHandle)
           }
-        })
 
-      const [duration, exit] = yield* Effect.timed(
-        Effect.exit(applyTimeout(rt.raceFatalError(withRecorder, page)))
-      )
-      const durationMs = Duration.toMillis(duration)
-      const baseLabel = knownLabel ?? (recordedLabels.length > 0 ? recordedLabels.join(" -> ") : "<effect>")
-      const stepLabel = prefix !== undefined ? `${prefix} > ${baseLabel}` : baseLabel
-
-      if (Exit.isFailure(exit)) {
-        if (Cause.hasInterruptsOnly(exit.cause)) {
-          return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
-        }
-        const err = Cause.squash(exit.cause)
-        if (errorFactory.is(err)) {
-          return yield* Effect.fail(err)
-        }
-        return yield* failStep(rt.nextStepIndex(), stepLabel, durationMs, err, site)
-      }
-
-      const stepIndex = rt.nextStepIndex()
-      yield* checkPostStepInvariants(stepIndex, stepLabel, durationMs, site)
-      const record: Runtime.StepRecord = { index: stepIndex, label: stepLabel, durationMs, status: "passed" }
-      rt.recordStep(record)
-      activeHooks?.onPlayStep(record, callSiteStr)
-      return exit.value
+          const stepIndex = rt.nextStepIndex()
+          yield* checkPostStepInvariants(stepIndex, stepLabel, durationMs, site, stepHandle)
+          const record: Runtime.StepRecord = { index: stepIndex, label: stepLabel, durationMs, status: "passed" }
+          rt.recordStep(record)
+          if (stepHandle !== undefined) {
+            stepHandle.finish("passed", stepLabel, durationMs)
+          } else {
+            activeHooks?.onPlayStep(record, callSiteStr)
+          }
+          return exit.value
+        }).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              if (stepHandle === undefined) return
+              if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+                stepHandle.finish("interrupted", currentLabel())
+              } else {
+                stepHandle.cancel()
+              }
+            })
+          )
+        )
+      })
     })
 
     return trackedOpId !== undefined ? Runtime.setPendingOpSettler(stepped, settleOp) : stepped
@@ -890,53 +922,77 @@ const makeCursor = (
     ) => Effect.Effect<A, E, R>
   ): Effect.Effect<A, E | Play.PlayError, R> => {
     const nestedPrefix = prefix !== undefined ? `${prefix} > ${blockLabel}` : blockLabel
+    const callSiteStr = Runtime.formatCallSite(site)
     const trackedOpId = rt.runnerHooks !== undefined
-      ? rt.runnerHooks.trackPendingOp("play-step", nestedPrefix, Runtime.formatCallSite(site))
+      ? rt.runnerHooks.trackPendingOp("play-step", nestedPrefix, callSiteStr)
       : undefined
     const settleOp = () => {
       if (trackedOpId !== undefined) {
         rt.runnerHooks?.settlePendingOp(trackedOpId)
       }
     }
-    const block = Effect.gen(function*() {
+    const block = Effect.suspend(() => {
       settleOp()
-      let entered = false
-      const [duration, exit] = yield* Effect.timed(
-        Effect.exit(
-          applyTimeout(
-            raceFatalErrorBeforeEnter(rt, page, (markRaceEntered) =>
-              enter(
-                nestedPrefix,
-                Effect.tap(markRaceEntered, () =>
-                  Effect.sync(() => {
-                    entered = true
-                  }))
-              ))
+      return Effect.gen(function*() {
+        const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
+        const stepHandle = activeHooks?.beginPlayStep(nestedPrefix, callSiteStr)
+        let entered = false
+        return yield* Effect.gen(function*() {
+          const [duration, exit] = yield* Effect.timed(
+            Effect.exit(
+              applyTimeout(
+                raceFatalErrorBeforeEnter(rt, page, (markRaceEntered) =>
+                  enter(
+                    nestedPrefix,
+                    Effect.tap(markRaceEntered, () =>
+                      Effect.sync(() => {
+                        entered = true
+                        stepHandle?.cancel()
+                      }))
+                  ))
+              )
+            )
+          )
+          const durationMs = Duration.toMillis(duration)
+          if (Exit.isFailure(exit)) {
+            if (Cause.hasInterruptsOnly(exit.cause)) {
+              if (!entered) {
+                stepHandle?.finish("interrupted", nestedPrefix)
+              }
+              return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
+            }
+            const err = Cause.squash(exit.cause)
+            if (errorFactory.is(err)) {
+              stepHandle?.cancel()
+              return yield* Effect.fail(err)
+            }
+            if (!entered) {
+              return yield* failStep(rt.nextStepIndex(), nestedPrefix, durationMs, err, site, page, stepHandle)
+            }
+            return yield* Effect.failCause(exit.cause as Cause.Cause<E>)
+          }
+          stepHandle?.cancel()
+          if (
+            rt.dialogs.getMismatches(page).length > 0 ||
+            rt.getFatalPageError(page) !== undefined ||
+            rt.getFatalConsoleError(page) !== undefined
+          ) {
+            yield* checkPostStepInvariants(rt.nextStepIndex(), nestedPrefix, durationMs, site)
+          }
+          return exit.value
+        }).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              if (stepHandle === undefined) return
+              if (!entered && Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+                stepHandle.finish("interrupted", nestedPrefix)
+              } else {
+                stepHandle.cancel()
+              }
+            })
           )
         )
-      )
-      const durationMs = Duration.toMillis(duration)
-      if (Exit.isFailure(exit)) {
-        if (Cause.hasInterruptsOnly(exit.cause)) {
-          return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
-        }
-        const err = Cause.squash(exit.cause)
-        if (errorFactory.is(err)) {
-          return yield* Effect.fail(err)
-        }
-        if (!entered) {
-          return yield* failStep(rt.nextStepIndex(), nestedPrefix, durationMs, err, site)
-        }
-        return yield* Effect.failCause(exit.cause as Cause.Cause<E>)
-      }
-      if (
-        rt.dialogs.getMismatches(page).length > 0 ||
-        rt.getFatalPageError(page) !== undefined ||
-        rt.getFatalConsoleError(page) !== undefined
-      ) {
-        yield* checkPostStepInvariants(rt.nextStepIndex(), nestedPrefix, durationMs, site)
-      }
-      return exit.value
+      })
     })
     return trackedOpId !== undefined ? Runtime.setPendingOpSettler(block, settleOp) : block
   }
@@ -1321,14 +1377,19 @@ const makeTabbedCursor = (
     stepLabel: string,
     durationMs: number,
     error: unknown,
-    site: Error
+    site: Error,
+    stepHandle?: Runtime.ActivePlayStepHandle | undefined
   ): Effect.fn.Return<never, Play.PlayError> {
     const activeHooks = yield* Runtime.RunnerHooksRef
     const pageUrl = yield* readPageUrl(page)
     const stepIndex = rt.nextStepIndex()
     const record: Runtime.StepRecord = { index: stepIndex, label: stepLabel, durationMs, status: "failed" }
     rt.recordStep(record)
-    ;(activeHooks ?? rt.runnerHooks)?.onPlayStep(record, Runtime.formatCallSite(site))
+    if (stepHandle !== undefined) {
+      stepHandle.finish("failed", stepLabel, durationMs)
+    } else {
+      ;(activeHooks ?? rt.runnerHooks)?.onPlayStep(record, Runtime.formatCallSite(site))
+    }
     const playError = Runtime.pinStack(buildPlayError(errorFactory, rt, stepIndex, stepLabel, error, pageUrl), site)
     rt.setLastFailure({
       playError,
@@ -1351,84 +1412,108 @@ const makeTabbedCursor = (
           const site = Runtime.callSite(inTab)
           const label = `inTab(${JSON.stringify(name)})`
           const nestedPrefix = prefix !== undefined ? `${prefix} > ${label}` : label
+          const callSiteStr = Runtime.formatCallSite(site)
           const trackedOpId = rt.runnerHooks !== undefined
-            ? rt.runnerHooks.trackPendingOp("play-step", nestedPrefix, Runtime.formatCallSite(site))
+            ? rt.runnerHooks.trackPendingOp("play-step", nestedPrefix, callSiteStr)
             : undefined
           const settleOp = () => {
             if (trackedOpId !== undefined) {
               rt.runnerHooks?.settlePendingOp(trackedOpId)
             }
           }
-          const tabEffect = Effect.gen(function*() {
+          const tabEffect = Effect.suspend(() => {
             settleOp()
-            let entered = false
-            const raced = raceFatalErrorBeforeEnter(rt, page, (markEntered) =>
-              Effect.gen(function*() {
-                const tabPage = yield* tabsContext.tabs.get(name)
-                const tabFrame = tabPage.mainFrame
-                if (tabPage !== page) {
-                  tabsContext.openedTabPages.add(tabPage)
+            return Effect.gen(function*() {
+              const activeHooks = (yield* Runtime.RunnerHooksRef) ?? rt.runnerHooks
+              const stepHandle = activeHooks?.beginPlayStep(nestedPrefix, callSiteStr)
+              let entered = false
+              return yield* Effect.gen(function*() {
+                const raced = raceFatalErrorBeforeEnter(rt, page, (markEntered) =>
+                  Effect.gen(function*() {
+                    const tabPage = yield* tabsContext.tabs.get(name)
+                    const tabFrame = tabPage.mainFrame
+                    if (tabPage !== page) {
+                      tabsContext.openedTabPages.add(tabPage)
+                    }
+                    const scopedRt = yield* rt.enterPage(tabPage, tabsContext.scope)
+                    yield* markEntered
+                    entered = true
+                    stepHandle?.cancel()
+                    const child = makeCursor(
+                      scopedRt,
+                      tabPage,
+                      tabFrame,
+                      { value: timeoutCell.value },
+                      nestedPrefix,
+                      errorFactory
+                    )
+                    return yield* f(child)
+                  }).pipe(
+                    (eff) =>
+                      timeoutCell.value !== undefined
+                        ? Effect.provideService(eff, InternalErrors.DefaultTimeout, timeoutCell.value)
+                        : eff
+                  ))
+
+                const [duration, exit] = yield* Effect.timed(Effect.exit(raced))
+                const durationMs = Duration.toMillis(duration)
+                if (Exit.isFailure(exit)) {
+                  if (Cause.hasInterruptsOnly(exit.cause)) {
+                    if (!entered) {
+                      stepHandle?.finish("interrupted", nestedPrefix)
+                    }
+                    return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
+                  }
+                  const err = Cause.squash(exit.cause)
+                  if (errorFactory.is(err)) {
+                    stepHandle?.cancel()
+                    return yield* Effect.fail(err)
+                  }
+                  if (!entered) {
+                    return yield* failEntry(nestedPrefix, durationMs, err, site, stepHandle)
+                  }
+                  return yield* Effect.failCause(exit.cause as Cause.Cause<E>)
                 }
-                const scopedRt = yield* rt.enterPage(tabPage, tabsContext.scope)
-                yield* markEntered
-                entered = true
-                const child = makeCursor(
-                  scopedRt,
-                  tabPage,
-                  tabFrame,
-                  { value: timeoutCell.value },
-                  nestedPrefix,
-                  errorFactory
-                )
-                return yield* f(child)
+
+                stepHandle?.cancel()
+                if (rt.dialogs.getMismatches(page).length > 0) {
+                  const mismatches = rt.dialogs.getMismatches(page)
+                  rt.dialogs.clearMismatches(page)
+                  const formatted = Runtime.formatDialogMismatches(mismatches)
+                  return yield* failEntry(
+                    nestedPrefix,
+                    durationMs,
+                    new Expect.AssertionError({
+                      assertion: "Dialogs.expect",
+                      expected: "dialog expectation to match",
+                      actual: formatted.actual,
+                      ...(formatted.cause !== undefined ? { cause: formatted.cause } : {})
+                    }),
+                    site
+                  )
+                }
+                const fatalPageError = rt.consumeFatalPageError(page)
+                if (fatalPageError !== undefined) {
+                  return yield* failEntry(nestedPrefix, durationMs, toPageError(fatalPageError), site)
+                }
+                const fatalConsoleError = rt.consumeFatalConsoleError(page)
+                if (fatalConsoleError !== undefined) {
+                  return yield* failEntry(nestedPrefix, durationMs, toConsoleError(fatalConsoleError), site)
+                }
+                return exit.value
               }).pipe(
-                (eff) =>
-                  timeoutCell.value !== undefined
-                    ? Effect.provideService(eff, InternalErrors.DefaultTimeout, timeoutCell.value)
-                    : eff
-              ))
-
-            const [duration, exit] = yield* Effect.timed(Effect.exit(raced))
-            const durationMs = Duration.toMillis(duration)
-            if (Exit.isFailure(exit)) {
-              if (Cause.hasInterruptsOnly(exit.cause)) {
-                return yield* Effect.failCause(exit.cause as Cause.Cause<never>)
-              }
-              const err = Cause.squash(exit.cause)
-              if (errorFactory.is(err)) {
-                return yield* Effect.fail(err)
-              }
-              if (!entered) {
-                return yield* failEntry(nestedPrefix, durationMs, err, site)
-              }
-              return yield* Effect.failCause(exit.cause as Cause.Cause<E>)
-            }
-
-            if (rt.dialogs.getMismatches(page).length > 0) {
-              const mismatches = rt.dialogs.getMismatches(page)
-              rt.dialogs.clearMismatches(page)
-              const formatted = Runtime.formatDialogMismatches(mismatches)
-              return yield* failEntry(
-                nestedPrefix,
-                durationMs,
-                new Expect.AssertionError({
-                  assertion: "Dialogs.expect",
-                  expected: "dialog expectation to match",
-                  actual: formatted.actual,
-                  ...(formatted.cause !== undefined ? { cause: formatted.cause } : {})
-                }),
-                site
+                Effect.onExit((exit) =>
+                  Effect.sync(() => {
+                    if (stepHandle === undefined) return
+                    if (!entered && Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+                      stepHandle.finish("interrupted", nestedPrefix)
+                    } else {
+                      stepHandle.cancel()
+                    }
+                  })
+                )
               )
-            }
-            const fatalPageError = rt.consumeFatalPageError(page)
-            if (fatalPageError !== undefined) {
-              return yield* failEntry(nestedPrefix, durationMs, toPageError(fatalPageError), site)
-            }
-            const fatalConsoleError = rt.consumeFatalConsoleError(page)
-            if (fatalConsoleError !== undefined) {
-              return yield* failEntry(nestedPrefix, durationMs, toConsoleError(fatalConsoleError), site)
-            }
-            return exit.value
+            })
           })
           return (trackedOpId !== undefined ? Runtime.setPendingOpSettler(tabEffect, settleOp) : tabEffect) as any
         }
