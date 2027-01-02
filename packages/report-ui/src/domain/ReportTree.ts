@@ -179,7 +179,7 @@ export const collectTagCounts = (
 export const collectTags = (results: ReadonlyArray<Reporter.TestResult>): Array<string> =>
   collectTagCounts(results).map((entry) => entry.tag)
 
-export const matchesFilter = (
+const matchesFilter = (
   result: Reporter.TestResult,
   criteria: ReportFilterCriteria
 ): boolean => {

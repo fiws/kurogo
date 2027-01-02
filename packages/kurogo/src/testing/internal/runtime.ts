@@ -25,17 +25,14 @@ export const stableTestKey = (path: ReadonlyArray<string>): string => path.join(
 /** @internal */
 export const MAX_ANNOTATIONS = 64
 
-/** @internal */
-export const MAX_ANNOTATION_KEY_LENGTH = 128
+const MAX_ANNOTATION_KEY_LENGTH = 128
 
-/** @internal */
-export const MAX_ANNOTATION_VALUE_LENGTH = 512
+const MAX_ANNOTATION_VALUE_LENGTH = 512
 
 /** @internal */
 export const MAX_NOTES = 50
 
-/** @internal */
-export const MAX_NOTE_MESSAGE_LENGTH = 512
+const MAX_NOTE_MESSAGE_LENGTH = 512
 
 /** @internal */
 export const MAX_PENDING_ATTACHMENTS = 20
@@ -48,8 +45,7 @@ const hasControlChars = (value: string): boolean => {
   return false
 }
 
-/** @internal */
-export const sanitizeControlChars = (value: string): string => {
+const sanitizeControlChars = (value: string): string => {
   if (!hasControlChars(value)) return value
   let out = ""
   for (let i = 0; i < value.length; i++) {
@@ -69,12 +65,10 @@ export const sanitizeControlChars = (value: string): string => {
   return out
 }
 
-/** @internal */
-export const truncateDiagnosticText = (text: string, maxLength: number): string =>
+const truncateDiagnosticText = (text: string, maxLength: number): string =>
   text.length > maxLength ? `${text.slice(0, Math.max(0, maxLength - 1))}…` : text
 
-/** @internal */
-export const normalizeAnnotationKey = (key: string): string | undefined => {
+const normalizeAnnotationKey = (key: string): string | undefined => {
   const trimmed = sanitizeControlChars(key.trim())
   if (trimmed.length === 0) return undefined
   return truncateDiagnosticText(trimmed, MAX_ANNOTATION_KEY_LENGTH)

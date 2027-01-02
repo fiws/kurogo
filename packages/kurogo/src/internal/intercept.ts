@@ -116,15 +116,13 @@ export const withFilter = (
   return fn
 }
 
-/** @internal */
-export interface CompiledPatternSpec {
+interface CompiledPatternSpec {
   readonly urlPattern?: string | undefined
   readonly resourceTypes?: ReadonlyArray<Intercept.ResourceType> | undefined
   readonly stage?: Intercept.RequestStage | undefined
 }
 
-/** @internal */
-export interface CompiledMatcher {
+interface CompiledMatcher {
   readonly pattern: CompiledPatternSpec
   readonly matches: (request: Intercept.InterceptedRequest) => boolean
 }

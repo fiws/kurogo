@@ -63,8 +63,7 @@ export interface BrowserPoint {
   readonly y: number
 }
 
-/** @internal */
-export interface BrowserBoundingBox {
+interface BrowserBoundingBox {
   readonly x: number
   readonly y: number
   readonly width: number

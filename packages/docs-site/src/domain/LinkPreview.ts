@@ -13,7 +13,7 @@ export interface PreviewTarget {
   readonly hash: string | null
 }
 
-export interface LinkPreviewMemberItem {
+interface LinkPreviewMemberItem {
   readonly name: string
   readonly kind: string | null
   readonly optional: boolean

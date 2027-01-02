@@ -19,10 +19,8 @@ const MAX_DIAGNOSTIC_PATHS = 10
 /**
  * Default grace period after sending `SIGTERM` before escalating to `SIGKILL`
  * when shutting down a launched browser child process.
- *
- * @internal
  */
-export const DEFAULT_FORCE_KILL_AFTER: Duration.Input = "2 seconds"
+const DEFAULT_FORCE_KILL_AFTER: Duration.Input = "2 seconds"
 
 /**
  * Resolves a launcher's `forceKillAfter` option into the value passed to
@@ -75,8 +73,7 @@ export const formatMissingExecutableDescription = (options: {
   return details.length > 0 ? `${base}. Checked ${details.join("; ")}` : base
 }
 
-/** @internal */
-export const formatStartupDiagnosticHint = (output: string): string | undefined => {
+const formatStartupDiagnosticHint = (output: string): string | undefined => {
   if (output.length === 0) return undefined
   const hints: Array<string> = []
   if (SANDBOX_ERROR_RE.test(output)) {

@@ -27,7 +27,7 @@ export const isVisible = (el: Element | null | undefined): boolean => {
   return rect.width > 0 && rect.height > 0
 }
 
-export const closestComposed = (el: Element | null | undefined, selector: string): Element | null => {
+const closestComposed = (el: Element | null | undefined, selector: string): Element | null => {
   let cur: Element | null | undefined = el
   while (cur) {
     try {

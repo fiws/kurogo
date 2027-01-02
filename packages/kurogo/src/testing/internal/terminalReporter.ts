@@ -140,9 +140,7 @@ const makePalette = (useColor: boolean): Palette => {
   }
 }
 
-/** @internal */
-export const suiteKeyOf = (path: ReadonlyArray<string>): string =>
-  path.length > 1 ? path.slice(0, -1).join(" › ") : "Tests"
+const suiteKeyOf = (path: ReadonlyArray<string>): string => path.length > 1 ? path.slice(0, -1).join(" › ") : "Tests"
 
 /** @internal */
 export const computeSuiteCounts = (

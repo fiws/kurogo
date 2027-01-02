@@ -27,6 +27,7 @@ Before opening or updating a pull request, run the full verification suite local
 
 ```bash
 pnpm lint
+pnpm knip
 pnpm check
 pnpm docs:check
 pnpm build
