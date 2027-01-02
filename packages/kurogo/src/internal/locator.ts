@@ -948,6 +948,18 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       [op, getSpec(locator), args]
     )
 
+  const pollOp = <K extends LocatorOpName, A>(
+    locator: Locator.Locator,
+    op: K,
+    args: LocatorOpMap[K]["args"],
+    handle: (
+      result: LocatorOpMap[K]["result"]
+    ) => Effect.Effect<Option.Option<A>, BrowserError.BrowserError>
+  ): Effect.Effect<A, BrowserError.BrowserError> =>
+    InternalJs.pollOption(
+      Effect.flatMap(retryTransient(callOp(locator, op, args)), handle)
+    )
+
   type StrictReadOpName = {
     readonly [K in LocatorOpName]: LocatorOpMap[K]["result"] extends StrictReadResult<any> ? K : never
   }[LocatorOpName]
@@ -965,9 +977,8 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       Effect.gen(function*() {
         let acquired: Handle | undefined = undefined
         return yield* restore(
-          InternalJs.pollOption(
+          pollOp(locator, "count", [true], (matchedCount) =>
             Effect.gen(function*() {
-              const matchedCount = yield* retryTransient(callOp(locator, "count", []))
               if (matchedCount > 1) {
                 const previews = yield* callOp(locator, "previews", []).pipe(
                   Effect.catch(() => Effect.succeed(undefined))
@@ -998,11 +1009,10 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
                 yield* recordTimeoutDiagnostic("no matching element found")
               }
               return Option.none<Handle>()
-            })
-          ).pipe(
-            withLocatorTimeout(locator, operation),
-            Effect.flatMap(use)
-          )
+            })).pipe(
+              withLocatorTimeout(locator, operation),
+              Effect.flatMap(use)
+            )
         ).pipe(
           Effect.ensuring(Effect.suspend(() => acquired !== undefined ? acquired.release : Effect.void))
         )
@@ -1014,10 +1024,8 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     locator: Locator.Locator,
     state: Locator.WaitState = "visible"
   ): Effect.Effect<void, BrowserError.BrowserError> =>
-    InternalJs.pollOption(
+    pollOp(locator, "waitFor", [state], (status) =>
       Effect.gen(function*() {
-        const status = yield* retryTransient(callOp(locator, "waitFor", [state]))
-
         if ((state === "attached" || state === "visible") && status.count > 1) {
           return yield* makeStrictModeError(locator, status.count, status.matches)
         }
@@ -1048,17 +1056,15 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
           : `${formatElementSubject(status.preview)} is still visible`
         yield* recordTimeoutDiagnostic(detail)
         return Option.none<void>()
-      })
-    ).pipe(withLocatorTimeout(locator, "waitFor"))
+      })).pipe(withLocatorTimeout(locator, "waitFor"))
 
   const waitForStrictReadUntimed = <K extends StrictReadOpName>(
     locator: Locator.Locator,
     op: K,
     args: LocatorOpMap[K]["args"]
   ): Effect.Effect<StrictReadValue<K>, BrowserError.BrowserError> =>
-    InternalJs.pollOption(
+    pollOp(locator, op, args, (result) =>
       Effect.gen(function*() {
-        const result = yield* retryTransient(callOp(locator, op, args))
         if (result.status === "multiple") {
           return yield* makeStrictModeError(locator, result.count ?? 2, result.matches)
         }
@@ -1067,8 +1073,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
         }
         yield* recordTimeoutDiagnostic("no matching element found")
         return Option.none<StrictReadValue<K>>()
-      })
-    )
+      }))
 
   const waitForStrictRead = <K extends StrictReadOpName>(
     locator: Locator.Locator,
@@ -1090,11 +1095,8 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     const requireEnabled = options?.requireEnabled === true
     const pos = options?.position
     const toTop = driver.pointerCoordinateSpace !== "frame-viewport"
-    return InternalJs.pollOption(
+    return pollOp(locator, "actionPoint", [force, requireEnabled, pos ?? null, toTop], (res) =>
       Effect.gen(function*() {
-        const res = yield* retryTransient(
-          callOp(locator, "actionPoint", [force, requireEnabled, pos ?? null, toTop])
-        )
         if (res.status === "multiple") {
           return yield* makeStrictModeError(locator, res.count ?? 2, res.matches)
         }
@@ -1113,8 +1115,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
         }
         yield* recordStatusDiagnostic(res)
         return Option.none<Locator.Point>()
-      })
-    )
+      }))
   }
 
   const waitForActionPoint = (
@@ -1290,9 +1291,8 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   ): Effect.Effect<void, BrowserError.BrowserError> => {
     const raw = InternalEncoding.revealSecret(value)
     const force = options?.force === true
-    return InternalJs.pollOption(
+    return pollOp(locator, "fill", [raw, force], (res) =>
       Effect.gen(function*() {
-        const res = yield* retryTransient(callOp(locator, "fill", [raw, force]))
         if (res.status === "multiple") {
           return yield* makeStrictModeError(locator, res.count ?? 2, res.matches)
         }
@@ -1306,8 +1306,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
         if (res.status === "ok") return Option.some(undefined)
         yield* recordStatusDiagnostic(res)
         return Option.none<void>()
-      })
-    ).pipe(withLocatorTimeout(locator, action))
+      })).pipe(withLocatorTimeout(locator, action))
   }
 
   const fill = (
@@ -1399,10 +1398,8 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       )
     }
 
-    return InternalJs.pollOption(
+    return pollOp(locator, "selectOption", [normalized], (res) =>
       Effect.gen(function*() {
-        const res = yield* retryTransient(callOp(locator, "selectOption", [normalized]))
-
         if (res.status === "multiple") {
           return yield* makeStrictModeError(locator, res.count ?? 2, res.matches)
         }
@@ -1414,8 +1411,7 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
         }
         yield* recordStatusDiagnostic(res)
         return Option.none<ReadonlyArray<string>>()
-      })
-    ).pipe(withLocatorTimeout(locator, "selectOption"))
+      })).pipe(withLocatorTimeout(locator, "selectOption"))
   }
 
   const setInputFiles = (

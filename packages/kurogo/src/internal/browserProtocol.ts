@@ -141,7 +141,7 @@ export interface SelectOptionResult {
 /** @internal */
 export interface LocatorOpMap {
   readonly count: {
-    readonly args: readonly []
+    readonly args: readonly [wait?: true]
     readonly result: number
   }
   readonly previews: {

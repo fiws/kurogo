@@ -4,6 +4,7 @@ import * as TestClock from "effect/testing/TestClock"
 import { Browser, BrowserError, Locator, Page } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 import { Fixture, Spec } from "kurogo/testing"
+import * as InternalLocator from "../src/internal/locator.ts"
 import {
   expectBrowserReason,
   getLocatorOp,
@@ -815,7 +816,18 @@ export default Spec.suite("Locator & Evaluate", [
             return []
           }
         }
-        const realmGlobal: Record<PropertyKey, unknown> = {}
+        let fakeNow = 0
+        const realmGlobal: Record<PropertyKey, unknown> = {
+          [Symbol.for("kurogo/clock/native")]: {
+            performanceNow: () => fakeNow,
+            setTimeout: (cb: () => void, ms = 0) => {
+              fakeNow += ms
+              queueMicrotask(cb)
+              return 1
+            },
+            clearTimeout: () => {}
+          }
+        }
         const runFill = new Function("document", "window", "globalThis", `return (${fillDecl})`)(
           domDoc,
           mockWin,
@@ -824,14 +836,18 @@ export default Spec.suite("Locator & Evaluate", [
           op: string,
           spec: unknown,
           args: ReadonlyArray<unknown>
-        ) => { readonly value: { readonly status: string } }
-        Assert.strictEquals(
-          runFill("fill", { _tag: "Css", selector: "input#disabled" }, ["x", false]).value.status,
-          "disabled"
+        ) =>
+          | { readonly value: { readonly status: string } }
+          | Promise<{ readonly value: { readonly status: string } }>
+        const disabledFillRes = yield* Effect.promise(() =>
+          Promise.resolve(runFill("fill", { _tag: "Css", selector: "input#disabled" }, ["x", false]))
         )
+        Assert.strictEquals(disabledFillRes.value.status, "disabled")
         Assert.isFalse(disabledInput.state.scrolled)
+        const enabledFillRes = runFill("fill", { _tag: "Css", selector: "input#enabled" }, ["hello", false])
+        Assert.isFalse("then" in enabledFillRes)
         Assert.strictEquals(
-          runFill("fill", { _tag: "Css", selector: "input#enabled" }, ["hello", false]).value.status,
+          (enabledFillRes as { readonly value: { readonly status: string } }).value.status,
           "ok"
         )
         Assert.isTrue(enabledInput.state.scrolled)
@@ -845,19 +861,29 @@ export default Spec.suite("Locator & Evaluate", [
           op: string,
           spec: unknown,
           args: ReadonlyArray<unknown>
-        ) => {
-          readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
-        }
-        Assert.strictEquals(
-          runClick("actionPoint", { _tag: "Css", selector: "button#disabled" }, [false, true, null, true]).value.status,
-          "disabled"
+        ) =>
+          | {
+            readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
+          }
+          | Promise<{
+            readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
+          }>
+        const disabledClickRes = yield* Effect.promise(() =>
+          Promise.resolve(
+            runClick("actionPoint", { _tag: "Css", selector: "button#disabled" }, [false, true, null, true])
+          )
         )
+        Assert.strictEquals(disabledClickRes.value.status, "disabled")
         Assert.isFalse(disabledBtn.state.scrolled)
-        const clickOk = runClick(
+        const enabledClickRes = runClick(
           "actionPoint",
           { _tag: "Css", selector: "button#enabled" },
           [false, true, null, true]
-        ).value
+        )
+        Assert.isFalse("then" in enabledClickRes)
+        const clickOk = (enabledClickRes as {
+          readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
+        }).value
         Assert.strictEquals(clickOk.status, "ok")
         Assert.isTrue(enabledBtn.state.scrolled)
         Assert.equals(clickOk.point, { x: 30, y: 30 })
@@ -889,7 +915,7 @@ export default Spec.suite("Locator & Evaluate", [
         )
         Assert.strictEquals(frameStrictErr.count, 2)
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    })).pipe(Spec.provide(Fixture.testClock())),
+    })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock()))),
 
   Spec.test("preserves parent locator and frameChain in chained inFrame, rejects cross-frame combinations, and excludes hidden inputs from textbox role", () =>
     Effect.gen(function*() {
@@ -1049,22 +1075,20 @@ export default Spec.suite("Locator & Evaluate", [
         nodeType: 9,
         querySelectorAll: (sel: string) => sel.includes("input") ? [makeMockInput("hidden"), makeMockInput("text")] : []
       }
-      const helperKey = Symbol.for("__kurogo_locator_v4")
-      try {
-        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
-        const countInDoc = new Function("document", `return (${capturedHelperDecl})`)(mockDoc) as (
-          op: string,
-          spec: unknown,
-          args: ReadonlyArray<unknown>
-        ) => number
-        Assert.strictEquals(countInDoc("count", { _tag: "Role", role: "textbox" }, []), 1)
-        Assert.strictEquals(
-          countInDoc("count", { _tag: "Role", role: "textbox", options: { includeHidden: true } }, []),
-          1
-        )
-      } finally {
-        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
-      }
+      const realmGlobal: Record<PropertyKey, unknown> = {}
+      const countInDoc = new Function("document", "globalThis", `return (${capturedHelperDecl})`)(
+        mockDoc,
+        realmGlobal
+      ) as (
+        op: string,
+        spec: unknown,
+        args: ReadonlyArray<unknown>
+      ) => number
+      Assert.strictEquals(countInDoc("count", { _tag: "Role", role: "textbox" }, []), 1)
+      Assert.strictEquals(
+        countInDoc("count", { _tag: "Role", role: "textbox", options: { includeHidden: true } }, []),
+        1
+      )
     })),
 
   Spec.test("navigates nested iframes via page.frame, frame.frame, page.childFrame, frame.parent, frame.mainFrame, and frame.children", () =>
@@ -1270,13 +1294,14 @@ export default Spec.suite("Locator & Evaluate", [
             : [{ tagName: "DIV" }]
       }
       const asyncEnvelopes: Array<Promise<unknown>> = []
+      const realmGlobal: Record<PropertyKey, unknown> = {}
       const mock = yield* makeMockBrowser((cmd) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
           const args = ((cmd.params?.arguments as Array<{ value?: unknown }>) ?? []).map((a) => a.value)
           try {
-            const fn = new Function("document", `return (${decl})`)
-            const evaluated = fn(mockDoc)(...args)
+            const fn = new Function("document", "globalThis", `return (${decl})`)
+            const evaluated = fn(mockDoc, realmGlobal)(...args)
             if (evaluated && typeof evaluated.then === "function") {
               asyncEnvelopes.push(evaluated)
               return {
@@ -1955,69 +1980,71 @@ export default Spec.suite("Locator & Evaluate", [
         }
       }
 
-      const helperKey = Symbol.for("__kurogo_locator_v4")
-      try {
-        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
-        const runCount = new Function("document", `return (${decls[0]})`)(mockDoc) as (
-          op: string,
-          spec: unknown,
-          args: ReadonlyArray<unknown>
-        ) => number
-        // Case-insensitive explicit role="BUTTON" matches role("button")
-        Assert.strictEquals(
-          runCount("count", { _tag: "Role", role: "button", options: { name: { kind: "string", value: "Save" } } }, []),
-          1
-        )
-        // innerText === "" does NOT fall back to textContent ("HiddenOnly")
-        Assert.strictEquals(
-          runCount(
-            "count",
-            { _tag: "Role", role: "button", options: { name: { kind: "string", value: "HiddenOnly" } } },
-            []
-          ),
-          0
-        )
+      const realmGlobal: Record<PropertyKey, unknown> = {}
+      const runCount = new Function("document", "globalThis", `return (${decls[0]})`)(mockDoc, realmGlobal) as (
+        op: string,
+        spec: unknown,
+        args: ReadonlyArray<unknown>
+      ) => number
+      // Case-insensitive explicit role="BUTTON" matches role("button")
+      Assert.strictEquals(
+        runCount("count", { _tag: "Role", role: "button", options: { name: { kind: "string", value: "Save" } } }, []),
+        1
+      )
+      // innerText === "" does NOT fall back to textContent ("HiddenOnly")
+      Assert.strictEquals(
+        runCount(
+          "count",
+          { _tag: "Role", role: "button", options: { name: { kind: "string", value: "HiddenOnly" } } },
+          []
+        ),
+        0
+      )
 
-        const runFill = new Function("document", `return (${fillDecl})`)(mockDoc) as (
-          op: string,
-          spec: unknown,
-          args: ReadonlyArray<unknown>
-        ) => { readonly value: { readonly status: string } }
-        Assert.strictEquals(
-          runFill("fill", { _tag: "Css", selector: "input#name" }, ["Ada", false]).value.status,
-          "ok"
-        )
-        Assert.strictEquals(dispatchedFill.length, 2)
-        Assert.instanceOf(dispatchedFill[0], ChildRealmEvent)
-        Assert.strictEquals(dispatchedFill[0]?.type, "input")
-        Assert.equals(dispatchedFill[0]?.init, { bubbles: true, composed: true })
-        Assert.strictEquals(dispatchedFill[1]?.type, "change")
+      const runFill = new Function("document", "globalThis", `return (${fillDecl})`)(mockDoc, realmGlobal) as (
+        op: string,
+        spec: unknown,
+        args: ReadonlyArray<unknown>
+      ) => { readonly value: { readonly status: string } }
+      Assert.strictEquals(
+        runFill("fill", { _tag: "Css", selector: "input#name" }, ["Ada", false]).value.status,
+        "ok"
+      )
+      Assert.strictEquals(dispatchedFill.length, 2)
+      Assert.instanceOf(dispatchedFill[0], ChildRealmEvent)
+      Assert.strictEquals(dispatchedFill[0]?.type, "input")
+      Assert.equals(dispatchedFill[0]?.init, { bubbles: true, composed: true })
+      Assert.strictEquals(dispatchedFill[1]?.type, "change")
 
-        const runSelect = new Function("document", `return (${selectDecl})`)(mockDoc) as (
-          op: string,
-          spec: unknown,
-          args: ReadonlyArray<unknown>
-        ) => { readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }
-        // Multi-criteria uses && (mismatched label must NOT match)
-        Assert.strictEquals(
+      const runSelect = new Function("document", "globalThis", `return (${selectDecl})`)(mockDoc, realmGlobal) as (
+        op: string,
+        spec: unknown,
+        args: ReadonlyArray<unknown>
+      ) =>
+        | { readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }
+        | Promise<{ readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }>
+      // Multi-criteria uses && (mismatched label must NOT match)
+      const missingSel = yield* Effect.promise(() =>
+        Promise.resolve(
           runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{ value: "de", label: "France" }]])
-            .value.status,
-          "option-not-found"
         )
-        // Multi-criteria matching all fields succeeds and uses win.Event with composed: true on input
-        const okSel = runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{
-          value: "de",
-          label: "Germany",
-          index: 0
-        }]])
-        Assert.equals(okSel.value, { status: "ok", selected: ["de"] })
-        Assert.strictEquals(dispatchedSelect.length, 2)
-        Assert.instanceOf(dispatchedSelect[0], ChildRealmEvent)
-        Assert.strictEquals(dispatchedSelect[0]?.type, "input")
-        Assert.equals(dispatchedSelect[0]?.init, { bubbles: true, composed: true })
-      } finally {
-        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
-      }
+      )
+      Assert.strictEquals(missingSel.value.status, "option-not-found")
+      // Multi-criteria matching all fields succeeds synchronously and uses win.Event with composed: true on input
+      const okSel = runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{
+        value: "de",
+        label: "Germany",
+        index: 0
+      }]])
+      Assert.isFalse("then" in okSel)
+      Assert.equals(
+        (okSel as { readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }).value,
+        { status: "ok", selected: ["de"] }
+      )
+      Assert.strictEquals(dispatchedSelect.length, 2)
+      Assert.instanceOf(dispatchedSelect[0], ChildRealmEvent)
+      Assert.strictEquals(dispatchedSelect[0]?.type, "input")
+      Assert.equals(dispatchedSelect[0]?.init, { bubbles: true, composed: true })
     })),
 
   Spec.test("resolves non-textbox input roles, select[size>1] listbox, scoped Label with aria-labelledby, and exact TestId whitespace", () =>
@@ -2035,161 +2062,156 @@ export default Spec.suite("Locator & Evaluate", [
         Effect.provide(helperMock.layer)
       )
 
-      const helperKey = Symbol.for("__kurogo_locator_v4")
-      try {
-        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
-        const mockWindow = {
-          getComputedStyle: () => ({ visibility: "visible", display: "block" })
-        }
-        const visibleBase = {
-          isConnected: true,
-          ownerDocument: { defaultView: mockWindow },
-          getBoundingClientRect: () => ({ width: 100, height: 24 })
-        }
-        const inputs = ["text", "email", "file", "date", "color", "password"].map((type) => ({
-          ...visibleBase,
-          tagName: "INPUT",
-          getAttribute: (name: string) => name === "type" ? type : null,
-          hasAttribute: (name: string) => name === "type"
-        }))
-        const selectSingle = {
-          ...visibleBase,
-          tagName: "SELECT",
-          multiple: false,
-          size: 1,
-          getAttribute: () => null,
-          hasAttribute: () => false
-        }
-        const selectSized = {
-          ...visibleBase,
-          tagName: "SELECT",
-          multiple: false,
-          size: 4,
-          getAttribute: () => null,
-          hasAttribute: () => false
-        }
-
-        const insideInput: Record<string, unknown> = {
-          tagName: "INPUT",
-          id: "inside-in",
-          getAttribute: () => null,
-          hasAttribute: () => false
-        }
-        const outsideInput: Record<string, unknown> = {
-          tagName: "INPUT",
-          id: "outside-in",
-          getAttribute: () => null,
-          hasAttribute: () => false
-        }
-        const labelHeading = { textContent: "Account Email" }
-        const ariaLabelledInput = {
-          tagName: "INPUT",
-          getAttribute: (name: string) => name === "aria-labelledby" ? "lbl-head" : null,
-          hasAttribute: (name: string) => name === "aria-labelledby",
-          getRootNode: () => mockDoc
-        }
-        const extLabel = {
-          tagName: "LABEL",
-          textContent: "External Label",
-          control: insideInput,
-          getAttribute: () => null
-        }
-        const secondExtLabel = {
-          tagName: "LABEL",
-          textContent: "Secondary Label",
-          control: insideInput,
-          getAttribute: () => null
-        }
-        insideInput.labels = [extLabel, secondExtLabel]
-        const outLabel = {
-          tagName: "LABEL",
-          textContent: "Outside Target",
-          control: outsideInput,
-          getAttribute: () => null
-        }
-
-        const container = {
-          nodeType: 1,
-          contains: (el: unknown) => el === insideInput || el === ariaLabelledInput,
-          querySelectorAll: (sel: string) => {
-            if (sel.includes("input")) return [outLabel, insideInput, ariaLabelledInput]
-            return []
-          }
-        }
-        const exactTestIdEl = {
-          tagName: "DIV",
-          getAttribute: (name: string) => name === "data-testid" ? "my-id" : null
-        }
-        const paddedTestIdEl = {
-          tagName: "DIV",
-          getAttribute: (name: string) => name === "data-testid" ? " my-id " : null
-        }
-
-        const mockDoc = {
-          nodeType: 9,
-          getElementById: (id: string) => id === "lbl-head" ? labelHeading : null,
-          querySelectorAll: (sel: string) => {
-            if (sel === "input,textarea,[role]") return inputs
-            if (sel.includes("select")) return [selectSingle, selectSized]
-            if (sel === ".scope") return [container]
-            if (sel === "[data-testid=\"my-id\"]") return [exactTestIdEl]
-            if (sel === "[data-testid]") return [exactTestIdEl, paddedTestIdEl]
-            if (sel === "label,[aria-label],[aria-labelledby]") return [ariaLabelledInput]
-            return []
-          }
-        }
-
-        const runOp = new Function("document", `return (${decls[0]})`)(mockDoc) as (
-          op: string,
-          spec: unknown,
-          args: ReadonlyArray<unknown>
-        ) => number
-        const runCount = (spec: unknown): number => runOp("count", spec, [])
-
-        // Only text and email are textbox; file/date/color/password must NOT match textbox
-        Assert.strictEquals(runCount({ _tag: "Role", role: "textbox" }), 2)
-        // <select size="4"> maps to listbox, <select size="1"> maps to combobox
-        Assert.strictEquals(runCount({ _tag: "Role", role: "listbox" }), 1)
-        Assert.strictEquals(runCount({ _tag: "Role", role: "combobox" }), 1)
-        // aria-labelledby resolves in Label locator
-        Assert.strictEquals(
-          runCount({ _tag: "Label", matcher: { kind: "string", value: "Account Email", exact: true } }),
-          1
-        )
-        // Parent-scoped Label excludes target outside container (outLabel -> outsideInput)
-        Assert.strictEquals(
-          runCount({
-            _tag: "Chain",
-            parent: { _tag: "Css", selector: ".scope" },
-            child: { _tag: "Label", matcher: { kind: "string", value: "Outside Target", exact: true } }
-          }),
-          0
-        )
-        // Parent-scoped Label matches insideInput by individual label or combined labels when multiple labels exist
-        Assert.strictEquals(
-          runCount({
-            _tag: "Chain",
-            parent: { _tag: "Css", selector: ".scope" },
-            child: { _tag: "Label", matcher: { kind: "string", value: "External Label", exact: true } }
-          }),
-          1
-        )
-        Assert.strictEquals(
-          runCount({
-            _tag: "Chain",
-            parent: { _tag: "Css", selector: ".scope" },
-            child: { _tag: "Label", matcher: { kind: "string", value: "Secondary Label", exact: true } }
-          }),
-          1
-        )
-        // TestId exact match matches strictly ("my-id" only, NOT " my-id ")
-        Assert.strictEquals(
-          runCount({ _tag: "TestId", matcher: { kind: "string", value: "my-id", exact: true } }),
-          1
-        )
-      } finally {
-        delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
+      const realmGlobal: Record<PropertyKey, unknown> = {}
+      const mockWindow = {
+        getComputedStyle: () => ({ visibility: "visible", display: "block" })
       }
+      const visibleBase = {
+        isConnected: true,
+        ownerDocument: { defaultView: mockWindow },
+        getBoundingClientRect: () => ({ width: 100, height: 24 })
+      }
+      const inputs = ["text", "email", "file", "date", "color", "password"].map((type) => ({
+        ...visibleBase,
+        tagName: "INPUT",
+        getAttribute: (name: string) => name === "type" ? type : null,
+        hasAttribute: (name: string) => name === "type"
+      }))
+      const selectSingle = {
+        ...visibleBase,
+        tagName: "SELECT",
+        multiple: false,
+        size: 1,
+        getAttribute: () => null,
+        hasAttribute: () => false
+      }
+      const selectSized = {
+        ...visibleBase,
+        tagName: "SELECT",
+        multiple: false,
+        size: 4,
+        getAttribute: () => null,
+        hasAttribute: () => false
+      }
+
+      const insideInput: Record<string, unknown> = {
+        tagName: "INPUT",
+        id: "inside-in",
+        getAttribute: () => null,
+        hasAttribute: () => false
+      }
+      const outsideInput: Record<string, unknown> = {
+        tagName: "INPUT",
+        id: "outside-in",
+        getAttribute: () => null,
+        hasAttribute: () => false
+      }
+      const labelHeading = { textContent: "Account Email" }
+      const ariaLabelledInput = {
+        tagName: "INPUT",
+        getAttribute: (name: string) => name === "aria-labelledby" ? "lbl-head" : null,
+        hasAttribute: (name: string) => name === "aria-labelledby",
+        getRootNode: () => mockDoc
+      }
+      const extLabel = {
+        tagName: "LABEL",
+        textContent: "External Label",
+        control: insideInput,
+        getAttribute: () => null
+      }
+      const secondExtLabel = {
+        tagName: "LABEL",
+        textContent: "Secondary Label",
+        control: insideInput,
+        getAttribute: () => null
+      }
+      insideInput.labels = [extLabel, secondExtLabel]
+      const outLabel = {
+        tagName: "LABEL",
+        textContent: "Outside Target",
+        control: outsideInput,
+        getAttribute: () => null
+      }
+
+      const container = {
+        nodeType: 1,
+        contains: (el: unknown) => el === insideInput || el === ariaLabelledInput,
+        querySelectorAll: (sel: string) => {
+          if (sel.includes("input")) return [outLabel, insideInput, ariaLabelledInput]
+          return []
+        }
+      }
+      const exactTestIdEl = {
+        tagName: "DIV",
+        getAttribute: (name: string) => name === "data-testid" ? "my-id" : null
+      }
+      const paddedTestIdEl = {
+        tagName: "DIV",
+        getAttribute: (name: string) => name === "data-testid" ? " my-id " : null
+      }
+
+      const mockDoc = {
+        nodeType: 9,
+        getElementById: (id: string) => id === "lbl-head" ? labelHeading : null,
+        querySelectorAll: (sel: string) => {
+          if (sel === "input,textarea,[role]") return inputs
+          if (sel.includes("select")) return [selectSingle, selectSized]
+          if (sel === ".scope") return [container]
+          if (sel === "[data-testid=\"my-id\"]") return [exactTestIdEl]
+          if (sel === "[data-testid]") return [exactTestIdEl, paddedTestIdEl]
+          if (sel === "label,[aria-label],[aria-labelledby]") return [ariaLabelledInput]
+          return []
+        }
+      }
+
+      const runOp = new Function("document", "globalThis", `return (${decls[0]})`)(mockDoc, realmGlobal) as (
+        op: string,
+        spec: unknown,
+        args: ReadonlyArray<unknown>
+      ) => number
+      const runCount = (spec: unknown): number => runOp("count", spec, [])
+
+      // Only text and email are textbox; file/date/color/password must NOT match textbox
+      Assert.strictEquals(runCount({ _tag: "Role", role: "textbox" }), 2)
+      // <select size="4"> maps to listbox, <select size="1"> maps to combobox
+      Assert.strictEquals(runCount({ _tag: "Role", role: "listbox" }), 1)
+      Assert.strictEquals(runCount({ _tag: "Role", role: "combobox" }), 1)
+      // aria-labelledby resolves in Label locator
+      Assert.strictEquals(
+        runCount({ _tag: "Label", matcher: { kind: "string", value: "Account Email", exact: true } }),
+        1
+      )
+      // Parent-scoped Label excludes target outside container (outLabel -> outsideInput)
+      Assert.strictEquals(
+        runCount({
+          _tag: "Chain",
+          parent: { _tag: "Css", selector: ".scope" },
+          child: { _tag: "Label", matcher: { kind: "string", value: "Outside Target", exact: true } }
+        }),
+        0
+      )
+      // Parent-scoped Label matches insideInput by individual label or combined labels when multiple labels exist
+      Assert.strictEquals(
+        runCount({
+          _tag: "Chain",
+          parent: { _tag: "Css", selector: ".scope" },
+          child: { _tag: "Label", matcher: { kind: "string", value: "External Label", exact: true } }
+        }),
+        1
+      )
+      Assert.strictEquals(
+        runCount({
+          _tag: "Chain",
+          parent: { _tag: "Css", selector: ".scope" },
+          child: { _tag: "Label", matcher: { kind: "string", value: "Secondary Label", exact: true } }
+        }),
+        1
+      )
+      // TestId exact match matches strictly ("my-id" only, NOT " my-id ")
+      Assert.strictEquals(
+        runCount({ _tag: "TestId", matcher: { kind: "string", value: "my-id", exact: true } }),
+        1
+      )
     })),
 
   Spec.test("reports per-operation TimeoutError.operation and enforces 1x timeout budget on composite Locator actions", () =>
@@ -2828,6 +2850,8 @@ export default Spec.suite("Locator & Evaluate", [
               entry.cb()
             }
             await Promise.resolve()
+            await Promise.resolve()
+            await Promise.resolve()
           }
         }
 
@@ -3067,12 +3091,11 @@ export default Spec.suite("Locator & Evaluate", [
           s.visibility = "hidden"
         }
       })
-      const hiddenScrollRes = hiddenOnScroll.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
-      Assert.isFalse("then" in hiddenScrollRes)
-      Assert.strictEquals(
-        (hiddenScrollRes as { readonly value: { readonly status: string } }).value.status,
-        "not-visible"
-      )
+      const hiddenScrollPromise = hiddenOnScroll.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      Assert.strictEquals(hiddenOnScroll.stats().rafCalls, 0)
+      yield* Effect.promise(() => hiddenOnScroll.flushAll())
+      const hiddenScrollRes = yield* Effect.promise(() => Promise.resolve(hiddenScrollPromise))
+      Assert.strictEquals(hiddenScrollRes.value.status, "not-visible")
       Assert.strictEquals(hiddenOnScroll.stats().rafCalls, 0)
 
       // 14. Synchronous zero-size box on waitForStable entry returns "not-visible" immediately without scheduling a frame
@@ -3082,15 +3105,14 @@ export default Spec.suite("Locator & Evaluate", [
           s.collapsed = true
         }
       })
-      const collapsedRes = collapsedOnWait.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
-      Assert.isFalse("then" in collapsedRes)
-      Assert.strictEquals(
-        (collapsedRes as { readonly value: { readonly status: string } }).value.status,
-        "not-visible"
-      )
+      const collapsedPromise = collapsedOnWait.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
       Assert.strictEquals(collapsedOnWait.stats().rafCalls, 0)
       // 1 pre-wait isVisible + 1 synchronous measureBox() in waitForStable
       Assert.strictEquals(collapsedOnWait.stats().rectCalls, 2)
+      yield* Effect.promise(() => collapsedOnWait.flushAll())
+      const collapsedRes = yield* Effect.promise(() => Promise.resolve(collapsedPromise))
+      Assert.strictEquals(collapsedRes.value.status, "not-visible")
+      Assert.strictEquals(collapsedOnWait.stats().rafCalls, 0)
     })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock()))),
 
   Spec.test("resolves innermost Text matches across display:contents, visibility:hidden, zero-box, and slotted wrappers", () =>
@@ -3819,143 +3841,365 @@ export default Spec.suite("Locator & Evaluate", [
         targetBtn.ownerDocument = mockDoc
         happyVisibleBtn.ownerDocument = mockDoc
 
-        try {
-          delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
-          const callOpInDoc = new Function("document", `return (${capturedHelperDecl})`)(mockDoc) as (
-            op: string,
-            spec: unknown,
-            args: ReadonlyArray<unknown>
-          ) => any
+        const realmGlobal: Record<PropertyKey, any> = {}
+        const callOpInDoc = new Function("document", "globalThis", `return (${capturedHelperDecl})`)(
+          mockDoc,
+          realmGlobal
+        ) as (
+          op: string,
+          spec: unknown,
+          args: ReadonlyArray<unknown>
+        ) => any
 
-          // waitForOp happy path does not format element previews
-          const readyRes = callOpInDoc("waitFor", { _tag: "Css", selector: "#happy-btn" }, ["visible"])
-          Assert.strictEquals(readyRes.ok, true)
-          Assert.strictEquals(readyRes.value.count, 1)
-          Assert.strictEquals(readyRes.value.visible, true)
-          Assert.strictEquals(happyPreviewReads, 0)
+        // waitForOp happy path does not format element previews
+        const readyRes = callOpInDoc("waitFor", { _tag: "Css", selector: "#happy-btn" }, ["visible"])
+        Assert.strictEquals(readyRes.ok, true)
+        Assert.strictEquals(readyRes.value.count, 1)
+        Assert.strictEquals(readyRes.value.visible, true)
+        Assert.strictEquals(happyPreviewReads, 0)
 
-          // Trigger helper install via actionPoint with shadow DOM blocker
-          hitMode = "shadow"
-          const obscuredRes = callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
-            false,
-            true,
-            null,
-            true
-          ])
-          Assert.strictEquals(obscuredRes.ok, true)
-          Assert.strictEquals(obscuredRes.value.status, "obscured")
-          Assert.strictEquals(
-            obscuredRes.value.preview,
-            "<button id=\"submit-btn\" data-testid=\"checkout-submit\">Submit order</button>"
+        // Trigger helper install via actionPoint with shadow DOM blocker
+        hitMode = "shadow"
+        const obscuredRes = yield* Effect.promise(() =>
+          Promise.resolve(
+            callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
+              false,
+              true,
+              null,
+              true
+            ])
           )
-          Assert.strictEquals(obscuredRes.value.blocker, "<div class=\"spinner-overlay\">Please wait</div>")
+        )
+        Assert.strictEquals(obscuredRes.ok, true)
+        Assert.strictEquals(obscuredRes.value.status, "obscured")
+        Assert.strictEquals(
+          obscuredRes.value.preview,
+          "<button id=\"submit-btn\" data-testid=\"checkout-submit\">Submit order</button>"
+        )
+        Assert.strictEquals(obscuredRes.value.blocker, "<div class=\"spinner-overlay\">Please wait</div>")
 
-          // Null hit (outside viewport) returns obscured without throwing and without blocker
-          hitMode = "null"
-          const nullHitRes = callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
-            false,
-            true,
-            null,
-            true
-          ])
-          Assert.strictEquals(nullHitRes.value.status, "obscured")
-          Assert.strictEquals(nullHitRes.value.blocker, undefined)
-
-          // InFrame strict mode includes matched iframe previews in envelope
-          const inFrameRes = callOpInDoc(
-            "count",
-            {
-              _tag: "InFrame",
-              frameChain: [{ _tag: "Css", selector: "iframe" }],
-              inner: { _tag: "Css", selector: "button" }
-            },
-            []
+        // Null hit (outside viewport) returns obscured without throwing and without blocker
+        hitMode = "null"
+        const nullHitRes = yield* Effect.promise(() =>
+          Promise.resolve(
+            callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
+              false,
+              true,
+              null,
+              true
+            ])
           )
-          Assert.strictEquals(inFrameRes.ok, false)
-          Assert.strictEquals(inFrameRes.strictModeCount, 2)
-          Assert.equals(inFrameRes.strictModeMatches, [
-            "<iframe id=\"frame-a\"></iframe>",
-            "<iframe id=\"frame-b\"></iframe>"
-          ])
+        )
+        Assert.strictEquals(nullHitRes.value.status, "obscured")
+        Assert.strictEquals(nullHitRes.value.blocker, undefined)
 
-          // Direct formatElementPreview edge cases: null, missing getAttribute, detached, and >160 char truncation
-          const helper = (globalThis as Record<PropertyKey, any>)[helperKey]
-          Assert.strictEquals(helper.formatElementPreview(null), "")
-          Assert.strictEquals(helper.formatElementPreview({ tagName: "SPAN", textContent: "ok" }), "<span>ok</span>")
-          const detached = {
-            tagName: "INPUT",
-            isConnected: false,
-            getAttribute: (name: string) => name === "type" ? "password" : name === "value" ? "super-secret" : null,
-            hasAttribute: (name: string) => name === "readonly"
-          }
-          const detachedPreview = helper.formatElementPreview(detached)
-          Assert.strictEquals(detachedPreview, "<input type=\"password\" readonly>")
-          Assert.notIncludes(detachedPreview, "super-secret")
+        // InFrame strict mode includes matched iframe previews in envelope
+        const inFrameRes = callOpInDoc(
+          "count",
+          {
+            _tag: "InFrame",
+            frameChain: [{ _tag: "Css", selector: "iframe" }],
+            inner: { _tag: "Css", selector: "button" }
+          },
+          []
+        )
+        Assert.strictEquals(inFrameRes.ok, false)
+        Assert.strictEquals(inFrameRes.strictModeCount, 2)
+        Assert.equals(inFrameRes.strictModeMatches, [
+          "<iframe id=\"frame-a\"></iframe>",
+          "<iframe id=\"frame-b\"></iframe>"
+        ])
 
-          // Skips textContent on select, textarea, and contenteditable elements
-          Assert.strictEquals(
-            helper.formatElementPreview({
-              tagName: "SELECT",
-              textContent: "Option 1 Option 2 Option 3",
-              getAttribute: (name: string) => name === "id" ? "country" : null,
-              hasAttribute: () => false
-            }),
-            "<select id=\"country\"></select>"
-          )
-          Assert.strictEquals(
-            helper.formatElementPreview({
-              tagName: "TEXTAREA",
-              textContent: "private draft",
-              getAttribute: (name: string) => name === "name" ? "bio" : null,
-              hasAttribute: (name: string) => name === "readonly"
-            }),
-            "<textarea name=\"bio\" readonly></textarea>"
-          )
-          Assert.strictEquals(
-            helper.formatElementPreview({
-              tagName: "DIV",
-              isContentEditable: true,
-              textContent: "secret note",
-              getAttribute: (name: string) => name === "role" ? "textbox" : null,
-              hasAttribute: () => false
-            }),
-            "<div role=\"textbox\"></div>"
-          )
-
-          // Preserves boolean state attrs and complete closing tag even with many long value attributes
-          const attrHeavyPreview = helper.formatElementPreview({
-            tagName: "BUTTON",
-            textContent: "Save",
-            getAttribute: (name: string) =>
-              name === "id"
-                ? "very-long-identifier-for-checkout-button"
-                : name === "aria-label"
-                ? "Submit checkout order with express shipping"
-                : name === "href"
-                ? "https://example.com/very/long/checkout/url"
-                : name === "title"
-                ? "Click to submit your checkout form now"
-                : name === "class"
-                ? "flex items-center justify-between px-4 py-2 bg-blue-600 text-white"
-                : null,
-            hasAttribute: (name: string) => name === "disabled"
-          })
-          Assert.isTrue(attrHeavyPreview.length <= 160)
-          Assert.includes(attrHeavyPreview, " disabled>")
-          Assert.isTrue(attrHeavyPreview.endsWith("</button>"))
-
-          const longPreview = helper.formatElementPreview({
-            tagName: "P",
-            textContent: "a".repeat(300),
-            getAttribute: () => null,
-            hasAttribute: () => false
-          })
-          Assert.isTrue(longPreview.length <= 160)
-          Assert.includes(longPreview, "...")
-          Assert.isTrue(longPreview.endsWith("</p>"))
-        } finally {
-          delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
+        // Direct formatElementPreview edge cases: null, missing getAttribute, detached, and >160 char truncation
+        const helper = realmGlobal[helperKey]
+        Assert.strictEquals(helper.formatElementPreview(null), "")
+        Assert.strictEquals(helper.formatElementPreview({ tagName: "SPAN", textContent: "ok" }), "<span>ok</span>")
+        const detached = {
+          tagName: "INPUT",
+          isConnected: false,
+          getAttribute: (name: string) => name === "type" ? "password" : name === "value" ? "super-secret" : null,
+          hasAttribute: (name: string) => name === "readonly"
         }
+        const detachedPreview = helper.formatElementPreview(detached)
+        Assert.strictEquals(detachedPreview, "<input type=\"password\" readonly>")
+        Assert.notIncludes(detachedPreview, "super-secret")
+
+        // Skips textContent on select, textarea, and contenteditable elements
+        Assert.strictEquals(
+          helper.formatElementPreview({
+            tagName: "SELECT",
+            textContent: "Option 1 Option 2 Option 3",
+            getAttribute: (name: string) => name === "id" ? "country" : null,
+            hasAttribute: () => false
+          }),
+          "<select id=\"country\"></select>"
+        )
+        Assert.strictEquals(
+          helper.formatElementPreview({
+            tagName: "TEXTAREA",
+            textContent: "private draft",
+            getAttribute: (name: string) => name === "name" ? "bio" : null,
+            hasAttribute: (name: string) => name === "readonly"
+          }),
+          "<textarea name=\"bio\" readonly></textarea>"
+        )
+        Assert.strictEquals(
+          helper.formatElementPreview({
+            tagName: "DIV",
+            isContentEditable: true,
+            textContent: "secret note",
+            getAttribute: (name: string) => name === "role" ? "textbox" : null,
+            hasAttribute: () => false
+          }),
+          "<div role=\"textbox\"></div>"
+        )
+
+        // Preserves boolean state attrs and complete closing tag even with many long value attributes
+        const attrHeavyPreview = helper.formatElementPreview({
+          tagName: "BUTTON",
+          textContent: "Save",
+          getAttribute: (name: string) =>
+            name === "id"
+              ? "very-long-identifier-for-checkout-button"
+              : name === "aria-label"
+              ? "Submit checkout order with express shipping"
+              : name === "href"
+              ? "https://example.com/very/long/checkout/url"
+              : name === "title"
+              ? "Click to submit your checkout form now"
+              : name === "class"
+              ? "flex items-center justify-between px-4 py-2 bg-blue-600 text-white"
+              : null,
+          hasAttribute: (name: string) => name === "disabled"
+        })
+        Assert.isTrue(attrHeavyPreview.length <= 160)
+        Assert.includes(attrHeavyPreview, " disabled>")
+        Assert.isTrue(attrHeavyPreview.endsWith("</button>"))
+
+        const longPreview = helper.formatElementPreview({
+          tagName: "P",
+          textContent: "a".repeat(300),
+          getAttribute: () => null,
+          hasAttribute: () => false
+        })
+        Assert.isTrue(longPreview.length <= 160)
+        Assert.includes(longPreview, "...")
+        Assert.isTrue(longPreview.endsWith("</p>"))
+      })
+  ),
+
+  Spec.test(
+    "waits in-page via waitUntil across all five migrated locator primitives with <= 2 callFunction RPCs on 300ms delayed insertion",
+    () =>
+      Effect.gen(function*() {
+        class MockEvent {
+          readonly type: string
+          readonly init: unknown
+          constructor(type: string, init?: unknown) {
+            this.type = type
+            this.init = init
+          }
+        }
+
+        const elementsBySelector = new Map<string, Array<Record<string, any>>>()
+        let activeHitTarget: Record<string, any> | null = null
+        let obscuredTarget: Record<string, any> | null = null
+        const blockerEl = {
+          tagName: "DIV",
+          textContent: "Overlay",
+          getAttribute: (name: string) => name === "class" ? "modal-overlay" : null,
+          hasAttribute: () => false
+        }
+
+        const mockWin: Record<string, any> = {
+          scrollX: 0,
+          scrollY: 0,
+          Event: MockEvent,
+          getComputedStyle: () => ({
+            visibility: "visible",
+            display: "block",
+            borderLeftWidth: "0px",
+            borderTopWidth: "0px",
+            paddingLeft: "0px",
+            paddingTop: "0px"
+          })
+        }
+        mockWin.top = mockWin
+
+        const mockDoc: Record<string, any> = {
+          nodeType: 9,
+          hidden: false,
+          defaultView: mockWin,
+          querySelectorAll: (sel: string) => elementsBySelector.get(sel) ?? [],
+          elementFromPoint: () => (obscuredTarget !== null ? blockerEl : activeHitTarget)
+        }
+
+        const makeEl = (
+          tagName: string,
+          extra: Record<string, any> = {}
+        ): Record<string, any> => {
+          const events: Array<string> = []
+          const el: Record<string, any> = {
+            tagName,
+            isConnected: true,
+            disabled: false,
+            readOnly: false,
+            scrollCalls: 0,
+            focusCalls: 0,
+            events,
+            ownerDocument: mockDoc,
+            getAttribute: () => null,
+            hasAttribute: () => false,
+            getBoundingClientRect: () => ({ x: 10, y: 20, left: 10, top: 20, width: 40, height: 20 }),
+            scrollIntoView: () => {
+              el.scrollCalls += 1
+            },
+            focus: () => {
+              el.focusCalls += 1
+            },
+            dispatchEvent: (ev: MockEvent) => {
+              events.push(ev.type)
+              return true
+            },
+            ...extra
+          }
+          return el
+        }
+
+        const realmGlobal: Record<PropertyKey, unknown> = {}
+        let callFunctionCount = 0
+        let resolveHandleCount = 0
+        const clickedPoints: Array<Locator.Point> = []
+
+        const driver: InternalLocator.LocatorDriver = {
+          ensureOpen: Effect.void,
+          isTransientError: () => false,
+          callFunction: <R>(functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+            Effect.promise(async () => {
+              callFunctionCount += 1
+              const fn = new Function(
+                "document",
+                "window",
+                "globalThis",
+                `return (${functionDeclaration})`
+              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
+              return (await fn(...args)) as R
+            }),
+          resolveElementHandle: (functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+            Effect.sync(() => {
+              resolveHandleCount += 1
+              const fn = new Function(
+                "document",
+                "window",
+                "globalThis",
+                `return (${functionDeclaration})`
+              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
+              const resolved = fn(...args)
+              if (resolved === null || resolved === undefined) return undefined
+              return {
+                evaluate: <Args extends ReadonlyArray<unknown>, R>(
+                  evalFn: (element: Element, ...evalArgs: Args) => R | Promise<R>,
+                  evalArgs: Args
+                ) =>
+                  Effect.promise(
+                    () => Promise.resolve(evalFn(resolved as Element, ...evalArgs)) as Promise<Awaited<R>>
+                  ),
+                setInputFiles: () => Effect.void,
+                release: Effect.void
+              }
+            }),
+          dispatchClick: (point) =>
+            Effect.sync(() => {
+              clickedPoints.push(point)
+            }),
+          dispatchHover: () => Effect.void,
+          keyboard: {
+            press: () => Effect.void,
+            type: () => Effect.void
+          },
+          captureScreenshot: () => Effect.succeed(new Uint8Array())
+        }
+
+        const ops = InternalLocator.makeFrameLocatorOps(driver)
+
+        const scheduleInsert = (selector: string, el: Record<string, any>, delayMs: number): void => {
+          setTimeout(() => {
+            elementsBySelector.set(selector, [el])
+          }, delayMs)
+        }
+
+        // 1. waitForStrictReadUntimed (textContent)
+        callFunctionCount = 0
+        scheduleInsert("#delayed-text", makeEl("SPAN", { textContent: "Loaded!" }), 300)
+        const textRes = yield* ops.textContent(Locator.css("#delayed-text"))
+        Assert.equals(textRes, Option.some("Loaded!"))
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+
+        // 2. waitForActionPointUntimed (click)
+        callFunctionCount = 0
+        const delayedBtn = makeEl("BUTTON", { textContent: "Submit" })
+        activeHitTarget = delayedBtn
+        scheduleInsert("#delayed-btn", delayedBtn, 300)
+        yield* ops.click(Locator.css("#delayed-btn"))
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(clickedPoints.length, 1)
+        Assert.equals(clickedPoints[0], { x: 30, y: 30 })
+
+        // 3. fillAction (fill)
+        callFunctionCount = 0
+        const delayedInput = makeEl("INPUT", { value: "" })
+        scheduleInsert("#delayed-input", delayedInput, 300)
+        yield* ops.fill(Locator.css("#delayed-input"), "hello")
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(delayedInput.value, "hello")
+        Assert.equals(delayedInput.events, ["input", "change"])
+
+        // 4. selectOption
+        callFunctionCount = 0
+        const optUs = { value: "us", label: "US", textContent: "US", selected: true }
+        const optUk = { value: "uk", label: "UK", textContent: "UK", selected: false }
+        const delayedSelect = makeEl("SELECT", { multiple: false, options: [optUs, optUk] })
+        scheduleInsert("#delayed-select", delayedSelect, 300)
+        const selected = yield* ops.selectOption(Locator.css("#delayed-select"), "uk")
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.equals(selected, ["uk"])
+        Assert.isTrue(optUk.selected)
+        Assert.isFalse(optUs.selected)
+        Assert.equals(delayedSelect.events, ["input", "change"])
+
+        // 5. withStrictHandle (evaluateElement)
+        callFunctionCount = 0
+        resolveHandleCount = 0
+        scheduleInsert("#delayed-el", makeEl("DIV", { textContent: "Ready" }), 300)
+        const tag = yield* ops.evaluateElement(Locator.css("#delayed-el"), (el) => el.tagName)
+        Assert.strictEquals(tag, "DIV")
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(resolveHandleCount, 1)
+
+        // 6. Repeated scrollIntoView guard: obscured element scrolls at most once per slice
+        callFunctionCount = 0
+        const obscuredBtn = makeEl("BUTTON", { textContent: "Behind modal" })
+        activeHitTarget = obscuredBtn
+        elementsBySelector.set("#obscured-btn", [obscuredBtn])
+        obscuredTarget = obscuredBtn
+        setTimeout(() => {
+          obscuredTarget = null
+        }, 150)
+        yield* ops.click(Locator.css("#obscured-btn"))
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(obscuredBtn.scrollCalls, 1)
+
+        // 7. Immediate non-retryable errors fail without waiting for the 500ms slice
+        elementsBySelector.set("#not-editable", [makeEl("DIV", { textContent: "plain" })])
+        elementsBySelector.set("#dup", [makeEl("SPAN"), makeEl("SPAN")])
+
+        callFunctionCount = 0
+        const t0 = Date.now()
+        yield* ops.fill(Locator.css("#not-editable"), "x").pipe(expectBrowserReason("ActionabilityError"))
+        yield* ops.selectOption(Locator.css("#not-editable"), "a").pipe(expectBrowserReason("ActionabilityError"))
+        yield* ops.textContent(Locator.css("#dup")).pipe(expectBrowserReason("StrictModeError"))
+        Assert.strictEquals(callFunctionCount, 3)
+        Assert.isTrue(Date.now() - t0 < 250)
       })
   )
 ])
