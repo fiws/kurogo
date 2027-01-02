@@ -605,15 +605,15 @@ describe("kurogo/testing compile-time guarantees", () => {
       >
     >()
 
-    const logUrlProbe = AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/)
+    const logUrlProbe = AppServer.readyLogUrl(/Local:\s+(https?:\/\/\S+)/)
     expect(logUrlProbe).type.toBe<Extract<AppServer.ReadinessProbe, { readonly _tag: "LogUrl" }>>()
     expect(logUrlProbe).type.toBeAssignableTo<AppServer.ReadinessProbe>()
 
-    const logMatchProbe = AppServer.Ready.logMatch(/Server listening/, "http://127.0.0.1:3000")
+    const logMatchProbe = AppServer.readyLogMatch(/Server listening/, "http://127.0.0.1:3000")
     expect(logMatchProbe).type.toBe<Extract<AppServer.ReadinessProbe, { readonly _tag: "LogMatch" }>>()
     expect(logMatchProbe).type.toBeAssignableTo<AppServer.ReadinessProbe>()
 
-    const httpProbe = AppServer.Ready.http("http://127.0.0.1:3000/health", {
+    const httpProbe = AppServer.readyHttp("http://127.0.0.1:3000/health", {
       expectedStatus: (status) => status === 200,
       interval: "100 millis"
     })
@@ -622,7 +622,7 @@ describe("kurogo/testing compile-time guarantees", () => {
 
     const helperCmd = AppServer.command("cmd-ready-helper", {
       command: "node",
-      ready: AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/)
+      ready: AppServer.readyLogUrl(/Local:\s+(https?:\/\/\S+)/)
     })
     expect(helperCmd).type.toBe<
       Fixture.Fixture<
@@ -636,7 +636,7 @@ describe("kurogo/testing compile-time guarantees", () => {
 
     const cmdOpts: AppServer.CommandServerOptions<never, "attempt"> = {
       command: "node",
-      ready: AppServer.Ready.http("http://127.0.0.1:3000")
+      ready: AppServer.readyHttp("http://127.0.0.1:3000")
     }
     const maybeCmd = AppServer.command("cmd-api", cmdOpts)
     expect(maybeCmd).type.toBe<

@@ -16,7 +16,7 @@
  * const ViteServer = AppServer.command("app/Vite", {
  *   command: "pnpm",
  *   args: ["vite", "--port", "0"],
- *   ready: AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/),
+ *   ready: AppServer.readyLogUrl(/Local:\s+(https?:\/\/\S+)/),
  *   buildTimeout: "30 seconds"
  * })
  *
@@ -150,9 +150,8 @@ export const isServerStartupError = (u: unknown): u is ServerStartupError =>
  * Readiness strategy used by {@link command} to detect when a spawned server
  * is accepting traffic.
  *
- * Prefer constructing probes with {@link Ready} (`AppServer.Ready.logUrl`,
- * `AppServer.Ready.logMatch`, `AppServer.Ready.http`), or pass a raw tagged
- * object directly.
+ * Prefer constructing probes with {@link readyLogUrl}, {@link readyLogMatch},
+ * or {@link readyHttp}, or pass a raw tagged object directly.
  *
  * @stability experimental
  * @category models
@@ -177,75 +176,89 @@ export type ReadinessProbe =
   }
 
 /**
- * Constructors for {@link ReadinessProbe} strategies passed to {@link command}'s
- * `ready` option.
+ * Constructs a `"LogUrl"` {@link ReadinessProbe} that waits for a stdout/stderr
+ * line matching `pattern` and uses the first capture group as the server's
+ * bound URL (ideal with `--port 0` so parallel runs never clash on ports).
  *
- * **Example** (Constructing readiness probes with `AppServer.Ready`)
+ * **Example** (Extracting a dynamically bound Vite URL from stdout)
  *
  * ```ts
  * import { AppServer } from "kurogo/testing"
  *
- * // Extract the dynamically bound URL from stdout/stderr (ideal with `--port 0`)
- * const viteReady = AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/)
- *
- * // Wait for a startup log line when targeting a fixed URL
- * const logReady = AppServer.Ready.logMatch(/Server listening/, "http://127.0.0.1:3000")
- *
- * // Poll an HTTP health endpoint until it responds
- * const httpReady = AppServer.Ready.http("http://127.0.0.1:3000/health", {
- *   expectedStatus: 200,
- *   interval: "200 millis"
- * })
- *
- * void viteReady
- * void logReady
- * void httpReady
+ * const ready = AppServer.readyLogUrl(/Local:\s+(https?:\/\/\S+)/)
+ * void ready
  * ```
  *
  * @stability experimental
  * @category constructors
  * @since 0.4.3
  */
-export const Ready: {
-  /**
-   * Waits for a stdout/stderr line matching `pattern` and uses the first
-   * capture group as the server's bound URL (ideal with `--port 0` so parallel
-   * runs never clash on ports).
-   */
-  readonly logUrl: (pattern: RegExp) => Extract<ReadinessProbe, { readonly _tag: "LogUrl" }>
-  /**
-   * Waits for a stdout/stderr line matching `pattern` and resolves to the
-   * static `url`.
-   */
-  readonly logMatch: (pattern: RegExp, url: string) => Extract<ReadinessProbe, { readonly _tag: "LogMatch" }>
-  /**
-   * Polls `url` over HTTP until it responds with an acceptable status (2xx–3xx
-   * by default, or matching `options.expectedStatus`).
-   */
-  readonly http: (
-    url: string,
-    options?: {
-      readonly expectedStatus?: number | ((status: number) => boolean) | undefined
-      readonly interval?: Duration.Input | undefined
-    } | undefined
-  ) => Extract<ReadinessProbe, { readonly _tag: "Http" }>
-} = {
-  logUrl: (pattern) => ({
-    _tag: "LogUrl",
-    pattern
-  }),
-  logMatch: (pattern, url) => ({
-    _tag: "LogMatch",
-    pattern,
-    url
-  }),
-  http: (url, options) => ({
-    _tag: "Http",
-    url,
-    ...(options?.expectedStatus !== undefined ? { expectedStatus: options.expectedStatus } : {}),
-    ...(options?.interval !== undefined ? { interval: options.interval } : {})
-  })
-}
+export const readyLogUrl = (
+  pattern: RegExp
+): Extract<ReadinessProbe, { readonly _tag: "LogUrl" }> => ({
+  _tag: "LogUrl",
+  pattern
+})
+
+/**
+ * Constructs a `"LogMatch"` {@link ReadinessProbe} that waits for a
+ * stdout/stderr line matching `pattern` and resolves to the static `url`.
+ *
+ * **Example** (Waiting for a startup log line on a fixed URL)
+ *
+ * ```ts
+ * import { AppServer } from "kurogo/testing"
+ *
+ * const ready = AppServer.readyLogMatch(/Server listening/, "http://127.0.0.1:3000")
+ * void ready
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.4.3
+ */
+export const readyLogMatch = (
+  pattern: RegExp,
+  url: string
+): Extract<ReadinessProbe, { readonly _tag: "LogMatch" }> => ({
+  _tag: "LogMatch",
+  pattern,
+  url
+})
+
+/**
+ * Constructs an `"Http"` {@link ReadinessProbe} that polls `url` over HTTP
+ * until it responds with an acceptable status (2xx–3xx by default, or matching
+ * `options.expectedStatus`).
+ *
+ * **Example** (Polling an HTTP health endpoint)
+ *
+ * ```ts
+ * import { AppServer } from "kurogo/testing"
+ *
+ * const ready = AppServer.readyHttp("http://127.0.0.1:3000/health", {
+ *   expectedStatus: 200,
+ *   interval: "200 millis"
+ * })
+ * void ready
+ * ```
+ *
+ * @stability experimental
+ * @category constructors
+ * @since 0.4.3
+ */
+export const readyHttp = (
+  url: string,
+  options?: {
+    readonly expectedStatus?: number | ((status: number) => boolean) | undefined
+    readonly interval?: Duration.Input | undefined
+  } | undefined
+): Extract<ReadinessProbe, { readonly _tag: "Http" }> => ({
+  _tag: "Http",
+  url,
+  ...(options?.expectedStatus !== undefined ? { expectedStatus: options.expectedStatus } : {}),
+  ...(options?.interval !== undefined ? { interval: options.interval } : {})
+})
 
 const UrlPayloadSchema = Schema.Struct({
   url: Schema.String

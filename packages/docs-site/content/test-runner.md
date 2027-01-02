@@ -41,7 +41,7 @@ import { specs } from "./test/specs.gen.ts"
 const appServer = AppServer.command("app/Vite", {
   command: "pnpm",
   args: ["vite", "--port", "0"],
-  ready: AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/)
+  ready: AppServer.readyLogUrl(/Local:\s+(https?:\/\/\S+)/)
 })
 
 const chromium = PlayFixture.chromium({
@@ -213,7 +213,7 @@ import { createServer } from "node:http"
 export const ViteApp = AppServer.command("app/Vite", {
   command: "pnpm",
   args: ["vite", "--port", "0"],
-  ready: AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/),
+  ready: AppServer.readyLogUrl(/Local:\s+(https?:\/\/\S+)/),
   buildTimeout: "30 seconds"
 })
 
@@ -235,10 +235,10 @@ export const StagingApp = AppServer.external("app/Staging", "http://127.0.0.1:30
 
 For `AppServer.command`, pick the `ready` check that fits your server:
 
-- `AppServer.Ready.logUrl(pattern)` — reads the bound URL from the first regex capture group (best with `--port 0` so runs never clash on ports).
-- `AppServer.Ready.logMatch(pattern, url)` — waits for a startup log line and uses `url`.
-- `AppServer.Ready.http(url, { expectedStatus?, interval? })` — polls an HTTP endpoint until it responds.
-- Pass `reuseExisting: true` (with `AppServer.Ready.http` or `AppServer.Ready.logMatch`) if you want local runs to reuse a dev server you already started in another terminal.
+- `AppServer.readyLogUrl(pattern)` — reads the bound URL from the first regex capture group (best with `--port 0` so runs never clash on ports).
+- `AppServer.readyLogMatch(pattern, url)` — waits for a startup log line and uses `url`.
+- `AppServer.readyHttp(url, { expectedStatus?, interval? })` — polls an HTTP endpoint until it responds.
+- Pass `reuseExisting: true` (with `AppServer.readyHttp` or `AppServer.readyLogMatch`) if you want local runs to reuse a dev server you already started in another terminal.
 
 If a managed server crashes mid-run, active tests fail immediately with the crash details, and recent server logs are automatically saved alongside failure artifacts.
 
@@ -297,7 +297,7 @@ import { specs } from "./test/specs.gen.ts"
 const appServer = AppServer.command("app/Vite", {
   command: "pnpm",
   args: ["vite", "--port", "0"],
-  ready: AppServer.Ready.logUrl(/Local:\s+(https?:\/\/\S+)/)
+  ready: AppServer.readyLogUrl(/Local:\s+(https?:\/\/\S+)/)
 })
 
 const chromium = PlayFixture.chromium({

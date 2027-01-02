@@ -3073,27 +3073,27 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.contains((failRes?.artifacts ?? []).map((a) => a.name), "failure-server-logs.txt")
       })),
 
-    Spec.test("builds ReadinessProbe values with AppServer.Ready helpers and starts command servers", () =>
+    Spec.test("builds ReadinessProbe values with AppServer ready helpers and starts command servers", () =>
       Effect.gen(function*() {
         const logUrlPattern = /READY\s+(http:\/\/127\.0\.0\.1:\d+)/
         const logMatchPattern = /LISTENING/
         const statusPredicate = (status: number) => status === 204
 
-        Assert.equals(AppServer.Ready.logUrl(logUrlPattern), {
+        Assert.equals(AppServer.readyLogUrl(logUrlPattern), {
           _tag: "LogUrl",
           pattern: logUrlPattern
         })
-        Assert.equals(AppServer.Ready.logMatch(logMatchPattern, "http://127.0.0.1:3000"), {
+        Assert.equals(AppServer.readyLogMatch(logMatchPattern, "http://127.0.0.1:3000"), {
           _tag: "LogMatch",
           pattern: logMatchPattern,
           url: "http://127.0.0.1:3000"
         })
-        Assert.equals(AppServer.Ready.http("http://127.0.0.1:3000/health"), {
+        Assert.equals(AppServer.readyHttp("http://127.0.0.1:3000/health"), {
           _tag: "Http",
           url: "http://127.0.0.1:3000/health"
         })
         Assert.equals(
-          AppServer.Ready.http("http://127.0.0.1:3000/health", {
+          AppServer.readyHttp("http://127.0.0.1:3000/health", {
             expectedStatus: statusPredicate,
             interval: "50 millis"
           }),
@@ -3107,7 +3107,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         // Optional undefined properties are omitted cleanly
         Assert.equals(
           Object.keys(
-            AppServer.Ready.http("http://127.0.0.1:3000/health", {
+            AppServer.readyHttp("http://127.0.0.1:3000/health", {
               expectedStatus: undefined,
               interval: undefined
             })
@@ -3125,12 +3125,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         const cmdServer = AppServer.command("test/ready-helper-server", {
           command: process.execPath,
           args: ["-e", okScript],
-          ready: AppServer.Ready.logUrl(logUrlPattern),
+          ready: AppServer.readyLogUrl(logUrlPattern),
           buildTimeout: "10 seconds",
           teardownTimeout: "5 seconds"
         })
 
-        const inner = Spec.test("connects via AppServer.Ready.logUrl", () =>
+        const inner = Spec.test("connects via AppServer.readyLogUrl", () =>
           Effect.gen(function*() {
             const app = yield* AppServer.AppServer
             const body = yield* Effect.tryPromise(() => fetch(`${app.url}/ping`).then((r) => r.text()))
