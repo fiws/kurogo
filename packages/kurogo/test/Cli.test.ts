@@ -600,4 +600,300 @@ describe("kurogo init & kurogo test", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
     30_000
   )
+
+  it("detects active Node loaders and formats actionable loader hints", () => {
+    assert.isFalse(CliRuntime.hasNodeLoader([], {}))
+    assert.isTrue(CliRuntime.hasNodeLoader(["--import", "tsx"], {}))
+    assert.isTrue(CliRuntime.hasNodeLoader(["--import=tsx"], {}))
+    assert.isTrue(CliRuntime.hasNodeLoader(["--loader", "tsx"], {}))
+    assert.isTrue(CliRuntime.hasNodeLoader(["-r", "dotenv/config"], {}))
+    assert.isTrue(CliRuntime.hasNodeLoader([], { NODE_OPTIONS: "--import tsx" }))
+    assert.isTrue(CliRuntime.hasNodeLoader([], { NODE_OPTIONS: "--max-old-space-size=4096 --import=tsx" }))
+    assert.isFalse(CliRuntime.hasNodeLoader([], { NODE_OPTIONS: "--max-old-space-size=4096" }))
+
+    const missingErr: CliRuntime.RawImportFailure = { code: "ERR_MODULE_NOT_FOUND", message: "Cannot find module" }
+    const syntaxErr: CliRuntime.RawImportFailure = {
+      code: "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+      message: "TypeScript enum is not supported in strip-only mode"
+    }
+    assert.include(CliRuntime.formatNodeLoaderHint(missingErr, false) ?? "", "--import tsx")
+    assert.include(CliRuntime.formatNodeLoaderHint(syntaxErr, false) ?? "", "--import tsx")
+    assert.isUndefined(CliRuntime.formatNodeLoaderHint(missingErr, true))
+    assert.isUndefined(CliRuntime.formatNodeLoaderHint({ code: "ERR_OTHER", message: "other" }, false))
+  })
+
+  const writeTestLoader = Effect.fnUntraced(function*(projectDir: string) {
+    const fs = yield* FileSystem.FileSystem
+    const pathSvc = yield* Path.Path
+    // Minimal ESM loader simulating tsx: resolves `@/*` tsconfig aliases, extensionless `.ts`, and `.js` -> `.ts`.
+    yield* fs.writeFileString(
+      pathSvc.join(projectDir, "loader-hooks.mjs"),
+      [
+        `import fs from "node:fs"`,
+        `import path from "node:path"`,
+        `import { fileURLToPath, pathToFileURL } from "node:url"`,
+        `const projectRoot = fileURLToPath(new URL(".", import.meta.url))`,
+        `export async function resolve(specifier, context, nextResolve) {`,
+        `  if (specifier.startsWith("@/")) {`,
+        `    const base = path.join(projectRoot, "src", specifier.slice(2))`,
+        `    const target = fs.existsSync(base + ".ts") ? base + ".ts" : base`,
+        `    return nextResolve(pathToFileURL(target).href, context)`,
+        `  }`,
+        `  if ((specifier.startsWith("./") || specifier.startsWith("../")) && context.parentURL?.startsWith("file:")) {`,
+        `    const parentDir = path.dirname(fileURLToPath(context.parentURL))`,
+        `    const raw = path.resolve(parentDir, specifier)`,
+        `    if (!fs.existsSync(raw)) {`,
+        `      if (raw.endsWith(".js") && fs.existsSync(raw.slice(0, -3) + ".ts")) {`,
+        `        return nextResolve(pathToFileURL(raw.slice(0, -3) + ".ts").href, context)`,
+        `      }`,
+        `      if (fs.existsSync(raw + ".ts")) {`,
+        `        return nextResolve(pathToFileURL(raw + ".ts").href, context)`,
+        `      }`,
+        `    }`,
+        `  }`,
+        `  return nextResolve(specifier, context)`,
+        `}`,
+        ""
+      ].join("\n")
+    )
+    yield* fs.writeFileString(
+      pathSvc.join(projectDir, "loader.mjs"),
+      [
+        `import { register } from "node:module"`,
+        `register("./loader-hooks.mjs", import.meta.url)`,
+        `globalThis.__kurogoPreloadOrder = [...(globalThis.__kurogoPreloadOrder ?? []), "loader"]`,
+        ""
+      ].join("\n")
+    )
+    yield* fs.writeFileString(
+      pathSvc.join(projectDir, "preload-extra.mjs"),
+      `globalThis.__kurogoPreloadOrder = [...(globalThis.__kurogoPreloadOrder ?? []), "extra"]\n`
+    )
+  })
+
+  it.effect(
+    "supports --import across init, test, manifest auto-sync, and --workers without leaking NODE_OPTIONS",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const pathSvc = yield* Path.Path
+        const projectDir = yield* makeTempProject("kurogo-import-flag-")
+        yield* writeTestLoader(projectDir)
+
+        yield* fs.makeDirectory(pathSvc.join(projectDir, "src"), { recursive: true })
+        yield* fs.makeDirectory(pathSvc.join(projectDir, "test"), { recursive: true })
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "src/math.ts"),
+          `export const add = (a: number, b: number): number => a + b\n`
+        )
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "test/aliased.spec.ts"),
+          [
+            `import { Effect, Stream } from "effect"`,
+            `import { ChildProcess } from "effect/process"`,
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `import { add } from "@/math"`,
+            `export default Spec.suite("aliased", [`,
+            `  Spec.test("resolves @/ alias and keeps child process env isolated from NODE_OPTIONS", () =>`,
+            `    Effect.gen(function*() {`,
+            `      Assert.strictEquals(add(2, 3), 5)`,
+            `      Assert.strictEquals(process.env.NODE_OPTIONS, undefined)`,
+            `      Assert.strictEquals(process.env.KUROGO_IMPORT_APPLIED, undefined)`,
+            `      Assert.strictEquals(((globalThis as { readonly __kurogoPreloadOrder?: ReadonlyArray<string> }).__kurogoPreloadOrder ?? []).join(","), "loader")`,
+            `      const child = yield* ChildProcess.make(process.execPath, ["-e", "process.stdout.write(JSON.stringify({ nodeOptions: process.env.NODE_OPTIONS ?? null, guard: process.env.KUROGO_IMPORT_APPLIED ?? null }))"])`,
+            `      const out = yield* Stream.mkString(Stream.decodeText(child.stdout))`,
+            `      Assert.strictEquals(out, JSON.stringify({ nodeOptions: null, guard: null }))`,
+            `    }))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+
+        // 1. `kurogo init --import ./loader.mjs --import-extension none` adopts aliased spec and prints `--import` next step
+        const initOk = yield* runBin(
+          projectDir,
+          ["init", "--browser", "none", "--import-extension", "none", "--import", "./loader.mjs"],
+          { NODE_OPTIONS: undefined }
+        )
+        assert.strictEqual(initOk.exitCode, 0, `${initOk.stderr}\n${initOk.stdout}`)
+        assert.include(initOk.stdout, "kurogo test --import ./loader.mjs")
+        const manifestText = yield* fs.readFileString(pathSvc.join(projectDir, "test/specs.gen.ts"))
+        assert.include(manifestText, `import aliasedSpec from "./aliased.spec"`)
+
+        // 2. Single-worker `kurogo test --import ./loader.mjs --json` runs cleanly and keeps child env isolated
+        const singleRun = yield* runBin(projectDir, ["test", "--import", "./loader.mjs", "--json"], {
+          NODE_OPTIONS: undefined
+        })
+        assert.strictEqual(singleRun.exitCode, 0, `${singleRun.stderr}\n${singleRun.stdout}`)
+        assert.strictEqual((JSON.parse(singleRun.stdout) as { readonly passed: number }).passed, 1)
+
+        // 3. Manifest auto-sync re-exec preserves `--import` without double-loading and records it in HTML report metadata
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "test/second.spec.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `import { add } from "@/math"`,
+            `export default Spec.suite("second", [`,
+            `  Spec.testSync("also resolves @/ alias", () => {`,
+            `    Assert.strictEquals(add(10, 20), 30)`,
+            `    Assert.strictEquals(process.env.KUROGO_IMPORT_APPLIED, undefined)`,
+            `    Assert.strictEquals(((globalThis as { readonly __kurogoPreloadOrder?: ReadonlyArray<string> }).__kurogoPreloadOrder ?? []).join(","), "loader")`,
+            `  })`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        const syncReexec = yield* runBin(
+          projectDir,
+          ["test", "--import", "./loader.mjs", "--json", "--html", "reports/loader.html"],
+          { NODE_OPTIONS: undefined }
+        )
+        assert.strictEqual(syncReexec.exitCode, 0, `${syncReexec.stderr}\n${syncReexec.stdout}`)
+        const syncReport = JSON.parse(syncReexec.stdout) as { readonly passed: number; readonly total: number }
+        assert.strictEqual(syncReport.total, 2)
+        assert.strictEqual(syncReport.passed, 2)
+        const loaderHtml = yield* fs.readFileString(pathSvc.join(projectDir, "reports/loader.html"))
+        assert.include(loaderHtml, `"command":"kurogo test --import ./loader.mjs --html reports/loader.html --json"`)
+
+        // 4. Multi-worker execution (`--workers 2`) inherits `--import` via execArgv without per-worker double-loading
+        const workerRun = yield* runBin(
+          projectDir,
+          ["test", "--import", "./loader.mjs", "--workers", "2", "--json"],
+          { NODE_OPTIONS: undefined }
+        )
+        assert.strictEqual(workerRun.exitCode, 0, `${workerRun.stderr}\n${workerRun.stdout}`)
+        const workerReport = JSON.parse(workerRun.stdout) as { readonly passed: number; readonly total: number }
+        assert.strictEqual(workerReport.total, 2)
+        assert.strictEqual(workerReport.passed, 2)
+      }).pipe(Effect.provide(NodeServices.layer)),
+    60_000
+  )
+
+  it.effect(
+    "supports repeatable --import ordering, handles edge-case flags, and prints --import tsx hints when loader is omitted",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const pathSvc = yield* Path.Path
+        const projectDir = yield* makeTempProject("kurogo-import-hints-")
+        yield* writeTestLoader(projectDir)
+
+        yield* fs.makeDirectory(pathSvc.join(projectDir, "src"), { recursive: true })
+        yield* fs.makeDirectory(pathSvc.join(projectDir, "test"), { recursive: true })
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "src/math.ts"),
+          `export const add = (a: number, b: number): number => a + b\n`
+        )
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "test/aliased.spec.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `import { add } from "@/math"`,
+            `export default Spec.testSync("aliased", () => Assert.strictEquals(add(1, 2), 3))`,
+            ""
+          ].join("\n")
+        )
+
+        // 1. `kurogo init` without `--import` fails with `--import tsx` hint on existing aliased spec
+        const initFail = yield* runBin(projectDir, ["init", "--browser", "none", "--import-extension", "none"], {
+          NODE_OPTIONS: undefined
+        })
+        assert.strictEqual(initFail.exitCode, 1)
+        assert.include(initFail.stderr, "--import tsx")
+
+        // 2. `importExtension: "js"` without `--import` prints `--import tsx` hint instead of falsely reporting a missing manifest
+        const jsProjectDir = yield* makeTempProject("kurogo-import-js-hint-")
+        const initJs = yield* runCliInProcess(jsProjectDir, [
+          "init",
+          "--browser",
+          "none",
+          "--import-extension",
+          "js"
+        ])
+        assert.strictEqual(initJs.exitCode, 0, initJs.stderr)
+        assert.include(initJs.stdout, "kurogo test --import tsx")
+        const jsManifestBefore = yield* fs.readFileString(pathSvc.join(jsProjectDir, "test/specs.gen.ts"))
+        const jsNoLoader = yield* runBin(jsProjectDir, ["test"], { NODE_OPTIONS: undefined })
+        assert.strictEqual(jsNoLoader.exitCode, 1)
+        assert.include(jsNoLoader.stderr, "--import tsx")
+        assert.notInclude(jsNoLoader.stderr, "missing generated manifest")
+        assert.notInclude(jsNoLoader.stderr, "deleted or moved spec file")
+        assert.strictEqual(yield* fs.readFileString(pathSvc.join(jsProjectDir, "test/specs.gen.ts")), jsManifestBefore)
+
+        // 3. Repeatable `--import` (`--import a --import=b`) preserves preload order
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "order.config.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Runner, Spec } from "kurogo/testing"`,
+            `import { add } from "@/math"`,
+            `export default Runner.plan({`,
+            `  specs: Spec.testSync("checks preload order", () => {`,
+            `    Assert.strictEquals(add(1, 2), 3)`,
+            `    Assert.strictEquals(((globalThis as { readonly __kurogoPreloadOrder?: ReadonlyArray<string> }).__kurogoPreloadOrder ?? []).join(","), "loader,extra")`,
+            `  })`,
+            `})`,
+            ""
+          ].join("\n")
+        )
+        const multiImport = yield* runBin(
+          projectDir,
+          [
+            "test",
+            "--config",
+            "order.config.ts",
+            "--import",
+            "./loader.mjs",
+            "--import=./preload-extra.mjs",
+            "--json"
+          ],
+          { NODE_OPTIONS: undefined }
+        )
+        assert.strictEqual(multiImport.exitCode, 0, `${multiImport.stderr}\n${multiImport.stdout}`)
+        assert.strictEqual((JSON.parse(multiImport.stdout) as { readonly passed: number }).passed, 1)
+
+        // 4. Non-erasable TypeScript syntax without a loader prints the `--import tsx` hint
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "enum.config.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Runner, Spec } from "kurogo/testing"`,
+            `enum Color { Red = "red" }`,
+            `export default Runner.plan({ specs: Spec.testSync("enum", () => Assert.strictEquals(Color.Red, "red")) })`,
+            ""
+          ].join("\n")
+        )
+        const enumFail = yield* runBin(projectDir, ["test", "--config", "enum.config.ts"], {
+          NODE_OPTIONS: undefined
+        })
+        assert.strictEqual(enumFail.exitCode, 1)
+        assert.include(enumFail.stderr, "--import tsx")
+
+        // 5. Edge cases: `--help` skips re-exec even with nonexistent `--import`; missing/empty `--import` exits 2;
+        //    `--filter=--import` does not falsely trigger loader re-exec.
+        const helpSkip = yield* runBin(projectDir, ["test", "--import", "nonexistent-loader-pkg", "--help"], {
+          NODE_OPTIONS: undefined
+        })
+        assert.strictEqual(helpSkip.exitCode, 0, helpSkip.stderr)
+        assert.include(helpSkip.stdout, "--import")
+
+        const missingImportVal = yield* runBin(projectDir, ["test", "--import"], { NODE_OPTIONS: undefined })
+        assert.strictEqual(missingImportVal.exitCode, 2)
+
+        const emptyImportVal = yield* runBin(projectDir, ["test", "--import="], { NODE_OPTIONS: undefined })
+        assert.strictEqual(emptyImportVal.exitCode, 2)
+
+        const filterEqFlag = yield* runBin(
+          projectDir,
+          ["test", "--config", "order.config.ts", "--import", "./loader.mjs", "--filter=--import", "--list", "--json"],
+          { NODE_OPTIONS: undefined }
+        )
+        assert.strictEqual(filterEqFlag.exitCode, 0, filterEqFlag.stderr)
+        assert.strictEqual((JSON.parse(filterEqFlag.stdout) as { readonly total: number }).total, 0)
+      }).pipe(Effect.provide(NodeServices.layer)),
+    60_000
+  )
 })

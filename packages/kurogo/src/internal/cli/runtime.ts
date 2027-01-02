@@ -1,7 +1,20 @@
 import * as Context from "effect/Context"
 import * as Data from "effect/Data"
+import * as Predicate from "effect/Predicate"
 import * as Runtime from "effect/Runtime"
 import * as TestingRuntime from "../../testing/internal/runtime.ts"
+
+/**
+ * Internal environment guard set by `bin.ts` and manifest auto-sync re-execs
+ * to indicate CLI `--import` flags have already been applied to `execArgv`.
+ * Cleared immediately on child process startup so downstream processes (such as
+ * `AppServer.command`) never inherit it.
+ *
+ * Must stay in sync with `IMPORT_APPLIED_ENV` in `src/bin.ts`.
+ *
+ * @internal
+ */
+export const IMPORT_APPLIED_ENV = "KUROGO_IMPORT_APPLIED"
 
 /**
  * CLI execution error with explicit exit code (`1` by default).
@@ -31,6 +44,76 @@ export interface CliRuntime {
   readonly execPath: string
   readonly execArgv: ReadonlyArray<string>
 }
+
+/** @internal */
+export interface RawImportFailure {
+  readonly code: string | undefined
+  readonly message: string
+}
+
+/** @internal */
+export const toRawImportFailure = (error: unknown): RawImportFailure => ({
+  code: Predicate.isObject(error) && Predicate.isString(error.code) ? error.code : undefined,
+  message: error instanceof Error ? error.message : String(error)
+})
+
+const NODE_LOADER_FLAG_RE =
+  /(?:^|\s)(?:--import(?:=|\s)|--loader(?:=|\s)|--experimental-loader(?:=|\s)|--require(?:=|\s)|-r\s)/
+
+/**
+ * Returns `true` when Node was started with a preload/loader flag via
+ * `execArgv` or `NODE_OPTIONS` (e.g. `--import tsx`).
+ *
+ * @internal
+ */
+export const hasNodeLoader = (
+  execArgv: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>
+): boolean => {
+  for (const arg of execArgv) {
+    if (
+      arg === "--import" ||
+      arg.startsWith("--import=") ||
+      arg === "--loader" ||
+      arg.startsWith("--loader=") ||
+      arg === "--experimental-loader" ||
+      arg.startsWith("--experimental-loader=") ||
+      arg === "--require" ||
+      arg.startsWith("--require=") ||
+      arg === "-r"
+    ) {
+      return true
+    }
+  }
+  const nodeOptions = env.NODE_OPTIONS
+  return nodeOptions !== undefined && NODE_LOADER_FLAG_RE.test(nodeOptions)
+}
+
+const LOADER_HINT_ERROR_CODES = new Set<string>([
+  "ERR_MODULE_NOT_FOUND",
+  "ERR_UNSUPPORTED_DIR_IMPORT",
+  "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+  "ERR_UNKNOWN_FILE_EXTENSION"
+])
+
+/**
+ * Returns an actionable hint pointing users to `--import tsx` when a module
+ * load fails under Node's built-in TypeScript loader without a custom loader.
+ *
+ * @internal
+ */
+export const formatNodeLoaderHint = (
+  error: RawImportFailure,
+  hasLoader: boolean
+): string | undefined => {
+  if (hasLoader || error.code === undefined || !LOADER_HINT_ERROR_CODES.has(error.code)) {
+    return undefined
+  }
+  return "Hint: Node's built-in TypeScript loader requires explicit .ts extensions and does not resolve tsconfig paths, JSX, or non-erasable TypeScript syntax. Pass `--import tsx` (e.g. `kurogo test --import tsx`) to use a TypeScript loader."
+}
+
+/** @internal */
+export const quoteCliArg = (value: string): string => /^[\w./:@=+-]+$/.test(value) ? value : JSON.stringify(value)
 
 interface NodeLikeProcess {
   readonly cwd?: (() => string) | undefined

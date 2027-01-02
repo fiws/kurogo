@@ -464,6 +464,7 @@ Use `kurogo init` and `kurogo test` with `kurogo.config.ts`. Passing positional 
 | `--sync` / `--no-sync`  |       | Sync manifests before running (defaults to sync locally, check in CI)                 |
 | `--check`               |       | Verify manifests and `checkFiles` coverage without running tests                      |
 | `--sync-only`           |       | Regenerate configured manifests and exit without running tests                        |
+| `--import <module>`     |       | Node preload module or loader to register before loading config/specs (repeatable)    |
 | `--seed <number>`       |       | Fixed seed for `Spec.prop` property tests                                             |
 | `--replay <token>`      |       | Replay token printed by a failing `Spec.prop` test                                    |
 | `--help`                | `-h`  | Print CLI flags and exit                                                              |
@@ -490,6 +491,36 @@ pnpm kurogo test --check --json
 # Typical CI command (fails fast if any manifest is stale or Spec.only is left behind)
 CI=true pnpm kurogo test --forbid-only --artifacts-dir .test-artifacts --json
 ```
+
+### TypeScript loaders (`tsx`, `tsconfig` paths, and extensionless imports)
+
+By default, `kurogo test` executes directly under Node's built-in TypeScript type stripping, which requires explicit `.ts` relative import extensions and does not resolve `tsconfig.json` `paths` aliases, `.js`-to-`.ts` specifier remapping, JSX/TSX, or non-erasable TypeScript syntax (such as `enum` or parameter properties).
+
+If your project relies on any of those, install a Node TypeScript loader such as [`tsx`](https://tsx.is/) and pass `--import tsx` (repeatable, mirroring Node's `--import` flag):
+
+```sh
+pnpm add -D tsx
+
+# Run tests with tsx registered before loading kurogo.config.ts and specs
+pnpm kurogo test --import tsx
+
+# Also works with kurogo init when adopting existing specs (and non-.ts manifest extensions)
+pnpm kurogo init --import-extension none --import tsx
+
+# Repeatable for additional preload modules (e.g. dotenv or custom hooks)
+pnpm kurogo test --import tsx --import dotenv/config
+```
+
+Prefer `--import tsx` over `NODE_OPTIONS='--import tsx'` in `package.json` scripts:
+
+- **Isolated from child servers and package managers:** `--import` attaches to Node's `execArgv` for the coordinator, manifest auto-sync re-execs, and `--workers` subprocesses without modifying `NODE_OPTIONS`, so `pnpm` and `AppServer.command` processes (such as Vite or Next.js) are not affected.
+- **Cross-platform:** `"test:e2e": "kurogo test --import tsx"` works identically on Linux, macOS, and Windows without `cross-env`.
+
+Other ways to configure loaders or avoid them altogether:
+
+- **Standalone runner scripts:** When running a custom `Runner.runCli(plan)` script directly with `node`, pass `--import` straight to Node (`node --import tsx test/runner.ts`); `Runner.runCli` forwards `process.execArgv` to `--workers` automatically.
+- **Other Node flags (`NODE_OPTIONS`):** For additional Node runtime flags (such as `--experimental-transform-types` or `--conditions=development`), set `NODE_OPTIONS`—for example `NODE_OPTIONS='--import tsx' pnpm kurogo test`. Note that child processes spawned by `AppServer.command` inherit `NODE_OPTIONS`.
+- **Zero-loader native Node setup:** For the fastest cold start and full V8 compile-cache speed without `tsx`, use explicit `.ts` relative imports (with `"rewriteRelativeImportExtensions": true` in `tsconfig.json`) and Node's native `package.json` `"imports"` (`#app/*`) instead of `tsconfig.json` `paths`.
 
 ### Parallel workers
 

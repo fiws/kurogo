@@ -23,6 +23,12 @@ const importExtensionFlag = Flag.Literals("import-extension", ["ts", "js", "none
   Flag.withDefault("ts" as const)
 )
 
+const importFlag = Flag.String("import").pipe(
+  Flag.withDescription("Node preload module or loader (e.g. tsx; repeatable)"),
+  Flag.filter((value) => value.trim().length > 0, () => "Expected a non-empty module specifier for --import"),
+  Flag.between(0, 64)
+)
+
 const forceFlag = Flag.Boolean("force").pipe(
   Flag.withDescription("Overwrite existing kurogo.config.ts if present"),
   Flag.withDefault(false)
@@ -143,6 +149,7 @@ export const initCommand = Command.make("init", {
   dir: dirFlag,
   browser: browserFlag,
   importExtension: importExtensionFlag,
+  import: importFlag,
   force: forceFlag
 }).pipe(
   Command.withDescription("Bootstrap kurogo.config.ts, an initial spec manifest, and an example spec."),
@@ -150,6 +157,7 @@ export const initCommand = Command.make("init", {
     const fs = yield* FileSystem.FileSystem
     const pathSvc = yield* Path.Path
     const runtime = yield* CliRuntime.CliRuntimeRef
+    const hasLoader = flags.import.length > 0 || CliRuntime.hasNodeLoader(runtime.execArgv, runtime.env)
 
     const rootDir = pathSvc.resolve(runtime.cwd)
     const dirRel = TestingRuntime.normalizeSlashPath(flags.dir.trim())
@@ -208,7 +216,10 @@ export const initCommand = Command.make("init", {
         include: [includePattern],
         importExtension: flags.importExtension
       },
-      { validateExports: existingSpecs.length > 0 }
+      {
+        validateExports: existingSpecs.length > 0,
+        hasLoader
+      }
     )
 
     if (evaluation.issues.length > 0) {
@@ -241,6 +252,11 @@ export const initCommand = Command.make("init", {
     for (const file of created) {
       yield* Console.log(`created ${file}`)
     }
-    yield* Console.log(`\nNext step: run \`kurogo test\` (or \`pnpm kurogo test\`).`)
+    const loaderSuffix = flags.import.length > 0
+      ? ` ${flags.import.map((mod) => `--import ${CliRuntime.quoteCliArg(mod)}`).join(" ")}`
+      : flags.importExtension !== "ts"
+      ? " --import tsx"
+      : ""
+    yield* Console.log(`\nNext step: run \`kurogo test${loaderSuffix}\` (or \`pnpm kurogo test${loaderSuffix}\`).`)
   }))
 )
