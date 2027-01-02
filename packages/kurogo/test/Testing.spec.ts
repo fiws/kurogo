@@ -3104,6 +3104,124 @@ export default Spec.merge([
           ).pipe(Effect.provide(gatedLayer))
         })),
 
+      Spec.test("checks post-step invariants in priority order after inTab succeeds without incrementing stepIndex on clean exit", () =>
+        Effect.gen(function*() {
+          const mock = yield* makeMockBrowser()
+          const pushPageError = (sessionId: string | undefined, description: string) =>
+            mock.pushEvent(
+              "Runtime.exceptionThrown",
+              {
+                timestamp: 1,
+                exceptionDetails: {
+                  exceptionId: 1,
+                  text: "Uncaught",
+                  lineNumber: 1,
+                  columnNumber: 1,
+                  exception: { type: "object", description }
+                }
+              },
+              sessionId
+            )
+          const pushConsoleError = (sessionId: string | undefined, message: string) =>
+            mock.pushEvent(
+              "Runtime.consoleAPICalled",
+              {
+                type: "error",
+                args: [{ type: "string", value: message }],
+                executionContextId: 1,
+                timestamp: 1
+              },
+              sessionId
+            )
+          const pushDialog = (sessionId: string | undefined, type: string, message: string) =>
+            mock.pushEvent(
+              "Page.javascriptDialogOpening",
+              { url: "https://app.test", message, type, defaultPrompt: "" },
+              sessionId
+            )
+
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              const browser = yield* Browser.Browser
+              const page = yield* browser.newPage()
+              const mainSession = mock.sessionForTarget(page.id)
+
+              // 1. Clean inTab exit does not allocate a stepIndex
+              yield* Effect.scoped(
+                Effect.gen(function*() {
+                  const play = yield* Play.make(page)
+                  yield* play.run(Effect.void, "before")
+                  yield* play.withTabs((tabs) => tabs.inTab("clean", () => Effect.void))
+                  yield* play.run(Effect.void, "after")
+                  Assert.equals(
+                    play.transcript.map((s) => [s.index, s.label]),
+                    [[1, "before"], [2, "after"]]
+                  )
+                })
+              )
+
+              // 2. Dialog mismatch on parent page after inTab succeeds takes priority over fatal page/console errors
+              const dialogErr = yield* Effect.scoped(
+                Effect.gen(function*() {
+                  const play = yield* Play.make(page, { failOnPageError: true, failOnConsoleError: true })
+                  yield* play.dialogs.expect({
+                    match: { type: "confirm", message: "expected-confirm" },
+                    action: Dialogs.accept()
+                  })
+                  return yield* play.withTabs((tabs) =>
+                    tabs.inTab("dialog-mismatch", () =>
+                      Effect.sync(() => {
+                        pushDialog(mainSession, "alert", "wrong-alert")
+                        pushPageError(mainSession, "Error: lower-priority page error")
+                        pushConsoleError(mainSession, "lower-priority console error")
+                      }).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(Effect.yieldNow)))
+                  )
+                })
+              ).pipe(Effect.flip)
+              Assert.isTrue(Play.isPlayError(dialogErr))
+              Assert.strictEquals(dialogErr.stepLabel, "withTabs > inTab(\"dialog-mismatch\")")
+              Assert.strictEquals(dialogErr.stepIndex, 3)
+              Assert.isTrue(Expect.isAssertionError(dialogErr.cause))
+              Assert.strictEquals(dialogErr.cause.assertion, "Dialogs.expect")
+
+              // 3. Fatal pageError on parent page after inTab succeeds takes priority over fatal consoleError
+              const pageErr = yield* Effect.scoped(
+                Effect.gen(function*() {
+                  const play = yield* Play.make(page, { failOnPageError: true, failOnConsoleError: true })
+                  return yield* play.withTabs((tabs) =>
+                    tabs.inTab("page-err", () =>
+                      Effect.sync(() => {
+                        pushPageError(mainSession, "Error: parent crash after inTab")
+                        pushConsoleError(mainSession, "lower-priority console after inTab")
+                      }).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(Effect.yieldNow)))
+                  )
+                })
+              ).pipe(Effect.flip)
+              Assert.isTrue(Play.isPlayError(pageErr))
+              Assert.strictEquals(pageErr.stepLabel, "withTabs > inTab(\"page-err\")")
+              Assert.strictEquals(pageErr.stepIndex, 2)
+              Assert.includes(String(pageErr.cause), "parent crash after inTab")
+
+              // 4. Fatal consoleError on parent page after inTab succeeds fails the inTab step
+              const consoleErr = yield* Effect.scoped(
+                Effect.gen(function*() {
+                  const play = yield* Play.make(page, { failOnConsoleError: true })
+                  return yield* play.withTabs((tabs) =>
+                    tabs.inTab("console-err", () =>
+                      Effect.sync(() => {
+                        pushConsoleError(mainSession, "parent console error after inTab")
+                      }).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(Effect.yieldNow)))
+                  )
+                })
+              ).pipe(Effect.flip)
+              Assert.isTrue(Play.isPlayError(consoleErr))
+              Assert.strictEquals(consoleErr.stepLabel, "withTabs > inTab(\"console-err\")")
+              Assert.strictEquals(consoleErr.stepIndex, 2)
+              Assert.includes(String(consoleErr.cause), "parent console error after inTab")
+            })
+          ).pipe(Effect.provide(mock.layer))
+        })),
+
       Spec.test("auto-installs active dialogs on child pages without shadowing outer handlers and scopes child-page resources to child blocks", () =>
         Effect.gen(function*() {
           const dialogDecisions: Array<{
