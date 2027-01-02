@@ -767,21 +767,20 @@ export const makePlayNetwork = (
     return Effect.succeed(meta)
   }
 
-  const inspectClaimedEntry = Effect.fnUntraced(function*<Body, RDef, ECheck = never, RCheck = never>(
+  const inspectClaimedEntry = Effect.fnUntraced(function*(
     assertionName: string,
-    def: Network.RequestDef<Body, RDef, any, any>,
+    def: Network.RequestDef<any, any, any, any>,
     entry: Runtime.HeldRequestEntry | Runtime.RecordedRequestEntry,
-    check: ((request: Network.MatchedRequest<Body>) => unknown) | undefined,
+    check: ((request: Network.MatchedRequest<any>) => unknown) | undefined,
     restore: Runtime.Restore,
-    options: { readonly notifyOnSuccess: boolean }
-  ): Effect.fn.Return<Network.MatchedRequest<Body>, Expect.AssertionError | ECheck, RDef | RCheck> {
+    notifyOnSuccess = true
+  ) {
     const checkExit = yield* Effect.exit(
       restore(
-        Effect.gen(function*() {
-          const matched = yield* decodeMatchedRequest(def, entry.request, assertionName)
-          yield* runCheck<Body, ECheck, RCheck>(assertionName, def.name, matched, check)
-          return matched
-        })
+        Effect.tap(
+          decodeMatchedRequest(def, entry.request, assertionName),
+          (matched) => runCheck(assertionName, def.name, matched, check)
+        )
       )
     )
     if (Exit.isFailure(checkExit)) {
@@ -791,9 +790,7 @@ export const makePlayNetwork = (
     }
     entry.inspected = true
     entry.inspecting = false
-    if (options.notifyOnSuccess) {
-      yield* rt.network.notifyWaiters()
-    }
+    if (notifyOnSuccess) yield* rt.network.notifyWaiters()
     return checkExit.value
   })
 
@@ -978,14 +975,7 @@ export const makePlayNetwork = (
                 })
               )
             )
-            const matched = yield* inspectClaimedEntry(
-              "Network.expect",
-              def,
-              entry,
-              check,
-              restore,
-              { notifyOnSuccess: true }
-            )
+            const matched = yield* inspectClaimedEntry("Network.expect", def, entry, check, restore)
             return makeHeldRequest(rt.network, entry, def, matched)
           })
         ),
@@ -1104,14 +1094,7 @@ export const makePlayNetwork = (
             }
             const entry = visible[0]
             entry.inspecting = true
-            const matched = yield* inspectClaimedEntry(
-              "Network.expectExact",
-              def,
-              entry,
-              check,
-              restore,
-              { notifyOnSuccess: true }
-            )
+            const matched = yield* inspectClaimedEntry("Network.expectExact", def, entry, check, restore)
             return makeHeldRequest(rt.network, entry, def, matched)
           })
         ),
@@ -1149,15 +1132,7 @@ export const makePlayNetwork = (
                 })
               )
             }
-            const entry = waitResult.entry
-            return yield* inspectClaimedEntry(
-              "Network.expectRecorded",
-              def,
-              entry,
-              check,
-              restore,
-              { notifyOnSuccess: false }
-            )
+            return yield* inspectClaimedEntry("Network.expectRecorded", def, waitResult.entry, check, restore, false)
           })
         ),
         `Network.expectRecorded(${def.name})`,
