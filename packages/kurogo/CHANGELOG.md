@@ -1,5 +1,24 @@
 # kurogo
 
+## 0.4.3
+
+### Patch Changes
+
+- Add built-in failure screenshots, HTML snapshots, and transcripts to `Play`, configured via Effect Context/Layers and `FileSystem`. ([#78](https://github.com/fiws/kurogo/pull/78))
+- Add `Spec.annotate`, `Spec.withAnnotations`, `Spec.note`, and `Spec.attach` debugging context helpers with safe value formatting, `Redacted` redaction, `ArtifactPolicy` handling, and reporting across `TerminalReporter`, `TernReporter`, `GithubActionsReporter`, and `@kurogo/report-ui`. ([#77](https://github.com/fiws/kurogo/pull/77))
+- Default `Reporter.terminal`, `kurogo test`, and `Runner.runCli` to compact failure-first output with per-config last-run deltas, add `--verbose`/`-v` and `--failed` flags, emit compact single-line `Reporter.json` output, and gate `TernReporter.isAvailable` on TTY and non-dumb `TERM`. ([#76](https://github.com/fiws/kurogo/pull/76))
+- Add `AppServer.readyLogUrl`, `AppServer.readyLogMatch`, and `AppServer.readyHttp` readiness probe helpers. ([#81](https://github.com/fiws/kurogo/pull/81))
+- Add `--import` flag to `kurogo` CLI for Node loaders (e.g. `tsx`). ([#74](https://github.com/fiws/kurogo/pull/74))
+- Add `defaultBuildTimeout` (30s) for shared fixture setup. ([#66](https://github.com/fiws/kurogo/pull/66))
+- Default `PlayFixture` pools to a `1280×720` viewport while honoring `context.viewport` overrides in `PlayPreset` merging. ([#72](https://github.com/fiws/kurogo/pull/72))
+- Add actionability and element diagnostics to locator errors. ([#59](https://github.com/fiws/kurogo/pull/59))
+- Show in-flight `Play` step(s) in `TimeoutFailure` transcripts. ([#73](https://github.com/fiws/kurogo/pull/73))
+- Expand HTML-AAM implicit roles and exclude `aria-hidden` text in accessible names. ([#71](https://github.com/fiws/kurogo/pull/71))
+- Optimize browser automation and locator performance: consolidate single-shot locator helpers and element handle lifecycle, pipeline zero-delay CDP typing and multi-step mouse moves, index shadow hosts per resolve and read `innerText` once, wrap auto-waiting locator primitives in browser-side `waitUntil`, and settle static pointer actions in one frame with a synchronous baseline box. ([#83](https://github.com/fiws/kurogo/pull/83), [#84](https://github.com/fiws/kurogo/pull/84), [#86](https://github.com/fiws/kurogo/pull/86), [#92](https://github.com/fiws/kurogo/pull/92), [#93](https://github.com/fiws/kurogo/pull/93))
+- Derive internal driver interfaces from public API types, extract shared `inspectClaimedEntry` helper in `Play` network, and restructure `README.md` to highlight the built-in test runner. ([#65](https://github.com/fiws/kurogo/pull/65), [#88](https://github.com/fiws/kurogo/pull/88), [#89](https://github.com/fiws/kurogo/pull/89))
+
+**Full Changelog**: https://github.com/fiws/kurogo/compare/v0.4.2...v0.4.3
+
 ## 0.4.2
 
 ### Patch Changes
