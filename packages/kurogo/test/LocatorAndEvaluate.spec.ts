@@ -2555,7 +2555,7 @@ export default Spec.suite("Locator & Evaluate", [
       Assert.isFalse(helper.isHitUnobscured(titledBtn, 50, 5))
     })),
 
-  Spec.test("waits for two stable animation frames before pointer actions, respects force, BrowserClock native timers, and hidden tabs", () =>
+  Spec.test("waits for stable animation frames before pointer actions, settles static elements in one frame, and respects force, BrowserClock native timers, and hidden tabs", () =>
     Effect.gen(function*() {
       let unstablePolls = 0
       let capturedClickDecl: string | undefined = undefined
@@ -2614,11 +2614,21 @@ export default Spec.suite("Locator & Evaluate", [
         readonly useNativeClock?: boolean
         readonly stalledRaf?: boolean
         readonly frameStepMs?: number
+        readonly onScrollIntoView?: (win: { scrollX: number; scrollY: number }, state: {
+          connected: boolean
+          disabled: boolean
+          obscured: boolean
+          matchCount: number
+          visibility: string
+          collapsed: boolean
+        }) => void
         readonly onFrame?: (frameIndex: number, state: {
           connected: boolean
           disabled: boolean
           obscured: boolean
           matchCount: number
+          visibility: string
+          collapsed: boolean
         }) => void
       }) => {
         let now = 0
@@ -2627,12 +2637,24 @@ export default Spec.suite("Locator & Evaluate", [
         let cancelledRafs = 0
         let timeoutCalls: Array<number> = []
         let patchedRafCalls = 0
-        const state = { connected: true, disabled: false, obscured: false, matchCount: 1 }
+        let rectCalls = 0
+        let frameRectCalls = 0
+        const state = {
+          connected: true,
+          disabled: false,
+          obscured: false,
+          matchCount: 1,
+          visibility: "visible",
+          collapsed: false
+        }
 
-        const currentRect = () => options.rects[Math.min(Math.max(frameIndex - 1, 0), options.rects.length - 1)]!
+        const currentRect = () =>
+          state.collapsed
+            ? { left: 0, top: 0, width: 0, height: 0 }
+            : options.rects[Math.min(frameIndex, options.rects.length - 1)]!
         const currentFrameRect = () =>
           options.frameRects !== undefined
-            ? options.frameRects[Math.min(Math.max(frameIndex - 1, 0), options.frameRects.length - 1)]!
+            ? options.frameRects[Math.min(frameIndex, options.frameRects.length - 1)]!
             : undefined
 
         const pendingRafs = new Map<number, () => void>()
@@ -2671,7 +2693,7 @@ export default Spec.suite("Locator & Evaluate", [
           scrollX: 0,
           scrollY: 0,
           getComputedStyle: () => ({
-            visibility: "visible",
+            visibility: state.visibility,
             display: "block",
             borderLeftWidth: "0px",
             borderTopWidth: "0px",
@@ -2698,8 +2720,13 @@ export default Spec.suite("Locator & Evaluate", [
           },
           getAttribute: () => null,
           hasAttribute: () => false,
-          scrollIntoView: () => {},
-          getBoundingClientRect: () => currentRect()
+          scrollIntoView: () => {
+            options.onScrollIntoView?.(topWin as { scrollX: number; scrollY: number }, state)
+          },
+          getBoundingClientRect: () => {
+            rectCalls += 1
+            return currentRect()
+          }
         }
         const otherEl = { ...el }
         const blocker = { tagName: "DIV" }
@@ -2722,7 +2749,10 @@ export default Spec.suite("Locator & Evaluate", [
             isConnected: true,
             tagName: "IFRAME",
             contentDocument: childDoc,
-            getBoundingClientRect: () => currentFrameRect()
+            getBoundingClientRect: () => {
+              frameRectCalls += 1
+              return currentFrameRect()
+            }
           }
           childWin.frameElement = iframeEl
           targetDoc = {
@@ -2804,11 +2834,19 @@ export default Spec.suite("Locator & Evaluate", [
         return {
           invoke,
           flushAll,
-          stats: () => ({ rafCalls, cancelledRafs, timeoutCalls, patchedRafCalls, frameIndex })
+          stats: () => ({
+            rafCalls,
+            cancelledRafs,
+            timeoutCalls,
+            patchedRafCalls,
+            frameIndex,
+            rectCalls,
+            frameRectCalls
+          })
         }
       }
 
-      // 3. Finite slide-in animation: moves across frames 1..3, settles on frames 3 & 4
+      // 3. Finite slide-in animation: moves across frames 1..2, settles on frames 2 & 3
       const slide = createHarness({
         rects: [
           { left: 400, top: 20, width: 40, height: 20 },
@@ -2822,7 +2860,7 @@ export default Spec.suite("Locator & Evaluate", [
       const slideRes = yield* Effect.promise(() => Promise.resolve(slidePromise))
       Assert.strictEquals(slideRes.value.status, "ok")
       Assert.equals(slideRes.value.point, { x: 70, y: 30 })
-      Assert.strictEquals(slide.stats().rafCalls, 4)
+      Assert.strictEquals(slide.stats().rafCalls, 3)
 
       // 4. Resizing element (left/top constant, width growing) waits until size stabilizes
       const resize = createHarness({
@@ -2838,7 +2876,7 @@ export default Spec.suite("Locator & Evaluate", [
       const resizeRes = yield* Effect.promise(() => Promise.resolve(resizePromise))
       Assert.strictEquals(resizeRes.value.status, "ok")
       Assert.equals(resizeRes.value.point, { x: 60, y: 30 })
-      Assert.strictEquals(resize.stats().rafCalls, 4)
+      Assert.strictEquals(resize.stats().rafCalls, 3)
 
       // 5. Same-origin iframe animating while inner element rect is constant
       const movingFrame = createHarness({
@@ -2860,7 +2898,7 @@ export default Spec.suite("Locator & Evaluate", [
       const frameRes = yield* Effect.promise(() => Promise.resolve(framePromise))
       Assert.strictEquals(frameRes.value.status, "ok")
       Assert.equals(frameRes.value.point, { x: 120, y: 60 })
-      Assert.strictEquals(movingFrame.stats().rafCalls, 3)
+      Assert.strictEquals(movingFrame.stats().rafCalls, 2)
 
       // 6. Continuously moving element returns "unstable" after the 500ms slice
       const endless = createHarness({
@@ -2890,7 +2928,7 @@ export default Spec.suite("Locator & Evaluate", [
       const pausedRes = yield* Effect.promise(() => Promise.resolve(pausedPromise))
       Assert.strictEquals(pausedRes.value.status, "ok")
       Assert.strictEquals(pausedClock.stats().patchedRafCalls, 0)
-      Assert.strictEquals(pausedClock.stats().rafCalls, 2)
+      Assert.strictEquals(pausedClock.stats().rafCalls, 1)
 
       // 9. Hidden background tab uses 16ms native setTimeout instead of throttled/suspended rAF
       const hiddenTab = createHarness({
@@ -2904,7 +2942,7 @@ export default Spec.suite("Locator & Evaluate", [
       Assert.strictEquals(hiddenTab.stats().rafCalls, 0)
       Assert.equals(hiddenTab.stats().timeoutCalls, [16])
 
-      // 9b. Slow first frame (>500ms slice) still compares at least two frames instead of livelocking
+      // 9b. Slow first frame (>500ms slice) still compares against baseline instead of livelocking
       const slowFrame = createHarness({
         rects: [{ left: 10, top: 20, width: 40, height: 20 }],
         frameStepMs: 1000
@@ -2913,7 +2951,7 @@ export default Spec.suite("Locator & Evaluate", [
       yield* Effect.promise(() => slowFrame.flushAll())
       const slowRes = yield* Effect.promise(() => Promise.resolve(slowPromise))
       Assert.strictEquals(slowRes.value.status, "ok")
-      Assert.strictEquals(slowFrame.stats().rafCalls, 2)
+      Assert.strictEquals(slowFrame.stats().rafCalls, 1)
 
       // 10. Stalled rAF (e.g. tab hidden mid-wait) recovers via 100ms fallback timer and cancels pending rAF
       const stalled = createHarness({
@@ -2924,9 +2962,9 @@ export default Spec.suite("Locator & Evaluate", [
       yield* Effect.promise(() => stalled.flushAll())
       const stalledRes = yield* Effect.promise(() => Promise.resolve(stalledPromise))
       Assert.strictEquals(stalledRes.value.status, "ok")
-      Assert.strictEquals(stalled.stats().cancelledRafs, 2)
+      Assert.strictEquals(stalled.stats().cancelledRafs, 1)
 
-      // 11. State changes during stability wait: detached, obscured, disabled, and strict-mode violation
+      // 11. State changes during stability wait: detached, obscured, disabled, hidden style, and strict-mode violation
       const detached = createHarness({
         rects: [{ left: 10, top: 20, width: 40, height: 20 }],
         onFrame: (i, s) => {
@@ -2955,17 +2993,31 @@ export default Spec.suite("Locator & Evaluate", [
       const disabledAfterMove = createHarness({
         rects: [{ left: 10, top: 20, width: 40, height: 20 }],
         onFrame: (i, s) => {
-          if (i === 2) s.disabled = true
+          if (i === 1) s.disabled = true
         }
       })
       const disPromise = disabledAfterMove.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
       yield* Effect.promise(() => disabledAfterMove.flushAll())
       Assert.strictEquals((yield* Effect.promise(() => Promise.resolve(disPromise))).value.status, "disabled")
 
+      const hiddenStyleAfterWait = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        onFrame: (i, s) => {
+          if (i === 1) s.visibility = "hidden"
+        }
+      })
+      const hiddenStylePromise = hiddenStyleAfterWait.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => hiddenStyleAfterWait.flushAll())
+      Assert.strictEquals(
+        (yield* Effect.promise(() => Promise.resolve(hiddenStylePromise))).value.status,
+        "not-visible"
+      )
+      Assert.strictEquals(hiddenStyleAfterWait.stats().rafCalls, 1)
+
       const multiAfterMove = createHarness({
         rects: [{ left: 10, top: 20, width: 40, height: 20 }],
         onFrame: (i, s) => {
-          if (i === 2) s.matchCount = 2
+          if (i === 1) s.matchCount = 2
         }
       })
       const multiPromise = multiAfterMove.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
@@ -2973,6 +3025,72 @@ export default Spec.suite("Locator & Evaluate", [
       const multiRes = yield* Effect.promise(() => Promise.resolve(multiPromise))
       Assert.strictEquals(multiRes.value.status, "multiple")
       Assert.strictEquals(multiRes.value.count, 2)
+
+      // 12. Static visible element settles in 1 rAF without redundant getBoundingClientRect or viewportOffset calls
+      const staticEl = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }]
+      })
+      const staticPromise = staticEl.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      yield* Effect.promise(() => staticEl.flushAll())
+      const staticRes = yield* Effect.promise(() => Promise.resolve(staticPromise))
+      Assert.strictEquals(staticRes.value.status, "ok")
+      Assert.equals(staticRes.value.point, { x: 30, y: 30 })
+      Assert.strictEquals(staticEl.stats().rafCalls, 1)
+      // 1 pre-wait isVisible + 1 sync baseline measureBox + 1 Frame 1 measureBox (0 after stability resolves)
+      Assert.strictEquals(staticEl.stats().rectCalls, 3)
+
+      const staticInFrame = createHarness({
+        rects: [{ left: 10, top: 10, width: 20, height: 20 }],
+        frameRects: [{ left: 100, top: 40, width: 200, height: 100 }]
+      })
+      const staticFramePromise = staticInFrame.invoke(
+        { _tag: "InFrame", frameChain: [{ _tag: "Css", selector: "iframe" }], inner: { _tag: "Css", selector: "#b" } },
+        false,
+        true,
+        null,
+        true
+      )
+      yield* Effect.promise(() => staticInFrame.flushAll())
+      const staticFrameRes = yield* Effect.promise(() => Promise.resolve(staticFramePromise))
+      Assert.strictEquals(staticFrameRes.value.status, "ok")
+      Assert.equals(staticFrameRes.value.point, { x: 120, y: 60 })
+      Assert.strictEquals(staticInFrame.stats().rafCalls, 1)
+      Assert.strictEquals(staticInFrame.stats().rectCalls, 3)
+      // 1 sync baseline viewportOffset + 1 Frame 1 viewportOffset (0 redundant viewportOffset after stability resolves)
+      Assert.strictEquals(staticInFrame.stats().frameRectCalls, 2)
+
+      // 13. scrollIntoView changing scroll position re-checks visibility before scheduling a frame
+      const hiddenOnScroll = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        onScrollIntoView: (win, s) => {
+          win.scrollY = 200
+          s.visibility = "hidden"
+        }
+      })
+      const hiddenScrollRes = hiddenOnScroll.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      Assert.isFalse("then" in hiddenScrollRes)
+      Assert.strictEquals(
+        (hiddenScrollRes as { readonly value: { readonly status: string } }).value.status,
+        "not-visible"
+      )
+      Assert.strictEquals(hiddenOnScroll.stats().rafCalls, 0)
+
+      // 14. Synchronous zero-size box on waitForStable entry returns "not-visible" immediately without scheduling a frame
+      const collapsedOnWait = createHarness({
+        rects: [{ left: 10, top: 20, width: 40, height: 20 }],
+        onScrollIntoView: (_win, s) => {
+          s.collapsed = true
+        }
+      })
+      const collapsedRes = collapsedOnWait.invoke({ _tag: "Css", selector: "#b" }, false, true, null, true)
+      Assert.isFalse("then" in collapsedRes)
+      Assert.strictEquals(
+        (collapsedRes as { readonly value: { readonly status: string } }).value.status,
+        "not-visible"
+      )
+      Assert.strictEquals(collapsedOnWait.stats().rafCalls, 0)
+      // 1 pre-wait isVisible + 1 synchronous measureBox() in waitForStable
+      Assert.strictEquals(collapsedOnWait.stats().rectCalls, 2)
     })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock()))),
 
   Spec.test("resolves innermost Text matches across display:contents, visibility:hidden, zero-box, and slotted wrappers", () =>

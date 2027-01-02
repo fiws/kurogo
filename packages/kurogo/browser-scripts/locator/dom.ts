@@ -15,15 +15,17 @@ export const BUTTON_INPUT_TYPES = new Set(["button", "submit", "reset"])
 
 export type QueryRoot = Document | ShadowRoot | Element
 
-export const isVisible = (el: Element | null | undefined): boolean => {
+export const hasVisibleStyle = (el: Element | null | undefined): boolean => {
   if (!el || !el.isConnected) return false
   const win = el.ownerDocument && el.ownerDocument.defaultView
   if (!win) return false
   const style = win.getComputedStyle(el)
-  if (!style || style.visibility === "hidden" || style.visibility === "collapse" || style.display === "none") {
-    return false
-  }
-  const rect = el.getBoundingClientRect()
+  return Boolean(style && style.visibility !== "hidden" && style.visibility !== "collapse" && style.display !== "none")
+}
+
+export const isVisible = (el: Element | null | undefined): boolean => {
+  if (!hasVisibleStyle(el)) return false
+  const rect = el!.getBoundingClientRect()
   return rect.width > 0 && rect.height > 0
 }
 
