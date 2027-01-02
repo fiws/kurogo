@@ -12,9 +12,11 @@ import * as Predicate from "effect/Predicate"
 import type * as Scope from "effect/Scope"
 import type * as BrowserError from "../../BrowserError.ts"
 import * as Dialog from "../../Dialog.ts"
+import type * as Frame from "../../Frame.ts"
 import type * as Intercept from "../../Intercept.ts"
 import * as InternalJs from "../../internal/js.ts"
 import type * as Page from "../../Page.ts"
+import type * as Play from "../Play.ts"
 
 /** @internal */
 export const MatcherResolverSymbol = Symbol.for("kurogo/testing/Network/matcherResolver")
@@ -587,6 +589,7 @@ export interface FailureHookContext {
   readonly pendingRequests: ReadonlyArray<string>
   readonly pageErrors: ReadonlyArray<string>
   readonly consoleErrors: ReadonlyArray<string>
+  readonly artifacts: Option.Option<Play.SavedArtifacts>
   readonly error: unknown
 }
 
@@ -595,6 +598,9 @@ export interface LastFailure {
   readonly playError: unknown
   readonly hookContext: FailureHookContext
   readonly activeTimeout: Duration.Duration | undefined
+  readonly page: Page.Page
+  readonly frame: Frame.Frame
+  readonly site: Error
 }
 
 /** @internal */

@@ -18,6 +18,7 @@ import type * as Play from "../Play.ts"
 import type * as PlayFixture from "../PlayFixture.ts"
 import type * as Reporter from "../Reporter.ts"
 import type * as Spec from "../Spec.ts"
+import { mergeArtifactOptions } from "./play.ts"
 
 /** @internal */
 export const FixtureTypeId = "~kurogo/testing/Fixture" as const
@@ -290,6 +291,7 @@ export const mergePlayPresetConfig = (
     : override.context?.viewport !== undefined
     ? undefined
     : b.viewport
+  const mergedArtifacts = mergeArtifactOptions(b.artifacts, o.artifacts)
 
   const mergedOptions: Play.PlayOptions<unknown, unknown, unknown> = {
     ...(mergedViewport !== undefined ? { viewport: mergedViewport } : {}),
@@ -317,6 +319,7 @@ export const mergePlayPresetConfig = (
       ? { failOnConsoleError: b.failOnConsoleError }
       : {}),
     ...(o.timeout !== undefined ? { timeout: o.timeout } : b.timeout !== undefined ? { timeout: b.timeout } : {}),
+    ...(mergedArtifacts !== undefined ? { artifacts: mergedArtifacts } : {}),
     ...navFields
   }
 

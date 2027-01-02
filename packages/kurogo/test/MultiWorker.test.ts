@@ -1073,11 +1073,13 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
       assert.strictEqual(skipRes.report.passed, 0)
 
       // 2. Repeated worker crashes exhaust maxRespawns and fail remaining tests cleanly without hanging
+      const executionStarted = Deferred.makeUnsafe<void>()
+      const hangAfterStart = () => Deferred.succeed(executionStarted, undefined).pipe(Effect.andThen(Effect.never))
       const crashPlan = Runner.plan({
         specs: Spec.suite("always-crashes", [
-          Spec.test("c1", () => Effect.never),
-          Spec.test("c2", () => Effect.never),
-          Spec.test("c3", () => Effect.never)
+          Spec.test("c1", hangAfterStart),
+          Spec.test("c2", hangAfterStart),
+          Spec.test("c3", hangAfterStart)
         ]),
         concurrency: 1
       })
@@ -1090,11 +1092,12 @@ describe("Multi-worker protocol & scheduler (in-memory deterministic)", () => {
           ),
           { startImmediately: true }
         )
-        // Kill every worker shortly after it connects and starts running
+        // Kill every worker shortly after initial workers complete handshake and start running
         yield* Effect.forkScoped(
-          Effect.sleep("40 millis").pipe(
-            Effect.andThen(Fiber.interrupt(fiber)),
-            Effect.andThen(Deferred.succeed(exitDeferred, 137))
+          Deferred.await(executionStarted).pipe(
+            Effect.andThen(Effect.sleep("40 millis")),
+            Effect.andThen(Deferred.succeed(exitDeferred, 137)),
+            Effect.andThen(Fiber.interrupt(fiber))
           ),
           { startImmediately: true }
         )
