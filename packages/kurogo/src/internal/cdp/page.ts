@@ -1019,19 +1019,20 @@ export const makePage = Effect.fnUntraced(function*(options: {
     )
   ]
 
-  if (contextOptions?.viewport !== undefined) {
+  const initialViewport = contextOptions?.viewport
+  if (Predicate.isNotNullish(initialViewport)) {
     setupTasks.push(
       cdp.send(Emulation.setDeviceMetricsOverride, {
-        width: contextOptions.viewport.width,
-        height: contextOptions.viewport.height,
-        deviceScaleFactor: contextOptions.viewport.deviceScaleFactor ?? 1,
-        mobile: contextOptions.viewport.isMobile ?? false
+        width: initialViewport.width,
+        height: initialViewport.height,
+        deviceScaleFactor: initialViewport.deviceScaleFactor ?? 1,
+        mobile: initialViewport.isMobile ?? false
       }).pipe(CdpErrors.mapCdpError, Effect.asVoid)
     )
-    if (contextOptions.viewport.hasTouch !== undefined) {
+    if (initialViewport.hasTouch !== undefined) {
       setupTasks.push(
         cdp.send(Emulation.setTouchEmulationEnabled, {
-          enabled: contextOptions.viewport.hasTouch
+          enabled: initialViewport.hasTouch
         }).pipe(CdpErrors.mapCdpError, Effect.asVoid)
       )
     }

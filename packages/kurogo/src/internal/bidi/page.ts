@@ -646,8 +646,9 @@ export const makePage = Effect.fnUntraced(function*(options: {
     )
 
   // Apply page-scoped context options (viewport & extraHeaders)
-  if (contextOptions?.viewport !== undefined) {
-    yield* setViewport(contextOptions.viewport)
+  const initialViewport = contextOptions?.viewport
+  if (Predicate.isNotNullish(initialViewport)) {
+    yield* setViewport(initialViewport)
   }
   if (contextOptions?.extraHeaders !== undefined) {
     yield* setExtraHeaders(contextOptions.extraHeaders)

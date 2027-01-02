@@ -4,7 +4,8 @@ import { Locator } from "kurogo"
 import { Play, PlayFixture, Spec } from "kurogo/testing"
 
 const ChromiumPool = PlayFixture.chromium({
-  sandbox: !process.env.CI
+  sandbox: !process.env.CI,
+  defaultContext: { userAgent: "KurogoSmoke/1.0" }
 })
 
 const SmokePlay = PlayFixture.open({
@@ -13,13 +14,14 @@ const SmokePlay = PlayFixture.open({
 })
 
 export const chromiumSmokeSpec = Spec.suite("Chromium smoke", [
-  Spec.test("loads content, handles click, and captures screenshot", () =>
-    Effect.gen(function*() {
-      const play = yield* Play.Play
-      const button = Locator.role("button", { name: "Increment" })
-      const count = Locator.css("#count")
+  Spec.suite("explicit viewport override", [
+    Spec.test("loads content, handles click, and captures screenshot", () =>
+      Effect.gen(function*() {
+        const play = yield* Play.Play
+        const button = Locator.role("button", { name: "Increment" })
+        const count = Locator.css("#count")
 
-      yield* play.setContent(`<!doctype html>
+        yield* play.setContent(`<!doctype html>
 <html>
   <head><meta charset="utf-8"><title>kurogo smoke</title></head>
   <body>
@@ -34,15 +36,35 @@ export const chromiumSmokeSpec = Spec.suite("Chromium smoke", [
   </body>
 </html>`)
 
-      yield* play.expect(count).toHaveText("0")
-      yield* play.click(button)
-      yield* play.expect(count).toHaveText("1")
+        const size = yield* play.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
+        Assert.equals(size, { width: 800, height: 600 })
 
-      const screenshot = yield* play.page.screenshot()
-      Assert.greaterThan(screenshot.byteLength, 0)
-    }))
+        yield* play.expect(count).toHaveText("0")
+        yield* play.click(button)
+        yield* play.expect(count).toHaveText("1")
+
+        const screenshot = yield* play.page.screenshot()
+        Assert.greaterThan(screenshot.byteLength, 0)
+      }))
+  ]).pipe(Spec.provide(SmokePlay)),
+
+  Spec.suite("default desktop viewport", [
+    Spec.test("defaults to 1280x720 while preserving sibling defaultContext options", () =>
+      Effect.gen(function*() {
+        const play = yield* Play.Play
+        const info = yield* play.page.evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+          userAgent: navigator.userAgent
+        }))
+        Assert.equals(
+          { width: info.width, height: info.height },
+          { width: PlayFixture.defaultViewport.width, height: PlayFixture.defaultViewport.height }
+        )
+        Assert.strictEquals(info.userAgent, "KurogoSmoke/1.0")
+      }))
+  ]).pipe(Spec.provide(PlayFixture.open({ failOnPageError: true })))
 ]).pipe(
-  Spec.provide(SmokePlay),
   Spec.provide(ChromiumPool),
   Spec.priority(50)
 )

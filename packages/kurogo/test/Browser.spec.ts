@@ -1353,6 +1353,30 @@ export default Spec.suite("Browser & BrowserContext", [
       Assert.strictEquals(vpCmd?.params?.height, 720)
     })),
 
+  Spec.test("Browser.withDefaultContext allows disabling viewport emulation with null", () =>
+    Effect.gen(function*() {
+      const mock = yield* makeMockBrowser()
+      const configuredLayer = mock.layer.pipe(
+        Browser.withDefaultContext({
+          viewport: { width: 1280, height: 720 },
+          userAgent: "DefaultAgent/1.0"
+        })
+      )
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          yield* browser.newPage({ viewport: null })
+        })
+      ).pipe(Effect.provide(configuredLayer))
+
+      const cmds = yield* mock.sentCommands
+      const uaCmd = cmds.find((c) => c.method === "Emulation.setUserAgentOverride")
+      const vpCmd = cmds.find((c) => c.method === "Emulation.setDeviceMetricsOverride")
+      Assert.strictEquals(uaCmd?.params?.userAgent, "DefaultAgent/1.0")
+      Assert.strictEquals(vpCmd, undefined)
+    })),
+
   Spec.test("serializes __proto__, Map, Set, URL, Uint8Array, and Error safely in init scripts and rejects WeakMap", () =>
     Effect.gen(function*() {
       const sources: Array<string> = []

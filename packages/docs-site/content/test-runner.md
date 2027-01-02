@@ -20,8 +20,7 @@ import { Play, PlayFixture, Spec } from "kurogo/testing"
 
 const checkoutPlay = PlayFixture.open({
   url: "/checkout",
-  failOnPageError: true,
-  viewport: { width: 1280, height: 800 }
+  failOnPageError: true
 })
 
 export default Spec.suite("checkout", [
@@ -74,7 +73,7 @@ Out of the box, this setup:
 - Wires up standard Node and WebSocket services automatically, and flags any missing custom services at compile time in `Runner.defineConfig(...)`.
 - Starts Vite on a free port once, waits until it is ready, and stops it when tests finish.
 - Shares a Chromium pool across tests while giving each test (and each retry) a clean, isolated page.
-- Resolves relative paths like `"/checkout"` against the running app server.
+- Resolves relative paths like `"/checkout"` against the running app server (use `Spec.provide(appServer)` instead of or alongside `PlayFixture.withAppServer(appServer)` when test bodies or setup layers also `yield* AppServer.AppServer`).
 - Saves screenshots, DOM snapshots, and server logs to `.test-artifacts` whenever a test fails.
 
 ## Writing tests
@@ -250,7 +249,7 @@ export default Spec.suite("checkout flow", [
 
 - **Raw `Page` access** — if a test needs a raw `Page` instead of `Play`, use `PlayFixture.page(contextOptions?)` and `yield* Page.Page`.
 - **Browser pools** — `PlayFixture.chromium(options?)`, `PlayFixture.firefox(options?)`, and `PlayFixture.tinyBrowser(options?)` create per-worker browser pools. Set `max` and `maxPagesPerBrowser` to control parallelism; the runner automatically limits concurrent tests to match your pool capacity. On Linux CI containers, pass `sandbox: !process.env.CI` for Chromium and TinyBrowser.
-- **Connecting your `AppServer`** — attach your server to a browser pool with `PlayFixture.withAppServer(server)` so relative URLs like `"/checkout"` work automatically, or provide `appServer` outside your specs with `Spec.provide(appServer)` so `PlayFixture.open` _and_ your own layers can both read `AppServer.AppServer` while sharing a single server across browsers.
+- **Connecting your `AppServer`** — `PlayFixture.withAppServer(server)` wires `server.url` into the browser pool's `defaultContext.baseUrl` (so relative URLs like `"/checkout"` work even when calling `pool.newPage("/...")` directly), but it does **not** expose `AppServer.AppServer` to test bodies or setup layers (`Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`). If your test bodies or layers also `yield* AppServer.AppServer` (for example to make HTTP/API requests alongside browser steps), provide the server with `Spec.provide(appServer)` instead—`PlayFixture.open` and `PlayFixture.page` automatically read `AppServer.AppServer` for `baseUrl` when it is in context, and a single server is shared across `Spec.matrix` browser branches. If you use both `PlayFixture.withAppServer(appServer)` and `Spec.provide(appServer)`, the runner deduplicates by fixture ID and starts the server only once.
 - **`effect/ui` `Workbench` cases** — `PlayFixture.workbenchFromServer(server)` (or `PlayFixture.workbenchUrl(url)`) provides `Workbench.Workbench` for component tests, and `PlayFixture.workbench(caseOrName, options?)` opens an individual case as a fresh `Play` per attempt.
 
 ### Cross-browser matrices

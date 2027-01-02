@@ -78,6 +78,21 @@ import * as Workbench from "./Workbench.ts"
 
 const DEFAULT_MAX_PAGES_PER_BROWSER = 16
 
+/**
+ * Default desktop viewport (`1280×720`) applied by {@link chromium},
+ * {@link firefox}, and {@link tinyBrowser} browser pool fixtures when
+ * `defaultContext.viewport` is omitted.
+ *
+ * Override per pool via `defaultContext: { viewport }`, per preset via
+ * `PlayFixture.open({ viewport })`, or pass `defaultContext: { viewport: null }`
+ * to disable viewport emulation and use the browser's native window size.
+ *
+ * @stability experimental
+ * @category constants
+ * @since 0.4.3
+ */
+export const defaultViewport: Page.Viewport = Object.freeze({ width: 1280, height: 720 })
+
 type ExtractRoutesR<O> = "routes" extends keyof O
   ? Exclude<O["routes"], undefined> extends infer U
     ? U extends ReadonlyArray<infer Elem> ? Elem extends Intercept.Route<infer R> ? R : never
@@ -398,6 +413,17 @@ interface BrowserPoolFixtureOptions {
   readonly teardownTimeout?: Fixture.FixtureOptions["teardownTimeout"] | undefined
 }
 
+const withDefaultViewport = <O extends BrowserPool.PoolOptions>(poolOpts: O): O =>
+  poolOpts.defaultContext?.viewport !== undefined
+    ? poolOpts
+    : {
+      ...poolOpts,
+      defaultContext: {
+        ...poolOpts.defaultContext,
+        viewport: defaultViewport
+      }
+    }
+
 const makeBrowserPoolFixture = <In>(
   defaultId: string,
   layer: Layer.Layer<BrowserPool.BrowserPool, never, In>,
@@ -419,6 +445,13 @@ const makeBrowserPoolFixture = <In>(
  * Creates a `"worker"`-tier Chromium {@link BrowserPool.BrowserPool} fixture
  * with automatically derived {@link Fixture.ResourceCapacity} permits.
  *
+ * Defaults `defaultContext.viewport` to {@link defaultViewport} (`1280×720`)
+ * when omitted so responsive desktop layouts behave consistently across
+ * headless Chromium and other browsers. Override via
+ * `defaultContext: { viewport }`, per preset via `PlayFixture.open({ viewport })`,
+ * or pass `defaultContext: { viewport: null }` to use the browser's native
+ * window size.
+ *
  * @stability experimental
  * @category browsers
  * @since 0.4.0
@@ -432,7 +465,8 @@ export const chromium = (
   "worker",
   "live"
 > => {
-  const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
+  const { buildTimeout, id, teardownTimeout, ...rawPoolOpts } = options ?? {}
+  const poolOpts = withDefaultViewport(rawPoolOpts)
   return makeBrowserPoolFixture(
     "kurogo/testing/BrowserPool/Chromium",
     Chromium.layerPool(poolOpts),
@@ -444,6 +478,11 @@ export const chromium = (
 /**
  * Creates a `"worker"`-tier Firefox {@link BrowserPool.BrowserPool} fixture
  * with automatically derived {@link Fixture.ResourceCapacity} permits.
+ *
+ * Defaults `defaultContext.viewport` to {@link defaultViewport} (`1280×720`)
+ * when omitted. Override via `defaultContext: { viewport }`, per preset via
+ * `PlayFixture.open({ viewport })`, or pass
+ * `defaultContext: { viewport: null }` to use the browser's native window size.
  *
  * @stability experimental
  * @category browsers
@@ -458,7 +497,8 @@ export const firefox = (
   "worker",
   "live"
 > => {
-  const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
+  const { buildTimeout, id, teardownTimeout, ...rawPoolOpts } = options ?? {}
+  const poolOpts = withDefaultViewport(rawPoolOpts)
   return makeBrowserPoolFixture(
     "kurogo/testing/BrowserPool/Firefox",
     Firefox.layerPool(poolOpts),
@@ -470,6 +510,11 @@ export const firefox = (
 /**
  * Creates a `"worker"`-tier TinyBrowser {@link BrowserPool.BrowserPool} fixture
  * with automatically derived {@link Fixture.ResourceCapacity} permits.
+ *
+ * Defaults `defaultContext.viewport` to {@link defaultViewport} (`1280×720`)
+ * when omitted. Override via `defaultContext: { viewport }`, per preset via
+ * `PlayFixture.open({ viewport })`, or pass
+ * `defaultContext: { viewport: null }` to use the browser's native window size.
  *
  * @stability experimental
  * @category browsers
@@ -484,7 +529,8 @@ export const tinyBrowser = (
   "worker",
   "live"
 > => {
-  const { buildTimeout, id, teardownTimeout, ...poolOpts } = options ?? {}
+  const { buildTimeout, id, teardownTimeout, ...rawPoolOpts } = options ?? {}
+  const poolOpts = withDefaultViewport(rawPoolOpts)
   return makeBrowserPoolFixture(
     "kurogo/testing/BrowserPool/TinyBrowser",
     TinyBrowser.layerPool(poolOpts),
@@ -496,6 +542,22 @@ export const tinyBrowser = (
 /**
  * Attaches an {@link AppServer.AppServer} fixture's URL directly as
  * `defaultContext.baseUrl` on a {@link BrowserPool.BrowserPool} fixture.
+ *
+ * **Details**
+ *
+ * `withAppServer` only wires `server.url` into the browser pool's
+ * `defaultContext.baseUrl` (so relative URLs work even when calling
+ * `pool.newPage("/...")` directly); it does **not** expose
+ * {@link AppServer.AppServer} to test bodies or setup layers
+ * (`Spec.provideShared`, `Spec.provideEach`, `Spec.beforeAll`).
+ *
+ * If your test bodies or layers also `yield* AppServer.AppServer` (for example
+ * to make direct HTTP/API requests alongside browser steps), provide the server
+ * via `Spec.provide(server)` instead — {@link open} and {@link page} already
+ * read `AppServer.AppServer` automatically for `baseUrl` when it is in context.
+ * When both `withAppServer(server)` and `Spec.provide(server)` are used
+ * together, the runner deduplicates the server by fixture ID and starts it only
+ * once.
  *
  * @stability experimental
  * @category combinators
