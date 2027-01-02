@@ -1,4 +1,4 @@
-const NON_TEXT_TAGS = new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link"])
+export const NON_TEXT_TAGS = new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link"])
 
 const NON_FILLABLE_INPUT_TYPES = new Set([
   "file",

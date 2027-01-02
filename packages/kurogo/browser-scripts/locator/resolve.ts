@@ -9,7 +9,14 @@ import {
   queryAll,
   type QueryRoot
 } from "./dom.ts"
-import { implicitRole, matchesAccessibleName, parseAriaTriBool, resolveLabelledByText, ROLE_SELECTORS } from "./role.ts"
+import {
+  getAccessibleText,
+  implicitRole,
+  matchesAccessibleName,
+  parseAriaTriBool,
+  resolveLabelledByText,
+  ROLE_SELECTORS
+} from "./role.ts"
 import { compileMatcher, couldMatchText, cssStr, normalizeText } from "./text.ts"
 
 export const strictModeErr = Symbol()
@@ -160,21 +167,22 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
           const el = nodes[i]
           const tag = el.tagName ? el.tagName.toLowerCase() : ""
           if (tag === "label") {
-            if (m.test(el.textContent || "")) {
-              let target: Element | null = (el as HTMLLabelElement).control || null
-              if (!target) {
-                const forId = el.getAttribute("for")
-                const rootNode = (typeof el.getRootNode === "function" ? el.getRootNode() : doc) as
-                  | Document
-                  | ShadowRoot
-                  | null
-                target = forId
-                  ? ((rootNode && typeof (rootNode as Document).getElementById === "function" &&
-                    (rootNode as Document).getElementById(forId)) ||
-                    (doc && typeof doc.getElementById === "function" && doc.getElementById(forId)) ||
-                    null)
-                  : el.querySelector("input,textarea,select")
-              }
+            let target: Element | null = (el as HTMLLabelElement).control || null
+            if (!target) {
+              const forId = el.getAttribute("for")
+              const rootNode = (typeof el.getRootNode === "function" ? el.getRootNode() : doc) as
+                | Document
+                | ShadowRoot
+                | null
+              target = forId
+                ? ((rootNode && typeof (rootNode as Document).getElementById === "function" &&
+                  (rootNode as Document).getElementById(forId)) ||
+                  (doc && typeof doc.getElementById === "function" && doc.getElementById(forId)) ||
+                  null)
+                : el.querySelector("input,textarea,select")
+            }
+            const labelText = getAccessibleText(el, target ? { visited: new Set([target]) } : undefined)
+            if (m.test(labelText)) {
               if (inScope(target)) out.push(target)
             }
           } else {
@@ -192,8 +200,10 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
               const labels = (el as HTMLInputElement).labels
               if (labels && labels.length > 0) {
                 const labelsArr = Array.from(labels)
-                const combined = labelsArr.map((l) => l.textContent || "").join(" ").trim()
-                if (labelsArr.some((l) => m.test(l.textContent || "")) || m.test(combined)) out.push(el)
+                const visited = new Set<Element>([el])
+                const labelTexts = labelsArr.map((l) => getAccessibleText(l, { visited }).trim())
+                const combined = labelTexts.filter(Boolean).join(" ").trim()
+                if (labelTexts.some((t) => m.test(t)) || m.test(combined)) out.push(el)
               }
             }
           }

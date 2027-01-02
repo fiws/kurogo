@@ -2130,7 +2130,7 @@ export default Spec.suite("Locator & Evaluate", [
           getElementById: (id: string) => id === "lbl-head" ? labelHeading : null,
           querySelectorAll: (sel: string) => {
             if (sel === "input,textarea,[role]") return inputs
-            if (sel === "select,[role]") return [selectSingle, selectSized]
+            if (sel.includes("select")) return [selectSingle, selectSized]
             if (sel === ".scope") return [container]
             if (sel === "[data-testid=\"my-id\"]") return [exactTestIdEl]
             if (sel === "[data-testid]") return [exactTestIdEl, paddedTestIdEl]
