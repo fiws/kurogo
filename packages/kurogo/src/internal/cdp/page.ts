@@ -2153,6 +2153,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     subscribePopupQueue: popups.subscribeQueue,
     subscribeDownloadQueue: downloads.subscribeQueue,
     defaultTimeout,
+    isClosed: isPageClosed,
     bringToFront: ensureOpen.pipe(Effect.andThen(cdp.send(CdpPage.bringToFront).pipe(CdpErrors.mapCdpError))),
     close
   }

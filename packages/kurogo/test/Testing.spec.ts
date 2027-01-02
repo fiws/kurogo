@@ -5183,6 +5183,103 @@ export default Spec.merge([
               Assert.includes(transcriptText, "Failed HTTP/network requests:")
               Assert.includes(transcriptText, "POST https://shop.test/api/pay -> 500 Internal Server Error")
             }
+
+            // 11b. Passing run with aria: "on" + transcript: "on" writes .aria.txt and logs failedRequests in transcript;
+            //      empty ariaSnapshot omits .aria.txt cleanly
+            const passFs = makeMemoryFs()
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                const sessionId = mock.sessionForTarget(page.id)
+                const play = yield* Play.make(page, {
+                  url: "https://shop.test/aria-pass",
+                  artifacts: {
+                    directory: "/tmp/aria-pass",
+                    name: "pass-case",
+                    aria: "on",
+                    transcript: "on"
+                  }
+                })
+                yield* Effect.sync(() => {
+                  mock.pushEvent(
+                    "Network.requestWillBeSent",
+                    {
+                      requestId: "pass-404",
+                      loaderId: "l-1",
+                      documentURL: "https://shop.test/aria-pass",
+                      request: { url: "https://shop.test/api/optional", method: "GET", headers: {} },
+                      timestamp: 1,
+                      wallTime: 1,
+                      initiator: { type: "script" },
+                      type: "Fetch",
+                      frameId: page.id
+                    },
+                    sessionId
+                  )
+                  mock.pushEvent(
+                    "Network.responseReceived",
+                    {
+                      requestId: "pass-404",
+                      loaderId: "l-1",
+                      timestamp: 2,
+                      type: "Fetch",
+                      response: {
+                        url: "https://shop.test/api/optional",
+                        status: 404,
+                        statusText: "Not Found",
+                        headers: {},
+                        mimeType: "application/json",
+                        connectionReused: false,
+                        connectionId: 1,
+                        encodedDataLength: 2
+                      }
+                    },
+                    sessionId
+                  )
+                })
+                for (let i = 0; i < 20 && play.failedRequests.length === 0; i++) {
+                  yield* Effect.yieldNow
+                }
+                yield* play.run(Effect.void, "soft check")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, passFs.layer)))
+
+            const passPaths = Array.from(passFs.files.keys())
+            const passAriaPath = passPaths.find((p) => p.endsWith(".aria.txt"))
+            const passTxtPath = passPaths.find((p) => p.endsWith(".txt") && !p.endsWith(".aria.txt"))
+            Assert.isTrue(passAriaPath !== undefined)
+            Assert.isTrue(passTxtPath !== undefined)
+            Assert.strictEquals(new TextDecoder().decode(passFs.files.get(passAriaPath!)!), fakeAria)
+            const passTranscript = new TextDecoder().decode(passFs.files.get(passTxtPath!)!)
+            Assert.includes(passTranscript, "Play passed")
+            Assert.includes(passTranscript, "Failed HTTP/network requests:")
+            Assert.includes(passTranscript, "GET https://shop.test/api/optional -> 404 Not Found")
+
+            const emptyAriaMock = yield* makeMockBrowser(makeNavAndContentHandler((cmd) => {
+              if (
+                cmd.method === "Runtime.callFunctionOn" &&
+                String(cmd.params?.functionDeclaration ?? "").includes("ariaSnapshot")
+              ) {
+                return okStr("   ")
+              }
+              return undefined
+            }))
+            const emptyFs = makeMemoryFs()
+            const emptyErr = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                const play = yield* Play.make(page, {
+                  url: "https://shop.test/empty-aria",
+                  artifacts: { directory: "/tmp/empty-aria", aria: "only-on-failure" }
+                })
+                return yield* play.run(Effect.fail("empty-aria-fail"), "step")
+              })
+            ).pipe(Effect.provide(Layer.merge(emptyAriaMock.layer, emptyFs.layer)), Effect.flip)
+            Assert.isTrue(Play.isPlayError(emptyErr))
+            Assert.isTrue(Option.isNone(emptyErr.artifacts))
+            Assert.strictEquals(emptyFs.files.size, 0)
           }
         })),
 

@@ -4756,7 +4756,7 @@ export default Spec.suite("Locator & Evaluate", [
             })
           }
           if (spec?.selector === ".missing") {
-            return okObj({ status: "missing" })
+            return okObj({ status: "none" })
           }
         }
         return undefined

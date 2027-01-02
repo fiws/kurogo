@@ -296,8 +296,7 @@ const extractPlayDetails = (
       line === "Pending held requests:" ||
       line === "Failed HTTP/network requests:" ||
       line === "Uncaught page errors:" ||
-      line === "Console errors:" ||
-      line === "Artifacts:"
+      line === "Console errors:"
     ) {
       inBoilerplate = true
       continue
@@ -1070,7 +1069,8 @@ const renderFailureBox = (
     }
     if (ariaLines.length > MAX_ARIA_SNAPSHOT_LINES) {
       const remaining = ariaLines.length - MAX_ARIA_SNAPSHOT_LINES
-      const ariaArtifactPath = r.artifacts.find((a) => a.name.endsWith("-aria.txt"))?.path
+      const ariaArtifactPath = r.artifacts.find((a) => a.name === "failure-aria.txt")?.path ??
+        r.artifacts.find((a) => a.name.endsWith("-aria.txt"))?.path
       const seeMore = ariaArtifactPath !== undefined ? `; see ${ariaArtifactPath}` : ""
       out.push(`${border}  ${c.dim(`… (+${remaining} more line${remaining === 1 ? "" : "s"}${seeMore})`)}`)
     }
@@ -1468,7 +1468,8 @@ const renderCompactFailure = (
     }
     if (ariaLines.length > MAX_ARIA_SNAPSHOT_LINES) {
       const remaining = ariaLines.length - MAX_ARIA_SNAPSHOT_LINES
-      const ariaArtifactPath = r.artifacts.find((a) => a.name.endsWith("-aria.txt"))?.path
+      const ariaArtifactPath = r.artifacts.find((a) => a.name === "failure-aria.txt")?.path ??
+        r.artifacts.find((a) => a.name.endsWith("-aria.txt"))?.path
       const seeMore = ariaArtifactPath !== undefined ? `; see ${ariaArtifactPath}` : ""
       out.push(`    ${c.dim(`… (+${remaining} more line${remaining === 1 ? "" : "s"}${seeMore})`)}`)
     }

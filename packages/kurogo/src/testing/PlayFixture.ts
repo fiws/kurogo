@@ -126,8 +126,8 @@ type PlayOptionsR<O> = O extends unknown ? ExtractRoutesR<O> | ExtractDialogsR<O
 export const PlayPresetTypeId = Ast.PlayPresetTypeId
 
 /**
- * Artifact capture policy for diagnostics (screenshots, DOM snapshots,
- * Play transcripts, and server logs).
+ * Artifact capture policy for diagnostics (screenshots, ARIA & DOM snapshots,
+ * Play transcripts, failed HTTP/network requests, and server logs).
  *
  * @stability experimental
  * @category models

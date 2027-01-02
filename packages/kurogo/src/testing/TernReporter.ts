@@ -449,8 +449,7 @@ const extractPlayDetails = (
       line === "Pending held requests:" ||
       line === "Failed HTTP/network requests:" ||
       line === "Uncaught page errors:" ||
-      line === "Console errors:" ||
-      line === "Artifacts:"
+      line === "Console errors:"
     ) {
       inBoilerplate = true
       continue

@@ -1200,18 +1200,25 @@ describe("Reporter.terminal", () => {
             message: [
               "Play failed at step 2: Expect.visible \"#receipt\"",
               "Page URL: http://127.0.0.1:3000/checkout",
+              "",
+              "Timed out waiting for #receipt",
+              "",
               "Failed HTTP/network requests:",
-              "  POST http://127.0.0.1:3000/api/orders -> 500 Internal Server Error",
+              "  - POST http://127.0.0.1:3000/api/orders -> 500 Internal Server Error",
+              "",
               "Console errors:",
-              "  - Order API returned 500",
-              "Artifacts:",
-              "  - aria: /tmp/play-aria.txt",
-              "Cause: Timed out waiting for #receipt"
+              "  - Order API returned 500"
             ].join("\n")
           },
           ariaSnapshot: longAria,
           steps: [],
           artifacts: [
+            {
+              name: "pass-aria.txt",
+              mediaType: "text/plain",
+              path: "/repo/.test-artifacts/checkout/pass-aria.txt",
+              bytes: 12
+            },
             {
               name: "failure-aria.txt",
               mediaType: "text/plain",
@@ -1244,11 +1251,11 @@ describe("Reporter.terminal", () => {
         const compactPlain = yield* runEvents(events, { color: false, cwd: "/repo" })
         const compactColored = yield* runEvents(events, { color: true, cwd: "/repo" })
         assert.strictEqual(stripAnsi(compactColored.errText), compactPlain.errText)
+        assert.isTrue(compactPlain.errText.includes("Timed out waiting for #receipt"))
         assert.isTrue(compactPlain.errText.includes("http:"))
-        assert.isTrue(
-          compactPlain.errText.includes("POST http://127.0.0.1:3000/api/orders -> 500 Internal Server Error")
-        )
-        assert.isFalse(compactPlain.errText.includes("/tmp/play-aria.txt"))
+        // Failed HTTP line is stripped from cause and rendered once under browser diagnostics
+        const httpMatches = compactPlain.errText.match(/POST http:\/\/127\.0\.0\.1:3000\/api\/orders -> 500/g) ?? []
+        assert.strictEqual(httpMatches.length, 1)
         assert.isTrue(compactPlain.errText.includes("aria snapshot:"))
         assert.isTrue(compactPlain.errText.includes("button \"Action 1\""))
         assert.isTrue(compactPlain.errText.includes("button \"Action 24\""))

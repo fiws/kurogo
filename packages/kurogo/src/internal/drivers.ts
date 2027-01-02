@@ -184,6 +184,7 @@ export interface PageDriver extends
     Scope.Scope
   >
   readonly defaultTimeout?: Duration.Duration | undefined
+  readonly isClosed?: (() => boolean) | undefined
   readonly close: Effect.Effect<void, BrowserError.BrowserError>
 }
 

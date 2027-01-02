@@ -1104,9 +1104,12 @@ describe("TernReporter", () => {
           consoleErrors: [],
           message: [
             "Play failed at step 3: Expect.visible \"#receipt\"",
-            "Artifacts:",
-            "  - aria: /tmp/play-aria.txt",
-            "Cause: timed out"
+            "",
+            "Timed out waiting for #receipt",
+            "",
+            "Failed HTTP/network requests:",
+            "  - POST http://127.0.0.1:3000/api/orders -> 500 Internal Server Error",
+            "  - GET http://127.0.0.1:3000/api/tax -> 502 Bad Gateway"
           ].join("\n")
         },
         ariaSnapshot,
