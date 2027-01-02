@@ -8,6 +8,7 @@ import type * as FileSystem from "effect/FileSystem"
 import * as HttpClient from "effect/http/HttpClient"
 import * as HttpClientRequest from "effect/http/HttpClientRequest"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import type * as Redacted from "effect/Redacted"
@@ -442,12 +443,12 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
   )
 
   yield* Stream.runForEach(rootEventStream, (raw) => {
-    if (raw.params == null) return Effect.void
+    if (Predicate.isNullish(raw.params)) return Effect.void
     switch (raw.method) {
       case Target.targetCreated.method: {
         const ev = raw.params as unknown as Target.TargetCreatedEvent
         const info = ev.targetInfo
-        if (info == null || typeof info.targetId !== "string") return Effect.void
+        if (Predicate.isNullish(info) || typeof info.targetId !== "string") return Effect.void
         destroyedTargets.delete(info.targetId)
         if (info.type === "page" || info.type === "iframe") {
           InternalJs.setBoundedMap(

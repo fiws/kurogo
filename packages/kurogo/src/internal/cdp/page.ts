@@ -4,6 +4,7 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
@@ -336,7 +337,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     if (isPageClosed() || typeof ev.requestId !== "string") return
     const entry = recordInFlightResponseBody(ev.requestId, session.sessionId)
     const sessionActive = session === cdp || oopifSessionsById.get(session.sessionId) === session
-    if (sessionActive && responses.hasSubscribers() && ev.response != null) {
+    if (sessionActive && responses.hasSubscribers() && Predicate.isNotNullish(ev.response)) {
       responses.publish(
         mapResponseEvent(
           session,
@@ -666,14 +667,14 @@ export const makePage = Effect.fnUntraced(function*(options: {
   const onDocumentLoaded = options.onDocumentLoaded
 
   yield* Stream.runForEach(rawEventStream, (raw) => {
-    if (raw.params == null) return Effect.void
+    if (Predicate.isNullish(raw.params)) return Effect.void
     if (handleExecContextEvent(raw.method, raw.params, cdp, () => mainFrameId, mainOwnedFrames)) {
       return Effect.void
     }
     switch (raw.method) {
       case CdpPage.frameNavigated.method: {
         const ev = raw.params as unknown as CdpPage.FrameNavigatedEvent
-        if (ev.frame == null || typeof ev.frame.id !== "string") return Effect.void
+        if (Predicate.isNullish(ev.frame) || typeof ev.frame.id !== "string") return Effect.void
         const frameUrl = typeof ev.frame.url === "string" ? ev.frame.url : ""
         const loaderId = typeof ev.frame.loaderId === "string" ? ev.frame.loaderId : ""
         detachedFrames.delete(ev.frame.id)
@@ -792,7 +793,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
         const ev = raw.params as unknown as Target.AttachedToTargetEvent
         if (
           typeof ev.sessionId === "string" &&
-          ev.targetInfo != null &&
+          Predicate.isNotNullish(ev.targetInfo) &&
           ev.targetInfo.type === "iframe" &&
           typeof ev.targetInfo.targetId === "string"
         ) {
@@ -1253,14 +1254,14 @@ export const makePage = Effect.fnUntraced(function*(options: {
             )
             if (oopifRawStream !== undefined) {
               yield* Stream.runForEach(oopifRawStream, (raw) => {
-                if (raw.params == null) return Effect.void
+                if (Predicate.isNullish(raw.params)) return Effect.void
                 if (handleExecContextEvent(raw.method, raw.params, oopifCdp, () => childFrameId, ownedFrames)) {
                   return Effect.void
                 }
                 switch (raw.method) {
                   case CdpPage.frameNavigated.method: {
                     const ev = raw.params as unknown as CdpPage.FrameNavigatedEvent
-                    if (ev.frame == null || typeof ev.frame.id !== "string") return Effect.void
+                    if (Predicate.isNullish(ev.frame) || typeof ev.frame.id !== "string") return Effect.void
                     detachedFrames.delete(ev.frame.id)
                     recentlyDetachedFrames.delete(ev.frame.id)
                     ownedFrames.add(ev.frame.id)
@@ -1356,7 +1357,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
                     const ev = raw.params as unknown as Target.AttachedToTargetEvent
                     if (
                       typeof ev.sessionId === "string" &&
-                      ev.targetInfo != null &&
+                      Predicate.isNotNullish(ev.targetInfo) &&
                       ev.targetInfo.type === "iframe" &&
                       typeof ev.targetInfo.targetId === "string"
                     ) {
@@ -1370,7 +1371,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
                   }
                   case Fetch.requestPaused.method: {
                     const ev = raw.params as unknown as Fetch.RequestPausedEvent
-                    if (typeof ev.requestId === "string" && ev.request != null) {
+                    if (typeof ev.requestId === "string" && Predicate.isNotNullish(ev.request)) {
                       const fallback = cdpIntercept.onOopifPaused(oopifCdp, ev)
                       return fallback !== undefined
                         ? Effect.forkIn(fallback, oopifScope).pipe(Effect.asVoid)
@@ -1930,7 +1931,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
               : raw.sessionId !== undefined
               ? oopifSessionsById.get(raw.sessionId)
               : undefined
-            if (session === undefined || raw.params == null) {
+            if (session === undefined || Predicate.isNullish(raw.params)) {
               return Result.failVoid
             }
             return decode(session, raw.params)
@@ -1945,7 +1946,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     params: Readonly<Record<string, unknown>>
   ): Result.Result<Page.ConsoleMessage, void> => {
     const ev = params as unknown as Runtime.ConsoleAPICalledEvent
-    return Array.isArray(ev.args) && ev.args.every((arg) => arg != null)
+    return Array.isArray(ev.args) && ev.args.every(Predicate.isNotNullish)
       ? Result.succeed(mapConsoleEvent(ev))
       : Result.failVoid
   }
@@ -1955,7 +1956,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     params: Readonly<Record<string, unknown>>
   ): Result.Result<Page.PageErrorEvent, void> => {
     const ev = params as unknown as Runtime.ExceptionThrownEvent
-    return ev.exceptionDetails != null ? Result.succeed(mapExceptionEvent(ev)) : Result.failVoid
+    return Predicate.isNotNullish(ev.exceptionDetails) ? Result.succeed(mapExceptionEvent(ev)) : Result.failVoid
   }
 
   const decodeRequestParams = (
@@ -1963,7 +1964,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     params: Readonly<Record<string, unknown>>
   ): Result.Result<Page.NetworkRequest, void> => {
     const ev = params as unknown as Network.RequestWillBeSentEvent
-    return ev.request != null && typeof ev.requestId === "string"
+    return Predicate.isNotNullish(ev.request) && typeof ev.requestId === "string"
       ? Result.succeed(mapRequestEvent(ev))
       : Result.failVoid
   }
