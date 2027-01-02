@@ -4,6 +4,7 @@ import type * as NodeServicesModule from "@effect/platform-node/NodeServices"
 import type * as EffectModule from "effect/Effect"
 import type * as LayerModule from "effect/Layer"
 import type * as SocketModule from "effect/socket/Socket"
+import type * as LastRunModule from "./internal/cli/lastRun.ts"
 import type * as MainModule from "./internal/cli/main.ts"
 import type * as CliRuntimeModule from "./internal/cli/runtime.ts"
 import type * as FixtureModule from "./testing/Fixture.ts"
@@ -372,15 +373,17 @@ const runBin = async (): Promise<void> => {
   let Effect: typeof EffectModule
   let Layer: typeof LayerModule
   let Socket: typeof SocketModule
+  let LastRun: typeof LastRunModule
   let Main: typeof MainModule
   let CliRuntime: typeof CliRuntimeModule
   try {
-    ;[NodeRuntime, NodeServices, Effect, Layer, Socket, Main, CliRuntime] = await Promise.all([
+    ;[NodeRuntime, NodeServices, Effect, Layer, Socket, LastRun, Main, CliRuntime] = await Promise.all([
       import("@effect/platform-node/NodeRuntime"),
       import("@effect/platform-node/NodeServices"),
       import("effect/Effect"),
       import("effect/Layer"),
       import("effect/socket/Socket"),
+      import("./internal/cli/lastRun.ts"),
       import("./internal/cli/main.ts"),
       import("./internal/cli/runtime.ts")
     ])
@@ -393,13 +396,16 @@ const runBin = async (): Promise<void> => {
   }
 
   const binPath = CliRuntime.fileUrlToPath(import.meta.url)
-  const platformLayer = Layer.merge(
-    NodeServices.layer,
-    Socket.layerWebSocketConstructorGlobal
+  const appLayer = Layer.provideMerge(
+    LastRun.LastRunStore.layer,
+    Layer.merge(
+      NodeServices.layer,
+      Socket.layerWebSocketConstructorGlobal
+    )
   )
 
   Main.run.pipe(
-    Effect.provide(platformLayer),
+    Effect.provide(appLayer),
     Effect.provideService(CliRuntime.CliRuntimeRef, CliRuntime.defaultCliRuntime(binPath)),
     NodeRuntime.runMain
   )

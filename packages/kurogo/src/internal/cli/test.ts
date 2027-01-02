@@ -697,9 +697,9 @@ export const testCommand = Command.make("test", {
     const shouldSync = Option.getOrElse(flags.sync, () => !isCi)
     const allowRecovery = !flags.check && (flags.syncOnly || shouldSync)
 
+    const lastRunStore = yield* LastRun.LastRunStore
     const needLastRun = !flags.check && !flags.syncOnly && (!isCi || flags.failed)
-    const cachePath = needLastRun ? yield* LastRun.resolveCachePath(configPath) : undefined
-    const lastRun = needLastRun ? yield* LastRun.loadLastRun(cachePath) : undefined
+    const lastRun = needLastRun ? yield* lastRunStore.load(configPath) : undefined
     const failedKeys = flags.failed && lastRun !== undefined
       ? LastRun.extractFailedTestKeys(lastRun)
       : undefined
@@ -1047,12 +1047,12 @@ export const testCommand = Command.make("test", {
           )
         )
 
-        if (!isCi && cachePath !== undefined && report.preRunFailures.length === 0 && !skipForZeroFailed) {
+        if (!isCi && report.preRunFailures.length === 0 && !skipForZeroFailed) {
           const isFullRun = !isNarrowed &&
             !(flags.bail && (report.failed > 0 || report.blocked > 0)) &&
             !plannedRun.hasActiveOnly &&
             report.total >= plannedRun.totalTests
-          yield* LastRun.saveLastRun(cachePath, lastRun, report, isFullRun)
+          yield* lastRunStore.save(configPath, lastRun, report, isFullRun)
         }
 
         const hasFailure = report.failed > 0 ||

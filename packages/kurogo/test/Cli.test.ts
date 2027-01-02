@@ -41,7 +41,8 @@ const makeTempProject = Effect.fnUntraced(function*(prefix = "kurogo-cli-") {
 const runCliInProcess = Effect.fnUntraced(function*(
   cwd: string,
   args: ReadonlyArray<string>,
-  env: Readonly<Record<string, string | undefined>> = {}
+  env: Readonly<Record<string, string | undefined>> = {},
+  lastRunLayer: Layer.Layer<LastRun.LastRunStore, never, FileSystem.FileSystem | Path.Path> = LastRun.LastRunStore.layer
 ) {
   return yield* Effect.gen(function*() {
     const exit = yield* Effect.exit(Main.run)
@@ -50,12 +51,15 @@ const runCliInProcess = Effect.fnUntraced(function*(
     return { exit, exitCode: exitCodeOf(exit), stdout, stderr } as const
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(
-        Layer.fresh(TestConsole.layer),
-        CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
-        NodeServices.layer,
-        Socket.layerWebSocketConstructorGlobal,
-        Stdio.layerTest({ args: Effect.succeed(args) })
+      Layer.provideMerge(
+        lastRunLayer,
+        Layer.mergeAll(
+          Layer.fresh(TestConsole.layer),
+          CliOutput.layer(CliOutput.defaultFormatter({ colors: false })),
+          NodeServices.layer,
+          Socket.layerWebSocketConstructorGlobal,
+          Stdio.layerTest({ args: Effect.succeed(args) })
+        )
       )
     ),
     Effect.provideService(CliRuntime.CliRuntimeRef, {
@@ -1249,4 +1253,80 @@ describe("kurogo init & kurogo test", () => {
       assert.strictEqual(merged.tests["dup\0case"]?.failureTag, "AssertionFailure")
       assert.strictEqual(merged.tests["dup\0blocked-vs-pass"]?.status, "blocked")
     }))
+
+  it.effect(
+    "LastRunStore service can be mocked with layerMemory for isolated in-process CLI runs",
+    () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const pathSvc = yield* Path.Path
+        const projectDir = yield* makeTempProject("kurogo-lastrun-svc-")
+        const configPath = pathSvc.join(projectDir, "kurogo.config.ts")
+        const cacheDir = pathSvc.join(projectDir, "node_modules/.cache/kurogo")
+
+        yield* fs.makeDirectory(pathSvc.join(projectDir, "test"), { recursive: true })
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "test/sample.spec.ts"),
+          [
+            `import * as Assert from "effect/testing/Assert"`,
+            `import { Spec } from "kurogo/testing"`,
+            `export default Spec.suite("svc", [`,
+            `  Spec.testSync("a", () => Assert.strictEquals(1, 1)),`,
+            `  Spec.testSync("b", () => Assert.strictEquals(2, 2))`,
+            `])`,
+            ""
+          ].join("\n")
+        )
+        yield* fs.writeFileString(
+          pathSvc.join(projectDir, "test/specs.gen.ts"),
+          [
+            `import sample from "./sample.spec.ts"`,
+            `export const specs = [sample]`,
+            ""
+          ].join("\n")
+        )
+        yield* fs.writeFileString(
+          configPath,
+          [
+            `import { Runner } from "kurogo/testing"`,
+            `import { specs } from "./test/specs.gen.ts"`,
+            `export default Runner.defineConfig({ plan: Runner.plan({ specs }) })`,
+            ""
+          ].join("\n")
+        )
+
+        const memoryStore = LastRun.LastRunStore.layerMemory({
+          [configPath]: {
+            version: 1,
+            updatedAt: 1_000,
+            tests: {
+              "svc\0a": {
+                status: "failed",
+                failureTag: "AssertionFailure",
+                assertionCount: 1,
+                durationMs: 4,
+                site: "test/sample.spec.ts:4:3"
+              },
+              "svc\0b": {
+                status: "passed",
+                assertionCount: 1,
+                durationMs: 2,
+                site: "test/sample.spec.ts:5:3"
+              }
+            }
+          }
+        })
+
+        // `--failed` consults the mocked LastRunStore and runs only `svc > a` without writing to disk
+        const res = yield* runCliInProcess(projectDir, ["test", "--failed", "--reporter", "terminal"], {}, memoryStore)
+        assert.strictEqual(res.exitCode, 0, res.stderr)
+        const plain = res.stdout.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g"), "")
+        assert.include(plain, "fixed (1)")
+        assert.include(plain, "svc › a")
+        assert.include(plain, "(was AssertionFailure)")
+        assert.include(plain, "PASS  1 passed")
+        assert.isFalse(yield* fs.exists(cacheDir))
+      }).pipe(Effect.provide(NodeServices.layer)),
+    30_000
+  )
 })
