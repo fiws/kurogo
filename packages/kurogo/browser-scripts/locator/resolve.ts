@@ -15,7 +15,8 @@ import {
   matchesAccessibleName,
   parseAriaTriBool,
   resolveLabelledByText,
-  ROLE_SELECTORS
+  ROLE_SELECTORS,
+  type StyleCache
 } from "./role.ts"
 import { compileMatcher, couldMatchText, cssStr, normalizeText } from "./text.ts"
 
@@ -33,6 +34,7 @@ export const isStrictModeFrameError = (err: unknown): err is StrictModeFrameErro
 
 export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
   const textCache = new WeakMap<Element, string>()
+  const styleCache: StyleCache = new WeakMap<Element, CSSStyleDeclaration | null>()
 
   const getElementText = (el: Element): string => {
     let cached = textCache.get(el)
@@ -63,7 +65,8 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
         const out: Array<Element> = []
         for (let i = 0; i < candidates.length; i++) {
           const el = candidates[i]
-          if (implicitRole(el) !== s.role) continue
+          const resolvedRole = implicitRole(el, styleCache)
+          if (resolvedRole !== s.role) continue
           if (opts.disabled !== undefined && isDisabled(el) !== opts.disabled) continue
           if (
             opts.checked !== undefined &&
@@ -71,8 +74,17 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
           ) {
             continue
           }
-          if (opts.expanded !== undefined && parseAriaTriBool(el.getAttribute("aria-expanded")) !== opts.expanded) {
-            continue
+          if (opts.expanded !== undefined) {
+            let expanded = parseAriaTriBool(el.getAttribute("aria-expanded"))
+            if (expanded === undefined && (el.tagName || "").toLowerCase() === "summary") {
+              const parent = el.parentElement ||
+                (el.parentNode && el.parentNode.nodeType === 1 ? (el.parentNode as Element) : null)
+              if (parent && (parent.tagName || "").toLowerCase() === "details") {
+                expanded = Boolean((parent as HTMLDetailsElement).open) ||
+                  (typeof parent.hasAttribute === "function" && parent.hasAttribute("open"))
+              }
+            }
+            if (expanded !== opts.expanded) continue
           }
           if (opts.pressed !== undefined && parseAriaTriBool(el.getAttribute("aria-pressed")) !== opts.pressed) {
             continue
@@ -89,8 +101,8 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
             const level = ariaLevel ? Number(ariaLevel) : (tagLevel ? Number(tagLevel[1]) : undefined)
             if (level !== opts.level) continue
           }
-          if (nameMatcher && !matchesAccessibleName(el, nameMatcher, hasLabels)) continue
-          if (!opts.includeHidden && (!isVisible(el) || isAriaHiddenOrInert(el))) continue
+          if (!opts.includeHidden && (isAriaHiddenOrInert(el) || !isVisible(el))) continue
+          if (nameMatcher && !matchesAccessibleName(el, nameMatcher, hasLabels, resolvedRole, styleCache)) continue
           out.push(el)
         }
         return out
@@ -174,19 +186,25 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
                 | Document
                 | ShadowRoot
                 | null
-              target = forId
-                ? ((rootNode && typeof (rootNode as Document).getElementById === "function" &&
-                  (rootNode as Document).getElementById(forId)) ||
-                  (doc && typeof doc.getElementById === "function" && doc.getElementById(forId)) ||
-                  null)
-                : el.querySelector("input,textarea,select")
+              if (forId) {
+                if (rootNode && typeof (rootNode as Document).getElementById === "function") {
+                  target = (rootNode as Document).getElementById(forId) || null
+                } else if (doc && typeof doc.getElementById === "function") {
+                  target = doc.getElementById(forId)
+                }
+              } else {
+                target = el.querySelector("input,textarea,select")
+              }
             }
-            const labelText = getAccessibleText(el, target ? { visited: new Set([target]) } : undefined)
-            if (m.test(labelText)) {
-              if (inScope(target)) out.push(target)
-            }
+            if (!inScope(target)) continue
+            const labelText = getAccessibleText(el, {
+              visited: new Set([target]),
+              respectSelfVisibility: true,
+              styleCache
+            })
+            if (labelText && m.test(labelText)) out.push(target)
           } else {
-            const labelledByText = resolveLabelledByText(el, doc)
+            const labelledByText = resolveLabelledByText(el, doc, styleCache)
             if (labelledByText) {
               if (m.test(labelledByText)) out.push(el)
               continue
@@ -201,9 +219,11 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
               if (labels && labels.length > 0) {
                 const labelsArr = Array.from(labels)
                 const visited = new Set<Element>([el])
-                const labelTexts = labelsArr.map((l) => getAccessibleText(l, { visited }).trim())
-                const combined = labelTexts.filter(Boolean).join(" ").trim()
-                if (labelTexts.some((t) => m.test(t)) || m.test(combined)) out.push(el)
+                const labelTexts = labelsArr.map((l) =>
+                  getAccessibleText(l, { visited, respectSelfVisibility: true, styleCache }).trim()
+                ).filter(Boolean)
+                const combined = labelTexts.join(" ").trim()
+                if (labelTexts.some((t) => m.test(t)) || (combined && m.test(combined))) out.push(el)
               }
             }
           }

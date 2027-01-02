@@ -1,4 +1,4 @@
-export const NON_TEXT_TAGS = new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link"])
+const NON_TEXT_TAGS = new Set(["script", "style", "noscript", "template", "head", "title", "meta", "link"])
 
 const NON_FILLABLE_INPUT_TYPES = new Set([
   "file",
@@ -85,7 +85,10 @@ export const isDisabled = (el: Element | null | undefined): boolean => {
 
 export const isAriaHiddenOrInert = (el: Element | null | undefined): boolean => {
   if (!el) return false
-  if (typeof el.getAttribute === "function" && String(el.getAttribute("aria-hidden") || "").toLowerCase() === "true") {
+  if (
+    typeof el.getAttribute === "function" &&
+    String(el.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true"
+  ) {
     return true
   }
   if (typeof el.hasAttribute === "function" && el.hasAttribute("inert")) return true

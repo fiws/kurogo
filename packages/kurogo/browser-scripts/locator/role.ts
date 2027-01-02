@@ -1,4 +1,4 @@
-import { BUTTON_INPUT_TYPES, closestComposed, NON_TEXT_TAGS } from "./dom.ts"
+import { BUTTON_INPUT_TYPES, isAriaHiddenOrInert } from "./dom.ts"
 import { type CompiledMatcher, couldMatchText } from "./text.ts"
 
 const VALID_ROLES = new Set([
@@ -103,6 +103,39 @@ const PROHIBITED_NAME_ROLES = new Set([
   "superscript"
 ])
 
+const NAME_FROM_CONTENT_ROLES = new Set([
+  "button",
+  "cell",
+  "checkbox",
+  "columnheader",
+  "gridcell",
+  "heading",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "radio",
+  "row",
+  "rowheader",
+  "switch",
+  "tab",
+  "tooltip",
+  "treeitem"
+])
+
+const ACCESSIBLE_NON_TEXT_TAGS = new Set([
+  "script",
+  "style",
+  "noscript",
+  "template",
+  "head",
+  "meta",
+  "link",
+  "desc",
+  "defs"
+])
+
 const BLOCK_TAGS = new Set([
   "address",
   "article",
@@ -150,8 +183,14 @@ const BLOCK_TAGS = new Set([
   "ul"
 ])
 
-const SECTIONING_ANCESTOR_SELECTOR =
-  "article,aside,main,nav,section,[role=\"article\"],[role=\"complementary\"],[role=\"main\"],[role=\"navigation\"],[role=\"region\"]"
+const HEADER_FOOTER_SECTIONING_TAGS = new Set(["article", "aside", "main", "nav", "section"])
+const HEADER_FOOTER_SECTIONING_ROLES = new Set(["article", "complementary", "main", "navigation", "region"])
+const ASIDE_SECTIONING_TAGS = new Set(["article", "aside", "nav", "section"])
+const ASIDE_SECTIONING_ROLES = new Set(["article", "complementary", "navigation", "region"])
+const PRESENTATIONAL_ROLES = new Set(["presentation", "none"])
+const LIST_CONTAINER_TAGS = new Set(["ul", "ol", "menu"])
+
+export type StyleCache = WeakMap<Element, CSSStyleDeclaration | null>
 
 export const ROLE_SELECTORS: Record<string, string | undefined> = Object.assign(Object.create(null), {
   article: "article,[role]",
@@ -174,7 +213,7 @@ export const ROLE_SELECTORS: Record<string, string | undefined> = Object.assign(
   emphasis: "em,[role]",
   figure: "figure,[role]",
   form: "form,[role]",
-  generic: "div,span,a,area,b,bdi,bdo,body,data,footer,header,i,pre,q,samp,section,small,u,[role]",
+  generic: "div,span,a,aside,b,bdi,bdo,body,data,footer,header,i,pre,q,samp,section,small,u,[role]",
   "graphics-document": "svg,[role]",
   gridcell: "td,[role]",
   group: "fieldset,optgroup,details,address,hgroup,[role]",
@@ -216,6 +255,14 @@ export const ROLE_SELECTORS: Record<string, string | undefined> = Object.assign(
 const getParentElement = (el: Element): Element | null =>
   el.parentElement || (el.parentNode && el.parentNode.nodeType === 1 ? (el.parentNode as Element) : null)
 
+const getComposedParent = (el: Element): Element | null => {
+  const direct = getParentElement(el)
+  if (direct) return direct
+  const root = el.parentNode || (typeof el.getRootNode === "function" ? el.getRootNode() : null)
+  if (root && "host" in root && (root as ShadowRoot).host) return (root as ShadowRoot).host
+  return null
+}
+
 const getFirstDirectChildByTag = (el: Element, childTag: string): Element | null => {
   const kids = el.children
   if (!kids) return null
@@ -225,10 +272,90 @@ const getFirstDirectChildByTag = (el: Element, childTag: string): Element | null
   return null
 }
 
-const isScopedToSectioning = (el: Element): boolean => {
-  const parent = getParentElement(el)
-  if (!parent) return false
-  return Boolean(closestComposed(parent, SECTIONING_ANCESTOR_SELECTOR))
+const getElementByIdInScope = (el: Element, id: string, doc: Document | null | undefined): Element | null => {
+  const rootNode = (typeof el.getRootNode === "function" ? el.getRootNode() : doc) as Document | ShadowRoot | null
+  if (rootNode && typeof (rootNode as Document).getElementById === "function") {
+    const found = (rootNode as Document).getElementById(id)
+    if (found) return found
+    if (rootNode !== doc) return null
+  }
+  return doc && typeof doc.getElementById === "function" ? doc.getElementById(id) : null
+}
+
+const parseValidExplicitRole = (el: Element): string | null => {
+  const explicit = typeof el.getAttribute === "function" ? el.getAttribute("role") : null
+  if (!explicit) return null
+  const trimmed = explicit.trim()
+  if (!trimmed) return null
+  const tokens = trimmed.split(/\s+/)
+  for (let i = 0; i < tokens.length; i++) {
+    const lower = tokens[i].toLowerCase()
+    if (VALID_ROLES.has(lower)) return lower
+  }
+  return null
+}
+
+const getFirstExplicitRoleToken = (el: Element): string | null => {
+  const explicit = typeof el.getAttribute === "function" ? el.getAttribute("role") : null
+  if (!explicit) return null
+  const trimmed = explicit.trim()
+  if (!trimmed) return null
+  return trimmed.split(/\s+/)[0].toLowerCase()
+}
+
+const isScopedTo = (el: Element, tags: ReadonlySet<string>, roles: ReadonlySet<string>): boolean => {
+  let cur = getComposedParent(el)
+  while (cur) {
+    const explicit = parseValidExplicitRole(cur)
+    if (explicit) {
+      if (roles.has(explicit)) return true
+    } else if (tags.has((cur.tagName || "").toLowerCase())) {
+      return true
+    }
+    cur = getComposedParent(cur)
+  }
+  return false
+}
+
+const findTableContainer = (el: Element): Element | null => {
+  let cur = getParentElement(el)
+  while (cur) {
+    const tag = (cur.tagName || "").toLowerCase()
+    const explicit = parseValidExplicitRole(cur)
+    if (tag === "table" || explicit === "table" || explicit === "grid" || explicit === "treegrid") {
+      return cur
+    }
+    cur = getParentElement(cur)
+  }
+  if (typeof el.closest === "function") {
+    return el.closest("table,[role=\"table\" i],[role=\"grid\" i],[role=\"treegrid\" i]")
+  }
+  return null
+}
+
+const getTableContainerRole = (el: Element): string => {
+  const container = findTableContainer(el)
+  if (!container) return "table"
+  const explicit = parseValidExplicitRole(container)
+  if (explicit) return explicit
+  return (container.tagName || "").toLowerCase() === "table" ? "table" : ""
+}
+
+const isInPresentationalTable = (el: Element): boolean => PRESENTATIONAL_ROLES.has(getTableContainerRole(el))
+
+const isInNonListContainer = (el: Element): boolean => {
+  let cur = getParentElement(el)
+  while (cur) {
+    const tag = (cur.tagName || "").toLowerCase()
+    if (LIST_CONTAINER_TAGS.has(tag)) {
+      const explicit = parseValidExplicitRole(cur)
+      return Boolean(explicit && explicit !== "list")
+    }
+    const explicit = parseValidExplicitRole(cur)
+    if (explicit === "list") return false
+    cur = getParentElement(cur)
+  }
+  return false
 }
 
 const isDetailsSummary = (el: Element): boolean => {
@@ -243,48 +370,35 @@ const isDetailsSummary = (el: Element): boolean => {
 }
 
 const hasDatalist = (el: Element): boolean => {
-  if ((el as HTMLInputElement).list) return true
+  const htmlInput = el as HTMLInputElement
+  if (htmlInput.list !== undefined) return Boolean(htmlInput.list)
   const listId = typeof el.getAttribute === "function" ? el.getAttribute("list") : null
   if (!listId) return false
-  const doc = el.ownerDocument
-  const rootNode = (typeof el.getRootNode === "function" ? el.getRootNode() : doc) as Document | ShadowRoot | null
-  const ref = (rootNode && typeof (rootNode as Document).getElementById === "function" &&
-    (rootNode as Document).getElementById(listId)) ||
-    (doc && typeof doc.getElementById === "function" && doc.getElementById(listId))
+  const ref = getElementByIdInScope(el, listId, el.ownerDocument)
   return Boolean(ref && (ref.tagName || "").toLowerCase() === "datalist")
 }
 
-const hasAuthorAccessibleName = (el: Element): boolean => {
+const hasAuthorAccessibleName = (el: Element, styleCache?: StyleCache): boolean => {
   const ariaLabel = typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : null
   if (ariaLabel && ariaLabel.trim()) return true
   const title = typeof el.getAttribute === "function" ? el.getAttribute("title") : null
   if (title && title.trim()) return true
-  return Boolean(resolveLabelledByText(el, el.ownerDocument))
+  return Boolean(resolveLabelledByText(el, el.ownerDocument, styleCache))
 }
 
-export const implicitRole = (el: Element): string => {
-  const explicit = typeof el.getAttribute === "function" && el.getAttribute("role")
-  if (explicit) {
-    const trimmed = explicit.trim()
-    if (trimmed) {
-      const tokens = trimmed.split(/\s+/)
-      if (tokens.length === 1) return tokens[0].toLowerCase()
-      for (let i = 0; i < tokens.length; i++) {
-        const lower = tokens[i].toLowerCase()
-        if (VALID_ROLES.has(lower)) return lower
-      }
-      return tokens[0].toLowerCase()
-    }
-  }
+const nativeImplicitRole = (el: Element, styleCache?: StyleCache): string => {
   const tag = (el.tagName || "").toLowerCase()
   switch (tag) {
     case "a":
-    case "area":
       return el.hasAttribute("href") ? "link" : "generic"
+    case "area":
+      return el.hasAttribute("href") ? "link" : ""
     case "article":
       return "article"
     case "aside":
-      return "complementary"
+      return isScopedTo(el, ASIDE_SECTIONING_TAGS, ASIDE_SECTIONING_ROLES) && !hasAuthorAccessibleName(el, styleCache)
+        ? "generic"
+        : "complementary"
     case "address":
     case "details":
     case "fieldset":
@@ -310,7 +424,7 @@ export const implicitRole = (el: Element): string => {
     case "button":
       return "button"
     case "caption":
-      return "caption"
+      return isInPresentationalTable(el) ? "" : "caption"
     case "code":
       return "code"
     case "datalist":
@@ -330,9 +444,9 @@ export const implicitRole = (el: Element): string => {
     case "figure":
       return "figure"
     case "footer":
-      return isScopedToSectioning(el) ? "generic" : "contentinfo"
+      return isScopedTo(el, HEADER_FOOTER_SECTIONING_TAGS, HEADER_FOOTER_SECTIONING_ROLES) ? "generic" : "contentinfo"
     case "form":
-      return hasAuthorAccessibleName(el) ? "form" : ""
+      return hasAuthorAccessibleName(el, styleCache) ? "form" : ""
     case "h1":
     case "h2":
     case "h3":
@@ -341,7 +455,7 @@ export const implicitRole = (el: Element): string => {
     case "h6":
       return "heading"
     case "header":
-      return isScopedToSectioning(el) ? "generic" : "banner"
+      return isScopedTo(el, HEADER_FOOTER_SECTIONING_TAGS, HEADER_FOOTER_SECTIONING_ROLES) ? "generic" : "banner"
     case "hr":
       return "separator"
     case "html":
@@ -384,7 +498,7 @@ export const implicitRole = (el: Element): string => {
     case "ins":
       return "insertion"
     case "li":
-      return "listitem"
+      return isInNonListContainer(el) ? "" : "listitem"
     case "main":
       return "main"
     case "math":
@@ -408,7 +522,7 @@ export const implicitRole = (el: Element): string => {
     case "search":
       return "search"
     case "section":
-      return hasAuthorAccessibleName(el) ? "region" : "generic"
+      return hasAuthorAccessibleName(el, styleCache) ? "region" : "generic"
     case "select": {
       const sel = el as HTMLSelectElement
       const isMultiple = Boolean(sel.multiple) || (typeof el.hasAttribute === "function" && el.hasAttribute("multiple"))
@@ -432,19 +546,16 @@ export const implicitRole = (el: Element): string => {
     case "tbody":
     case "tfoot":
     case "thead":
-      return "rowgroup"
+      return isInPresentationalTable(el) ? "" : "rowgroup"
     case "td": {
-      const container = typeof el.closest === "function"
-        ? el.closest("table,[role=\"table\"],[role=\"grid\"],[role=\"treegrid\"]")
-        : null
-      const cRole = container && typeof container.getAttribute === "function"
-        ? (container.getAttribute("role") || "").toLowerCase()
-        : ""
+      const cRole = getTableContainerRole(el)
+      if (PRESENTATIONAL_ROLES.has(cRole)) return ""
       return cRole === "grid" || cRole === "treegrid" ? "gridcell" : "cell"
     }
     case "textarea":
       return "textbox"
     case "th": {
+      if (isInPresentationalTable(el)) return ""
       const scope = (typeof el.getAttribute === "function" ? el.getAttribute("scope") || "" : "").trim().toLowerCase()
       if (scope === "row" || scope === "rowgroup") return "rowheader"
       if (scope === "col" || scope === "colgroup") return "columnheader"
@@ -457,9 +568,22 @@ export const implicitRole = (el: Element): string => {
         if (rowParent && (rowParent.tagName || "").toLowerCase() === "thead") return "columnheader"
         const cells = row.children
         if (cells) {
+          let thCount = 0
+          let hasTdBefore = false
+          let hasTdAfter = false
+          let seenSelf = false
           for (let i = 0; i < cells.length; i++) {
-            if ((cells[i].tagName || "").toLowerCase() === "td") return "rowheader"
+            const cell = cells[i]
+            const cTag = (cell.tagName || "").toLowerCase()
+            if (cell === el) seenSelf = true
+            if (cTag === "th") thCount++
+            else if (cTag === "td") {
+              if (seenSelf) hasTdAfter = true
+              else hasTdBefore = true
+            }
           }
+          if (hasTdAfter) return "rowheader"
+          if (hasTdBefore && thCount <= 1) return "rowheader"
         }
       }
       return "columnheader"
@@ -467,10 +591,20 @@ export const implicitRole = (el: Element): string => {
     case "time":
       return "time"
     case "tr":
-      return "row"
+      return isInPresentationalTable(el) ? "" : "row"
     default:
       return ""
   }
+}
+
+export const implicitRole = (el: Element, styleCache?: StyleCache): string => {
+  const validExplicit = parseValidExplicitRole(el)
+  if (validExplicit) return validExplicit
+  const native = nativeImplicitRole(el, styleCache)
+  if (native && native !== "generic") return native
+  const fallbackToken = getFirstExplicitRoleToken(el)
+  if (fallbackToken) return fallbackToken
+  return native
 }
 
 const isAriaHiddenSelf = (el: Element): boolean =>
@@ -478,14 +612,19 @@ const isAriaHiddenSelf = (el: Element): boolean =>
     String(el.getAttribute("aria-hidden") || "").trim().toLowerCase() === "true") ||
   (typeof el.hasAttribute === "function" && el.hasAttribute("inert"))
 
-const getStyle = (el: Element): CSSStyleDeclaration | null => {
+const getStyle = (el: Element, styleCache?: StyleCache): CSSStyleDeclaration | null => {
+  if (styleCache) {
+    const cached = styleCache.get(el)
+    if (cached !== undefined) return cached
+  }
   const win = el.ownerDocument && el.ownerDocument.defaultView
-  if (!win || typeof win.getComputedStyle !== "function") return null
-  return win.getComputedStyle(el) || null
+  const style = win && typeof win.getComputedStyle === "function" ? (win.getComputedStyle(el) || null) : null
+  if (styleCache) styleCache.set(el, style)
+  return style
 }
 
 const isDisplayNone = (el: Element, style: CSSStyleDeclaration | null): boolean => {
-  if (style) return style.display === "none"
+  if (style && style.display) return style.display === "none"
   return typeof el.hasAttribute === "function" && el.hasAttribute("hidden")
 }
 
@@ -494,7 +633,7 @@ const isVisibilityHidden = (style: CSSStyleDeclaration | null): boolean =>
 
 const isInlineDisplay = (el: Element, style: CSSStyleDeclaration | null): boolean => {
   const tag = (el.tagName || "").toLowerCase()
-  if (tag === "br") return false
+  if (tag === "br" || tag === "svg") return false
   if (style && style.display) {
     const d = style.display
     return d === "inline" || d === "contents" || d === "ruby" || d.startsWith("inline-")
@@ -502,22 +641,114 @@ const isInlineDisplay = (el: Element, style: CSSStyleDeclaration | null): boolea
   return !BLOCK_TAGS.has(tag)
 }
 
+const isSvgElement = (el: Element): boolean => {
+  if (el.namespaceURI === "http://www.w3.org/2000/svg") return true
+  const parent = getParentElement(el)
+  return Boolean(parent && (parent.tagName || "").toLowerCase() === "svg")
+}
+
+const getEmbeddedElementText = (el: Element): { readonly handled: boolean; readonly text: string } => {
+  const tag = (el.tagName || "").toLowerCase()
+  const inputType = tag === "input"
+    ? ((typeof el.getAttribute === "function" && el.getAttribute("type")) || "text").toLowerCase()
+    : ""
+  if (tag === "img" || tag === "area" || (tag === "input" && inputType === "image")) {
+    const alt = typeof el.getAttribute === "function" ? el.getAttribute("alt") : null
+    if (alt && alt.trim()) return { handled: true, text: alt }
+    if (alt === null) {
+      const title = typeof el.getAttribute === "function" ? el.getAttribute("title") : null
+      if (title && title.trim()) return { handled: true, text: title }
+      if (tag === "input" && inputType === "image") return { handled: true, text: "Submit" }
+    }
+    return { handled: true, text: "" }
+  }
+  if (tag === "input") {
+    if (BUTTON_INPUT_TYPES.has(inputType)) {
+      const text = (el as HTMLInputElement).value ||
+        (inputType === "submit" ? "Submit" : inputType === "reset" ? "Reset" : "")
+      return { handled: true, text }
+    }
+    if (
+      inputType !== "hidden" &&
+      inputType !== "checkbox" &&
+      inputType !== "radio" &&
+      inputType !== "password" &&
+      inputType !== "file" &&
+      inputType !== "color"
+    ) {
+      return { handled: true, text: (el as HTMLInputElement).value || "" }
+    }
+    return { handled: true, text: "" }
+  }
+  if (tag === "textarea") {
+    return { handled: true, text: (el as HTMLTextAreaElement).value || "" }
+  }
+  if (tag === "select") {
+    const sel = el as HTMLSelectElement
+    const optsList = sel.selectedOptions
+    if (optsList && optsList.length > 0) {
+      return {
+        handled: true,
+        text: Array.from(optsList).map((o) => (o as HTMLOptionElement).label || o.textContent || "").join(" ")
+      }
+    }
+    if (sel.options && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex]) {
+      const selectedOpt = sel.options[sel.selectedIndex] as HTMLOptionElement
+      return { handled: true, text: selectedOpt.label || selectedOpt.textContent || "" }
+    }
+    return { handled: true, text: "" }
+  }
+  return { handled: false, text: "" }
+}
+
+const getDirectSvgTitleText = (
+  el: Element,
+  visited: Set<Element>,
+  inLabelledBy: boolean,
+  styleCache?: StyleCache
+): string => {
+  const titleEl = getFirstDirectChildByTag(el, "title")
+  if (!titleEl || isAriaHiddenSelf(titleEl)) return ""
+  return getAccessibleText(titleEl, { visited, inLabelledBy, styleCache }).trim()
+}
+
 export interface AccessibleTextOptions {
-  readonly visited?: Set<Element>
-  readonly inLabelledBy?: boolean
+  readonly visited?: Set<Element> | undefined
+  readonly inLabelledBy?: boolean | undefined
+  readonly respectSelfVisibility?: boolean | undefined
+  readonly styleCache?: StyleCache | undefined
 }
 
 export const getAccessibleText = (el: Element, opts?: AccessibleTextOptions): string => {
-  const rootNodes = el.shadowRoot ? el.shadowRoot.childNodes : el.childNodes
+  const styleCache = opts?.styleCache
+  const rootStyle = getStyle(el, styleCache)
+  if (opts?.respectSelfVisibility) {
+    if (isAriaHiddenOrInert(el) || isDisplayNone(el, rootStyle)) return ""
+  }
+  const rootTag = (el.tagName || "").toLowerCase()
+  const rootNodes = rootTag === "slot"
+    ? (() => {
+      const slotEl = el as HTMLSlotElement
+      const assigned = typeof slotEl.assignedNodes === "function" ? slotEl.assignedNodes({ flatten: true }) : []
+      return assigned.length > 0 ? assigned : el.childNodes
+    })()
+    : (el.shadowRoot ? el.shadowRoot.childNodes : el.childNodes)
   if (!rootNodes || typeof rootNodes.length !== "number") {
+    if (opts?.respectSelfVisibility && isVisibilityHidden(rootStyle)) return ""
     const htmlEl = el as HTMLElement
     return htmlEl.innerText !== undefined ? htmlEl.innerText : (el.textContent || "")
   }
+
   const visited = opts?.visited ?? new Set<Element>()
   const inLabelledBy = Boolean(opts?.inLabelledBy)
-  const ignoreVisibilityHidden = isVisibilityHidden(getStyle(el))
+  const rootVisHidden = isVisibilityHidden(rootStyle)
+  const initialIgnoreVisHidden = !opts?.respectSelfVisibility && rootVisHidden
 
-  const walkNodeList = (nodes: ArrayLike<Node>, skipOwnTextNodes: boolean): string => {
+  const walkNodeList = (
+    nodes: ArrayLike<Node>,
+    skipOwnTextNodes: boolean,
+    ignoreVisHidden: boolean
+  ): string => {
     let out = ""
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i]
@@ -529,85 +760,70 @@ export const getAccessibleText = (el: Element, opts?: AccessibleTextOptions): st
       if (node.nodeType !== 1) continue
       const child = node as Element
       const cTag = (child.tagName || "").toLowerCase()
-      if (NON_TEXT_TAGS.has(cTag)) continue
-      if (cTag === "br") {
-        out += " "
-        continue
-      }
+      if (ACCESSIBLE_NON_TEXT_TAGS.has(cTag)) continue
+      if (cTag === "title" && !isSvgElement(child)) continue
       if (isAriaHiddenSelf(child)) continue
       if (visited.has(child)) continue
-      const cStyle = getStyle(child)
+      const cStyle = getStyle(child, styleCache)
       if (isDisplayNone(child, cStyle)) continue
+
+      const cRawVisHidden = isVisibilityHidden(cStyle)
+      const nextIgnoreVisHidden = ignoreVisHidden && cRawVisHidden
+      const childVisHidden = !nextIgnoreVisHidden && cRawVisHidden
+
+      if (cTag === "br") {
+        if (!skipOwnTextNodes && !childVisHidden) out += " "
+        continue
+      }
 
       if (cTag === "slot") {
         const slotEl = child as HTMLSlotElement
         const assigned = typeof slotEl.assignedNodes === "function" ? slotEl.assignedNodes({ flatten: true }) : []
         const slotNodes = assigned.length > 0 ? assigned : child.childNodes
         if (slotNodes && slotNodes.length > 0) {
-          const slotText = walkNodeList(slotNodes, skipOwnTextNodes)
+          const slotText = walkNodeList(slotNodes, childVisHidden || skipOwnTextNodes, nextIgnoreVisHidden)
           if (slotText) out += slotText
         }
         continue
       }
 
-      const childVisHidden = !ignoreVisibilityHidden && isVisibilityHidden(cStyle)
       let childText = ""
       let spaceSeparate = !isInlineDisplay(child, cStyle)
 
       if (!childVisHidden) {
-        if (!inLabelledBy) {
-          const lb = resolveLabelledByTextInternal(child, child.ownerDocument, visited)
-          if (lb) childText = lb
+        let childRole: string | undefined
+        const getChildRole = (): string => {
+          if (childRole === undefined) childRole = implicitRole(child, styleCache)
+          return childRole
+        }
+        if (!inLabelledBy && typeof child.getAttribute === "function" && child.getAttribute("aria-labelledby")) {
+          if (!PROHIBITED_NAME_ROLES.has(getChildRole())) {
+            const lb = resolveLabelledByTextInternal(child, child.ownerDocument, visited, styleCache)
+            if (lb) {
+              childText = lb
+              spaceSeparate = true
+            }
+          }
         }
         if (!childText) {
           const al = typeof child.getAttribute === "function" ? child.getAttribute("aria-label") : null
-          if (al && al.trim()) {
-            const cRole = implicitRole(child)
-            if (!PROHIBITED_NAME_ROLES.has(cRole)) {
-              childText = al
-            }
+          if (al && al.trim() && !PROHIBITED_NAME_ROLES.has(getChildRole())) {
+            childText = al
+            spaceSeparate = true
           }
         }
         if (!childText) {
-          const cInputType = cTag === "input"
-            ? ((typeof child.getAttribute === "function" && child.getAttribute("type")) || "text").toLowerCase()
-            : ""
-          if (cTag === "img" || cTag === "area" || (cTag === "input" && cInputType === "image")) {
-            const alt = typeof child.getAttribute === "function" ? child.getAttribute("alt") : null
-            if (alt && alt.trim()) {
-              childText = alt
-            } else if (alt === null) {
-              const cTitle = typeof child.getAttribute === "function" ? child.getAttribute("title") : null
-              if (cTitle && cTitle.trim()) childText = cTitle
-            }
-            if (childText) out += ` ${childText} `
+          const embedded = getEmbeddedElementText(child)
+          if (embedded.handled) {
+            if (embedded.text) out += ` ${embedded.text} `
             continue
           }
-          if (cTag === "input") {
-            if (BUTTON_INPUT_TYPES.has(cInputType)) {
-              childText = (child as HTMLInputElement).value ||
-                (cInputType === "submit" ? "Submit" : cInputType === "reset" ? "Reset" : "")
-            } else if (cInputType !== "hidden" && cInputType !== "checkbox" && cInputType !== "radio") {
-              childText = (child as HTMLInputElement).value || ""
-            }
-            if (childText) out += ` ${childText} `
-            continue
-          }
-          if (cTag === "textarea") {
-            childText = (child as HTMLTextAreaElement).value || ""
-            if (childText) out += ` ${childText} `
-            continue
-          }
-          if (cTag === "select") {
-            const sel = child as HTMLSelectElement
-            const optsList = sel.selectedOptions
-            if (optsList && optsList.length > 0) {
-              childText = Array.from(optsList).map((o) => o.textContent || "").join(" ")
-            } else if (sel.options && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex]) {
-              childText = sel.options[sel.selectedIndex].textContent || ""
-            }
-            if (childText) out += ` ${childText} `
-            continue
+        }
+        if (!childText && cTag === "svg") {
+          const svgTitle = getDirectSvgTitleText(child, visited, inLabelledBy, styleCache)
+          if (svgTitle) {
+            childText = svgTitle
+            spaceSeparate = true
           }
         }
       }
@@ -616,7 +832,7 @@ export const getAccessibleText = (el: Element, opts?: AccessibleTextOptions): st
         visited.add(child)
         const childNodes = child.shadowRoot ? child.shadowRoot.childNodes : child.childNodes
         if (childNodes && typeof childNodes.length === "number") {
-          childText = walkNodeList(childNodes, childVisHidden)
+          childText = walkNodeList(childNodes, childVisHidden, nextIgnoreVisHidden)
         } else if (!childVisHidden) {
           const htmlChild = child as HTMLElement
           childText = htmlChild.innerText !== undefined ? htmlChild.innerText : (child.textContent || "")
@@ -633,37 +849,64 @@ export const getAccessibleText = (el: Element, opts?: AccessibleTextOptions): st
 
   const alreadyVisited = visited.has(el)
   if (!alreadyVisited) visited.add(el)
-  const result = walkNodeList(rootNodes, false)
-  if (!alreadyVisited) visited.delete(el)
-  return result
+  try {
+    return walkNodeList(rootNodes, Boolean(opts?.respectSelfVisibility) && rootVisHidden, initialIgnoreVisHidden)
+  } finally {
+    if (!alreadyVisited) visited.delete(el)
+  }
+}
+
+const getLabelledByTargetText = (
+  ref: Element,
+  visited: Set<Element>,
+  styleCache?: StyleCache
+): string => {
+  const refAriaLabel = typeof ref.getAttribute === "function" ? ref.getAttribute("aria-label") : null
+  if (refAriaLabel && refAriaLabel.trim()) {
+    const refRole = implicitRole(ref, styleCache)
+    if (!PROHIBITED_NAME_ROLES.has(refRole)) return refAriaLabel.trim()
+  }
+  const embedded = getEmbeddedElementText(ref)
+  if (embedded.handled) return embedded.text.trim()
+  const refTag = (ref.tagName || "").toLowerCase()
+  if (refTag === "svg") {
+    const svgTitle = getDirectSvgTitleText(ref, visited, true, styleCache)
+    if (svgTitle) return svgTitle
+  }
+  const text = getAccessibleText(ref, { visited, inLabelledBy: true, styleCache }).trim()
+  if (text) return text
+  const title = typeof ref.getAttribute === "function" ? ref.getAttribute("title") : null
+  return title ? title.trim() : ""
 }
 
 const resolveLabelledByTextInternal = (
   el: Element,
   doc: Document | null | undefined,
-  visited: Set<Element>
+  visited: Set<Element>,
+  styleCache?: StyleCache
 ): string => {
   const labelledBy = typeof el.getAttribute === "function" ? el.getAttribute("aria-labelledby") : null
   if (!labelledBy) return ""
-  const rootNode = (typeof el.getRootNode === "function" ? el.getRootNode() : doc) as Document | ShadowRoot | null
-  const parts = labelledBy.trim().split(/\s+/).map((id) => {
-    const ref = (rootNode && typeof (rootNode as Document).getElementById === "function" &&
-      (rootNode as Document).getElementById(id)) ||
-      (doc && typeof doc.getElementById === "function" && doc.getElementById(id))
-    if (!ref) return ""
-    if (ref !== el && visited.has(ref)) return ""
-    const refAriaLabel = typeof ref.getAttribute === "function" ? ref.getAttribute("aria-label") : null
-    if (refAriaLabel && refAriaLabel.trim()) {
-      const refRole = implicitRole(ref)
-      if (!PROHIBITED_NAME_ROLES.has(refRole)) return refAriaLabel.trim()
-    }
-    return getAccessibleText(ref, { visited, inLabelledBy: true }).trim()
-  }).filter(Boolean)
-  return parts.join(" ").trim()
+  const hadEl = visited.has(el)
+  if (!hadEl) visited.add(el)
+  try {
+    const parts = labelledBy.trim().split(/\s+/).map((id) => {
+      const ref = getElementByIdInScope(el, id, doc)
+      if (!ref) return ""
+      if (ref !== el && visited.has(ref)) return ""
+      return getLabelledByTargetText(ref, visited, styleCache)
+    }).filter(Boolean)
+    return parts.join(" ").trim()
+  } finally {
+    if (!hadEl) visited.delete(el)
+  }
 }
 
-export const resolveLabelledByText = (el: Element, doc: Document | null | undefined): string =>
-  resolveLabelledByTextInternal(el, doc, new Set<Element>())
+export const resolveLabelledByText = (
+  el: Element,
+  doc: Document | null | undefined,
+  styleCache?: StyleCache
+): string => resolveLabelledByTextInternal(el, doc, new Set<Element>(), styleCache)
 
 export const parseAriaTriBool = (raw: string | null | undefined): boolean | undefined => {
   if (raw === null || raw === undefined) return undefined
@@ -676,10 +919,14 @@ export const parseAriaTriBool = (raw: string | null | undefined): boolean | unde
 export const matchesAccessibleName = (
   el: Element,
   nameMatcher: CompiledMatcher,
-  hasLabels: boolean
+  hasLabels: boolean,
+  resolvedRole?: string,
+  styleCache?: StyleCache
 ): boolean => {
+  const role = resolvedRole ?? implicitRole(el, styleCache)
+  if (PROHIBITED_NAME_ROLES.has(role)) return nameMatcher.test("")
   const doc = el.ownerDocument
-  const labelledByText = resolveLabelledByText(el, doc)
+  const labelledByText = resolveLabelledByText(el, doc, styleCache)
   if (labelledByText) return nameMatcher.test(labelledByText)
   const ariaLabel = typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : null
   if (ariaLabel && ariaLabel.trim()) return nameMatcher.test(ariaLabel)
@@ -688,7 +935,7 @@ export const matchesAccessibleName = (
     if (labels && labels.length > 0) {
       const visited = new Set<Element>([el])
       const labelText = Array.from(labels)
-        .map((l) => getAccessibleText(l, { visited }).trim())
+        .map((l) => getAccessibleText(l, { visited, respectSelfVisibility: true, styleCache }).trim())
         .filter(Boolean)
         .join(" ")
         .trim()
@@ -711,30 +958,35 @@ export const matchesAccessibleName = (
   if (tag === "fieldset") {
     const legend = getFirstDirectChildByTag(el, "legend")
     if (legend) {
-      const legendText = getAccessibleText(legend)
+      const legendText = getAccessibleText(legend, { respectSelfVisibility: true, styleCache })
       if (legendText && legendText.trim()) return nameMatcher.test(legendText)
     }
   }
   if (tag === "table") {
     const caption = (el as HTMLTableElement).caption || getFirstDirectChildByTag(el, "caption")
     if (caption) {
-      const captionText = getAccessibleText(caption)
+      const captionText = getAccessibleText(caption, { respectSelfVisibility: true, styleCache })
       if (captionText && captionText.trim()) return nameMatcher.test(captionText)
     }
   }
   if (tag === "figure") {
     const figcaption = getFirstDirectChildByTag(el, "figcaption")
     if (figcaption) {
-      const captionText = getAccessibleText(figcaption)
+      const captionText = getAccessibleText(figcaption, { respectSelfVisibility: true, styleCache })
       if (captionText && captionText.trim()) return nameMatcher.test(captionText)
     }
   }
+  if (tag === "svg") {
+    const svgTitle = getDirectSvgTitleText(el, new Set<Element>([el]), false, styleCache)
+    if (svgTitle) return nameMatcher.test(svgTitle)
+  }
   const title = typeof el.getAttribute === "function" ? el.getAttribute("title") : null
   const hasTitle = Boolean(title && title.trim())
-  if (tag !== "input" && tag !== "textarea" && tag !== "select") {
+  const allowsNameFromContent = NAME_FROM_CONTENT_ROLES.has(role) || (role !== "" && !VALID_ROLES.has(role))
+  if (allowsNameFromContent && tag !== "input" && tag !== "textarea" && tag !== "select") {
     const isLeaf = el.firstElementChild === null && !el.shadowRoot
     if (isLeaf && !hasTitle && !couldMatchText(el, nameMatcher)) return false
-    const text = getAccessibleText(el)
+    const text = getAccessibleText(el, { styleCache })
     if (text && text.trim()) return nameMatcher.test(text)
   }
   if (tag === "input" || tag === "textarea") {
@@ -742,5 +994,6 @@ export const matchesAccessibleName = (
     if (placeholder && placeholder.trim()) return nameMatcher.test(placeholder)
   }
   if (hasTitle) return nameMatcher.test(title)
+  if (tag === "input" && inputType === "image") return nameMatcher.test("Submit")
   return nameMatcher.test("")
 }
