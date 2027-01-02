@@ -832,7 +832,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
 
           const expectedLabel = "Page.goto \"http://127.0.0.1:3000/hang\""
           Assert.strictEquals(res.failure.activeStep, expectedLabel)
-          Assert.includes(res.failure.message, expectedLabel)
+          Assert.includes(res.failure.message, `during \`${expectedLabel}\``)
 
           Assert.strictEquals(res.steps.length, 2)
           Assert.strictEquals(res.steps[0]?.kind, "play")
@@ -861,7 +861,7 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       ).pipe(Effect.provide(NodeServices.layer))
 
       // 2. Nested inside Spec.step, concurrent in-flight Play steps, scoped inPopup entry hang,
-      //    uninterruptible play.run hang, and >24 step tail preservation in TerminalReporter
+      //    uninterruptible play.run hang, and >24 step tail preservation with open ancestor in TerminalReporter
       const releaseUninterruptible = yield* Deferred.make<void>()
       const multiScenarioSpec = Spec.suite("in-flight play timeout scenarios", [
         Spec.test("nested play.goto inside Spec.step", () =>
@@ -891,14 +891,17 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
             const play = yield* Play.Play
             yield* play.run(Effect.uninterruptible(Deferred.await(releaseUninterruptible)), "uninterruptible play work")
           })).pipe(Spec.teardownTimeout("60 millis")),
-        Spec.test("preserves trailing timed-out Play step past 24 earlier steps", () =>
-          Effect.gen(function*() {
-            const play = yield* Play.Play
-            for (let i = 1; i <= 26; i++) {
-              yield* play.run(Effect.void, `completed step ${i}`)
-            }
-            yield* play.goto("http://127.0.0.1:3000/hang/tail", { waitUntil: "networkidle" })
-          }))
+        Spec.test("preserves open parent Spec.step and trailing timed-out Play step past 24 earlier steps", () =>
+          Spec.step(
+            "long checkout flow",
+            Effect.gen(function*() {
+              const play = yield* Play.Play
+              for (let i = 1; i <= 26; i++) {
+                yield* play.run(Effect.void, `completed step ${i}`)
+              }
+              yield* play.goto("http://127.0.0.1:3000/hang/tail", { waitUntil: "networkidle" })
+            })
+          ))
       ]).pipe(
         Spec.sequential,
         Spec.provide(PlayFixture.open()),
@@ -974,9 +977,10 @@ export const workbenchPilotSpec = Spec.suite("Play & Workbench pilot on kurogo/t
       Assert.defined(flushedStep)
       Assert.greaterThan(flushedStep.durationMs, 20)
 
-      // 2e. Tail preservation in TerminalReporter past 24 steps
-      Assert.includes(multiErrText, "⋯ 3 earlier steps")
-      Assert.includes(multiErrText, "⊘ Page.goto \"http://127.0.0.1:3000/hang/tail\"")
+      // 2e. Ancestor + tail preservation in TerminalReporter past 24 steps
+      Assert.includes(multiErrText, "⊘ long checkout flow")
+      Assert.includes(multiErrText, "  ⋯ 4 earlier steps")
+      Assert.includes(multiErrText, "  ⊘ Page.goto \"http://127.0.0.1:3000/hang/tail\"")
     }))
 ])
 

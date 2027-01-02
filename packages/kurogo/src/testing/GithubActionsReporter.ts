@@ -334,7 +334,7 @@ const summarizeFailureMessage = (failure: Reporter.TestFailure | undefined): str
       return `Step #${failure.stepIndex} (${failure.stepLabel}): ${firstSummaryLine(failure.message, 240)}`
     case "TimeoutFailure":
       return failure.activeStep !== undefined
-        ? `Timed out after ${formatDurationShort(failure.budgetMs)} during "${failure.activeStep}"`
+        ? `Timed out after ${formatDurationShort(failure.budgetMs)} during \`${failure.activeStep}\``
         : firstSummaryLine(failure.message, 300)
     case "BlockedByFixture":
       return `Blocked by fixture "${failure.fixtureId}": ${firstSummaryLine(failure.message, 240)}`

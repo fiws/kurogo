@@ -669,11 +669,16 @@ interface TraceLine {
   readonly took?: number | undefined
 }
 
+interface FlatTraceLine {
+  readonly depth: number
+  readonly line: Omit<TraceLine, "id">
+}
+
 const collectAllStepTraceLines = (
   steps: ReadonlyArray<Reporter.StepNode>,
   depth: number,
   cwd: string | undefined,
-  out: Array<TraceLine>
+  out: Array<FlatTraceLine>
 ): void => {
   for (const step of steps) {
     const prefix = depth > 0 ? `${"› ".repeat(Math.min(depth, 3))}` : ""
@@ -682,17 +687,36 @@ const collectAllStepTraceLines = (
       ? makeLocationSpan(step.callSite, cwd)
       : undefined
     out.push({
-      id: `s${out.length}`,
-      ...(step.kind === "play" ? { icon: "globe" } : {}),
-      title: `${prefix}${step.label}`,
-      ...(locSpan !== undefined && locSpan.t.length > 0 ? { target: [locSpan] } : {}),
-      status,
-      took: Math.max(0, Math.round(step.durationMs))
+      depth,
+      line: {
+        ...(step.kind === "play" ? { icon: "globe" } : {}),
+        title: `${prefix}${step.label}`,
+        ...(locSpan !== undefined && locSpan.t.length > 0 ? { target: [locSpan] } : {}),
+        status,
+        took: Math.max(0, Math.round(step.durationMs))
+      }
     })
     if (step.children.length > 0) {
       collectAllStepTraceLines(step.children, depth + 1, cwd, out)
     }
   }
+}
+
+const findOpenTraceAncestors = (
+  flat: ReadonlyArray<FlatTraceLine>,
+  index: number
+): Array<FlatTraceLine> => {
+  const ancestors: Array<FlatTraceLine> = []
+  let neededDepth = flat[index]!.depth - 1
+  for (let i = index - 1; i >= 0 && neededDepth >= 0; i--) {
+    const item = flat[i]!
+    if (item.depth === neededDepth) {
+      ancestors.push(item)
+      neededDepth -= 1
+    }
+  }
+  ancestors.reverse()
+  return ancestors
 }
 
 const collectStepTraceLines = (
@@ -701,11 +725,20 @@ const collectStepTraceLines = (
   cwd: string | undefined,
   out: Array<TraceLine>
 ): void => {
-  const all: Array<TraceLine> = []
+  const all: Array<FlatTraceLine> = []
   collectAllStepTraceLines(steps, depth, cwd, all)
-  const visible = all.length > MAX_STEP_LINES ? all.slice(-MAX_STEP_LINES) : all
-  for (const line of visible) {
-    out.push(line)
+  let visible: ReadonlyArray<FlatTraceLine> = all
+  if (all.length > MAX_STEP_LINES) {
+    let tailStart = all.length - MAX_STEP_LINES
+    let ancestors = findOpenTraceAncestors(all, tailStart)
+    while (tailStart < all.length - 1 && ancestors.length + (all.length - tailStart) > MAX_STEP_LINES) {
+      tailStart += 1
+      ancestors = findOpenTraceAncestors(all, tailStart)
+    }
+    visible = [...ancestors, ...all.slice(tailStart)]
+  }
+  for (const item of visible) {
+    out.push({ id: `s${out.length}`, ...item.line })
   }
 }
 

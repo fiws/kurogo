@@ -331,8 +331,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
   const flushRemainingInFlightSteps = (atMs: number): void => {
     if (inFlightSteps.size === 0) return
     const remaining = Array.from(inFlightSteps)
-    for (let i = remaining.length - 1; i >= 0; i--) {
-      const entry = remaining[i]!
+    for (const entry of remaining) {
       if (entry.finished) continue
       entry.finished = true
       inFlightSteps.delete(entry)
@@ -396,43 +395,45 @@ export const executeAttempt = Effect.fnUntraced(function*(
         meta: { readonly kind: Runtime.RunnerStepKind; readonly label: string; readonly callSite?: string | undefined },
         effect: Effect.Effect<A, E, R>
       ): Effect.Effect<A, E, R> =>
-        Effect.suspend(() => {
-          const children: Array<Reporter.StepNode> = []
-          const childHooks = makeScopedHooks(children)
-          const entry: InFlightStep = {
-            kind: meta.kind,
-            label: meta.label,
-            startMs: liveClock.currentTimeMillisUnsafe(),
-            callSite: meta.callSite,
-            bucket,
-            children,
-            finished: false
-          }
-          inFlightSteps.add(entry)
-          return Effect.provideService(effect, Runtime.RunnerHooksRef, childHooks).pipe(
-            Effect.onExit((exit) =>
-              Effect.sync(() => {
-                if (entry.finished) return
-                entry.finished = true
-                inFlightSteps.delete(entry)
-                const durationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - entry.startMs)
-                const status: Reporter.StepNode["status"] = Exit.isSuccess(exit)
-                  ? "passed"
-                  : Cause.hasInterruptsOnly(exit.cause)
-                  ? "interrupted"
-                  : "failed"
-                bucket.push({
-                  kind: entry.kind,
-                  label: entry.label,
-                  status,
-                  durationMs,
-                  ...(entry.callSite !== undefined ? { callSite: entry.callSite } : {}),
-                  children
+        Effect.uninterruptibleMask((restore) =>
+          Effect.suspend(() => {
+            const children: Array<Reporter.StepNode> = []
+            const childHooks = makeScopedHooks(children)
+            const entry: InFlightStep = {
+              kind: meta.kind,
+              label: meta.label,
+              startMs: liveClock.currentTimeMillisUnsafe(),
+              callSite: meta.callSite,
+              bucket,
+              children,
+              finished: false
+            }
+            inFlightSteps.add(entry)
+            return Effect.provideService(restore(effect), Runtime.RunnerHooksRef, childHooks).pipe(
+              Effect.onExit((exit) =>
+                Effect.sync(() => {
+                  if (entry.finished) return
+                  entry.finished = true
+                  inFlightSteps.delete(entry)
+                  const durationMs = Math.max(0, liveClock.currentTimeMillisUnsafe() - entry.startMs)
+                  const status: Reporter.StepNode["status"] = Exit.isSuccess(exit)
+                    ? "passed"
+                    : Cause.hasInterruptsOnly(exit.cause)
+                    ? "interrupted"
+                    : "failed"
+                  bucket.push({
+                    kind: entry.kind,
+                    label: entry.label,
+                    status,
+                    durationMs,
+                    ...(entry.callSite !== undefined ? { callSite: entry.callSite } : {}),
+                    children
+                  })
                 })
-              })
+              )
             )
-          )
-        }),
+          })
+        ),
       beginPlayStep: (label, callSite) => {
         const entry: InFlightStep = {
           kind: "play",
@@ -809,7 +810,7 @@ export const executeAttempt = Effect.fnUntraced(function*(
         budgetMs: timeoutMs,
         ...(activeStep !== undefined ? { activeStep } : {}),
         liveFibers: liveIds,
-        message: `Test timed out after ${timeoutMs}ms${activeStep !== undefined ? ` during "${activeStep}"` : ""}`
+        message: `Test timed out after ${timeoutMs}ms${activeStep !== undefined ? ` during \`${activeStep}\`` : ""}`
       }
       closeExit = Exit.fail(attemptFailure)
     } else if (outcome._tag === "Crash") {

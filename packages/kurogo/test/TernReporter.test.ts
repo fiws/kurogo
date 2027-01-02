@@ -862,16 +862,16 @@ describe("TernReporter", () => {
       }
     }))
 
-  it.effect("preserves trailing in-flight Play step on TimeoutFailure when step list exceeds 24 entries", () =>
+  it.effect("preserves open parent Spec.step and trailing in-flight Play step on TimeoutFailure past 24 entries", () =>
     Effect.gen(function*() {
-      const steps: Array<Reporter.StepNode> = Array.from({ length: 28 }, (_, i) => ({
+      const childSteps: Array<Reporter.StepNode> = Array.from({ length: 26 }, (_, i) => ({
         kind: "play" as const,
         label: `Locator.click [Step ${i + 1}]`,
         status: "passed" as const,
         durationMs: 5,
         children: []
       }))
-      steps.push({
+      childSteps.push({
         kind: "play",
         label: "Page.goto \"http://127.0.0.1:3000/slow\"",
         status: "interrupted",
@@ -879,6 +879,16 @@ describe("TernReporter", () => {
         callSite: "/repo/test/slow.spec.ts:18:5",
         children: []
       })
+      const steps: Array<Reporter.StepNode> = [
+        {
+          kind: "step",
+          label: "reload checkout flow",
+          status: "interrupted",
+          durationMs: 60_000,
+          callSite: "/repo/test/slow.spec.ts:12:5",
+          children: childSteps
+        }
+      ]
 
       const timedOutResult: Reporter.TestResult = {
         id: "t-timeout-play",
@@ -894,9 +904,10 @@ describe("TernReporter", () => {
           _tag: "TimeoutFailure",
           phase: "execution",
           budgetMs: 60_000,
-          activeStep: "Page.goto \"http://127.0.0.1:3000/slow\"",
+          activeStep: "reload checkout flow, Page.goto \"http://127.0.0.1:3000/slow\"",
           liveFibers: ["42"],
-          message: "Test timed out after 60000ms during \"Page.goto \"http://127.0.0.1:3000/slow\"\""
+          message:
+            "Test timed out after 60000ms during `reload checkout flow, Page.goto \"http://127.0.0.1:3000/slow\"`"
         },
         steps,
         artifacts: []
@@ -943,13 +954,18 @@ describe("TernReporter", () => {
       const traceNode = addedNodes.flatMap((n) => collectNodes(n, (x) => x.k === "trace" && x.p?.title === "Steps"))[0]
       assert.isDefined(traceNode)
       const lines = (traceNode?.p?.lines ?? []) as ReadonlyArray<{
+        readonly id?: string
         readonly title?: string
         readonly status?: string
         readonly took?: number
       }>
       assert.strictEqual(lines.length, 24)
+      assert.strictEqual(lines[0]?.id, "s0")
+      assert.strictEqual(lines[0]?.title, "reload checkout flow")
+      assert.strictEqual(lines[0]?.status, "pending")
       const last = lines[lines.length - 1]
-      assert.strictEqual(last?.title, "Page.goto \"http://127.0.0.1:3000/slow\"")
+      assert.strictEqual(last?.id, "s23")
+      assert.strictEqual(last?.title, "› Page.goto \"http://127.0.0.1:3000/slow\"")
       assert.strictEqual(last?.status, "pending")
       assert.strictEqual(last?.took, 59_800)
     }))
