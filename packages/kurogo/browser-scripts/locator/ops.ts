@@ -24,12 +24,34 @@ import {
 import { viewportOffset, waitForStable } from "./geometry.ts"
 import { resolve } from "./resolve.ts"
 
-const strictRead = <T>(spec: LocatorSpec, read: (el: Element) => T): StrictReadResult<T> => {
-  const els = resolve(document, spec)
-  if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
-  return { status: "ok", value: read(els[0]) }
+const waitForProbe = <T>(
+  probe: () => T | Promise<T | undefined> | undefined,
+  fallback: () => T
+): T | Promise<T> => {
+  const res = waitUntil(probe)
+  if (
+    res !== null &&
+    (typeof res === "object" || typeof res === "function") &&
+    typeof (res as PromiseLike<T | undefined>).then === "function"
+  ) {
+    return (res as Promise<T | undefined>).then((v) => v !== undefined ? v : fallback())
+  }
+  return res !== undefined ? (res as T) : fallback()
 }
+
+const strictRead = <T>(
+  spec: LocatorSpec,
+  read: (el: Element) => T
+): StrictReadResult<T> | Promise<StrictReadResult<T>> =>
+  waitForProbe<StrictReadResult<T>>(
+    () => {
+      const els = resolve(document, spec)
+      if (els.length === 0) return undefined
+      if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
+      return { status: "ok", value: read(els[0]) }
+    },
+    () => ({ status: "none" })
+  )
 
 const waitForOp = (spec: LocatorSpec, targetState: LocatorWaitState): WaitForResult | Promise<WaitForResult> => {
   let lastCount = targetState === "detached" || targetState === "hidden" ? 1 : 0
@@ -77,11 +99,7 @@ const waitForOp = (spec: LocatorSpec, targetState: LocatorWaitState): WaitForRes
       ...(preview.length > 0 ? { preview } : {})
     }
   }
-  const res = waitUntil(probe)
-  if (res && typeof (res as PromiseLike<WaitForResult | undefined>).then === "function") {
-    return (res as Promise<WaitForResult | undefined>).then((v) => v ?? fallback())
-  }
-  return (res as WaitForResult | undefined) ?? fallback()
+  return waitForProbe(probe, fallback)
 }
 
 const actionPointOp = (
@@ -91,138 +109,198 @@ const actionPointOp = (
   pos: BrowserPoint | null,
   toTop: boolean
 ): ActionPointResult | Promise<ActionPointResult> => {
-  const els = resolve(document, spec)
-  if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
-  const el = els[0]
-  const fail = (status: "not-visible" | "disabled"): ActionPointResult => ({
-    status,
-    preview: formatElementPreview(el)
-  })
-  if (!force && !isVisible(el)) return fail("not-visible")
-  if (!force && requireEnabled && isDisabled(el)) return fail("disabled")
-  if (typeof el.scrollIntoView === "function") {
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
-  }
-  if (!force && !isVisible(el)) return fail("not-visible")
+  let lastFailure: ActionPointResult = { status: "none" }
+  let scrolledEl: Element | null = null
 
-  const finish = (didWait: boolean): ActionPointResult => {
-    if (didWait && !force) {
-      const curEls = resolve(document, spec)
-      if (curEls.length === 0) return { status: "none" }
-      if (curEls.length > 1) {
-        return { status: "multiple", count: curEls.length, matches: formatElementPreviews(curEls) }
+  const record = (res: ActionPointResult): undefined => {
+    lastFailure = res
+    return undefined
+  }
+
+  const probe = (): ActionPointResult | Promise<ActionPointResult | undefined> | undefined => {
+    const els = resolve(document, spec)
+    if (els.length === 0) return record({ status: "none" })
+    if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
+    const el = els[0]
+    if (!el.isConnected) return record({ status: "none" })
+    const fail = (status: "not-visible" | "disabled"): ActionPointResult => ({
+      status,
+      preview: formatElementPreview(el)
+    })
+    if (!force && !isVisible(el)) return record(fail("not-visible"))
+    if (!force && requireEnabled && isDisabled(el)) return record(fail("disabled"))
+    if (scrolledEl !== el) {
+      scrolledEl = el
+      if (typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
       }
-      if (curEls[0] !== el) return { status: "none" }
-      if (!isVisible(el)) return fail("not-visible")
-      if (requireEnabled && isDisabled(el)) return fail("disabled")
     }
-    const rect = el.getBoundingClientRect()
-    if (!force && !(rect.width > 0 && rect.height > 0)) {
-      return fail("not-visible")
-    }
-    const localX = pos ? rect.left + pos.x : rect.left + rect.width / 2
-    const localY = pos ? rect.top + pos.y : rect.top + rect.height / 2
-    if (!force) {
-      const hit = checkHitTarget(el, localX, localY)
-      if (!hit.ok) {
-        return {
-          status: "obscured",
-          preview: formatElementPreview(el),
-          ...(hit.blocker !== undefined ? { blocker: hit.blocker } : {})
+    if (!force && !isVisible(el)) return record(fail("not-visible"))
+
+    const checkGeometryAndHit = (): ActionPointResult => {
+      const rect = el.getBoundingClientRect()
+      if (!force && !(rect.width > 0 && rect.height > 0)) {
+        return fail("not-visible")
+      }
+      const localX = pos ? rect.left + pos.x : rect.left + rect.width / 2
+      const localY = pos ? rect.top + pos.y : rect.top + rect.height / 2
+      if (!force) {
+        const hit = checkHitTarget(el, localX, localY)
+        if (!hit.ok) {
+          return {
+            status: "obscured",
+            preview: formatElementPreview(el),
+            ...(hit.blocker !== undefined ? { blocker: hit.blocker } : {})
+          }
         }
       }
+      const off = viewportOffset(el, toTop)
+      return {
+        status: "ok",
+        point: { x: off.x + localX, y: off.y + localY },
+        atTop: off.atTop,
+        hopsAboveWindow: off.hopsAboveWindow
+      }
     }
-    const off = viewportOffset(el, toTop)
-    return {
-      status: "ok",
-      point: { x: off.x + localX, y: off.y + localY },
-      atTop: off.atTop,
-      hopsAboveWindow: off.hopsAboveWindow
+
+    if (force) return checkGeometryAndHit()
+
+    const preCheck = checkGeometryAndHit()
+    if (preCheck.status !== "ok") return record(preCheck)
+
+    const finish = (didWait: boolean): ActionPointResult => {
+      if (didWait) {
+        const curEls = resolve(document, spec)
+        if (curEls.length === 0) return { status: "none" }
+        if (curEls.length > 1) {
+          return { status: "multiple", count: curEls.length, matches: formatElementPreviews(curEls) }
+        }
+        if (curEls[0] !== el) return { status: "none" }
+        if (!isVisible(el)) return fail("not-visible")
+        if (requireEnabled && isDisabled(el)) return fail("disabled")
+      }
+      return checkGeometryAndHit()
     }
+
+    const handleStableResult = (res: ActionPointResult): ActionPointResult | undefined => {
+      if (res.status === "ok" || res.status === "multiple" || res.status === "unstable") {
+        return res
+      }
+      return record(res)
+    }
+
+    const stable = waitForStable(el, toTop, finish)
+    if (
+      stable !== null &&
+      (typeof stable === "object" || typeof stable === "function") &&
+      typeof (stable as PromiseLike<ActionPointResult>).then === "function"
+    ) {
+      return (stable as Promise<ActionPointResult>).then(handleStableResult)
+    }
+    return handleStableResult(stable as ActionPointResult)
   }
 
-  return force ? finish(false) : waitForStable(el, toTop, finish)
+  return waitForProbe(probe, () => lastFailure)
 }
 
-const fillOp = (spec: LocatorSpec, value: string, force: boolean): FillActionResult => {
-  const els = resolve(document, spec)
-  if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
-  const el = els[0] as HTMLElement & { value?: string; readOnly?: boolean }
-  if (!force && !isVisible(el)) return { status: "not-visible", preview: formatElementPreview(el) }
-  if (!force && isDisabled(el)) return { status: "disabled", preview: formatElementPreview(el) }
-  const tag = (el.tagName || "").toLowerCase()
-  const isTextControl = isFillableControl(el)
-  if (!isTextControl && !el.isContentEditable) {
-    return { status: "not-editable" }
+const fillOp = (
+  spec: LocatorSpec,
+  value: string,
+  force: boolean
+): FillActionResult | Promise<FillActionResult> => {
+  let lastFailure: FillActionResult = { status: "none" }
+  const record = (res: FillActionResult): undefined => {
+    lastFailure = res
+    return undefined
   }
-  if (!force && isTextControl && el.readOnly === true) {
-    return { status: "readonly", preview: formatElementPreview(el) }
-  }
-  if (typeof el.scrollIntoView === "function") {
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
-  }
-  if (typeof el.focus === "function") el.focus()
-  const win = (el.ownerDocument && el.ownerDocument.defaultView) as any
-  if (isTextControl) {
-    const proto = tag === "textarea"
-      ? win && win.HTMLTextAreaElement && win.HTMLTextAreaElement.prototype
-      : win && win.HTMLInputElement && win.HTMLInputElement.prototype
-    const desc = proto && Object.getOwnPropertyDescriptor(proto, "value")
-    if (desc && desc.set) {
-      desc.set.call(el, value)
-    } else {
-      el.value = value
+  const probe = (): FillActionResult | undefined => {
+    const els = resolve(document, spec)
+    if (els.length === 0) return record({ status: "none" })
+    if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
+    const el = els[0] as HTMLElement & { value?: string; readOnly?: boolean }
+    if (!force && !isVisible(el)) return record({ status: "not-visible", preview: formatElementPreview(el) })
+    if (!force && isDisabled(el)) return record({ status: "disabled", preview: formatElementPreview(el) })
+    const tag = (el.tagName || "").toLowerCase()
+    const isTextControl = isFillableControl(el)
+    if (!isTextControl && !el.isContentEditable) {
+      return { status: "not-editable" }
     }
-  } else {
-    el.textContent = value
+    if (!force && isTextControl && el.readOnly === true) {
+      return record({ status: "readonly", preview: formatElementPreview(el) })
+    }
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+    }
+    if (typeof el.focus === "function") el.focus()
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) as any
+    if (isTextControl) {
+      const proto = tag === "textarea"
+        ? win && win.HTMLTextAreaElement && win.HTMLTextAreaElement.prototype
+        : win && win.HTMLInputElement && win.HTMLInputElement.prototype
+      const desc = proto && Object.getOwnPropertyDescriptor(proto, "value")
+      if (desc && desc.set) {
+        desc.set.call(el, value)
+      } else {
+        el.value = value
+      }
+    } else {
+      el.textContent = value
+    }
+    const EventCtor = (win && win.Event) || Event
+    el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
+    el.dispatchEvent(new EventCtor("change", { bubbles: true }))
+    return { status: "ok" }
   }
-  const EventCtor = (win && win.Event) || Event
-  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
-  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
-  return { status: "ok" }
+  return waitForProbe(probe, () => lastFailure)
 }
 
 const selectOptionOp = (
   spec: LocatorSpec,
   criteria: ReadonlyArray<SelectOptionCriterion>
-): SelectOptionResult => {
-  const els = resolve(document, spec)
-  if (els.length === 0) return { status: "none" }
-  if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
-  const el = els[0] as HTMLSelectElement
-  if ((el.tagName || "").toLowerCase() !== "select") {
-    return { status: "not-select" }
+): SelectOptionResult | Promise<SelectOptionResult> => {
+  let lastFailure: SelectOptionResult = { status: "none" }
+  const record = (res: SelectOptionResult): undefined => {
+    lastFailure = res
+    return undefined
   }
-  if (!isVisible(el)) return { status: "not-visible", preview: formatElementPreview(el) }
-  if (isDisabled(el)) return { status: "disabled", preview: formatElementPreview(el) }
-  const options = Array.from(el.options || [])
-  const matched: Array<HTMLOptionElement> = []
-  for (const c of criteria) {
-    const match = options.find((opt, i) =>
-      (c.value === undefined || opt.value === c.value) &&
-      (c.label === undefined || opt.label === c.label || opt.textContent?.trim() === c.label) &&
-      (c.index === undefined || i === c.index)
-    )
-    if (!match) return { status: "option-not-found", preview: formatElementPreview(el) }
-    matched.push(match)
-    if (!el.multiple) break
+  const probe = (): SelectOptionResult | undefined => {
+    const els = resolve(document, spec)
+    if (els.length === 0) return record({ status: "none" })
+    if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
+    const el = els[0] as HTMLSelectElement
+    if ((el.tagName || "").toLowerCase() !== "select") {
+      return { status: "not-select" }
+    }
+    if (!isVisible(el)) return record({ status: "not-visible", preview: formatElementPreview(el) })
+    if (isDisabled(el)) return record({ status: "disabled", preview: formatElementPreview(el) })
+    const options = Array.from(el.options || [])
+    const matched: Array<HTMLOptionElement> = []
+    for (const c of criteria) {
+      const match = options.find((opt, i) =>
+        (c.value === undefined || opt.value === c.value) &&
+        (c.label === undefined || opt.label === c.label || opt.textContent?.trim() === c.label) &&
+        (c.index === undefined || i === c.index)
+      )
+      if (!match) return record({ status: "option-not-found", preview: formatElementPreview(el) })
+      matched.push(match)
+      if (!el.multiple) break
+    }
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+    }
+    for (const opt of options) opt.selected = false
+    const selected: Array<string> = []
+    for (const match of matched) {
+      match.selected = true
+      selected.push(match.value)
+    }
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) as any
+    const EventCtor = (win && win.Event) || Event
+    el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
+    el.dispatchEvent(new EventCtor("change", { bubbles: true }))
+    return { status: "ok", selected }
   }
-  if (typeof el.scrollIntoView === "function") {
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
-  }
-  for (const opt of options) opt.selected = false
-  const selected: Array<string> = []
-  for (const match of matched) {
-    match.selected = true
-    selected.push(match.value)
-  }
-  const win = (el.ownerDocument && el.ownerDocument.defaultView) as any
-  const EventCtor = (win && win.Event) || Event
-  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
-  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
-  return { status: "ok", selected }
+  return waitForProbe(probe, () => lastFailure)
 }
 
 const readBoundingBox = (el: Element): BoundingBoxReadValue | null => {
@@ -249,7 +327,16 @@ type OpHandlers = {
 }
 
 export const locatorOps: OpHandlers = {
-  count: (spec) => resolve(document, spec).length,
+  count: (spec, wait) =>
+    wait === true
+      ? waitForProbe(
+        () => {
+          const n = resolve(document, spec).length
+          return n >= 1 ? n : undefined
+        },
+        () => 0
+      )
+      : resolve(document, spec).length,
   previews: (spec) => formatElementPreviews(resolve(document, spec)),
   isVisible: (spec) => {
     const els = resolve(document, spec)

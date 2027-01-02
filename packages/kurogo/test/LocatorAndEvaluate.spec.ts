@@ -4,6 +4,7 @@ import * as TestClock from "effect/testing/TestClock"
 import { Browser, BrowserError, Locator, Page } from "kurogo"
 import { Chromium } from "kurogo/browsers"
 import { Fixture, Spec } from "kurogo/testing"
+import * as InternalLocator from "../src/internal/locator.ts"
 import {
   expectBrowserReason,
   getLocatorOp,
@@ -815,7 +816,18 @@ export default Spec.suite("Locator & Evaluate", [
             return []
           }
         }
-        const realmGlobal: Record<PropertyKey, unknown> = {}
+        let fakeNow = 0
+        const realmGlobal: Record<PropertyKey, unknown> = {
+          [Symbol.for("kurogo/clock/native")]: {
+            performanceNow: () => fakeNow,
+            setTimeout: (cb: () => void, ms = 0) => {
+              fakeNow += ms
+              queueMicrotask(cb)
+              return 1
+            },
+            clearTimeout: () => {}
+          }
+        }
         const runFill = new Function("document", "window", "globalThis", `return (${fillDecl})`)(
           domDoc,
           mockWin,
@@ -824,14 +836,18 @@ export default Spec.suite("Locator & Evaluate", [
           op: string,
           spec: unknown,
           args: ReadonlyArray<unknown>
-        ) => { readonly value: { readonly status: string } }
-        Assert.strictEquals(
-          runFill("fill", { _tag: "Css", selector: "input#disabled" }, ["x", false]).value.status,
-          "disabled"
+        ) =>
+          | { readonly value: { readonly status: string } }
+          | Promise<{ readonly value: { readonly status: string } }>
+        const disabledFillRes = yield* Effect.promise(() =>
+          Promise.resolve(runFill("fill", { _tag: "Css", selector: "input#disabled" }, ["x", false]))
         )
+        Assert.strictEquals(disabledFillRes.value.status, "disabled")
         Assert.isFalse(disabledInput.state.scrolled)
+        const enabledFillRes = runFill("fill", { _tag: "Css", selector: "input#enabled" }, ["hello", false])
+        Assert.isFalse("then" in enabledFillRes)
         Assert.strictEquals(
-          runFill("fill", { _tag: "Css", selector: "input#enabled" }, ["hello", false]).value.status,
+          (enabledFillRes as { readonly value: { readonly status: string } }).value.status,
           "ok"
         )
         Assert.isTrue(enabledInput.state.scrolled)
@@ -845,19 +861,29 @@ export default Spec.suite("Locator & Evaluate", [
           op: string,
           spec: unknown,
           args: ReadonlyArray<unknown>
-        ) => {
-          readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
-        }
-        Assert.strictEquals(
-          runClick("actionPoint", { _tag: "Css", selector: "button#disabled" }, [false, true, null, true]).value.status,
-          "disabled"
+        ) =>
+          | {
+            readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
+          }
+          | Promise<{
+            readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
+          }>
+        const disabledClickRes = yield* Effect.promise(() =>
+          Promise.resolve(
+            runClick("actionPoint", { _tag: "Css", selector: "button#disabled" }, [false, true, null, true])
+          )
         )
+        Assert.strictEquals(disabledClickRes.value.status, "disabled")
         Assert.isFalse(disabledBtn.state.scrolled)
-        const clickOk = runClick(
+        const enabledClickRes = runClick(
           "actionPoint",
           { _tag: "Css", selector: "button#enabled" },
           [false, true, null, true]
-        ).value
+        )
+        Assert.isFalse("then" in enabledClickRes)
+        const clickOk = (enabledClickRes as {
+          readonly value: { readonly status: string; readonly point?: { readonly x: number; readonly y: number } }
+        }).value
         Assert.strictEquals(clickOk.status, "ok")
         Assert.isTrue(enabledBtn.state.scrolled)
         Assert.equals(clickOk.point, { x: 30, y: 30 })
@@ -889,7 +915,7 @@ export default Spec.suite("Locator & Evaluate", [
         )
         Assert.strictEquals(frameStrictErr.count, 2)
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
-    })).pipe(Spec.provide(Fixture.testClock())),
+    })).pipe(Spec.provide(Fixture.bridgeLiveClock(Fixture.testClock()))),
 
   Spec.test("preserves parent locator and frameChain in chained inFrame, rejects cross-frame combinations, and excludes hidden inputs from textbox role", () =>
     Effect.gen(function*() {
@@ -1997,20 +2023,27 @@ export default Spec.suite("Locator & Evaluate", [
           op: string,
           spec: unknown,
           args: ReadonlyArray<unknown>
-        ) => { readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }
+        ) =>
+          | { readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }
+          | Promise<{ readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }>
         // Multi-criteria uses && (mismatched label must NOT match)
-        Assert.strictEquals(
-          runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{ value: "de", label: "France" }]])
-            .value.status,
-          "option-not-found"
+        const missingSel = yield* Effect.promise(() =>
+          Promise.resolve(
+            runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{ value: "de", label: "France" }]])
+          )
         )
-        // Multi-criteria matching all fields succeeds and uses win.Event with composed: true on input
+        Assert.strictEquals(missingSel.value.status, "option-not-found")
+        // Multi-criteria matching all fields succeeds synchronously and uses win.Event with composed: true on input
         const okSel = runSelect("selectOption", { _tag: "Css", selector: "select#country" }, [[{
           value: "de",
           label: "Germany",
           index: 0
         }]])
-        Assert.equals(okSel.value, { status: "ok", selected: ["de"] })
+        Assert.isFalse("then" in okSel)
+        Assert.equals(
+          (okSel as { readonly value: { readonly status: string; readonly selected?: ReadonlyArray<string> } }).value,
+          { status: "ok", selected: ["de"] }
+        )
         Assert.strictEquals(dispatchedSelect.length, 2)
         Assert.instanceOf(dispatchedSelect[0], ChildRealmEvent)
         Assert.strictEquals(dispatchedSelect[0]?.type, "input")
@@ -2797,6 +2830,8 @@ export default Spec.suite("Locator & Evaluate", [
               options.onFrame?.(frameIndex, state)
               entry.cb()
             }
+            await Promise.resolve()
+            await Promise.resolve()
             await Promise.resolve()
           }
         }
@@ -3718,12 +3753,16 @@ export default Spec.suite("Locator & Evaluate", [
 
           // Trigger helper install via actionPoint with shadow DOM blocker
           hitMode = "shadow"
-          const obscuredRes = callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
-            false,
-            true,
-            null,
-            true
-          ])
+          const obscuredRes = yield* Effect.promise(() =>
+            Promise.resolve(
+              callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
+                false,
+                true,
+                null,
+                true
+              ])
+            )
+          )
           Assert.strictEquals(obscuredRes.ok, true)
           Assert.strictEquals(obscuredRes.value.status, "obscured")
           Assert.strictEquals(
@@ -3734,12 +3773,16 @@ export default Spec.suite("Locator & Evaluate", [
 
           // Null hit (outside viewport) returns obscured without throwing and without blocker
           hitMode = "null"
-          const nullHitRes = callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
-            false,
-            true,
-            null,
-            true
-          ])
+          const nullHitRes = yield* Effect.promise(() =>
+            Promise.resolve(
+              callOpInDoc("actionPoint", { _tag: "Css", selector: "#submit-btn" }, [
+                false,
+                true,
+                null,
+                true
+              ])
+            )
+          )
           Assert.strictEquals(nullHitRes.value.status, "obscured")
           Assert.strictEquals(nullHitRes.value.blocker, undefined)
 
@@ -3838,6 +3881,221 @@ export default Spec.suite("Locator & Evaluate", [
         } finally {
           delete (globalThis as Record<PropertyKey, unknown>)[helperKey]
         }
+      })
+  ),
+
+  Spec.test(
+    "waits in-page via waitUntil across all five migrated locator primitives with <= 2 callFunction RPCs on 300ms delayed insertion",
+    () =>
+      Effect.gen(function*() {
+        class MockEvent {
+          readonly type: string
+          readonly init: unknown
+          constructor(type: string, init?: unknown) {
+            this.type = type
+            this.init = init
+          }
+        }
+
+        const elementsBySelector = new Map<string, Array<Record<string, any>>>()
+        let activeHitTarget: Record<string, any> | null = null
+        let obscuredTarget: Record<string, any> | null = null
+        const blockerEl = {
+          tagName: "DIV",
+          textContent: "Overlay",
+          getAttribute: (name: string) => name === "class" ? "modal-overlay" : null,
+          hasAttribute: () => false
+        }
+
+        const mockWin: Record<string, any> = {
+          scrollX: 0,
+          scrollY: 0,
+          Event: MockEvent,
+          getComputedStyle: () => ({
+            visibility: "visible",
+            display: "block",
+            borderLeftWidth: "0px",
+            borderTopWidth: "0px",
+            paddingLeft: "0px",
+            paddingTop: "0px"
+          })
+        }
+        mockWin.top = mockWin
+
+        const mockDoc: Record<string, any> = {
+          nodeType: 9,
+          hidden: false,
+          defaultView: mockWin,
+          querySelectorAll: (sel: string) => elementsBySelector.get(sel) ?? [],
+          elementFromPoint: () => (obscuredTarget !== null ? blockerEl : activeHitTarget)
+        }
+
+        const makeEl = (
+          tagName: string,
+          extra: Record<string, any> = {}
+        ): Record<string, any> => {
+          const events: Array<string> = []
+          const el: Record<string, any> = {
+            tagName,
+            isConnected: true,
+            disabled: false,
+            readOnly: false,
+            scrollCalls: 0,
+            focusCalls: 0,
+            events,
+            ownerDocument: mockDoc,
+            getAttribute: () => null,
+            hasAttribute: () => false,
+            getBoundingClientRect: () => ({ x: 10, y: 20, left: 10, top: 20, width: 40, height: 20 }),
+            scrollIntoView: () => {
+              el.scrollCalls += 1
+            },
+            focus: () => {
+              el.focusCalls += 1
+            },
+            dispatchEvent: (ev: MockEvent) => {
+              events.push(ev.type)
+              return true
+            },
+            ...extra
+          }
+          return el
+        }
+
+        const realmGlobal: Record<PropertyKey, unknown> = {}
+        let callFunctionCount = 0
+        let resolveHandleCount = 0
+        const clickedPoints: Array<Locator.Point> = []
+
+        const driver: InternalLocator.LocatorDriver = {
+          ensureOpen: Effect.void,
+          isTransientError: () => false,
+          callFunction: <R>(functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+            Effect.promise(async () => {
+              callFunctionCount += 1
+              const fn = new Function(
+                "document",
+                "window",
+                "globalThis",
+                `return (${functionDeclaration})`
+              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
+              return (await fn(...args)) as R
+            }),
+          resolveElementHandle: (functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+            Effect.sync(() => {
+              resolveHandleCount += 1
+              const fn = new Function(
+                "document",
+                "window",
+                "globalThis",
+                `return (${functionDeclaration})`
+              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
+              const resolved = fn(...args)
+              if (resolved === null || resolved === undefined) return undefined
+              return {
+                evaluate: <Args extends ReadonlyArray<unknown>, R>(
+                  evalFn: (element: Element, ...evalArgs: Args) => R | Promise<R>,
+                  evalArgs: Args
+                ) =>
+                  Effect.promise(
+                    () => Promise.resolve(evalFn(resolved as Element, ...evalArgs)) as Promise<Awaited<R>>
+                  ),
+                setInputFiles: () => Effect.void,
+                release: Effect.void
+              }
+            }),
+          dispatchClick: (point) =>
+            Effect.sync(() => {
+              clickedPoints.push(point)
+            }),
+          dispatchHover: () => Effect.void,
+          keyboard: {
+            press: () => Effect.void,
+            type: () => Effect.void
+          },
+          captureScreenshot: () => Effect.succeed(new Uint8Array())
+        }
+
+        const ops = InternalLocator.makeFrameLocatorOps(driver)
+
+        const scheduleInsert = (selector: string, el: Record<string, any>, delayMs: number): void => {
+          setTimeout(() => {
+            elementsBySelector.set(selector, [el])
+          }, delayMs)
+        }
+
+        // 1. waitForStrictReadUntimed (textContent)
+        callFunctionCount = 0
+        scheduleInsert("#delayed-text", makeEl("SPAN", { textContent: "Loaded!" }), 300)
+        const textRes = yield* ops.textContent(Locator.css("#delayed-text"))
+        Assert.equals(textRes, Option.some("Loaded!"))
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+
+        // 2. waitForActionPointUntimed (click)
+        callFunctionCount = 0
+        const delayedBtn = makeEl("BUTTON", { textContent: "Submit" })
+        activeHitTarget = delayedBtn
+        scheduleInsert("#delayed-btn", delayedBtn, 300)
+        yield* ops.click(Locator.css("#delayed-btn"))
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(clickedPoints.length, 1)
+        Assert.equals(clickedPoints[0], { x: 30, y: 30 })
+
+        // 3. fillAction (fill)
+        callFunctionCount = 0
+        const delayedInput = makeEl("INPUT", { value: "" })
+        scheduleInsert("#delayed-input", delayedInput, 300)
+        yield* ops.fill(Locator.css("#delayed-input"), "hello")
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(delayedInput.value, "hello")
+        Assert.equals(delayedInput.events, ["input", "change"])
+
+        // 4. selectOption
+        callFunctionCount = 0
+        const optUs = { value: "us", label: "US", textContent: "US", selected: true }
+        const optUk = { value: "uk", label: "UK", textContent: "UK", selected: false }
+        const delayedSelect = makeEl("SELECT", { multiple: false, options: [optUs, optUk] })
+        scheduleInsert("#delayed-select", delayedSelect, 300)
+        const selected = yield* ops.selectOption(Locator.css("#delayed-select"), "uk")
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.equals(selected, ["uk"])
+        Assert.isTrue(optUk.selected)
+        Assert.isFalse(optUs.selected)
+        Assert.equals(delayedSelect.events, ["input", "change"])
+
+        // 5. withStrictHandle (evaluateElement)
+        callFunctionCount = 0
+        resolveHandleCount = 0
+        scheduleInsert("#delayed-el", makeEl("DIV", { textContent: "Ready" }), 300)
+        const tag = yield* ops.evaluateElement(Locator.css("#delayed-el"), (el) => el.tagName)
+        Assert.strictEquals(tag, "DIV")
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(resolveHandleCount, 1)
+
+        // 6. Repeated scrollIntoView guard: obscured element scrolls at most once per slice
+        callFunctionCount = 0
+        const obscuredBtn = makeEl("BUTTON", { textContent: "Behind modal" })
+        activeHitTarget = obscuredBtn
+        elementsBySelector.set("#obscured-btn", [obscuredBtn])
+        obscuredTarget = obscuredBtn
+        setTimeout(() => {
+          obscuredTarget = null
+        }, 150)
+        yield* ops.click(Locator.css("#obscured-btn"))
+        Assert.lessThanOrEqualTo(callFunctionCount, 2)
+        Assert.strictEquals(obscuredBtn.scrollCalls, 1)
+
+        // 7. Immediate non-retryable errors fail without waiting for the 500ms slice
+        elementsBySelector.set("#not-editable", [makeEl("DIV", { textContent: "plain" })])
+        elementsBySelector.set("#dup", [makeEl("SPAN"), makeEl("SPAN")])
+
+        callFunctionCount = 0
+        const t0 = Date.now()
+        yield* ops.fill(Locator.css("#not-editable"), "x").pipe(expectBrowserReason("ActionabilityError"))
+        yield* ops.selectOption(Locator.css("#not-editable"), "a").pipe(expectBrowserReason("ActionabilityError"))
+        yield* ops.textContent(Locator.css("#dup")).pipe(expectBrowserReason("StrictModeError"))
+        Assert.strictEquals(callFunctionCount, 3)
+        Assert.isTrue(Date.now() - t0 < 250)
       })
   )
 ])
