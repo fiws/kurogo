@@ -368,16 +368,13 @@ export const makeLineConnection = <Send, Receive>(
                 const rawLine = remainder.slice(0, newlineIdx).replace(/\r$/, "")
                 remainder = remainder.slice(newlineIdx + 1)
                 if (rawLine.length > 0) {
-                  let decoded: Receive
-                  try {
-                    decoded = decode(rawLine)
-                  } catch (cause) {
-                    return yield* Effect.fail(
+                  const decoded = yield* Effect.try({
+                    try: () => decode(rawLine),
+                    catch: (cause) =>
                       new Socket.SocketError({
                         reason: new Socket.SocketReadError({ cause })
                       })
-                    )
-                  }
+                  })
                   yield* onMessage(decoded)
                 }
                 newlineIdx = remainder.indexOf("\n")
@@ -444,22 +441,28 @@ interface NodeSocketModule {
  * @internal
  */
 export const loadNodeSocketTransport = (): WorkerTransport => {
-  const loadModules = Effect.tryPromise({
-    try: async () => {
-      const [serverMod, socketMod] = await Promise.all([
-        import("@effect/platform-node/NodeSocketServer") as unknown as Promise<NodeSocketServerModule>,
-        import("@effect/platform-node/NodeSocket") as unknown as Promise<NodeSocketModule>
-      ])
-      return { serverMod, socketMod } as const
-    },
-    catch: (cause) =>
-      new WorkerTransportError({
-        message: `Multi-worker execution requires "@effect/platform-node" for TCP IPC (${
-          cause instanceof Error ? cause.message : String(cause)
-        }). Install it with: pnpm add -D @effect/platform-node`,
-        cause
+  const toTransportError = (cause: unknown) =>
+    new WorkerTransportError({
+      message: `Multi-worker execution requires "@effect/platform-node" for TCP IPC (${
+        cause instanceof Error ? cause.message : String(cause)
+      }). Install it with: pnpm add -D @effect/platform-node`,
+      cause
+    })
+  const loadModules = Effect.all(
+    [
+      Effect.tryPromise({
+        try: () => import("@effect/platform-node/NodeSocketServer") as unknown as Promise<NodeSocketServerModule>,
+        catch: toTransportError
+      }),
+      Effect.tryPromise({
+        try: () => import("@effect/platform-node/NodeSocket") as unknown as Promise<NodeSocketModule>,
+        catch: toTransportError
       })
-  })
+    ],
+    { concurrency: "unbounded" }
+  ).pipe(
+    Effect.map(([serverMod, socketMod]) => ({ serverMod, socketMod }) as const)
+  )
 
   return {
     listen: Effect.gen(function*() {

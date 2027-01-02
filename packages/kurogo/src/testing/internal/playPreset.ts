@@ -44,6 +44,7 @@ export const buildPlayPresetLayer = (
 ): Layer.Layer<Play.Play, Play.PlayError, BrowserPool.BrowserPool> =>
   Layer.effect(
     Play.Play,
+    // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off preset options erase user E/R channels to BrowserPool
     Effect.gen(function*() {
       const existingPlay = yield* Effect.serviceOption(Play.Play)
       const appServer = yield* Effect.serviceOption(AppServer.AppServer)

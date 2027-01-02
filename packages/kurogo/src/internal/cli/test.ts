@@ -164,9 +164,9 @@ interface LoadedConfig {
   readonly freshLoad: boolean
 }
 
-const encodeListReportJson = Schema.encodeSync(Schema.fromJsonString(Runner.ListReport, { space: 2 }))
-const encodeCheckReportJson = Schema.encodeSync(Schema.fromJsonString(Manifest.CheckReport, { space: 2 }))
-const encodeRunReportJson = Schema.encodeSync(Schema.fromJsonString(Reporter.RunReport))
+const encodeListReportJson = Schema.encodeEffect(Schema.fromJsonString(Runner.ListReport, { space: 2 }))
+const encodeCheckReportJson = Schema.encodeEffect(Schema.fromJsonString(Manifest.CheckReport, { space: 2 }))
+const encodeRunReportJson = Schema.encodeEffect(Schema.fromJsonString(Reporter.RunReport))
 
 const formatListTerminal = (listed: Runner.ListReport): string => {
   if (listed.tests.length === 0) {
@@ -673,6 +673,7 @@ export const testCommand = Command.make("test", {
       const workerEffect = WorkerRuntime.runWorker<unknown>(workerPlanInternal, { env: workerEnv })
       const providedWorker = (
         workerLoaded.config.layer !== undefined
+          // @effect-diagnostics-next-line strictEffectProvide:off CLI entry point applying dynamic user config.layer
           ? workerEffect.pipe(Effect.provide(workerLoaded.config.layer))
           : workerEffect
       ).pipe(
@@ -681,6 +682,7 @@ export const testCommand = Command.make("test", {
           count: workerEnv.workerCount
         })
       )
+      // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off dynamic user config.layer requirements are erased to DefaultCliPlatformServices
       yield* (providedWorker as Effect.Effect<void, unknown, Runner.DefaultCliPlatformServices>).pipe(
         Effect.mapError((error) =>
           new CliRuntime.KurogoCliError({
@@ -778,7 +780,7 @@ export const testCommand = Command.make("test", {
             errors
           }
           if (flags.json) {
-            yield* Console.log(encodeCheckReportJson(report))
+            yield* Console.log(yield* encodeCheckReportJson(report).pipe(Effect.orDie))
             if (!ok) {
               return yield* new CliRuntime.KurogoCliError({ message: "", silent: true })
             }
@@ -935,7 +937,7 @@ export const testCommand = Command.make("test", {
             }
 
           if (flags.json) {
-            yield* Console.log(encodeListReportJson(listed))
+            yield* Console.log(yield* encodeListReportJson(listed).pipe(Effect.orDie))
           } else if (listed.preRunFailures.length > 0) {
             yield* Console.error(
               listed.preRunFailures.map((pre) => `PRE-RUN ERROR [${pre._tag}]: ${pre.message}`).join("\n")
@@ -961,7 +963,7 @@ export const testCommand = Command.make("test", {
           if (precomputedPlan === undefined || precomputedPlan.preRunFailures.length === 0) {
             if (isJsonOut && Option.isNone(flags.html)) {
               yield* Console.log(
-                encodeRunReportJson({
+                yield* encodeRunReportJson({
                   passed: 0,
                   flaky: 0,
                   failed: 0,
@@ -973,7 +975,7 @@ export const testCommand = Command.make("test", {
                   preRunFailures: [],
                   teardownFailures: [],
                   results: []
-                })
+                }).pipe(Effect.orDie)
               )
               return
             }
@@ -1027,9 +1029,13 @@ export const testCommand = Command.make("test", {
             execOpts,
             (event) => reporter.onEvent(event),
             reporter.onArtifact
-          )).pipe(Effect.provide(reporterLayer))
+          )).pipe(
+            // @effect-diagnostics-next-line strictEffectProvide:off CLI entry point applying dynamic reporterLayer
+            Effect.provide(reporterLayer)
+          )
 
         const providedEffect = config.layer !== undefined
+          // @effect-diagnostics-next-line strictEffectProvide:off CLI entry point applying dynamic user config.layer
           ? executeEffect.pipe(Effect.provide(config.layer))
           : executeEffect
 

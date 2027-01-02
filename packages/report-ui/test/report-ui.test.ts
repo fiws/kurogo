@@ -483,8 +483,8 @@ describe("ReportDataSource.layerEmbedded", () => {
       try {
         yield* Effect.gen(function*() {
           const source = yield* ReportDataSource
-          const first = yield* source.loadReport()
-          const second = yield* source.loadReport()
+          const first = yield* source.loadReport
+          const second = yield* source.loadReport
           assert.strictEqual(first.meta.title, bundle.meta.title)
           assert.strictEqual(second.meta.title, bundle.meta.title)
 

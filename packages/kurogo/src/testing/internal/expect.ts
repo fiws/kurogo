@@ -45,6 +45,7 @@ export const makePlayExpect = (
     ): Effect.Effect<void, Play.PlayError> => {
       const site = Runtime.callSite(fn)
       const assertion = negated ? Expect.not(positive) : positive
+      // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off Play matchers erase internal assertion R/E channels into PlayError
       return wrapAssertion(assertion, site) as Effect.Effect<void, Play.PlayError>
     }
 

@@ -25,107 +25,248 @@
     "skipLibCheck": true,
     "noErrorTruncation": true,
     "types": [],
-    "plugins": [{
-      "name": "@effect/language-service",
-      "effectFn": ["untraced"],
-      "namespaceImportPackages": ["effect", "@effect/*", "kurogo"],
-      "diagnosticSeverity": {
-        "globalErrorInEffectFailure": "off",
-        "unstableApiUsage": "off",
-        "experimentalApiUsage": "off",
-        "effectFnOpportunity": "error",
-        "abortControllerInEffect": "error",
-        "cryptoRandomUUID": "error",
-        "cryptoRandomUUIDInEffect": "error",
-        "globalDate": "error",
-        "globalDateInEffect": "error",
-        "globalFetch": "error",
-        "globalFetchInEffect": "error",
-        "globalRandom": "error",
-        "globalRandomInEffect": "error",
-        "globalTimers": "error",
-        "globalTimersInEffect": "error",
-        "newPromise": "error",
-        "nodeBuiltinImport": "error",
-        "processEnv": "error",
-        "processEnvInEffect": "error",
-        "promiseAllInEffect": "error",
-        "promiseRaceInEffect": "error"
-      },
-      "includeSuggestionsInTsc": false,
-      "ignoreEffectWarningsInTscExitCode": true,
-      "ignoreEffectErrorsInTscExitCode": false,
-      "overrides": [
-        {
-          "exclude": [
-            "**/internal/**/*",
-            "**/index.ts",
-            "**/index.tsx",
-            "**/index.mts",
-            "**/index.cts",
-            "**/test/**/*",
-            "**/packages/kurogo/src/bidi-protocol/**/*",
-            "**/packages/kurogo/src/cdp-protocol/**/*",
-            "**/packages/tools/**/*",
-            "**/packages/docs-site/**/*",
-            "**/packages/report-ui/**/*"
-          ],
-          "options": {
-            "diagnosticSeverity": {
-              "apiStabilityLeak": "error"
-            }
-          }
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "effectFn": [
+          "untraced"
+        ],
+        "namespaceImportPackages": [
+          "effect",
+          "@effect/*",
+          "kurogo"
+        ],
+        "diagnosticSeverity": {
+          "unstableApiUsage": "off",
+          "experimentalApiUsage": "off",
+          "abortControllerInEffect": "error",
+          "acquireReleaseDisposable": "error",
+          "allOfMapToForEach": "error",
+          "asyncFunction": "error",
+          "catchAllTagDispatchToCatchTag": "error",
+          "catchAllToMapError": "error",
+          "catchChainToFirstSuccessOf": "error",
+          "catchDieToOrDie": "error",
+          "catchIfTagToCatchTag": "error",
+          "catchRefailToTapError": "error",
+          "catchTagToCatchReason": "error",
+          "catchUnfailableEffect": "error",
+          "classSelfMismatch": "error",
+          "cryptoRandomUUID": "error",
+          "cryptoRandomUUIDInEffect": "error",
+          "duplicatePackage": "error",
+          "effectDoNotation": "error",
+          "effectFnIife": "error",
+          "effectFnImplicitAny": "error",
+          "effectFnOpportunity": "error",
+          "effectGenUsesAdapter": "error",
+          "effectInFailure": "error",
+          "effectInVoidSuccess": "error",
+          "effectMapFlatten": "error",
+          "effectMapVoid": "error",
+          "effectSleepZeroToYieldNow": "error",
+          "effectSucceedWithVoid": "error",
+          "effectTryWithoutCatch": "error",
+          "emptySchemaStructInTool": "error",
+          "errorPayloadShadowsName": "error",
+          "extendsNativeError": "error",
+          "failCauseToConstructor": "error",
+          "flatMapIgnoredParamToAndThen": "error",
+          "flatMapMapToZipWith": "error",
+          "flatMapToMap": "error",
+          "flatMapToTap": "error",
+          "floatingEffect": "error",
+          "floatingEffectInVitest": "error",
+          "genericEffectServices": "error",
+          "globalConsole": "error",
+          "globalConsoleInEffect": "error",
+          "globalDate": "error",
+          "globalDateInEffect": "error",
+          "globalErrorInEffectCatch": "error",
+          "globalErrorInEffectFailure": "error",
+          "globalFetch": "error",
+          "globalFetchInEffect": "error",
+          "globalRandom": "error",
+          "globalRandomInEffect": "error",
+          "globalTimers": "error",
+          "globalTimersInEffect": "error",
+          "instanceOfSchema": "error",
+          "layerMergeAllWithDependencies": "error",
+          "lazyEffect": "error",
+          "lazyPromiseInEffectSync": "error",
+          "leakingRequirements": "error",
+          "manualMetricTapToTrack": "error",
+          "mapConstToAs": "error",
+          "mapMapErrorToMapBoth": "error",
+          "mapSomeCatchNoSuchElement": "error",
+          "matchBooleanToIsSuccess": "error",
+          "matchEffectToMapBoth": "error",
+          "matchEffectToMatch": "error",
+          "missingEffectContext": "error",
+          "missingEffectError": "error",
+          "missingEffectServiceDependency": "error",
+          "missingLayerContext": "error",
+          "missingReturnYieldStar": "error",
+          "missingStarInYieldEffectGen": "error",
+          "multipleCatchTag": "error",
+          "multipleEffectProvide": "error",
+          "nestedEffectGenYield": "error",
+          "newPromise": "error",
+          "nodeBuiltinImport": "error",
+          "nonObjectEffectServiceType": "error",
+          "obsoleteMatchImport": "error",
+          "obsoleteSchemaImport": "error",
+          "optionMatchBooleanToPredicate": "error",
+          "optionMatchToCombinator": "error",
+          "optionMatchToFromOption": "error",
+          "outdatedApi": "error",
+          "overriddenSchemaConstructor": "error",
+          "preferSchemaTypeProperty": "error",
+          "preferTypedSchemaDecoder": "error",
+          "preferUnsafeConstructor": "error",
+          "processEnv": "error",
+          "processEnvInEffect": "error",
+          "promiseAllInEffect": "error",
+          "promiseInEffectSuccess": "error",
+          "promiseRaceInEffect": "error",
+          "provideLayerSucceedToProvideService": "error",
+          "provideMergeAllToArray": "error",
+          "raceFirstWithSleepToTimeout": "error",
+          "redundantMapError": "error",
+          "redundantOrDie": "error",
+          "redundantSchemaTagIdentifier": "error",
+          "reexportNamespaceImport": "error",
+          "resultMatchToFromResult": "error",
+          "returnEffectInGen": "error",
+          "runEffectInsideEffect": "error",
+          "runOfExitToRunExit": "error",
+          "schemaClassObjectLiteral": "error",
+          "schemaLiteralNonFinite": "error",
+          "schemaOpaqueInstanceMember": "error",
+          "schemaStructWithTag": "error",
+          "schemaSync": "error",
+          "schemaSyncInEffect": "error",
+          "schemaUnionOfLiterals": "error",
+          "scopeInLayerEffect": "error",
+          "sqlTaggedRowTypeToSqlSchema": "error",
+          "strictEffectProvide": "error",
+          "suspendFailToFailSync": "error",
+          "syncToSucceed": "error",
+          "timeoutCatchTagToTimeoutOrElse": "error",
+          "tryCatchInEffectGen": "error",
+          "typeUnionToSchemaUnion": "error",
+          "unknownInEffectCatch": "error",
+          "unnecessaryEffectGen": "error",
+          "unnecessaryPipe": "error",
+          "unnecessaryPipeChain": "error",
+          "unnecessaryTypeofType": "error",
+          "unsafeEffectTypeAssertion": "error"
         },
-        {
-          "include": [
-            "**/test/**/*",
-            "**/typetest/**/*",
-            "**/examples/**/*",
-            "**/scripts/**/*",
-            "**/vite/**/*",
-            "**/*.config.ts",
-            "**/packages/tools/oxc/**/*",
-            "**/packages/kurogo/browser-scripts/**/*",
-            "**/packages/kurogo/src/internal/clock.ts",
-            "**/packages/kurogo/src/internal/js.ts",
-            "**/packages/kurogo/src/internal/locator.ts",
-            "**/packages/kurogo/src/internal/storage.ts",
-            "**/packages/docs-site/src/demo/**/*"
-          ],
-          "options": {
-            "diagnosticSeverity": {
-              "abortControllerInEffect": "off",
-              "cryptoRandomUUID": "off",
-              "cryptoRandomUUIDInEffect": "off",
-              "globalDate": "off",
-              "globalDateInEffect": "off",
-              "globalFetch": "off",
-              "globalFetchInEffect": "off",
-              "globalRandom": "off",
-              "globalRandomInEffect": "off",
-              "globalTimers": "off",
-              "globalTimersInEffect": "off",
-              "newPromise": "off",
-              "nodeBuiltinImport": "off",
-              "processEnv": "off",
-              "processEnvInEffect": "off",
-              "promiseAllInEffect": "off",
-              "promiseRaceInEffect": "off"
+        "includeSuggestionsInTsc": false,
+        "ignoreEffectWarningsInTscExitCode": true,
+        "ignoreEffectErrorsInTscExitCode": false,
+        "overrides": [
+          {
+            "exclude": [
+              "**/internal/**/*",
+              "**/index.ts",
+              "**/index.tsx",
+              "**/index.mts",
+              "**/index.cts",
+              "**/test/**/*",
+              "**/packages/kurogo/src/bidi-protocol/**/*",
+              "**/packages/kurogo/src/cdp-protocol/**/*",
+              "**/packages/tools/**/*",
+              "**/packages/docs-site/**/*",
+              "**/packages/report-ui/**/*"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "apiStabilityLeak": "error"
+              }
+            }
+          },
+          {
+            "include": [
+              "**/test/**/*",
+              "**/typetest/**/*",
+              "**/examples/**/*",
+              "**/scripts/**/*",
+              "**/vite/**/*",
+              "**/*.config.ts",
+              "**/packages/tools/oxc/**/*",
+              "**/packages/kurogo/browser-scripts/**/*",
+              "**/packages/kurogo/src/internal/clock.ts",
+              "**/packages/kurogo/src/internal/js.ts",
+              "**/packages/kurogo/src/internal/locator.ts",
+              "**/packages/kurogo/src/internal/storage.ts",
+              "**/packages/docs-site/src/demo/**/*"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "abortControllerInEffect": "off",
+                "cryptoRandomUUID": "off",
+                "cryptoRandomUUIDInEffect": "off",
+                "globalDate": "off",
+                "globalDateInEffect": "off",
+                "globalFetch": "off",
+                "globalFetchInEffect": "off",
+                "globalRandom": "off",
+                "globalRandomInEffect": "off",
+                "globalTimers": "off",
+                "globalTimersInEffect": "off",
+                "newPromise": "off",
+                "nodeBuiltinImport": "off",
+                "processEnv": "off",
+                "processEnvInEffect": "off",
+                "promiseAllInEffect": "off",
+                "promiseRaceInEffect": "off",
+                "asyncFunction": "off",
+                "effectMapVoid": "off",
+                "effectTryWithoutCatch": "off",
+                "flatMapIgnoredParamToAndThen": "off",
+                "flatMapToMap": "off",
+                "globalErrorInEffectFailure": "off",
+                "lazyEffect": "off",
+                "nestedEffectGenYield": "off",
+                "preferSchemaTypeProperty": "off",
+                "preferTypedSchemaDecoder": "off",
+                "provideMergeAllToArray": "off",
+                "runEffectInsideEffect": "off",
+                "schemaSync": "off",
+                "schemaSyncInEffect": "off",
+                "strictEffectProvide": "off",
+                "syncToSucceed": "off",
+                "tryCatchInEffectGen": "off",
+                "unnecessaryEffectGen": "off",
+                "unsafeEffectTypeAssertion": "off"
+              }
+            }
+          },
+          {
+            "include": [
+              "**/packages/kurogo/src/internal/bidi/frame.ts",
+              "**/packages/kurogo/src/internal/cdp/page.ts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "newPromise": "off"
+              }
+            }
+          },
+          {
+            "include": [
+              "**/packages/kurogo/src/bin.ts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "asyncFunction": "off",
+                "strictEffectProvide": "off"
+              }
             }
           }
-        },
-        {
-          "include": [
-            "**/packages/kurogo/src/internal/bidi/frame.ts",
-            "**/packages/kurogo/src/internal/cdp/page.ts"
-          ],
-          "options": {
-            "diagnosticSeverity": {
-              "newPromise": "off"
-            }
-          }
-        }
-      ]
-    }]
+        ]
+      }
+    ]
   }
 }

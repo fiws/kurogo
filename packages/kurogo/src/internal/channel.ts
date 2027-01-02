@@ -272,12 +272,10 @@ export const awaitTriggeredQueue = <Event, A, E, R>(options: {
               Effect.orElseSucceed(() => [] as ReadonlyArray<Event>)
             )
             for (const item of queued) {
-              let matches = false
-              try {
-                matches = options.predicate === undefined || options.predicate(item)
-              } catch {
-                matches = false
-              }
+              const matches = yield* Effect.try({
+                try: () => options.predicate === undefined || options.predicate(item),
+                catch: () => false
+              }).pipe(Effect.orElseSucceed(() => false))
               if (matches) {
                 toDiscard.add(item)
               }

@@ -161,7 +161,7 @@ export const bundleEntry = Effect.fnUntraced(function*(
             cause
           })
       }),
-    (bundle) => Effect.tryPromise(() => bundle.close()).pipe(Effect.ignore)
+    (bundle) => Effect.tryPromise({ try: () => bundle.close(), catch: () => undefined }).pipe(Effect.ignore)
   )
 
   const chunks = output.output.filter((item): item is Rolldown.OutputChunk => item.type === "chunk")

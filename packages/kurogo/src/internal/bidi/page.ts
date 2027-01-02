@@ -567,16 +567,15 @@ export const makePage = Effect.fnUntraced(function*(options: {
       pageClosed: closedDeferred,
       parentFrame: Option.fromNullishOr(parent),
       getMainFrame: () => mainFrame,
-      getChildFrames: () =>
-        Effect.sync(() => {
-          const children: Array<Frame.Frame> = []
-          for (const [childId, parentId] of frameParents) {
-            if (parentId === frameId) {
-              children.push(getOrCreateFrame(childId, created))
-            }
+      getChildFrames: Effect.sync(() => {
+        const children: Array<Frame.Frame> = []
+        for (const [childId, parentId] of frameParents) {
+          if (parentId === frameId) {
+            children.push(getOrCreateFrame(childId, created))
           }
-          return children
-        }),
+        }
+        return children
+      }),
       resolveFrameById,
       getFrameViewportOffset: frameId === contextId ? undefined : getFrameViewportOffset(frameId),
       getUrl: () => frameUrls.get(frameId) ?? "",

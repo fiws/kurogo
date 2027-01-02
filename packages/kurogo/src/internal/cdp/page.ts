@@ -1774,7 +1774,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
           execContexts.delete(frameId)
         }
       },
-      getChildFrames: Effect.fnUntraced(function*() {
+      getChildFrames: Effect.gen(function*() {
         yield* attachPendingOopifs(() => {
           const direct: Array<CdpPage.FrameId> = []
           for (const [childId, parentId] of frameParents) {

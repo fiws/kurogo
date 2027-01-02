@@ -1049,6 +1049,7 @@ export const mockJson: {
     return route(matcher, (request) => {
       const result = (data as (request: InterceptedRequest) => unknown)(request)
       if (Effect.isEffect(result)) {
+        // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off narrowed by Effect.isEffect runtime check
         return Effect.map(result as Effect.Effect<unknown, never, any>, (value) => jsonUnsafe(value, options))
       }
       return jsonUnsafe(result, options)

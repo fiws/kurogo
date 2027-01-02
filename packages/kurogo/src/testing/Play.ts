@@ -643,6 +643,7 @@ export interface PlayDialogs {
   ): Effect.Effect<A, PlayError, R | RAction | Dialogs.CheckContext<Ret>>
 
   /** Asserts that all queued `expect` dialog expectations have been triggered, consumed, and matched. */
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   expectAllConsumed(): Effect.Effect<void, PlayError>
 }
 
@@ -663,20 +664,25 @@ export interface PlayClock {
   /** Sets virtual browser time to `time`, firing due timers when moving forward. */
   setTime(time: BrowserClock.TimeInput): Effect.Effect<void, PlayError>
   /** Pauses the installed browser clock at its current time. */
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   pause(): Effect.Effect<void, PlayError>
   /** Advances to `time` and pauses the installed browser clock. */
   pauseAt(time: BrowserClock.TimeInput): Effect.Effect<void, PlayError>
   /** Resumes real-time ticking on the installed browser clock. */
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   resume(): Effect.Effect<void, PlayError>
   /** Sets wall-clock `Date` to `time` without firing timers. */
   setSystemTime(time: BrowserClock.TimeInput): Effect.Effect<void, PlayError>
   /** Freezes `Date` at `time` while keeping timers live. */
   setFixedTime(time: BrowserClock.TimeInput): Effect.Effect<void, PlayError>
   /** Reads the current virtual epoch timestamp in milliseconds. */
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   currentTimeMillis(): Effect.Effect<number, PlayError>
   /** Reads the current {@link BrowserClock.ClockState}. */
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   state(): Effect.Effect<BrowserClock.ClockState, PlayError>
   /** Returns whether a controllable fake clock is currently installed on the active page. */
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   isInstalled(): Effect.Effect<boolean, PlayError>
 }
 
@@ -785,7 +791,9 @@ export interface PlayExpect {
     check: (value: A) => Ret & Expect.PollCheckReturn<Types.NoInfer<Ret>>,
     options?: (Expect.ExpectOptions & { readonly label?: string | undefined }) | undefined
   ): Effect.Effect<void, PlayError, R | Expect.PollCheckContext<Ret>>
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   noPageErrors(): Effect.Effect<void, PlayError>
+  // @effect-diagnostics-next-line lazyEffect:off public API method
   noConsoleErrors(): Effect.Effect<void, PlayError>
 }
 

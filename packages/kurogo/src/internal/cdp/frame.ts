@@ -61,7 +61,7 @@ export interface FrameState {
   readonly getMainFrame: () => Frame.Frame
   readonly getExecutionContextId: () => Runtime.ExecutionContextId | undefined
   readonly onStaleExecutionContext?: ((id: Runtime.ExecutionContextId) => void) | undefined
-  readonly getChildFrames: () => Effect.Effect<ReadonlyArray<Frame.Frame>, BrowserError.BrowserError>
+  readonly getChildFrames: Effect.Effect<ReadonlyArray<Frame.Frame>, BrowserError.BrowserError>
   readonly resolveFrameById: (
     frameId: CdpPage.FrameId,
     parent: Frame.Frame
@@ -151,11 +151,13 @@ export const prepareFrameLifecycleWait = Effect.fnUntraced(function*(options: {
   readonly completeOnSameDocument?: boolean | undefined
   readonly ensureOpen?: Effect.Effect<void, BrowserError.BrowserError> | undefined
 }): Effect.fn.Return<Effect.Effect<void, BrowserError.BrowserError>, BrowserError.BrowserError, Scope.Scope> {
+  // @effect-diagnostics-next-line returnEffectInGen:off intentionally returns an Effect to await after listeners are registered in Scope
   if (options.waitUntil === "commit") return Effect.void
   const done = yield* prepareFrameLifecycleDeferred({
     ...options,
     waitUntil: options.waitUntil
   })
+  // @effect-diagnostics-next-line returnEffectInGen:off intentionally returns an Effect to await after listeners are registered in Scope
   return Deferred.await(done)
 })
 
@@ -581,7 +583,7 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
     get mainFrame() {
       return state.getMainFrame()
     },
-    childFrames: state.ensureOpen.pipe(Effect.andThen(Effect.suspend(state.getChildFrames))),
+    childFrames: state.ensureOpen.pipe(Effect.andThen(state.getChildFrames)),
     resolveChildFrame,
     url,
     name,

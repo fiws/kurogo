@@ -37,7 +37,7 @@ export type LastRunState = typeof LastRunState.Type
 
 const LastRunStateJson = Schema.fromJsonString(LastRunState)
 const decodeLastRunJson = Schema.decodeUnknownOption(LastRunStateJson)
-const encodeLastRunJson = Schema.encodeSync(LastRunStateJson)
+const encodeLastRunJson = Schema.encodeEffect(LastRunStateJson)
 
 const hashConfigPath = (configPath: string): string =>
   Fnv1a.hash64(TestingRuntime.normalizeSlashPath(configPath)).toString(16).padStart(16, "0")
@@ -204,7 +204,7 @@ export class LastRunStore extends Context.Service<LastRunStore, {
         yield* Effect.scoped(
           Effect.gen(function*() {
             const nextState = mergeLastRunState(previous, report, { isFullRun, updatedAt })
-            const serialized = encodeLastRunJson(nextState)
+            const serialized = yield* encodeLastRunJson(nextState)
             yield* fs.makeDirectory(dir, { recursive: true })
             const tmpPath = yield* fs.makeTempFileScoped({
               directory: dir,

@@ -384,12 +384,15 @@ const bodyToBase64 = Effect.fnUntraced(function*(
       if (raw instanceof Uint8Array) {
         return { base64: Base64.encode(raw), contentType: body.contentType }
       }
-      const serialized = yield* Effect.try(() => {
-        const result = JSON.stringify(raw)
-        if (result === undefined) {
-          throw new TypeError("Cannot serialize non-JSON raw response body")
-        }
-        return result
+      const serialized = yield* Effect.try({
+        try: () => {
+          const result = JSON.stringify(raw)
+          if (result === undefined) {
+            throw new TypeError("Cannot serialize non-JSON raw response body")
+          }
+          return result
+        },
+        catch: () => undefined
       })
       return { base64: Base64.encode(serialized), contentType: body.contentType }
     }
@@ -408,7 +411,10 @@ const bodyToBase64 = Effect.fnUntraced(function*(
     case "FormData": {
       const response = new Response(body.formData)
       const contentType = response.headers.get("content-type") ?? body.contentType
-      const buffer = yield* Effect.tryPromise(() => response.arrayBuffer())
+      const buffer = yield* Effect.tryPromise({
+        try: () => response.arrayBuffer(),
+        catch: () => undefined
+      })
       return { base64: Base64.encode(new Uint8Array(buffer)), contentType }
     }
   }

@@ -339,6 +339,7 @@ const runBin = async (): Promise<void> => {
             count: workerEnv.workerCount
           })
         )
+        // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off dynamic user config.layer requirements are erased to DefaultCliPlatformServices
         yield* (providedWorker as EffectModule.Effect<void, unknown, RunnerModule.DefaultCliPlatformServices>).pipe(
           Effect.mapError((error) =>
             error instanceof CliRuntime.KurogoCliError

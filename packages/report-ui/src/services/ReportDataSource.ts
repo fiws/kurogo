@@ -49,7 +49,7 @@ const loadExternalArtifact = (
 }
 
 export interface ReportDataSourceService {
-  readonly loadReport: () => Effect.Effect<ReportBundle, ReportLoadError>
+  readonly loadReport: Effect.Effect<ReportBundle, ReportLoadError>
   readonly loadArtifact: (
     artifactKey: string,
     mediaType: string,
@@ -68,7 +68,7 @@ export class ReportDataSource extends Context.Service<ReportDataSource, ReportDa
       Effect.gen(function*() {
         const httpClient = yield* HttpClient.HttpClient
         return ReportDataSource.of({
-          loadReport: () => Effect.succeed(bundle),
+          loadReport: Effect.succeed(bundle),
           loadArtifact: (artifactKey, mediaType, path) => {
             const found = bundle.artifacts?.[artifactKey]
             if (found !== undefined) {
@@ -115,7 +115,7 @@ export class ReportDataSource extends Context.Service<ReportDataSource, ReportDa
         )
 
         return ReportDataSource.of({
-          loadReport: () => loadBundle,
+          loadReport: loadBundle,
           loadArtifact: Effect.fnUntraced(function*(artifactKey: string, mediaType: string, path?: string) {
             const bundle = yield* loadBundle.pipe(
               Effect.mapError((err) =>

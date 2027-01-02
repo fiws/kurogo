@@ -21,9 +21,10 @@ class CopyTextCommand extends Command.Service<CopyTextCommand>()("docs/CopyText"
   static readonly layer = this.toLayer(
     Effect.succeed(
       Effect.fnUntraced(function*({ text }: { readonly text: string }) {
-        yield* Effect.tryPromise(() => navigator.clipboard.writeText(text)).pipe(
-          Effect.ignore
-        )
+        yield* Effect.tryPromise({
+          try: () => navigator.clipboard.writeText(text),
+          catch: () => undefined
+        }).pipe(Effect.ignore)
         yield* Effect.sleep("1.5 seconds")
         return CopyMessage.ResetCopied()
       })

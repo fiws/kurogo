@@ -230,10 +230,11 @@ export const runWorker = Effect.fnUntraced(function*<RPlatform = never>(
             if (endpointMap !== undefined) {
               const entry = endpointMap.get(msg.clientId)
               if (entry !== undefined) {
-                let decoded: ReadonlyArray<RpcMessage.FromServerEncoded>
-                try {
-                  decoded = entry.parser.decode(msg.payload) as ReadonlyArray<RpcMessage.FromServerEncoded>
-                } catch {
+                const decoded = yield* Effect.try({
+                  try: () => entry.parser.decode(msg.payload) as ReadonlyArray<RpcMessage.FromServerEncoded>,
+                  catch: () => undefined
+                }).pipe(Effect.orElseSucceed(() => undefined))
+                if (decoded === undefined) {
                   break
                 }
                 const targetLocalClientId = entry.localClientId ?? 0

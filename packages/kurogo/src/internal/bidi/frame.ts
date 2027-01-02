@@ -165,6 +165,7 @@ export const prepareNetworkIdleWait = Effect.fnUntraced(function*(options: {
     Effect.forkScoped({ startImmediately: true })
   )
 
+  // @effect-diagnostics-next-line returnEffectInGen:off intentionally returns an Effect to await after listeners are registered in Scope
   return Effect.suspend(() => {
     started = true
     const startTimer = inFlight.size === 0 ? scheduleIdle : Effect.void
@@ -520,7 +521,7 @@ export interface FrameState {
   readonly pageClosed?: Deferred.Deferred<void> | undefined
   readonly parentFrame: Option.Option<Frame.Frame>
   readonly getMainFrame: () => Frame.Frame
-  readonly getChildFrames: () => Effect.Effect<ReadonlyArray<Frame.Frame>, BrowserError.BrowserError>
+  readonly getChildFrames: Effect.Effect<ReadonlyArray<Frame.Frame>, BrowserError.BrowserError>
   readonly resolveFrameById: (
     childId: BrowsingContext.BrowsingContext,
     parentFrame: Frame.Frame
@@ -798,7 +799,7 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
     get mainFrame() {
       return state.getMainFrame()
     },
-    childFrames: state.ensureOpen.pipe(Effect.andThen(Effect.suspend(state.getChildFrames))),
+    childFrames: state.ensureOpen.pipe(Effect.andThen(state.getChildFrames)),
     resolveChildFrame,
     url,
     name,

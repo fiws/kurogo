@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause"
 import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
+import * as Data from "effect/Data"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
@@ -87,33 +88,39 @@ const pushTailLine = (ring: Array<string>, line: string): void => {
   }
 }
 
-const prepareWorkerCompileCache: Effect.Effect<string | undefined> = Effect.tryPromise({
-  try: async () => {
-    const proc = (globalThis as {
-      readonly process?: { readonly env?: Readonly<Record<string, string | undefined>> | undefined } | undefined
-    }).process
-    const env = proc?.env
-    if (env?.NODE_DISABLE_COMPILE_CACHE !== undefined && env.NODE_DISABLE_COMPILE_CACHE.length > 0) {
-      return undefined
+class CoordinatorError extends Data.TaggedError("CoordinatorError")<{
+  readonly message: string
+  readonly cause?: unknown
+}> {}
+
+const prepareWorkerCompileCache: Effect.Effect<string | undefined> = Effect.gen(function*() {
+  const proc = (globalThis as {
+    readonly process?: { readonly env?: Readonly<Record<string, string | undefined>> | undefined } | undefined
+  }).process
+  const env = proc?.env
+  if (env?.NODE_DISABLE_COMPILE_CACHE !== undefined && env.NODE_DISABLE_COMPILE_CACHE.length > 0) {
+    return undefined
+  }
+  const mod = yield* Effect.tryPromise({
+    try: () =>
+      import("node:module") as Promise<{
+        readonly enableCompileCache?: () => { readonly status: number; readonly directory?: string | undefined }
+        readonly flushCompileCache?: () => void
+      }>,
+    catch: () => undefined
+  })
+  const result = mod.enableCompileCache?.()
+  if (result !== undefined && (result.status === 1 || result.status === 2)) {
+    mod.flushCompileCache?.()
+    const existing = env?.NODE_COMPILE_CACHE
+    if (existing !== undefined && existing.length > 0) return existing
+    if (Predicate.isString(result.directory) && result.directory.length > 0) {
+      return result.directory
     }
-    const mod = await import("node:module") as {
-      readonly enableCompileCache?: () => { readonly status: number; readonly directory?: string | undefined }
-      readonly flushCompileCache?: () => void
-    }
-    const result = mod.enableCompileCache?.()
-    if (result !== undefined && (result.status === 1 || result.status === 2)) {
-      mod.flushCompileCache?.()
-      const existing = env?.NODE_COMPILE_CACHE
-      if (existing !== undefined && existing.length > 0) return existing
-      if (Predicate.isString(result.directory) && result.directory.length > 0) {
-        return result.directory
-      }
-    }
-    return env?.NODE_COMPILE_CACHE !== undefined && env.NODE_COMPILE_CACHE.length > 0
-      ? env.NODE_COMPILE_CACHE
-      : undefined
-  },
-  catch: () => undefined
+  }
+  return env?.NODE_COMPILE_CACHE !== undefined && env.NODE_COMPILE_CACHE.length > 0
+    ? env.NODE_COMPILE_CACHE
+    : undefined
 }).pipe(Effect.catch(() => Effect.succeed(undefined)))
 
 const makeRealWorkerSpawner = (
@@ -746,7 +753,9 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                 const { RpcClient, RpcClientError, RpcSerialization } = yield* loadCoordinatorRpcModules()
                 const endpoint = rpcEndpoints.get(built.endpointKey)
                 if (endpoint === undefined) {
-                  return yield* Effect.fail(new Error(`Coordinator RPC endpoint "${built.endpointKey}" not found`))
+                  return yield* Effect.fail(
+                    new CoordinatorError({ message: `Coordinator RPC endpoint "${built.endpointKey}" not found` })
+                  )
                 }
                 const localChannelId = ++nextLocalRpcChannelId
                 const serialization = RpcSerialization.ndjson
@@ -1838,9 +1847,10 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         : yield* workerSpawner(env, transport).pipe(
           Effect.provideService(Scope.Scope, workersProcScope),
           Effect.mapError((cause) =>
-            new Error(
-              `Failed to spawn worker #${workerId}: ${cause instanceof Error ? cause.message : String(cause)}`
-            )
+            new CoordinatorError({
+              message: `Failed to spawn worker #${workerId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+              cause
+            })
           )
         )
 
@@ -2303,10 +2313,11 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
                   parser = endpoint.makeParser()
                   endpoint.parsersByServerClient.set(serverClientId, parser)
                 }
-                let decoded: ReadonlyArray<RpcMessage.FromClientEncoded>
-                try {
-                  decoded = parser.decode(msg.payload) as ReadonlyArray<RpcMessage.FromClientEncoded>
-                } catch {
+                const decoded = yield* Effect.try({
+                  try: () => parser.decode(msg.payload) as ReadonlyArray<RpcMessage.FromClientEncoded>,
+                  catch: () => undefined
+                }).pipe(Effect.orElseSucceed(() => undefined))
+                if (decoded === undefined) {
                   break
                 }
                 for (const frame of decoded) {
@@ -2330,7 +2341,7 @@ export const executePlanMultiWorker = Effect.fnUntraced(function*<RPlatform = ne
         })
 
         yield* Effect.raceFirst(
-          conn.run((msg) => onMessage(msg).pipe(Effect.catch(() => Effect.void))).pipe(
+          conn.run((msg) => onMessage(msg)).pipe(
             Effect.catch(() => Effect.void)
           ),
           Deferred.await(rejectDeferred)

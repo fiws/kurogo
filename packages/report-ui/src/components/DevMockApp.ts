@@ -32,7 +32,7 @@ const DevMockLayers = Layer.unwrap(
     const dataLayer = Layer.succeed(
       ReportDataSource,
       ReportDataSource.of({
-        loadReport: () => Ref.get(scenarioRef).pipe(Effect.map(getMockReportBundle)),
+        loadReport: Ref.get(scenarioRef).pipe(Effect.map(getMockReportBundle)),
         loadArtifact: (artifactKey, mediaType) =>
           Ref.get(scenarioRef).pipe(
             Effect.map((scenario) => {

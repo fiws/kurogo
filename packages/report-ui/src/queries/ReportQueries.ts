@@ -17,7 +17,7 @@ export class GetReport extends Query.Service<GetReport>()(
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
       const source = yield* ReportDataSource
-      return () => source.loadReport()
+      return () => source.loadReport
     })
   )
 }

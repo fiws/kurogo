@@ -784,7 +784,7 @@ export const stream = <RPlatform>(
     })
   )
 
-const encodeListReportJson = Schema.encodeSync(Schema.fromJsonString(ListReport, { space: 2 }))
+const encodeListReportJson = Schema.encodeEffect(Schema.fromJsonString(ListReport, { space: 2 }))
 
 const formatListTerminal = (listed: ListReport): string => {
   if (listed.tests.length === 0) {
@@ -927,7 +927,7 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
       ...(cli.errors.length > 0 ? { preRunErrors: cli.errors } : {})
     })
     if (cli.json) {
-      yield* Console.log(encodeListReportJson(listed))
+      yield* Console.log(yield* encodeListReportJson(listed).pipe(Effect.orDie))
     } else if (listed.preRunFailures.length > 0) {
       yield* Console.error(
         listed.preRunFailures.map((pre) => `PRE-RUN ERROR [${pre._tag}]: ${pre.message}`).join("\n")
@@ -1018,7 +1018,10 @@ export const runCli = Effect.fnUntraced(function*<RPlatform, ERep = never, RRep 
       runOpts,
       (event) => reporter.onEvent(event),
       reporter.onArtifact
-    )).pipe(Effect.provide(reporterLayer))
+    )).pipe(
+      // @effect-diagnostics-next-line strictEffectProvide:off Runner.run is the runner entry point wiring dynamic reporter layers
+      Effect.provide(reporterLayer)
+    )
   const hasFailure = report.failed > 0 ||
     report.blocked > 0 ||
     report.preRunFailures.length > 0 ||

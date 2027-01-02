@@ -354,28 +354,27 @@ const probeHttpOnce = (
   Effect.suspend(() => {
     const fetchFn = getGlobalFetch()
     if (fetchFn === undefined) return Effect.succeed(false)
-    return Effect.tryPromise({
-      try: async (signal) => {
-        const res = await fetchFn(url, { signal })
-        const ok = expectedStatus === undefined
-          ? res.status >= 200 && res.status < 400
-          : Predicate.isFunction(expectedStatus)
-          ? expectedStatus(res.status)
-          : res.status === expectedStatus
-        try {
-          await res.body?.cancel?.()
-        } catch {
-          // ignore response body cancellation errors
-        }
-        return ok
-      },
-      catch: () => false
+    return Effect.gen(function*() {
+      const res = yield* Effect.tryPromise({
+        try: (signal) => fetchFn(url, { signal }),
+        catch: () => false
+      })
+      const ok = expectedStatus === undefined
+        ? res.status >= 200 && res.status < 400
+        : Predicate.isFunction(expectedStatus)
+        ? expectedStatus(res.status)
+        : res.status === expectedStatus
+      yield* Effect.tryPromise({
+        try: () => Promise.resolve(res.body?.cancel?.()),
+        catch: () => undefined
+      }).pipe(Effect.ignore)
+      return ok
     }).pipe(
+      Effect.catch(() => Effect.succeed(false)),
       Effect.timeoutOrElse({
         duration: HTTP_PROBE_TIMEOUT,
         orElse: () => Effect.succeed(false)
-      }),
-      Effect.catch(() => Effect.succeed(false))
+      })
     )
   })
 

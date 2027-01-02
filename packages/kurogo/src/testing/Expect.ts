@@ -950,12 +950,15 @@ export const count: {
           if (typeof expected === "number") {
             return Effect.succeed<ProbeOutcome>({ _tag: n === expected ? "Match" : "Mismatch", actual: String(n) })
           }
-          return Effect.try(() => expected(n)).pipe(
+          return Effect.try({
+            try: () => expected(n),
+            catch: (cause) => ({ cause })
+          }).pipe(
             Effect.match({
-              onFailure: (err): ProbeOutcome => ({
+              onFailure: ({ cause }): ProbeOutcome => ({
                 _tag: "Unavailable",
-                actual: Runtime.formatUnknown(err.cause),
-                cause: err.cause
+                actual: Runtime.formatUnknown(cause),
+                cause
               }),
               onSuccess: (ok): ProbeOutcome => ({
                 _tag: ok ? "Match" : "Mismatch",
@@ -1703,16 +1706,22 @@ const pollUrlMatcher = (
           const ok = InternalJs.matchesStringOrRegExp(matcher, actual)
           return Effect.succeed<ProbeOutcome>({ _tag: ok ? "Match" : "Mismatch", actual: JSON.stringify(actual) })
         }
-        return Effect.try(() => new URL(actual)).pipe(
+        return Effect.try({
+          try: () => new URL(actual),
+          catch: () => undefined
+        }).pipe(
           Effect.matchEffect({
             onFailure: () => Effect.succeed<ProbeOutcome>({ _tag: "Mismatch", actual: JSON.stringify(actual) }),
             onSuccess: (parsedUrl) =>
-              Effect.try(() => matcher(parsedUrl)).pipe(
+              Effect.try({
+                try: () => matcher(parsedUrl),
+                catch: (cause) => ({ cause })
+              }).pipe(
                 Effect.match({
-                  onFailure: (err): ProbeOutcome => ({
+                  onFailure: ({ cause }): ProbeOutcome => ({
                     _tag: "Unavailable",
-                    actual: Runtime.formatUnknown(err.cause),
-                    cause: err.cause
+                    actual: Runtime.formatUnknown(cause),
+                    cause
                   }),
                   onSuccess: (ok): ProbeOutcome => ({
                     _tag: ok ? "Match" : "Mismatch",
@@ -2395,6 +2404,7 @@ export const poll: {
         expected: "polled check to pass",
         negatedExpected: "polled check not to pass",
         label,
+        // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off narrows conditional PollCheckError/PollCheckContext generics
         probe: Effect.flatMap(effect, (val) => runPollCheck(val, check)) as Effect.Effect<
           ProbeOutcome,
           E | PollCheckError<Ret>,

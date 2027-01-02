@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause"
 import type * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
+import * as Data from "effect/Data"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
@@ -25,6 +26,10 @@ import * as Runtime from "./runtime.ts"
 
 const defaultCoordinatorWorkerInfo: Fixture.WorkerInfo = { index: 0, count: 1 }
 const rpcTextDecoder = new TextDecoder()
+
+class GlobalFixtureError extends Data.TaggedError("GlobalFixtureError")<{
+  readonly message: string
+}> {}
 
 const extractProvidedServices = (ctx: Context.Context<never>): ReadonlyArray<string> => {
   const keys: Array<string> = []
@@ -610,7 +615,9 @@ const hydrateRemoteGlobalFixtureEffect = (
         })
       }
       return Effect.fail(
-        new Error(`Global fixture kind mismatch between coordinator (${outcome._tag}) and worker (${globalKind._tag})`)
+        new GlobalFixtureError({
+          message: `Global fixture kind mismatch between coordinator (${outcome._tag}) and worker (${globalKind._tag})`
+        })
       )
     })()
 

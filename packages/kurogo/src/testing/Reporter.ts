@@ -942,7 +942,7 @@ export const terminalWith = (
  */
 export const terminal: Layer.Layer<TestReporter> = terminalWith()
 
-const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(RunReport))
+const encodeReportJson = Schema.encodeEffect(Schema.fromJsonString(RunReport))
 
 /**
  * Machine-readable JSON reporter emitting the `Schema`-encoded {@link RunReport}
@@ -957,7 +957,10 @@ export const json: Layer.Layer<TestReporter> = Layer.succeed(
   TestReporter.of({
     onEvent: (event) =>
       event._tag === "RunFinished"
-        ? Console.log(encodeReportJson(event.report))
+        ? encodeReportJson(event.report).pipe(
+          Effect.flatMap((encoded) => Console.log(encoded)),
+          Effect.orDie
+        )
         : Effect.void
   })
 )
@@ -994,6 +997,7 @@ export const composite = <
   Layer.Error<Reporters[number]>,
   Layer.Services<Reporters[number]>
 > =>
+  // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off narrows loop-built variadic Reporters tuple back to Layer.Error/Layer.Services
   Layer.effect(
     TestReporter,
     Effect.gen(function*() {

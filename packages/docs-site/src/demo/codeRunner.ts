@@ -546,20 +546,23 @@ export const runPlaygroundProgram = Effect.fnUntraced(function*(
     }
   }
 
-  let candidate: unknown
-  try {
-    const keys = Object.keys(scope)
-    const factory = new Function(
-      ...keys,
-      `__calibrateLine(new Error().stack);\n${
-        preparePlaygroundSource(code)
-      }\nreturn typeof program !== "undefined" ? program : undefined;\n//# sourceURL=${PLAYGROUND_SOURCE_URL}`
-    )
-    candidate = factory(...keys.map((k) => scope[k]))
-  } catch (err) {
-    const formatted = formatRunError(err)
-    return { ok: false, errorTitle: formatted.title, errorDetail: formatted.detail }
+  const evaluated = yield* Effect.try({
+    try: () => {
+      const keys = Object.keys(scope)
+      const factory = new Function(
+        ...keys,
+        `__calibrateLine(new Error().stack);\n${
+          preparePlaygroundSource(code)
+        }\nreturn typeof program !== "undefined" ? program : undefined;\n//# sourceURL=${PLAYGROUND_SOURCE_URL}`
+      )
+      return factory(...keys.map((k) => scope[k])) as unknown
+    },
+    catch: formatRunError
+  }).pipe(Effect.result)
+  if (evaluated._tag === "Failure") {
+    return { ok: false, errorTitle: evaluated.failure.title, errorDetail: evaluated.failure.detail }
   }
+  const candidate = evaluated.success
 
   if (!Effect.isEffect(candidate)) {
     return {

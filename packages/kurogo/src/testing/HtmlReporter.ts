@@ -278,6 +278,7 @@ export interface HtmlReporterOptions {
   readonly onHtml?: ((html: string, bundle: ReportBundle) => Effect.Effect<void>) | undefined
 }
 
+// @effect-diagnostics-next-line schemaSync:off renderHtml is a synchronous public API
 const encodeReportBundleJson = Schema.encodeSync(Schema.fromJsonString(ReportBundle))
 
 const escapeJsonForScriptTag = (json: string): string =>

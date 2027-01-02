@@ -153,7 +153,7 @@ export const makeNetworkController = (
     }
   }
 
-  const notifyWaiters = (): Effect.Effect<void> => TxRef.update(stateVersion, (n) => n + 1)
+  const notifyWaiters: Effect.Effect<void> = TxRef.update(stateVersion, (n) => n + 1)
 
   const waitEntrySettled = (entry: Runtime.HeldRequestEntry, action: Intercept.Action): Effect.Effect<void> =>
     Deferred.await(entry.released).pipe(
@@ -186,7 +186,7 @@ export const makeNetworkController = (
       return Effect.forEach(remaining, (entry) => Deferred.succeed(entry.decision, abortAction), {
         discard: true
       }).pipe(
-        Effect.andThen(notifyWaiters()),
+        Effect.andThen(notifyWaiters),
         Effect.andThen(
           Effect.forEach(remaining, (entry) => waitEntrySettled(entry, abortAction), {
             concurrency: "unbounded",
@@ -286,7 +286,7 @@ export const makeNetworkController = (
                 }
                 return yield* Effect.suspend(() => {
                   pending.push(entry)
-                  return notifyWaiters().pipe(
+                  return notifyWaiters.pipe(
                     Effect.andThen(Deferred.await(decision))
                   )
                 }).pipe(
@@ -295,7 +295,7 @@ export const makeNetworkController = (
                       const idx = pending.indexOf(entry)
                       if (idx !== -1) {
                         pending.splice(idx, 1)
-                        return notifyWaiters()
+                        return notifyWaiters
                       }
                       return Effect.void
                     })
@@ -337,7 +337,7 @@ export const makeNetworkController = (
               Intercept.route(resolvedMatcher, (request) =>
                 Effect.suspend(() => {
                   recorded.push({ defKey, defName, page, request, inspected: false, inspecting: false })
-                  return notifyWaiters().pipe(Effect.as(Intercept.fallback()))
+                  return notifyWaiters.pipe(Effect.as(Intercept.fallback()))
                 }))
             ).pipe(
               Scope.provide(scope),
@@ -501,13 +501,13 @@ export const makeNetworkController = (
       if (idx === -1 || Deferred.isDoneUnsafe(entry.released)) {
         if (idx !== -1) {
           pending.splice(idx, 1)
-          yield* notifyWaiters()
+          yield* notifyWaiters
         }
         return false
       }
       pending.splice(idx, 1)
       const settled = yield* Deferred.succeed(entry.decision, action)
-      yield* notifyWaiters()
+      yield* notifyWaiters
       if (settled) {
         yield* waitEntrySettled(entry, action)
       }
@@ -527,9 +527,10 @@ const decodeMatchedRequest = Effect.fnUntraced(function*<Body, R>(
   request: Intercept.InterceptedRequest,
   assertionName: string
 ): Effect.fn.Return<Network.MatchedRequest<Body>, Expect.AssertionError, R> {
-  const searchParams = yield* Effect.try(() => new URL(request.url).searchParams).pipe(
-    Effect.orElseSucceed(() => new URLSearchParams())
-  )
+  const searchParams = yield* Effect.try({
+    try: () => new URL(request.url).searchParams,
+    catch: () => undefined
+  }).pipe(Effect.orElseSucceed(() => new URLSearchParams()))
 
   if (def.bodySchema === undefined) {
     return {
@@ -564,6 +565,7 @@ const decodeMatchedRequest = Effect.fnUntraced(function*<Body, R>(
       })
   })
 
+  // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off narrows schema helper generic R channel to RequestDef R
   const decoded = yield* InternalJs.decodeWithJsonSchema(def.bodySchema)(parsed).pipe(
     Effect.mapError((err) =>
       new Expect.AssertionError({
@@ -592,6 +594,7 @@ const encodeResponseBody = <Response, REnc>(
   if (def.responseSchema === undefined) {
     return Effect.succeed(data)
   }
+  // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off narrows Schema.toCodecJson generic R channel to RequestDef REnc
   return Schema.encodeEffect(Schema.toCodecJson(def.responseSchema))(data).pipe(
     Effect.mapError((err) =>
       new Expect.AssertionError({
@@ -658,6 +661,7 @@ const runCheck = <Body, E, R>(
       const directRejected = Runtime.rejectThenable(result, PROMISE_NETWORK_CHECK_ERROR)
       if (directRejected !== undefined) return directRejected
       if (Effect.isEffect(result)) {
+        // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off narrowed by Effect.isEffect runtime check
         return Effect.flatMap(result as Effect.Effect<unknown, E, R>, (value) => {
           const yieldedRejected = Runtime.rejectThenable(value, PROMISE_NETWORK_CHECK_ERROR)
           return yieldedRejected !== undefined ? yieldedRejected : Effect.void
@@ -778,7 +782,7 @@ export const makePlayNetwork = (
       const decisionExit = yield* Effect.exit(restore(computeAction))
       if (Exit.isFailure(decisionExit)) {
         entry.resolving = false
-        yield* rt.network.notifyWaiters()
+        yield* rt.network.notifyWaiters
         return yield* Effect.failCause(decisionExit.cause)
       }
       const resolved = yield* rt.network.removeAndResolve(entry, decisionExit.value)
@@ -919,7 +923,7 @@ export const makePlayNetwork = (
               })
             )
           }
-          yield* rt.network.notifyWaiters()
+          yield* rt.network.notifyWaiters
         }),
         `Network.keepPending(${targets.map(targetLabel).join(", ")})`,
         site
@@ -959,12 +963,12 @@ export const makePlayNetwork = (
             )
             if (Exit.isFailure(checkExit)) {
               entry.inspecting = false
-              yield* rt.network.notifyWaiters()
+              yield* rt.network.notifyWaiters
               return yield* Effect.failCause(checkExit.cause)
             }
             entry.inspected = true
             entry.inspecting = false
-            yield* rt.network.notifyWaiters()
+            yield* rt.network.notifyWaiters
             return makeHeldRequest(rt.network, entry, def, checkExit.value)
           })
         ),
@@ -1094,12 +1098,12 @@ export const makePlayNetwork = (
             )
             if (Exit.isFailure(checkExit)) {
               entry.inspecting = false
-              yield* rt.network.notifyWaiters()
+              yield* rt.network.notifyWaiters
               return yield* Effect.failCause(checkExit.cause)
             }
             entry.inspected = true
             entry.inspecting = false
-            yield* rt.network.notifyWaiters()
+            yield* rt.network.notifyWaiters
             return makeHeldRequest(rt.network, entry, def, checkExit.value)
           })
         ),
@@ -1149,7 +1153,7 @@ export const makePlayNetwork = (
             )
             if (Exit.isFailure(checkExit)) {
               entry.inspecting = false
-              yield* rt.network.notifyWaiters()
+              yield* rt.network.notifyWaiters
               return yield* Effect.failCause(checkExit.cause)
             }
             entry.inspected = true

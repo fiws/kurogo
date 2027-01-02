@@ -545,7 +545,7 @@ export interface NetworkController {
     page?: Page.Page | undefined
   ) => Effect.Effect<PendingWaitResult>
   readonly getPending: (page?: Page.Page | undefined) => ReadonlyArray<HeldRequestEntry>
-  readonly notifyWaiters: () => Effect.Effect<void>
+  readonly notifyWaiters: Effect.Effect<void>
   readonly removeAndResolve: (
     entry: HeldRequestEntry,
     action: Intercept.Action
@@ -774,6 +774,7 @@ export const runDialogCheck = <R>(
         const directRejected = rejectThenable(result, PROMISE_DIALOG_CHECK_ERROR)
         if (directRejected !== undefined) return directRejected
         if (Effect.isEffect(result)) {
+          // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off narrowed by Effect.isEffect runtime check
           return Effect.flatMap(result as Effect.Effect<unknown, unknown, R>, (value) => {
             const yieldedRejected = rejectThenable(value, PROMISE_DIALOG_CHECK_ERROR)
             return yieldedRejected !== undefined ? yieldedRejected : Effect.void
