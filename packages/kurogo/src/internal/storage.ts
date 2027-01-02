@@ -3,6 +3,7 @@ import * as Exit from "effect/Exit"
 import * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
 import * as TxRef from "effect/TxRef"
+import type * as Types from "effect/Types"
 import type * as BrowserContext from "../BrowserContext.ts"
 import type * as BrowserError from "../BrowserError.ts"
 import type * as Page from "../Page.ts"
@@ -209,7 +210,7 @@ export const makeStorageStateController = (options: {
     cookies: ReadonlyArray<BrowserContext.SetCookieInput>
   ) => Effect.Effect<void, BrowserError.BrowserError>
   readonly addInitScript: <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Args) => void,
+    fn: (...args: Types.NoInfer<Args>) => void,
     ...args: Args
   ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
   readonly getPages: () => ReadonlyArray<Page.Page>

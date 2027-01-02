@@ -1334,7 +1334,7 @@ export interface BrowserViewConfig {
 export const makeBrowserView = (options: {
   readonly version: Effect.Effect<Browser.BrowserVersion, BrowserError.BrowserError>
   readonly defaultContext: BrowserContext.BrowserContext
-  readonly contextInfos: Effect.Effect<ReadonlyArray<InternalDrivers.ContextInfoRecord>, BrowserError.BrowserError>
+  readonly contextInfos: Effect.Effect<ReadonlyArray<BrowserContext.ContextInfo>, BrowserError.BrowserError>
   readonly createContext: (
     view: Browser.Browser,
     config: BrowserViewConfig,
@@ -1353,7 +1353,7 @@ export const makeBrowserView = (options: {
 
     const newPage: InternalDrivers.BrowserDriver["newPage"] = ((
       urlOrOptions?: string | BrowserContext.ContextOptions | undefined,
-      maybeOptions?: InternalDrivers.NavigatePageOptions | undefined
+      maybeOptions?: Browser.NavigatePageOptions | undefined
     ): Effect.Effect<Page.Page, BrowserError.BrowserError, Scope.Scope> => {
       const targetUrl = typeof urlOrOptions === "string" ? urlOrOptions : undefined
       const { contextOptions, gotoOptions } = targetUrl !== undefined

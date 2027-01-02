@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect"
 import type * as Scope from "effect/Scope"
 import * as Semaphore from "effect/Semaphore"
+import type * as Types from "effect/Types"
 import type * as BrowserError from "../BrowserError.ts"
 import * as InternalJs from "./js.ts"
 import * as InternalLifecycle from "./lifecycle.ts"
@@ -14,7 +15,7 @@ export interface ContextInitScript {
 /** @internal */
 export interface PageInitScriptManager {
   readonly addInitScript: <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Args) => void,
+    fn: (...args: Types.NoInfer<Args>) => void,
     ...args: Args
   ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
   readonly syncExternal: (
@@ -61,7 +62,7 @@ export const makePageInitScriptManager = (options: {
   }
 
   const addInitScript = <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Args) => void,
+    fn: (...args: Types.NoInfer<Args>) => void,
     ...args: Args
   ): Effect.Effect<void, BrowserError.BrowserError, Scope.Scope> =>
     Effect.acquireRelease(
@@ -183,7 +184,7 @@ export interface ContextInitScriptRegistry {
     isActive: () => boolean
   ) => Effect.Effect<void, BrowserError.BrowserError>
   readonly addInitScript: <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Args) => void,
+    fn: (...args: Types.NoInfer<Args>) => void,
     ...args: Args
   ) => Effect.Effect<void, BrowserError.BrowserError, Scope.Scope>
 }
@@ -218,7 +219,7 @@ export const makeContextInitScriptRegistry = (options: {
     )
 
   const addInitScript = <Args extends ReadonlyArray<unknown>>(
-    fn: (...args: Args) => void,
+    fn: (...args: Types.NoInfer<Args>) => void,
     ...args: Args
   ): Effect.Effect<void, BrowserError.BrowserError, Scope.Scope> =>
     Effect.acquireRelease(
