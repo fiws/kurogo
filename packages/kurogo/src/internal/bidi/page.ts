@@ -4,6 +4,7 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import * as BrowsingContext from "../../bidi-protocol/BrowsingContext.ts"
@@ -324,7 +325,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
   frameParents.set(contextId, undefined)
 
   const belongsToPage = (candidate: BrowsingContext.BrowsingContext | null | undefined): boolean =>
-    candidate != null && frameParents.has(candidate)
+    Predicate.isNotNullish(candidate) && frameParents.has(candidate)
 
   const ownsFrame = (frameId: BrowsingContext.BrowsingContext): boolean =>
     frameParents.has(frameId) || recentlyDetachedFrames.has(frameId)
@@ -334,7 +335,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     recentlyDetachedFrames.delete(info.context)
     frameParents.set(info.context, parentId)
     frameUrls.set(info.context, info.url)
-    if (info.children != null) {
+    if (Predicate.isNotNullish(info.children)) {
       for (const child of info.children) {
         recordTree(child, info.context)
       }
@@ -350,7 +351,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
     frameParents.delete(frameId)
     frameUrls.delete(frameId)
     frameCache.delete(frameId)
-    if (children != null) {
+    if (Predicate.isNotNullish(children)) {
       for (const child of children) {
         detachSubtree(child.context, child.children)
       }
@@ -747,15 +748,15 @@ export const makePage = Effect.fnUntraced(function*(options: {
         )
 
         const isStaleNav = (nav: unknown): boolean =>
-          activeNavigation != null && typeof nav === "string" && nav !== activeNavigation
+          Predicate.isNotNullish(activeNavigation) && typeof nav === "string" && nav !== activeNavigation
 
         yield* Stream.runForEach(rawStream, (raw) => {
           const params = raw.params as Record<string, unknown> | undefined
-          if (params == null || params.context !== contextId) return Effect.void
+          if (Predicate.isNullish(params) || params.context !== contextId) return Effect.void
           switch (raw.method) {
             case Network.responseCompleted.method: {
               const ev = params as unknown as Network.ResponseCompletedParameters
-              if (ev.navigation == null || ev.response == null) return Effect.void
+              if (Predicate.isNullish(ev.navigation) || Predicate.isNullish(ev.response)) return Effect.void
               if (!isStaleNav(ev.navigation)) {
                 latestResponse = BidiFrame.responseFromBidi(ev.response)
               }
@@ -763,8 +764,8 @@ export const makePage = Effect.fnUntraced(function*(options: {
             }
             case BrowsingContext.navigationStarted.method: {
               const ev = params as unknown as BrowsingContext.NavigationInfo
-              if (ev.navigation != null) {
-                if (activeNavigation != null && ev.navigation !== activeNavigation) {
+              if (Predicate.isNotNullish(ev.navigation)) {
+                if (Predicate.isNotNullish(activeNavigation) && ev.navigation !== activeNavigation) {
                   latestResponse = undefined
                 }
                 activeNavigation = ev.navigation
@@ -774,7 +775,7 @@ export const makePage = Effect.fnUntraced(function*(options: {
             case BrowsingContext.navigationCommitted.method: {
               const ev = params as unknown as BrowsingContext.NavigationInfo
               if (isStaleNav(ev.navigation)) return Effect.void
-              if (ev.navigation != null) activeNavigation = ev.navigation
+              if (Predicate.isNotNullish(ev.navigation)) activeNavigation = ev.navigation
               if (typeof ev.url === "string") {
                 frameUrls.set(contextId, ev.url)
                 updatedUrl = true
@@ -1116,12 +1117,12 @@ export const makePage = Effect.fnUntraced(function*(options: {
 
   // Single wire-ordered event loop for frame lifecycle, navigation URLs, dialogs, and file choosers
   yield* Stream.runForEach(pageRawStream, (raw) => {
-    if (raw.params == null) return Effect.void
+    if (Predicate.isNullish(raw.params)) return Effect.void
     switch (raw.method) {
       case BrowsingContext.contextCreated.method: {
         const ev = raw.params as unknown as BrowsingContext.ContextCreatedParameters
         if (typeof ev.context !== "string") return Effect.void
-        if (ev.parent != null && frameParents.has(ev.parent)) {
+        if (Predicate.isNotNullish(ev.parent) && frameParents.has(ev.parent)) {
           recordTree(ev, ev.parent)
         }
         return Effect.void

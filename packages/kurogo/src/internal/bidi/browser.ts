@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit"
 import * as Fiber from "effect/Fiber"
 import type * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Scope from "effect/Scope"
 import type * as Socket from "effect/socket/Socket"
 import * as Stream from "effect/Stream"
@@ -442,7 +443,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
   ): void => {
     for (const child of children) {
       recordChildFrameParent(child.context, parentContext)
-      if (child.children != null) {
+      if (Predicate.isNotNullish(child.children)) {
         recordChildTree(child.children, child.context)
       }
     }
@@ -596,7 +597,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
           Effect.sync(() => {
             if (Option.isSome(tree)) {
               for (const root of tree.value.contexts) {
-                if (root.children != null) {
+                if (Predicate.isNotNullish(root.children)) {
                   recordChildTree(root.children, root.context)
                 }
               }
@@ -647,7 +648,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
   // Single wire-ordered event loop handling popups, context destruction, child frames, and downloads
   const rawStream = yield* bidi.subscribeRaw().pipe(BidiErrors.mapBidiError)
   yield* Stream.runForEach(rawStream, (raw) => {
-    if (raw.params == null) return Effect.void
+    if (Predicate.isNullish(raw.params)) return Effect.void
     switch (raw.method) {
       case BrowsingContext.contextCreated.method: {
         const ev = raw.params as unknown as BrowsingContext.ContextCreatedParameters
@@ -656,11 +657,11 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
         if (Array.isArray(ev.children)) {
           recordChildTree(ev.children, ev.context)
         }
-        if (ev.parent != null) {
+        if (Predicate.isNotNullish(ev.parent)) {
           recordChildFrameParent(ev.context, ev.parent)
           return Effect.void
         }
-        if (ev.originalOpener == null) return Effect.void
+        if (Predicate.isNullish(ev.originalOpener)) return Effect.void
         const userContext = ev.userContext ?? "default"
         const ctxHandle = activeContexts.get(userContext)
         if (ctxHandle === undefined) return Effect.void
@@ -673,7 +674,7 @@ export const makeBrowser = Effect.fnUntraced(function*(options?: {
       case BrowsingContext.contextDestroyed.method: {
         const ev = raw.params as unknown as BrowsingContext.Info
         if (typeof ev.context !== "string") return Effect.void
-        if (ev.parent == null) {
+        if (Predicate.isNullish(ev.parent)) {
           recordDestroyedContext(ev.context)
         }
         const closeEffects: Array<Effect.Effect<void>> = []

@@ -3,6 +3,7 @@ import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as FiberHandle from "effect/FiberHandle"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import type * as Schema from "effect/Schema"
 import type * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
@@ -133,7 +134,7 @@ export const prepareNetworkIdleWait = Effect.fnUntraced(function*(options: {
 
   yield* Stream.runForEach(rawStream, (ev) => {
     const params = ev.params as Record<string, unknown> | undefined
-    if (params == null) return Effect.void
+    if (Predicate.isNullish(params)) return Effect.void
     if (ev.method === BrowsingContext.contextDestroyed.method) {
       if (params.context === contextId) {
         return InternalErrors.failDeferredClosed(done, ensureOpen, "frame")
@@ -211,7 +212,7 @@ const waitForContextLoadState = (options: {
 
         yield* Stream.runForEach(rawStream, (ev) => {
           const params = ev.params as Record<string, unknown> | undefined
-          if (params == null || params.context !== contextId) return Effect.void
+          if (Predicate.isNullish(params) || params.context !== contextId) return Effect.void
           if (ev.method === BrowsingContext.domContentLoaded.method && waitUntil === "domcontentloaded") {
             return Deferred.succeed(done, undefined).pipe(Effect.asVoid)
           }
@@ -309,11 +310,11 @@ export const runNavigationWithTracking = Effect.fnUntraced(function*(options: {
 
   yield* Stream.runForEach(rawStream, (raw) => {
     const params = raw.params as Record<string, unknown> | undefined
-    if (params == null || params.context !== contextId) return Effect.void
+    if (Predicate.isNullish(params) || params.context !== contextId) return Effect.void
     switch (raw.method) {
       case Network.responseCompleted.method: {
         const ev = params as unknown as Network.ResponseCompletedParameters
-        if (ev.navigation === null || ev.response == null) return Effect.void
+        if (ev.navigation === null || Predicate.isNullish(ev.response)) return Effect.void
         const mapped = responseFromBidi(ev.response)
         if (expectedNavigation === undefined) {
           bufferedResponses.push({ navigation: ev.navigation, response: mapped })
