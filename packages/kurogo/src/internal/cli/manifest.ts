@@ -288,7 +288,8 @@ const validatedOncePaths = new Set<string>()
 export const validateSpecDefaultExport = Effect.fnUntraced(function*(
   absPath: string,
   displayPath: string,
-  reuseLoadedModules = false
+  reuseLoadedModules = false,
+  hasLoader = false
 ): Effect.fn.Return<ManifestFileIssue | undefined, never, FileSystem.FileSystem> {
   const fs = yield* FileSystem.FileSystem
   let url: string
@@ -306,13 +307,16 @@ export const validateSpecDefaultExport = Effect.fnUntraced(function*(
 
   const loaded = yield* Effect.tryPromise({
     try: () => import(url) as Promise<Record<string, unknown>>,
-    catch: (error) => (error instanceof Error ? error.message : String(error))
+    catch: CliRuntime.toRawImportFailure
   }).pipe(Effect.result)
 
   if (loaded._tag === "Failure") {
+    const hint = CliRuntime.formatNodeLoaderHint(loaded.failure, hasLoader)
     return {
       file: displayPath,
-      message: `${displayPath}: failed to load spec module: ${loaded.failure}`
+      message: hint !== undefined
+        ? `${displayPath}: failed to load spec module: ${loaded.failure.message}\n${hint}`
+        : `${displayPath}: failed to load spec module: ${loaded.failure.message}`
     }
   }
 
@@ -349,6 +353,7 @@ export const evaluateManifest = Effect.fnUntraced(function*(
   options?: {
     readonly validateExports?: boolean | undefined
     readonly reuseLoadedModules?: boolean | undefined
+    readonly hasLoader?: boolean | undefined
   } | undefined
 ): Effect.fn.Return<ManifestEvaluation, CliRuntime.KurogoCliError, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
@@ -371,7 +376,13 @@ export const evaluateManifest = Effect.fnUntraced(function*(
   const validationResults = options?.validateExports !== false
     ? yield* Effect.forEach(
       matchedRelPaths,
-      (rel) => validateSpecDefaultExport(pathSvc.resolve(configDir, rel), rel, options?.reuseLoadedModules === true),
+      (rel) =>
+        validateSpecDefaultExport(
+          pathSvc.resolve(configDir, rel),
+          rel,
+          options?.reuseLoadedModules === true,
+          options?.hasLoader === true
+        ),
       { concurrency: 16 }
     )
     : undefined

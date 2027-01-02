@@ -7,7 +7,6 @@ import * as FileSystem from "effect/FileSystem"
 import type * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import * as Path from "effect/Path"
-import * as Predicate from "effect/Predicate"
 import * as ChildProcess from "effect/process/ChildProcess"
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner"
 import * as Schema from "effect/Schema"
@@ -139,6 +138,12 @@ const syncOnlyFlag = Flag.Boolean("sync-only").pipe(
   Flag.withDefault(false)
 )
 
+const importFlag = Flag.String("import").pipe(
+  Flag.withDescription("Node preload module or loader (e.g. tsx; repeatable)"),
+  Flag.filter((value) => value.trim().length > 0, () => "Expected a non-empty module specifier for --import"),
+  Flag.between(0, 64)
+)
+
 interface LoadedConfig {
   readonly configPath: string
   readonly configDir: string
@@ -200,18 +205,8 @@ const resolveConfigPath = Effect.fnUntraced(function*(
   })
 })
 
-interface RawImportFailure {
-  readonly code: string | undefined
-  readonly message: string
-}
-
-const toRawImportFailure = (error: unknown): RawImportFailure => ({
-  code: Predicate.isObject(error) && Predicate.isString(error.code) ? error.code : undefined,
-  message: error instanceof Error ? error.message : String(error)
-})
-
 const parseBrokenManifestImport = (
-  error: RawImportFailure
+  error: CliRuntime.RawImportFailure
 ): { readonly missing: string; readonly importer: string } | undefined => {
   if (error.code !== "ERR_MODULE_NOT_FOUND") return undefined
   const match = /Cannot find module ['"]([^'"]+)['"] imported from (.+?)(?:\r?\n|$)/.exec(error.message)
@@ -221,9 +216,42 @@ const parseBrokenManifestImport = (
   return { missing, importer }
 }
 
-const formatConfigImportError = (configPath: string, error: RawImportFailure): string => {
+const hasTypeScriptSourceSibling = Effect.fnUntraced(function*(
+  broken: { readonly missing: string; readonly importer: string }
+): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const pathSvc = yield* Path.Path
+  const target = pathSvc.resolve(pathSvc.dirname(broken.importer), broken.missing)
+  if (/\.[cm]?tsx?$/.test(target)) return false
+
+  const candidates: Array<string> = []
+  const jsMatch = /\.([cm]?)js(x?)$/.exec(target)
+  if (jsMatch !== null) {
+    const prefix = jsMatch[1] ?? ""
+    const jsx = jsMatch[2] ?? ""
+    candidates.push(target.replace(/\.([cm]?)js(x?)$/, `.${prefix}ts${jsx}`))
+    if (prefix === "" && jsx === "") {
+      candidates.push(target.replace(/\.js$/, ".tsx"))
+    }
+  } else {
+    candidates.push(`${target}.ts`, `${target}.tsx`, `${target}.mts`, `${target}.cts`)
+  }
+
+  for (const candidate of candidates) {
+    const exists = yield* fs.exists(candidate).pipe(Effect.catch(() => Effect.succeed(false)))
+    if (exists) return true
+  }
+  return false
+})
+
+const formatConfigImportError = (
+  configPath: string,
+  error: CliRuntime.RawImportFailure,
+  hasLoader: boolean,
+  hasTsSibling = false
+): string => {
   const broken = parseBrokenManifestImport(error)
-  if (broken !== undefined) {
+  if (broken !== undefined && !hasTsSibling) {
     if (/\.gen\.[cm]?[tj]s$/.test(broken.missing)) {
       return [
         `Failed to load "${configPath}": missing generated manifest "${broken.missing}".`,
@@ -237,7 +265,10 @@ const formatConfigImportError = (configPath: string, error: RawImportFailure): s
       ].join("\n")
     }
   }
-  return `Failed to load "${configPath}": ${error.message}`
+  const loaderHint = CliRuntime.formatNodeLoaderHint(error, hasLoader)
+  return loaderHint !== undefined
+    ? `Failed to load "${configPath}": ${error.message}\n${loaderHint}`
+    : `Failed to load "${configPath}": ${error.message}`
 }
 
 let configLoadCounter = 0
@@ -255,7 +286,8 @@ const restoreRecoveredManifests = Effect.fnUntraced(function*(
 const loadConfig = Effect.fnUntraced(function*(
   configPath: string,
   allowManifestRecovery: boolean,
-  stableImportUrl = false
+  stableImportUrl = false,
+  hasLoader = false
 ): Effect.fn.Return<LoadedConfig, CliRuntime.KurogoCliError, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
   const pathSvc = yield* Path.Path
@@ -276,7 +308,7 @@ const loadConfig = Effect.fnUntraced(function*(
     }
     return yield* Effect.tryPromise({
       try: () => import(url) as Promise<Record<string, unknown>>,
-      catch: toRawImportFailure
+      catch: CliRuntime.toRawImportFailure
     }).pipe(Effect.result)
   })
 
@@ -288,8 +320,10 @@ const loadConfig = Effect.fnUntraced(function*(
       break
     }
 
-    const broken = allowManifestRecovery ? parseBrokenManifestImport(res.failure) : undefined
-    if (broken !== undefined) {
+    const broken = parseBrokenManifestImport(res.failure)
+    const hasTsSibling = broken !== undefined ? yield* hasTypeScriptSourceSibling(broken) : false
+
+    if (allowManifestRecovery && broken !== undefined && !hasTsSibling) {
       const importerAbs = pathSvc.resolve(broken.importer)
       if (!recoveredManifests.has(importerAbs)) {
         const contentOpt = yield* fs.readFileString(importerAbs).pipe(Effect.option)
@@ -308,7 +342,9 @@ const loadConfig = Effect.fnUntraced(function*(
     }
 
     yield* restoreRecoveredManifests(recoveredManifests)
-    return yield* new CliRuntime.KurogoCliError({ message: formatConfigImportError(configPath, res.failure) })
+    return yield* new CliRuntime.KurogoCliError({
+      message: formatConfigImportError(configPath, res.failure, hasLoader, hasTsSibling)
+    })
   }
 
   if (loadedMod === undefined) {
@@ -392,9 +428,11 @@ const buildReexecArgs = (
     readonly bail: boolean
     readonly list: boolean
     readonly json: boolean
+    readonly import: ReadonlyArray<string>
   }
 ): ReadonlyArray<string> => {
   const args: Array<string> = ["test", "--config", configPath, "--no-sync"]
+  for (const mod of flags.import) args.push("--import", mod)
   for (const f of flags.filter) args.push("--filter", f)
   for (const t of flags.tag) args.push("--tag", t)
   if (Option.isSome(flags.workers)) args.push("--workers", String(flags.workers.value))
@@ -413,8 +451,6 @@ const buildReexecArgs = (
   return args
 }
 
-const quoteCliArg = (value: string): string => /^[\w./:@=+-]+$/.test(value) ? value : JSON.stringify(value)
-
 const formatDisplayCommand = (flags: {
   readonly files: ReadonlyArray<string>
   readonly filter: ReadonlyArray<string>
@@ -430,22 +466,24 @@ const formatDisplayCommand = (flags: {
   readonly forbidOnly: boolean
   readonly bail: boolean
   readonly json: boolean
+  readonly import: ReadonlyArray<string>
 }): string => {
   const parts: Array<string> = ["kurogo", "test"]
-  for (const f of flags.filter) parts.push("--filter", quoteCliArg(f))
-  for (const t of flags.tag) parts.push("--tag", quoteCliArg(t))
+  for (const mod of flags.import) parts.push("--import", CliRuntime.quoteCliArg(mod))
+  for (const f of flags.filter) parts.push("--filter", CliRuntime.quoteCliArg(f))
+  for (const t of flags.tag) parts.push("--tag", CliRuntime.quoteCliArg(t))
   if (Option.isSome(flags.workers)) parts.push("--workers", String(flags.workers.value))
   if (Option.isSome(flags.concurrency)) parts.push("--concurrency", String(flags.concurrency.value))
   if (Option.isSome(flags.seed)) parts.push("--seed", String(flags.seed.value))
-  if (Option.isSome(flags.replay)) parts.push("--replay", quoteCliArg(flags.replay.value))
-  if (Option.isSome(flags.artifactsDir)) parts.push("--artifacts-dir", quoteCliArg(flags.artifactsDir.value))
-  if (Option.isSome(flags.html)) parts.push("--html", quoteCliArg(flags.html.value))
-  if (Option.isSome(flags.reportUrl)) parts.push("--report-url", quoteCliArg(flags.reportUrl.value))
+  if (Option.isSome(flags.replay)) parts.push("--replay", CliRuntime.quoteCliArg(flags.replay.value))
+  if (Option.isSome(flags.artifactsDir)) parts.push("--artifacts-dir", CliRuntime.quoteCliArg(flags.artifactsDir.value))
+  if (Option.isSome(flags.html)) parts.push("--html", CliRuntime.quoteCliArg(flags.html.value))
+  if (Option.isSome(flags.reportUrl)) parts.push("--report-url", CliRuntime.quoteCliArg(flags.reportUrl.value))
   if (Option.isSome(flags.reporter)) parts.push("--reporter", flags.reporter.value)
   if (flags.forbidOnly) parts.push("--forbid-only")
   if (flags.bail) parts.push("--bail")
   if (flags.json) parts.push("--json")
-  for (const file of flags.files) parts.push(quoteCliArg(file))
+  for (const file of flags.files) parts.push(CliRuntime.quoteCliArg(file))
   return parts.join(" ")
 }
 
@@ -591,18 +629,20 @@ export const testCommand = Command.make("test", {
   json: jsonFlag,
   sync: syncFlag,
   check: checkFlag,
-  syncOnly: syncOnlyFlag
+  syncOnly: syncOnlyFlag,
+  import: importFlag
 }).pipe(
   Command.withDescription("Sync or verify test manifests and execute your typed kurogo/testing plan."),
   Command.withHandler(Effect.fnUntraced(function*(flags) {
     const runtime = yield* CliRuntime.CliRuntimeRef
     const configPath = yield* resolveConfigPath(flags.config, runtime.cwd)
+    const hasLoader = flags.import.length > 0 || CliRuntime.hasNodeLoader(runtime.execArgv, runtime.env)
 
     // Worker process entrypoint: skip manifests, checkFiles, and reporter; inherit config.layer + WorkerInfo
     const workerEnv = Protocol.readWorkerEnv(runtime.env)
     if (workerEnv !== undefined) {
       Protocol.clearWorkerEnv()
-      const workerLoaded = yield* loadConfig(configPath, false, true)
+      const workerLoaded = yield* loadConfig(configPath, false, true, hasLoader)
       const WorkerRuntime = yield* Effect.promise(() => import("../../testing/internal/worker.ts"))
       const workerPlanInternal = Planner.getPlanInternal(workerLoaded.config.plan)
       const workerEffect = WorkerRuntime.runWorker<unknown>(workerPlanInternal, { env: workerEnv })
@@ -672,7 +712,7 @@ export const testCommand = Command.make("test", {
         // Spawn worker OS processes BEFORE loadConfig synchronously strips/evaluates spec TS files
         // so worker boot truly overlaps with coordinator config loading across CPU cores.
         const prestartedWorkers = yield* prestartEffect
-        const loaded = yield* loadConfig(configPath, allowRecovery)
+        const loaded = yield* loadConfig(configPath, allowRecovery, false, hasLoader)
         const { config, configDir, freshLoad, recoveredManifests } = loaded
         const manifests = config.manifests ?? []
         const manifestOuts = manifests.map((m) => m.out)
@@ -680,7 +720,7 @@ export const testCommand = Command.make("test", {
         const evaluations: Array<Manifest.ManifestEvaluation> = []
         for (const manifest of manifests) {
           evaluations.push(
-            yield* Manifest.evaluateManifest(configDir, manifest, { reuseLoadedModules: freshLoad })
+            yield* Manifest.evaluateManifest(configDir, manifest, { reuseLoadedModules: freshLoad, hasLoader })
           )
         }
 
@@ -782,6 +822,9 @@ export const testCommand = Command.make("test", {
           const exitCode = yield* spawner.exitCode(
             ChildProcess.make(runtime.execPath, [...runtime.execArgv, runtime.binPath, ...reexecArgs], {
               cwd: runtime.cwd,
+              ...(flags.import.length > 0
+                ? { env: { [CliRuntime.IMPORT_APPLIED_ENV]: "1" }, extendEnv: true }
+                : {}),
               stdin: "inherit",
               stdout: "inherit",
               stderr: "inherit"
