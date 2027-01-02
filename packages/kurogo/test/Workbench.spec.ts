@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema } from "effect"
 import * as Assert from "effect/testing/Assert"
 import * as TestClock from "effect/testing/TestClock"
 import { Command, UiSchema } from "effect/ui"
@@ -530,6 +530,64 @@ export default Spec.merge([
         const cause = expectAssertionError(ctx.error)
         Assert.strictEquals(cause.assertion, "Workbench.ready")
         Assert.strictEquals(cause.actual, rendered)
+      })),
+
+    Spec.test("captures failure artifacts via Play.layerArtifacts and Workbench CaseOptions.artifacts", () =>
+      Effect.gen(function*() {
+        const fakePngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64")
+        const fakeHtml = "<html><body><div id=\"root\">Broken Case</div></body></html>"
+        const mock = yield* makeMockBrowser(
+          makeCdpNavigationHandler({
+            extra: (cmd) => {
+              if (cmd.method === "Page.captureScreenshot") return { result: { data: fakePngBase64 } }
+              if (cmd.method === "Runtime.callFunctionOn") {
+                const decl = String(cmd.params?.functionDeclaration ?? "")
+                if (decl.includes("outerHTML") || decl.includes("doctype")) return okStr(fakeHtml)
+                if (isReadyProbe(cmd)) return okNum(1)
+              }
+              return undefined
+            }
+          })
+        )
+        const files = new Map<string, Uint8Array>()
+        const memFsLayer = FileSystem.layerNoop({
+          makeDirectory: () => Effect.void,
+          writeFile: (filePath, data) =>
+            Effect.sync(() => {
+              files.set(filePath, data.slice())
+            })
+        })
+        const suiteLayer = Layer.mergeAll(
+          Workbench.layer("http://127.0.0.1:5173").pipe(
+            Layer.provide(BrowserPool.layerFromBrowser()),
+            Layer.provide(mock.layer)
+          ),
+          Play.layerArtifacts({
+            directory: "/tmp/workbench-artifacts",
+            screenshot: "only-on-failure",
+            html: "only-on-failure"
+          }).pipe(Layer.provide(memFsLayer))
+        )
+
+        const err = yield* Effect.scoped(
+          Effect.gen(function*() {
+            const wb = yield* Workbench.Workbench
+            const play = yield* wb.open(TodoCases.saved, {
+              artifacts: { name: "TodoItem-saved" }
+            })
+            return yield* play.run(Effect.fail("workbench-step-fail"), "assert button")
+          })
+        ).pipe(Effect.provide(suiteLayer), Effect.flip)
+
+        Assert.isTrue(Play.isPlayError(err))
+        Assert.isTrue(Option.isSome(err.artifacts))
+        if (Option.isSome(err.artifacts)) {
+          Assert.isTrue(err.artifacts.value.screenshot !== undefined)
+          Assert.isTrue(err.artifacts.value.html !== undefined)
+          Assert.isTrue(err.artifacts.value.screenshot!.startsWith("/tmp/workbench-artifacts/TodoItem-saved-"))
+          Assert.isTrue(files.has(err.artifacts.value.screenshot!))
+          Assert.isTrue(files.has(err.artifacts.value.html!))
+        }
       }))
   ]).pipe(Spec.provide(Fixture.testClock()))
 ])

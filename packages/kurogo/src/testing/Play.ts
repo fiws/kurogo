@@ -75,6 +75,8 @@
 import * as Context from "effect/Context"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as FileSystem from "effect/FileSystem"
+import * as Layer from "effect/Layer"
 import * as Option from "effect/Option"
 import type * as Pipeable from "effect/Pipeable"
 import * as Predicate from "effect/Predicate"
@@ -165,13 +167,95 @@ export const StepRecord = Schema.Struct({
 export type StepRecord = typeof StepRecord.Type
 
 /**
+ * Policy controlling when a built-in {@link Play} artifact is captured and
+ * written to disk during scope teardown.
+ *
+ * - `"off"` — never capture this artifact (default).
+ * - `"only-on-failure"` — capture only when the enclosing `Play` scope fails or
+ *   an end-of-scope check fails.
+ * - `"on"` — capture on every `Play` scope exit (both pass and failure, except
+ *   pure interruption).
+ *
+ * @see {@link ArtifactOptions}
+ * @see {@link layerArtifacts}
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.3
+ */
+export type ArtifactPolicy = "off" | "only-on-failure" | "on"
+
+/**
+ * Declarative built-in artifact capture options accepted by
+ * {@link SetupOptions.artifacts} and {@link layerArtifacts}.
+ *
+ * **Details**
+ *
+ * All policies default to `"off"`, so suites that do not enable disk artifacts
+ * incur zero capture overhead and do not require `FileSystem.FileSystem`.
+ * When enabled, PNG screenshots are captured via `Page.screenshot`, serialized
+ * DOM snapshots via `Frame.content`, and formatted text transcripts directly
+ * from the session state during `Play` scope teardown before the page closes.
+ *
+ * @see {@link ArtifactPolicy}
+ * @see {@link SavedArtifacts}
+ * @see {@link DefaultArtifacts}
+ * @see {@link layerArtifacts}
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.3
+ */
+export interface ArtifactOptions {
+  /** Target directory where captured artifact files are written. */
+  readonly directory?: string | undefined
+  /** Optional filename prefix (for example, a test or suite name) sanitized and paired with a unique suffix. */
+  readonly name?: string | undefined
+  /** PNG screenshot capture policy (`Page.screenshot`). Defaults to `"off"`. */
+  readonly screenshot?: ArtifactPolicy | undefined
+  /** Serialized DOM snapshot policy (`Frame.content`). Defaults to `"off"`. */
+  readonly html?: ArtifactPolicy | undefined
+  /** Formatted text transcript capture policy. Defaults to `"off"`. */
+  readonly transcript?: ArtifactPolicy | undefined
+  /** Bounded timeout applied to each teardown browser capture (`screenshot`, `html`). Defaults to `"5 seconds"`. */
+  readonly timeout?: Duration.Input | undefined
+}
+
+/**
+ * Schema for saved artifact file paths recorded on {@link PlayError.artifacts}
+ * and {@link FailureContext.artifacts}.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.4.3
+ */
+export const SavedArtifacts = Schema.Struct({
+  /** Absolute or configured file path of the saved PNG screenshot, when captured. */
+  screenshot: Schema.optional(Schema.String),
+  /** Absolute or configured file path of the saved HTML DOM snapshot, when captured. */
+  html: Schema.optional(Schema.String),
+  /** Absolute or configured file path of the saved text transcript, when captured. */
+  transcript: Schema.optional(Schema.String)
+})
+
+/**
+ * File paths of built-in artifacts written during {@link Play} scope teardown.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.3
+ */
+export type SavedArtifacts = typeof SavedArtifacts.Type
+
+/**
  * Error produced when a {@link Play} step or end-of-scope check fails,
  * including the current page URL (when available), a formatted step-by-step
- * transcript, pending held network requests, and captured console or uncaught
- * page errors.
+ * transcript, pending held network requests, captured console or uncaught
+ * page errors, and saved failure artifact paths (when enabled).
  *
  * @see {@link isPlayError} to test whether an error is a {@link PlayError}
  * @see {@link StepRecord} for transcript entry shape
+ * @see {@link SavedArtifacts} for captured artifact path metadata
  * @see {@link make} to create a scoped browser play cursor
  *
  * @stability experimental
@@ -198,6 +282,10 @@ export class PlayError extends Schema.Error<PlayError>(
   pageErrors: Schema.Array(Schema.String),
   /** Browser console error messages captured during the play session. */
   consoleErrors: Schema.Array(Schema.String),
+  /** Saved failure artifact file paths captured during teardown, when enabled. */
+  artifacts: Schema.OptionFromOptional(SavedArtifacts).pipe(
+    Schema.withConstructorDefault(Effect.succeed(Option.none()))
+  ),
   /** Underlying error that caused the step or end-of-scope check to fail. */
   cause: Schema.Defect()
 }) {
@@ -244,6 +332,22 @@ export class PlayError extends Schema.Error<PlayError>(
       }
     }
 
+    if (Option.isSome(this.artifacts)) {
+      const artifactLines: Array<string> = []
+      if (this.artifacts.value.screenshot !== undefined) {
+        artifactLines.push(`  - screenshot: ${this.artifacts.value.screenshot}`)
+      }
+      if (this.artifacts.value.html !== undefined) {
+        artifactLines.push(`  - html: ${this.artifacts.value.html}`)
+      }
+      if (this.artifacts.value.transcript !== undefined) {
+        artifactLines.push(`  - transcript: ${this.artifacts.value.transcript}`)
+      }
+      if (artifactLines.length > 0) {
+        lines.push("", "Artifacts:", ...artifactLines)
+      }
+    }
+
     return lines.join("\n")
   }
 }
@@ -282,6 +386,66 @@ export const Play: Context.Service<Play, Play> = Context.Service<Play>(
 )
 
 /**
+ * Ambient `Context.Reference` providing suite-wide default
+ * {@link ArtifactOptions} for {@link make}, {@link open}, and
+ * `Workbench.open`.
+ *
+ * Defaults to `undefined` (disk artifact capture disabled) so suites that do
+ * not enable artifacts incur zero overhead and do not require
+ * `FileSystem.FileSystem`.
+ *
+ * @see {@link layerArtifacts} to configure suite-wide defaults as an Effect `Layer`
+ *
+ * @stability experimental
+ * @category references
+ * @since 0.4.3
+ */
+export const DefaultArtifacts: Context.Reference<ArtifactOptions | undefined> = InternalPlay.DefaultArtifacts
+
+/**
+ * Constructs a `Layer` providing suite-wide default {@link ArtifactOptions} via
+ * {@link DefaultArtifacts} while capturing `FileSystem.FileSystem` once for the
+ * suite.
+ *
+ * Per-call `artifacts` options passed to {@link make}, {@link open},
+ * {@link Play.given}, or `Workbench.open` merge over and override these
+ * defaults.
+ *
+ * **Example** (Enabling failure screenshots and HTML snapshots for a suite)
+ *
+ * ```ts
+ * import { NodeServices } from "@effect/platform-node"
+ * import { Layer } from "effect"
+ * import { Chromium } from "kurogo/browsers"
+ * import { Play } from "kurogo/testing"
+ *
+ * const suiteLayer = Layer.mergeAll(
+ *   Chromium.layerPool(),
+ *   Play.layerArtifacts({
+ *     directory: "./test-artifacts",
+ *     screenshot: "only-on-failure",
+ *     html: "only-on-failure",
+ *     transcript: "only-on-failure"
+ *   })
+ * ).pipe(Layer.provide(NodeServices.layer))
+ * ```
+ *
+ * @see {@link DefaultArtifacts}
+ * @see {@link ArtifactOptions}
+ *
+ * @stability experimental
+ * @category layers
+ * @since 0.4.3
+ */
+export const layerArtifacts = (
+  options: ArtifactOptions
+): Layer.Layer<never, never, FileSystem.FileSystem> =>
+  Layer.merge(
+    Layer.succeed(DefaultArtifacts, options),
+    Layer.effect(InternalPlay.DefaultArtifactsFs, FileSystem.FileSystem)
+  )
+
+/**
  * Context passed to `onFailure` hooks when a {@link Play} scope fails or an
  * end-of-scope check fails.
  *
@@ -310,6 +474,7 @@ export interface FailureContext {
   readonly pendingRequests: ReadonlyArray<string>
   readonly pageErrors: ReadonlyArray<string>
   readonly consoleErrors: ReadonlyArray<string>
+  readonly artifacts: Option.Option<SavedArtifacts>
   readonly error: unknown
 }
 
@@ -334,9 +499,9 @@ export interface PendingRequest {
  * **Details**
  *
  * Preconditions apply in strict safe order before navigation or `setContent`:
- * `onFailure` -> `timeout` -> `viewport` -> `extraHeaders` -> `cookies` ->
- * `storageState` -> `clock` -> `initScript` -> `routes` -> `hold` -> `record`
- * -> `dialogs` -> `failOnPageError` -> `failOnConsoleError` ->
+ * `artifacts` -> `onFailure` -> `timeout` -> `viewport` -> `extraHeaders` ->
+ * `cookies` -> `storageState` -> `clock` -> `initScript` -> `routes` -> `hold`
+ * -> `record` -> `dialogs` -> `failOnPageError` -> `failOnConsoleError` ->
  * navigate/`setContent`.
  *
  * @stability experimental
@@ -370,6 +535,7 @@ export interface SetupOptions<RRoutes = never, RDialogs = never, RFailure = neve
   readonly failOnPageError?: boolean | undefined
   readonly failOnConsoleError?: boolean | undefined
   readonly timeout?: Duration.Input | undefined
+  readonly artifacts?: ArtifactOptions | undefined
   readonly onFailure?: ((context: FailureContext) => Effect.Effect<void, unknown, RFailure>) | undefined
 }
 

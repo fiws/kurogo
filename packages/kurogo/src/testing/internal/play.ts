@@ -1,10 +1,13 @@
 import * as Cause from "effect/Cause"
+import * as Clock from "effect/Clock"
 import * as Context from "effect/Context"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
+import * as FileSystem from "effect/FileSystem"
 import * as Option from "effect/Option"
 import * as Pipeable from "effect/Pipeable"
+import * as Random from "effect/Random"
 import * as Scope from "effect/Scope"
 import * as Stream from "effect/Stream"
 import * as TxRef from "effect/TxRef"
@@ -29,6 +32,64 @@ import { formatEntries, makeNetworkController, makePlayNetwork, type RunStep } f
 import * as Runtime from "./runtime.ts"
 
 const MAX_RECORDED_LABELS = 16
+const DEFAULT_ARTIFACT_CAPTURE_TIMEOUT = Duration.seconds(5)
+const textEncoder = new TextEncoder()
+let artifactSequence = 0
+
+/** @internal */
+export const DefaultArtifacts: Context.Reference<Play.ArtifactOptions | undefined> = Context.Reference<
+  Play.ArtifactOptions | undefined
+>("kurogo/testing/Play/DefaultArtifacts", {
+  defaultValue: () => undefined
+})
+
+/** @internal */
+export const DefaultArtifactsFs: Context.Reference<FileSystem.FileSystem | undefined> = Context.Reference<
+  FileSystem.FileSystem | undefined
+>("kurogo/testing/Play/DefaultArtifactsFs", {
+  defaultValue: () => undefined
+})
+
+/** @internal */
+export const mergeArtifactOptions = (
+  base: Play.ArtifactOptions | undefined,
+  override: Play.ArtifactOptions | undefined
+): Play.ArtifactOptions | undefined => {
+  if (override === undefined) return base
+  if (base === undefined) return override
+  return {
+    ...(override.directory !== undefined
+      ? { directory: override.directory }
+      : base.directory !== undefined
+      ? { directory: base.directory }
+      : {}),
+    ...(override.name !== undefined
+      ? { name: override.name }
+      : base.name !== undefined
+      ? { name: base.name }
+      : {}),
+    ...(override.screenshot !== undefined
+      ? { screenshot: override.screenshot }
+      : base.screenshot !== undefined
+      ? { screenshot: base.screenshot }
+      : {}),
+    ...(override.html !== undefined
+      ? { html: override.html }
+      : base.html !== undefined
+      ? { html: base.html }
+      : {}),
+    ...(override.transcript !== undefined
+      ? { transcript: override.transcript }
+      : base.transcript !== undefined
+      ? { transcript: base.transcript }
+      : {}),
+    ...(override.timeout !== undefined
+      ? { timeout: override.timeout }
+      : base.timeout !== undefined
+      ? { timeout: base.timeout }
+      : {})
+  }
+}
 
 /** @internal */
 export interface PlayErrorFactory {
@@ -41,6 +102,7 @@ export interface PlayErrorFactory {
     readonly pendingRequests: ReadonlyArray<string>
     readonly pageErrors: ReadonlyArray<string>
     readonly consoleErrors: ReadonlyArray<string>
+    readonly artifacts?: Option.Option<Play.SavedArtifacts>
     readonly cause: unknown
   }) => Play.PlayError
   readonly is: (u: unknown) => u is Play.PlayError
@@ -100,7 +162,250 @@ const toFailureHookContext = (playError: Play.PlayError): Runtime.FailureHookCon
   pendingRequests: playError.pendingRequests,
   pageErrors: playError.pageErrors,
   consoleErrors: playError.consoleErrors,
+  artifacts: playError.artifacts,
   error: playError.cause
+})
+
+const shouldCapturePolicy = (policy: Play.ArtifactPolicy | undefined, isFailure: boolean): boolean =>
+  policy === "on" || (policy === "only-on-failure" && isFailure)
+
+const sanitizeArtifactSegment = (value: string, maxLength: number, fallback: string): string => {
+  const cleaned = value
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, maxLength)
+    .replace(/[-.]+$/, "")
+  return cleaned.length > 0 ? cleaned : fallback
+}
+
+const joinArtifactPath = (directory: string, filename: string): string => {
+  if (directory.endsWith("/") || directory.endsWith("\\")) {
+    return `${directory}${filename}`
+  }
+  return `${directory}/${filename}`
+}
+
+const formatTranscriptArtifact = (
+  rt: Runtime.PlayRuntime,
+  isFailure: boolean,
+  failureContext: Runtime.FailureHookContext | undefined,
+  passedPageUrl: Option.Option<string>
+): string => {
+  if (isFailure && failureContext !== undefined) {
+    const lines: Array<string> = [
+      `Play failed at step ${failureContext.stepIndex}: ${failureContext.stepLabel}`
+    ]
+    if (Option.isSome(failureContext.pageUrl) && failureContext.pageUrl.value.length > 0) {
+      lines.push(`Page URL: ${failureContext.pageUrl.value}`)
+    }
+    for (const entry of failureContext.transcript) {
+      const icon = entry.status === "passed" ? "✓" : "✗"
+      lines.push(`  ${icon} ${entry.index}. ${entry.label} (${Math.round(entry.durationMs)}ms)`)
+    }
+    const causeMessage = Runtime.formatUnknown(failureContext.error)
+    if (causeMessage.length > 0) {
+      lines.push("", causeMessage)
+    }
+    if (failureContext.pendingRequests.length > 0) {
+      lines.push("", "Pending held requests:")
+      for (const req of failureContext.pendingRequests) {
+        lines.push(`  - ${req}`)
+      }
+    }
+    if (failureContext.pageErrors.length > 0) {
+      lines.push("", "Uncaught page errors:")
+      for (const err of failureContext.pageErrors) {
+        lines.push(`  - ${err}`)
+      }
+    }
+    if (failureContext.consoleErrors.length > 0) {
+      lines.push("", "Console errors:")
+      for (const err of failureContext.consoleErrors) {
+        lines.push(`  - ${err}`)
+      }
+    }
+    return lines.join("\n")
+  }
+
+  const lines: Array<string> = ["Play passed"]
+  if (Option.isSome(passedPageUrl) && passedPageUrl.value.length > 0) {
+    lines.push(`Page URL: ${passedPageUrl.value}`)
+  }
+  for (const entry of rt.getTranscript()) {
+    const icon = entry.status === "passed" ? "✓" : "✗"
+    lines.push(`  ${icon} ${entry.index}. ${entry.label} (${Math.round(entry.durationMs)}ms)`)
+  }
+  const pageErrors = rt.getPageErrors().map((e) => e.message)
+  if (pageErrors.length > 0) {
+    lines.push("", "Uncaught page errors:")
+    for (const err of pageErrors) {
+      lines.push(`  - ${err}`)
+    }
+  }
+  const consoleErrors = rt.getConsoleErrors().map((e) => e.text)
+  if (consoleErrors.length > 0) {
+    lines.push("", "Console errors:")
+    for (const err of consoleErrors) {
+      lines.push(`  - ${err}`)
+    }
+  }
+  return lines.join("\n")
+}
+
+const attachArtifactsToPlayError = (
+  playError: Play.PlayError,
+  artifacts: Option.Option<Play.SavedArtifacts>,
+  site: Error
+): void => {
+  if (Option.isNone(artifacts)) return
+  Object.defineProperty(playError, "artifacts", {
+    value: artifacts,
+    writable: true,
+    enumerable: true,
+    configurable: true
+  })
+  Runtime.pinStack(playError, site)
+}
+
+const writeArtifactFile = Effect.fnUntraced(function*(
+  fs: FileSystem.FileSystem,
+  filePath: string,
+  bytes: Uint8Array,
+  kind: string
+): Effect.fn.Return<string | undefined> {
+  const writeExit = yield* Effect.exit(fs.writeFile(filePath, bytes))
+  if (Exit.isFailure(writeExit)) {
+    if (Cause.hasInterruptsOnly(writeExit.cause)) {
+      return yield* Effect.failCause(writeExit.cause as Cause.Cause<never>)
+    }
+    yield* Effect.logWarning(`Play failed to write ${kind} artifact "${filePath}"`, writeExit.cause)
+    return undefined
+  }
+  return filePath
+})
+
+const captureArtifacts = Effect.fnUntraced(function*(
+  rt: Runtime.PlayRuntime,
+  targetPage: Page.Page,
+  targetFrame: Frame.Frame,
+  isFailure: boolean,
+  failureContext?: Runtime.FailureHookContext | undefined
+): Effect.fn.Return<Option.Option<Play.SavedArtifacts>> {
+  const config = rt.getArtifacts()
+  if (config === undefined) return Option.none()
+
+  const wantScreenshot = shouldCapturePolicy(config.screenshot, isFailure)
+  const wantHtml = shouldCapturePolicy(config.html, isFailure)
+  const wantTranscript = shouldCapturePolicy(config.transcript, isFailure)
+  if (!wantScreenshot && !wantHtml && !wantTranscript) return Option.none()
+
+  const directory = config.directory?.trim()
+  if (directory === undefined || directory.length === 0) {
+    yield* Effect.logWarning("Play artifact capture skipped: artifacts.directory is not configured")
+    return Option.none()
+  }
+
+  const defaultFs = yield* DefaultArtifactsFs
+  const ambientFs = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem))
+  const fs = rt.getArtifactsFs() ?? defaultFs ?? ambientFs
+  if (fs === undefined) {
+    yield* Effect.logWarning("Play artifact capture skipped: FileSystem.FileSystem service is not provided")
+    return Option.none()
+  }
+
+  const mkExit = yield* Effect.exit(fs.makeDirectory(directory, { recursive: true }))
+  if (Exit.isFailure(mkExit)) {
+    if (Cause.hasInterruptsOnly(mkExit.cause)) {
+      return yield* Effect.failCause(mkExit.cause as Cause.Cause<never>)
+    }
+    yield* Effect.logWarning(`Play failed to create artifact directory "${directory}"`, mkExit.cause)
+    return Option.none()
+  }
+
+  let captureTimeout = DEFAULT_ARTIFACT_CAPTURE_TIMEOUT
+  if (config.timeout !== undefined) {
+    try {
+      captureTimeout = Duration.fromInputUnsafe(config.timeout)
+    } catch {
+      yield* Effect.logWarning("Play artifact capture timeout is invalid; using default 5 seconds")
+    }
+  }
+
+  const prefix = sanitizeArtifactSegment(config.name ?? "play", 48, "play")
+  const stepPart = isFailure && failureContext !== undefined
+    ? `step-${failureContext.stepIndex}-${sanitizeArtifactSegment(failureContext.stepLabel, 48, "step")}`
+    : "passed"
+  const now = yield* Clock.currentTimeMillis
+  const rand = yield* Random.nextIntBetween(0, 0x1000000)
+  const uniqueId = `${now.toString(36)}-${++artifactSequence}-${rand.toString(16).padStart(6, "0")}`
+  const stem = `${prefix}-${stepPart}-${uniqueId}`
+
+  let screenshotPath: string | undefined = undefined
+  if (wantScreenshot) {
+    const shotExit = yield* Effect.exit(
+      targetPage.screenshot({ format: "png" }).pipe(Effect.timeoutOption(captureTimeout))
+    )
+    if (Exit.isFailure(shotExit)) {
+      if (Cause.hasInterruptsOnly(shotExit.cause)) {
+        return yield* Effect.failCause(shotExit.cause as Cause.Cause<never>)
+      }
+      yield* Effect.logWarning("Play screenshot artifact capture failed", shotExit.cause)
+    } else if (Option.isNone(shotExit.value)) {
+      yield* Effect.logWarning("Play screenshot artifact capture timed out")
+    } else {
+      screenshotPath = yield* writeArtifactFile(
+        fs,
+        joinArtifactPath(directory, `${stem}.png`),
+        shotExit.value.value,
+        "screenshot"
+      )
+    }
+  }
+
+  let htmlPath: string | undefined = undefined
+  if (wantHtml) {
+    const htmlExit = yield* Effect.exit(
+      targetFrame.content.pipe(Effect.timeoutOption(captureTimeout))
+    )
+    if (Exit.isFailure(htmlExit)) {
+      if (Cause.hasInterruptsOnly(htmlExit.cause)) {
+        return yield* Effect.failCause(htmlExit.cause as Cause.Cause<never>)
+      }
+      yield* Effect.logWarning("Play HTML artifact capture failed", htmlExit.cause)
+    } else if (Option.isNone(htmlExit.value)) {
+      yield* Effect.logWarning("Play HTML artifact capture timed out")
+    } else {
+      htmlPath = yield* writeArtifactFile(
+        fs,
+        joinArtifactPath(directory, `${stem}.html`),
+        textEncoder.encode(htmlExit.value.value),
+        "HTML"
+      )
+    }
+  }
+
+  let transcriptPath: string | undefined = undefined
+  if (wantTranscript) {
+    const passedPageUrl = isFailure ? Option.none<string>() : yield* readPageUrl(targetPage)
+    const transcriptText = formatTranscriptArtifact(rt, isFailure, failureContext, passedPageUrl)
+    transcriptPath = yield* writeArtifactFile(
+      fs,
+      joinArtifactPath(directory, `${stem}.txt`),
+      textEncoder.encode(transcriptText),
+      "transcript"
+    )
+  }
+
+  if (screenshotPath === undefined && htmlPath === undefined && transcriptPath === undefined) {
+    return Option.none()
+  }
+
+  return Option.some({
+    ...(screenshotPath !== undefined ? { screenshot: screenshotPath } : {}),
+    ...(htmlPath !== undefined ? { html: htmlPath } : {}),
+    ...(transcriptPath !== undefined ? { transcript: transcriptPath } : {})
+  })
 })
 
 const makeFatalErrorChannel = <E>(
@@ -255,6 +560,12 @@ const makePlayRuntime = Effect.fnUntraced(function*(
   const consoleErrorChannel = makeFatalErrorChannel(initialPage, toConsoleError)
   let stepCounter = 0
   let lastFailure: Runtime.LastFailure | undefined = undefined
+  let artifactsConfig: Play.ArtifactOptions | undefined = yield* DefaultArtifacts
+  let artifactsFs: FileSystem.FileSystem | undefined = (yield* DefaultArtifactsFs) ??
+    Option.getOrElse(
+      yield* Effect.serviceOption(FileSystem.FileSystem),
+      () => undefined
+    )
 
   const recordPageError = (sourcePage: Page.Page, event: Page.PageErrorEvent): Effect.Effect<void> =>
     Effect.suspend(() => {
@@ -439,6 +750,16 @@ const makePlayRuntime = Effect.fnUntraced(function*(
       lastFailure = failure
     },
     getLastFailure: () => lastFailure,
+    getArtifacts: () => artifactsConfig,
+    mergeArtifacts: (override) => {
+      artifactsConfig = mergeArtifactOptions(artifactsConfig, override)
+    },
+    getArtifactsFs: () => artifactsFs,
+    setArtifactsFs: (fs) => {
+      if (fs !== undefined) {
+        artifactsFs = fs
+      }
+    },
     runnerHooks
   }
 
@@ -481,6 +802,16 @@ const applySetupAndNavigate = Effect.fnUntraced(function*<RRoutes, RDialogs, RFa
   timeoutCell: Runtime.TimeoutCell,
   options: Play.PlayOptions<RRoutes, RDialogs, RFailure>
 ): Effect.fn.Return<void, BrowserError.BrowserError, RRoutes | RDialogs | RFailure> {
+  if (options.artifacts !== undefined) {
+    rt.mergeArtifacts(options.artifacts)
+    if (rt.getArtifactsFs() === undefined) {
+      const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem)
+      if (Option.isSome(fsOpt)) {
+        rt.setArtifactsFs(fsOpt.value)
+      }
+    }
+  }
+
   if (options.onFailure !== undefined) {
     yield* registerFailureHook(rt, page, frame, options.onFailure)
   }
@@ -768,7 +1099,10 @@ const makeCursor = (
     rt.setLastFailure({
       playError,
       hookContext: toFailureHookContext(playError),
-      activeTimeout: timeoutCell.value
+      activeTimeout: timeoutCell.value,
+      page: targetPage,
+      frame: targetPage === page ? frame : targetPage.mainFrame,
+      site
     })
     return yield* Effect.fail(playError)
   })
@@ -1394,7 +1728,10 @@ const makeTabbedCursor = (
     rt.setLastFailure({
       playError,
       hookContext: toFailureHookContext(playError),
-      activeTimeout: timeoutCell.value
+      activeTimeout: timeoutCell.value,
+      page,
+      frame,
+      site
     })
     return yield* Effect.fail(playError)
   })
@@ -1575,10 +1912,16 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
                 Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
               )
             }
-            yield* rt.runFailureHooks(endFailure.hookContext, page, rootTimeoutCell.value, endFailure.playError)
+            const savedArtifacts = yield* captureArtifacts(rt, page, frame, true, endFailure.hookContext)
+            attachArtifactsToPlayError(endFailure.playError, savedArtifacts, site)
+            const hookContext: Runtime.FailureHookContext = Option.isSome(savedArtifacts)
+              ? { ...endFailure.hookContext, artifacts: savedArtifacts }
+              : endFailure.hookContext
+            yield* rt.runFailureHooks(hookContext, page, rootTimeoutCell.value, endFailure.playError)
             return yield* Effect.die(endFailure.playError)
           }
           yield* rt.network.releaseAll
+          yield* captureArtifacts(rt, page, frame, false)
           return
         }
 
@@ -1601,6 +1944,7 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
             pageUrl,
             transcript: rt.getTranscript(),
             ...snapshotDiagnostics(rt),
+            artifacts: Option.none(),
             error: squashed
           }
         }
@@ -1611,6 +1955,16 @@ const initPlayOnPage = <RRoutes, RDialogs, RFailure>(
           yield* activeHooks.onPlayFailure(hookContext, page).pipe(
             Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), () => Effect.void)
           )
+        }
+        const useLastTarget = isLastFailure && !rt.isPageClosed(last.page)
+        const capturePage = useLastTarget ? last.page : page
+        const captureFrame = useLastTarget ? last.frame : frame
+        const savedArtifacts = yield* captureArtifacts(rt, capturePage, captureFrame, true, hookContext)
+        if (Option.isSome(savedArtifacts)) {
+          if (isLastFailure && errorFactory.is(last.playError)) {
+            attachArtifactsToPlayError(last.playError, savedArtifacts, last.site)
+          }
+          hookContext = { ...hookContext, artifacts: savedArtifacts }
         }
         yield* rt.runFailureHooks(hookContext, page, hookTimeout, squashed)
       }))

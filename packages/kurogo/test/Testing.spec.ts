@@ -6,6 +6,7 @@ import {
   Effect,
   Exit,
   Fiber,
+  FileSystem,
   Inspectable,
   Layer,
   Option,
@@ -4637,8 +4638,424 @@ export default Spec.merge([
                 cause: "manual-cause"
               })
               Assert.notIncludes(emptyUrlErr.message, "Page URL:")
+              Assert.isTrue(Option.isNone(emptyUrlErr.artifacts))
+              Assert.notIncludes(emptyUrlErr.message, "Artifacts:")
             })
           ).pipe(Effect.provide(mock.layer))
+        })),
+
+      Spec.test("captures PNG screenshots, HTML snapshots, and transcripts on failure via SetupOptions.artifacts and Play.layerArtifacts", () =>
+        Effect.gen(function*() {
+          const fakePngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+          const fakePngBase64 = Buffer.from(fakePngBytes).toString("base64")
+          const fakeHtml = "<!DOCTYPE html><html><body><h1>Checkout Error</h1></body></html>"
+          const makeArtifactMock = () =>
+            makeMockBrowser(makeNavAndContentHandler((cmd) => {
+              if (cmd.method === "Page.captureScreenshot") {
+                return { result: { data: fakePngBase64 } }
+              }
+              if (cmd.method === "Runtime.callFunctionOn") {
+                const decl = String(cmd.params?.functionDeclaration ?? "")
+                if (decl.includes("outerHTML") || decl.includes("doctype")) {
+                  return okStr(fakeHtml)
+                }
+              }
+              return undefined
+            }))
+
+          const makeMemoryFs = () => {
+            const files = new Map<string, Uint8Array>()
+            const createdDirs: Array<string> = []
+            const layer = FileSystem.layerNoop({
+              makeDirectory: (dir) =>
+                Effect.sync(() => {
+                  createdDirs.push(dir)
+                }),
+              writeFile: (filePath, data) =>
+                Effect.sync(() => {
+                  files.set(filePath, data.slice())
+                })
+            })
+            return { files, createdDirs, layer }
+          }
+
+          // 1. Step failure with screenshot + html + transcript ("only-on-failure") writes all 3 files
+          //    and enriches PlayError.artifacts, PlayError.message, and FailureContext.artifacts
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            const seenContexts: Array<Play.FailureContext> = []
+
+            const err = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                const play = yield* Play.make(page, {
+                  url: "https://shop.test/checkout",
+                  artifacts: {
+                    directory: "/tmp/play-artifacts",
+                    name: "checkout / order",
+                    screenshot: "only-on-failure",
+                    html: "only-on-failure",
+                    transcript: "only-on-failure"
+                  },
+                  onFailure: (fctx) =>
+                    Effect.sync(() => {
+                      seenContexts.push(fctx)
+                    })
+                })
+                return yield* play.run(Effect.fail("button-not-found"), "click \"Pay\"")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)), Effect.flip)
+
+            Assert.isTrue(Play.isPlayError(err))
+            Assert.isTrue(Option.isSome(err.artifacts))
+            if (Option.isSome(err.artifacts)) {
+              const saved = err.artifacts.value
+              Assert.isTrue(saved.screenshot !== undefined)
+              Assert.isTrue(saved.html !== undefined)
+              Assert.isTrue(saved.transcript !== undefined)
+              Assert.isTrue(saved.screenshot!.startsWith("/tmp/play-artifacts/checkout-order-step-2-"))
+              Assert.isTrue(saved.screenshot!.endsWith(".png"))
+              Assert.isTrue(saved.html!.endsWith(".html"))
+              Assert.isTrue(saved.transcript!.endsWith(".txt"))
+
+              const pngOnDisk = memFs.files.get(saved.screenshot!)
+              const htmlOnDisk = memFs.files.get(saved.html!)
+              const txtOnDisk = memFs.files.get(saved.transcript!)
+              Assert.isTrue(pngOnDisk !== undefined)
+              Assert.isTrue(htmlOnDisk !== undefined)
+              Assert.isTrue(txtOnDisk !== undefined)
+              Assert.equals(Array.from(pngOnDisk!), Array.from(fakePngBytes))
+              Assert.strictEquals(new TextDecoder().decode(htmlOnDisk!), fakeHtml)
+              const transcriptText = new TextDecoder().decode(txtOnDisk!)
+              Assert.includes(transcriptText, "Play failed at step 2: click \"Pay\"")
+              Assert.includes(transcriptText, "Page URL: https://shop.test/checkout")
+              Assert.includes(transcriptText, "button-not-found")
+
+              Assert.includes(err.message, "Page URL: https://shop.test/checkout")
+              Assert.includes(err.message, "Artifacts:")
+              Assert.includes(err.message, `  - screenshot: ${saved.screenshot}`)
+              Assert.includes(err.message, `  - html: ${saved.html}`)
+              Assert.includes(err.message, `  - transcript: ${saved.transcript}`)
+            }
+            Assert.strictEquals(seenContexts.length, 1)
+            Assert.equals(seenContexts[0]!.artifacts, err.artifacts)
+            Assert.equals(seenContexts[0]!.pageUrl, Option.some("https://shop.test/checkout"))
+          }
+
+          // 2. Passing test under "only-on-failure" writes zero files and does not create directory
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                const play = yield* Play.make(page, {
+                  url: "https://shop.test/ok",
+                  artifacts: {
+                    directory: "/tmp/no-files-dir",
+                    screenshot: "only-on-failure",
+                    html: "only-on-failure",
+                    transcript: "only-on-failure"
+                  }
+                })
+                yield* play.run(Effect.void, "verify ok")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)))
+
+            Assert.strictEquals(memFs.files.size, 0)
+            Assert.strictEquals(memFs.createdDirs.length, 0)
+          }
+
+          // 3. Passing test under "on" captures all enabled artifacts
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                const play = yield* Play.make(page, {
+                  url: "https://shop.test/always",
+                  artifacts: {
+                    directory: "/tmp/always-dir",
+                    name: "always-case",
+                    screenshot: "on",
+                    html: "on",
+                    transcript: "on"
+                  }
+                })
+                yield* play.run(Effect.void, "step-pass")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)))
+
+            Assert.strictEquals(memFs.files.size, 3)
+            const paths = Array.from(memFs.files.keys())
+            Assert.isTrue(paths.some((p) => p.includes("always-case-passed-") && p.endsWith(".png")))
+            Assert.isTrue(paths.some((p) => p.includes("always-case-passed-") && p.endsWith(".html")))
+            const txtPath = paths.find((p) => p.includes("always-case-passed-") && p.endsWith(".txt"))!
+            const txt = new TextDecoder().decode(memFs.files.get(txtPath)!)
+            Assert.includes(txt, "Play passed")
+            Assert.includes(txt, "Page URL: https://shop.test/always")
+            Assert.includes(txt, "step-pass")
+          }
+
+          // 4. Suite-wide Play.layerArtifacts captures FileSystem once, applies defaults to Play.open,
+          //    and supports per-call overrides without exposing FileSystem to test bodies
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            const suiteLayer = Layer.mergeAll(
+              BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer)),
+              Play.layerArtifacts({
+                directory: "/tmp/suite-artifacts",
+                screenshot: "only-on-failure",
+                html: "only-on-failure"
+              }).pipe(Layer.provide(memFs.layer))
+            )
+
+            // 4a. Default suite settings on failing Play.open (no FileSystem in test R!)
+            const defaultErr = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const pool = yield* BrowserPool.BrowserPool
+                const play = yield* Play.open(pool, { url: "https://suite.test/a" })
+                return yield* play.run(Effect.fail("suite-fail"), "step-a")
+              })
+            ).pipe(Effect.provide(suiteLayer), Effect.flip)
+
+            Assert.isTrue(Play.isPlayError(defaultErr))
+            Assert.isTrue(Option.isSome(defaultErr.artifacts))
+            if (Option.isSome(defaultErr.artifacts)) {
+              Assert.isTrue(defaultErr.artifacts.value.screenshot !== undefined)
+              Assert.isTrue(defaultErr.artifacts.value.html !== undefined)
+              Assert.isUndefined(defaultErr.artifacts.value.transcript)
+            }
+
+            // 4b. Per-call override disables screenshot and enables transcript
+            const overrideErr = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const pool = yield* BrowserPool.BrowserPool
+                const play = yield* Play.open(pool, {
+                  url: "https://suite.test/b",
+                  artifacts: {
+                    name: "override-case",
+                    screenshot: "off",
+                    transcript: "only-on-failure"
+                  }
+                })
+                return yield* play.run(Effect.fail("override-fail"), "step-b")
+              })
+            ).pipe(Effect.provide(suiteLayer), Effect.flip)
+
+            Assert.isTrue(Play.isPlayError(overrideErr))
+            Assert.isTrue(Option.isSome(overrideErr.artifacts))
+            if (Option.isSome(overrideErr.artifacts)) {
+              Assert.isUndefined(overrideErr.artifacts.value.screenshot)
+              Assert.isTrue(overrideErr.artifacts.value.html !== undefined)
+              Assert.isTrue(overrideErr.artifacts.value.transcript !== undefined)
+              Assert.isTrue(overrideErr.artifacts.value.html!.startsWith("/tmp/suite-artifacts/override-case-"))
+            }
+          }
+
+          // 5. End-of-scope check failure and direct test-body failure both capture artifacts
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            const endHooks: Array<Option.Option<Play.SavedArtifacts>> = []
+            const endExit = yield* Effect.exit(
+              Effect.scoped(
+                Effect.gen(function*() {
+                  const browser = yield* Browser.Browser
+                  const page = yield* browser.newPage()
+                  const play = yield* Play.make(page, {
+                    url: "https://shop.test/end-check",
+                    artifacts: {
+                      directory: "/tmp/end-check",
+                      screenshot: "only-on-failure",
+                      html: "only-on-failure"
+                    },
+                    onFailure: (fctx) =>
+                      Effect.sync(() => {
+                        endHooks.push(fctx.artifacts)
+                      })
+                  })
+                  yield* play.dialogs.expect({
+                    match: { type: "alert", message: "missing" },
+                    action: Dialogs.accept()
+                  })
+                })
+              )
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)))
+
+            Assert.isTrue(Exit.isFailure(endExit))
+            if (Exit.isFailure(endExit)) {
+              const squashed = Cause.squash(endExit.cause)
+              Assert.isTrue(Play.isPlayError(squashed))
+              if (Play.isPlayError(squashed)) {
+                Assert.isTrue(Option.isSome(squashed.artifacts))
+                Assert.includes(squashed.message, "Artifacts:")
+                Assert.equals(endHooks, [squashed.artifacts])
+              }
+            }
+
+            const bodyHooks: Array<Option.Option<Play.SavedArtifacts>> = []
+            yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage()
+                yield* Play.make(page, {
+                  url: "https://shop.test/body-err",
+                  artifacts: {
+                    directory: "/tmp/body-err",
+                    html: "only-on-failure"
+                  },
+                  onFailure: (fctx) =>
+                    Effect.sync(() => {
+                      bodyHooks.push(fctx.artifacts)
+                    })
+                })
+                return yield* Effect.fail("body-boom")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)), Effect.flip)
+
+            Assert.strictEquals(bodyHooks.length, 1)
+            Assert.isTrue(Option.isSome(bodyHooks[0]!))
+            if (Option.isSome(bodyHooks[0]!)) {
+              Assert.isTrue(bodyHooks[0]!.value.html !== undefined)
+            }
+          }
+
+          // 6. Closed page before teardown logs warnings and surfaces original PlayError without teardown defect
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            const closedPageScope = yield* Scope.make()
+            const closedErr = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const page = yield* browser.newPage().pipe(Scope.provide(closedPageScope))
+                const play = yield* Play.make(page, {
+                  url: "https://shop.test/closing",
+                  artifacts: {
+                    directory: "/tmp/closed-dir",
+                    screenshot: "only-on-failure",
+                    html: "only-on-failure"
+                  }
+                })
+                yield* Scope.close(closedPageScope, Exit.void)
+                return yield* play.run(Effect.fail("original-failure"), "step-after-close")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)), Effect.flip)
+
+            Assert.isTrue(Play.isPlayError(closedErr))
+            Assert.includes(closedErr.message, "original-failure")
+            Assert.isTrue(Option.isNone(closedErr.artifacts))
+          }
+
+          // 7. Hung screenshot capture respects bounded timeout and still saves HTML + transcript
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            const err = yield* Effect.scoped(
+              Effect.gen(function*() {
+                const browser = yield* Browser.Browser
+                const rawPage = yield* browser.newPage()
+                const hungPage: Page.Page = {
+                  ...rawPage,
+                  screenshot: (() => Effect.never) as Page.Page["screenshot"]
+                }
+                const play = yield* Play.make(hungPage, {
+                  url: "https://shop.test/hung",
+                  artifacts: {
+                    directory: "/tmp/hung-dir",
+                    screenshot: "only-on-failure",
+                    html: "only-on-failure",
+                    transcript: "only-on-failure",
+                    timeout: "50 millis"
+                  }
+                })
+                return yield* play.run(Effect.fail("hung-step-fail"), "hung-step")
+              })
+            ).pipe(Effect.provide(Layer.merge(mock.layer, memFs.layer)), Effect.flip)
+
+            Assert.isTrue(Play.isPlayError(err))
+            Assert.includes(err.message, "hung-step-fail")
+            Assert.isTrue(Option.isSome(err.artifacts))
+            if (Option.isSome(err.artifacts)) {
+              Assert.isUndefined(err.artifacts.value.screenshot)
+              Assert.isTrue(err.artifacts.value.html !== undefined)
+              Assert.isTrue(err.artifacts.value.transcript !== undefined)
+            }
+          }
+
+          // 8. Parallel failing runs writing to the same directory produce unique non-colliding paths
+          {
+            const mock = yield* makeArtifactMock()
+            const memFs = makeMemoryFs()
+            const poolLayer = BrowserPool.layerFromBrowser().pipe(Layer.provide(mock.layer))
+            const errors = yield* Effect.all(
+              [0, 1, 2, 3].map(() =>
+                Effect.scoped(
+                  Effect.gen(function*() {
+                    const pool = yield* BrowserPool.BrowserPool
+                    const play = yield* Play.open(pool, {
+                      url: "https://shop.test/parallel",
+                      artifacts: {
+                        directory: "/tmp/parallel-dir",
+                        name: "same-name",
+                        screenshot: "only-on-failure",
+                        html: "only-on-failure"
+                      }
+                    })
+                    return yield* play.run(Effect.fail("parallel-fail"), "same-step")
+                  })
+                ).pipe(Effect.flip)
+              ),
+              { concurrency: "unbounded" }
+            ).pipe(Effect.provide(Layer.merge(poolLayer, memFs.layer)))
+
+            const screenshotPaths = new Set<string>()
+            const htmlPaths = new Set<string>()
+            for (const err of errors) {
+              Assert.isTrue(Play.isPlayError(err))
+              if (Play.isPlayError(err) && Option.isSome(err.artifacts)) {
+                screenshotPaths.add(err.artifacts.value.screenshot!)
+                htmlPaths.add(err.artifacts.value.html!)
+              }
+            }
+            Assert.strictEquals(screenshotPaths.size, 4)
+            Assert.strictEquals(htmlPaths.size, 4)
+            Assert.strictEquals(memFs.files.size, 8)
+          }
+
+          // 9. Missing FileSystem.FileSystem logs warning without masking the original PlayError
+          {
+            const mock = yield* makeArtifactMock()
+            const err = yield* Effect.promise(() =>
+              Effect.runPromise(
+                Effect.scoped(
+                  Effect.gen(function*() {
+                    const browser = yield* Browser.Browser
+                    const page = yield* browser.newPage()
+                    const play = yield* Play.make(page, {
+                      url: "https://shop.test/no-fs",
+                      artifacts: {
+                        directory: "/tmp/no-fs",
+                        screenshot: "only-on-failure"
+                      }
+                    })
+                    return yield* play.run(Effect.fail("no-fs-failure"), "no-fs-step")
+                  })
+                ).pipe(Effect.provide(mock.layer), Effect.flip)
+              )
+            )
+
+            Assert.isTrue(Play.isPlayError(err))
+            Assert.includes(err.message, "no-fs-failure")
+            Assert.isTrue(Option.isNone(err.artifacts))
+          }
         }))
     ])
   })()

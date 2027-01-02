@@ -244,7 +244,7 @@ If a managed server crashes mid-run, active tests fail immediately with the cras
 
 ### Browser pools, `Play` presets, and `Workbench`
 
-Use `PlayFixture.open(...)` to define common page defaults once (viewport, `failOnPageError: true`, headers, cookies, or routes), then call `.extend(...)` for individual pages or flows. Extending merges options together—including headers, routes, `hold`, `cookies`, `initScript`, and `onFailure` hooks—and still opens a single fresh page per attempt:
+Use `PlayFixture.open(...)` to define common page defaults once (viewport, `failOnPageError: true`, headers, cookies, routes, or `artifacts`), then call `.extend(...)` for individual pages or flows. Extending merges options together—including headers, routes, `hold`, `cookies`, `initScript`, `artifacts`, and `onFailure` hooks—and still opens a single fresh page per attempt:
 
 ```ts
 import { Effect, Schema } from "effect"
