@@ -125,7 +125,7 @@ const jsonFlag = Flag.Boolean("json").pipe(
 )
 
 const verboseFlag = Flag.Boolean("verbose").pipe(
-  Flag.withAlias("v"),
+  Flag.withAlias("V"),
   Flag.withDescription("Show full suite trees, ready fixtures, and banner in terminal output"),
   Flag.withDefault(false)
 )

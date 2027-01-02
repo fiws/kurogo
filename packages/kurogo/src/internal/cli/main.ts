@@ -10,7 +10,7 @@ import type * as CliRuntime from "./runtime.ts"
 import { testCommand } from "./test.ts"
 
 /** @internal */
-export const CLI_VERSION = "0.3.0"
+export const CLI_VERSION = "0.4.3"
 
 /**
  * Root `kurogo` CLI command composing `init` and `test` (extensible for future

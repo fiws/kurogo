@@ -774,10 +774,10 @@ describe("kurogo init & kurogo test", () => {
         assert.strictEqual(workerReport.total, 2)
         assert.strictEqual(workerReport.passed, 2)
 
-        // 5. `-v` (--verbose) on `kurogo test` does not suppress `--import` preload re-exec
+        // 5. `-V` (--verbose) on `kurogo test` does not suppress `--import` preload re-exec
         const verboseImportRun = yield* runBin(
           projectDir,
-          ["test", "--import", "./loader.mjs", "-v"],
+          ["test", "--import", "./loader.mjs", "-V"],
           { NODE_OPTIONS: undefined }
         )
         assert.strictEqual(verboseImportRun.exitCode, 0, `${verboseImportRun.stderr}\n${verboseImportRun.stdout}`)

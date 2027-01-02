@@ -484,14 +484,14 @@ export const formatHelp = (): string =>
     "      --artifacts-dir <dir>  Directory where failure artifacts are written",
     "      --html <path>          Write a self-contained HTML report to this file or directory",
     "      --list                 List matched tests without building fixtures or running tests",
-    "  -v, --verbose              Show full suite trees, fixtures, and progress banner",
+    "  -V, --verbose              Show full suite trees, fixtures, and progress banner",
     "      --json                 Emit machine-readable JSON output",
     "  -h, --help                 Show this help message and exit"
   ].join("\n")
 
 /**
  * Parses standard CLI arguments (`--filter`/`-f`, `--tag`/`-t`, `--workers`/`-w`,
- * `--seed`, `--replay`, `--forbid-only`, `--bail`/`-x`, `--verbose`/`-v`,
+ * `--seed`, `--replay`, `--forbid-only`, `--bail`/`-x`, `--verbose`/`-V`,
  * `--json`, `--html`, `--list`, `--help`/`-h`, `--artifacts-dir`,
  * `--concurrency`/`-c`), recording any unknown or malformed flags in
  * {@link CliOptions.errors}.
@@ -642,7 +642,7 @@ export const parseArgs = (argv: ReadonlyArray<string>): CliOptions => {
         json = true
         break
       case "--verbose":
-      case "-v":
+      case "-V":
         if (inline !== undefined) errors.push(`Flag "${flag}" does not accept a value`)
         verbose = true
         break

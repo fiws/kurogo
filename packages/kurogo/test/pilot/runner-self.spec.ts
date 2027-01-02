@@ -2367,7 +2367,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.equals(Runner.parseArgs(["--bail"]), { json: false, errors: [], bail: true })
         Assert.equals(Runner.parseArgs(["-x"]), { json: false, errors: [], bail: true })
         Assert.equals(Runner.parseArgs(["--verbose"]), { json: false, errors: [], verbose: true })
-        Assert.equals(Runner.parseArgs(["-v"]), { json: false, errors: [], verbose: true })
+        Assert.equals(Runner.parseArgs(["-V"]), { json: false, errors: [], verbose: true })
         Assert.equals(Runner.parseArgs(["--replay", "tok-1"]), {
           json: false,
           errors: [],
@@ -2490,7 +2490,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.strictEquals(decodedList.total, 2)
         Assert.strictEquals(decodedList.skipped, 0)
 
-        // 5b. Runner.runCli defaults to compact output, shows matched rows on -f, and prints full trees on -v/--verbose
+        // 5b. Runner.runCli defaults to compact output, shows matched rows on -f, and prints full trees on -V/--verbose
         const compactPlan = Runner.plan({
           specs: Spec.suite("cli-density", [
             Spec.testSync("first", () => Assert.strictEquals(1, 1)),
@@ -2515,7 +2515,7 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
         Assert.includes(filteredLogs, "passed (1)")
         Assert.includes(filteredLogs, "cli-density › first")
 
-        const verboseLogs = yield* runCompactCli(["-v"])
+        const verboseLogs = yield* runCompactCli(["-V"])
         Assert.includes(verboseLogs, "◆ kurogo test")
         Assert.includes(verboseLogs, "✓ first")
 
