@@ -48,6 +48,11 @@ This runs `verify:fast`, `build`, `test-types`, `docgen`, `docs:build`, `report-
 
 If you run individual steps directly, run `pnpm docgen` before `pnpm docs:build` and `pnpm test --run` so generated API docs are present.
 
+## Pull Requests
+
+- **Performance PRs**: Include before/after measurements (benchmarks, timings, memory, or profiling results) demonstrating the impact.
+- **UI PRs**: Include screenshots showing the visual changes (include before/after screenshots when modifying existing UI, such as `packages/report-ui` or `packages/docs-site`).
+
 ## Common Commands
 
 - `pnpm lint-fix` — auto-fix oxlint issues and format with `dprint`

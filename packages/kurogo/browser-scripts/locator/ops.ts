@@ -17,11 +17,12 @@ import {
   checkHitTarget,
   formatElementPreview,
   formatElementPreviews,
+  hasVisibleStyle,
   isDisabled,
   isFillableControl,
   isVisible
 } from "./dom.ts"
-import { viewportOffset, waitForStable } from "./geometry.ts"
+import { type StableGeometry, viewportOffset, waitForStable } from "./geometry.ts"
 import { resolve } from "./resolve.ts"
 
 const waitForProbe = <T>(
@@ -129,16 +130,33 @@ const actionPointOp = (
     })
     if (!force && !isVisible(el)) return record(fail("not-visible"))
     if (!force && requireEnabled && isDisabled(el)) return record(fail("disabled"))
+    let didScroll = false
     if (scrolledEl !== el) {
       scrolledEl = el
       if (typeof el.scrollIntoView === "function") {
+        const win = el.ownerDocument && el.ownerDocument.defaultView
+        const beforeX = win ? win.scrollX : undefined
+        const beforeY = win ? win.scrollY : undefined
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+        if (win && (win.scrollX !== beforeX || win.scrollY !== beforeY)) {
+          didScroll = true
+        }
       }
     }
-    if (!force && !isVisible(el)) return record(fail("not-visible"))
+    if (!force && didScroll && !isVisible(el)) return record(fail("not-visible"))
 
-    const checkGeometryAndHit = (): ActionPointResult => {
-      const rect = el.getBoundingClientRect()
+    const finish = (didWait: boolean, measured?: StableGeometry): ActionPointResult => {
+      if (didWait && !force) {
+        const curEls = resolve(document, spec)
+        if (curEls.length === 0) return { status: "none" }
+        if (curEls.length > 1) {
+          return { status: "multiple", count: curEls.length, matches: formatElementPreviews(curEls) }
+        }
+        if (curEls[0] !== el) return { status: "none" }
+        if (measured ? !hasVisibleStyle(el) : !isVisible(el)) return fail("not-visible")
+        if (requireEnabled && isDisabled(el)) return fail("disabled")
+      }
+      const rect = measured ? measured.rect : el.getBoundingClientRect()
       if (!force && !(rect.width > 0 && rect.height > 0)) {
         return fail("not-visible")
       }
@@ -154,7 +172,7 @@ const actionPointOp = (
           }
         }
       }
-      const off = viewportOffset(el, toTop)
+      const off = measured ? measured.offset : viewportOffset(el, toTop)
       return {
         status: "ok",
         point: { x: off.x + localX, y: off.y + localY },
@@ -163,24 +181,7 @@ const actionPointOp = (
       }
     }
 
-    if (force) return checkGeometryAndHit()
-
-    const preCheck = checkGeometryAndHit()
-    if (preCheck.status !== "ok") return record(preCheck)
-
-    const finish = (didWait: boolean): ActionPointResult => {
-      if (didWait) {
-        const curEls = resolve(document, spec)
-        if (curEls.length === 0) return { status: "none" }
-        if (curEls.length > 1) {
-          return { status: "multiple", count: curEls.length, matches: formatElementPreviews(curEls) }
-        }
-        if (curEls[0] !== el) return { status: "none" }
-        if (!isVisible(el)) return fail("not-visible")
-        if (requireEnabled && isDisabled(el)) return fail("disabled")
-      }
-      return checkGeometryAndHit()
-    }
+    if (force) return finish(false)
 
     const handleStableResult = (res: ActionPointResult): ActionPointResult | undefined => {
       if (res.status === "ok" || res.status === "multiple" || res.status === "unstable") {

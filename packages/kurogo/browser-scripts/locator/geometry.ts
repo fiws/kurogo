@@ -58,17 +58,24 @@ export const viewportOffset = (el: Element, toTop: boolean): ViewportOffset => {
   return { x, y, atTop, hopsAboveWindow, scrollX, scrollY }
 }
 
+export interface StableGeometry {
+  readonly rect: DOMRect
+  readonly offset: ViewportOffset
+}
+
 interface MeasuredBox {
   readonly x: number
   readonly y: number
   readonly width: number
   readonly height: number
+  readonly rect: DOMRect
+  readonly offset: ViewportOffset
 }
 
 export const waitForStable = (
   el: Element,
   toTop: boolean,
-  onStable: (didWait: boolean) => ActionPointResult,
+  onStable: (didWait: boolean, measured?: StableGeometry) => ActionPointResult,
   sliceMs = 500
 ): ActionPointResult | Promise<ActionPointResult> => {
   const native = getNativeClock()
@@ -127,15 +134,27 @@ export const waitForStable = (
     }
   }
 
+  const measureBox = (): MeasuredBox | null => {
+    const rect = el.getBoundingClientRect()
+    if (!(rect.width > 0 && rect.height > 0)) return null
+    const offset = viewportOffset(el, toTop)
+    return {
+      x: rect.left + offset.x,
+      y: rect.top + offset.y,
+      width: rect.width,
+      height: rect.height,
+      rect,
+      offset
+    }
+  }
+  const initialBox = measureBox()
+  if (initialBox === null) {
+    return { status: "not-visible", preview: formatElementPreview(el) }
+  }
+
   return new Promise<ActionPointResult>((resolvePromise, rejectPromise) => {
     const deadline = nowMs() + sliceMs
-    const measureBox = (): MeasuredBox | null => {
-      const r = el.getBoundingClientRect()
-      if (!(r.width > 0 && r.height > 0)) return null
-      const off = viewportOffset(el, toTop)
-      return { x: r.left + off.x, y: r.top + off.y, width: r.width, height: r.height }
-    }
-    let lastBox: MeasuredBox | null = isHiddenDoc() ? measureBox() : null
+    let lastBox: MeasuredBox = initialBox
     const step = (): void => {
       try {
         if (!el.isConnected) {
@@ -148,16 +167,15 @@ export const waitForStable = (
           return
         }
         if (
-          lastBox !== null &&
           lastBox.x === box.x &&
           lastBox.y === box.y &&
           lastBox.width === box.width &&
           lastBox.height === box.height
         ) {
-          resolvePromise(onStable(true))
+          resolvePromise(onStable(true, { rect: box.rect, offset: box.offset }))
           return
         }
-        if (lastBox !== null && nowMs() >= deadline) {
+        if (nowMs() >= deadline) {
           resolvePromise({ status: "unstable", preview: formatElementPreview(el) })
           return
         }
