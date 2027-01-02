@@ -17,10 +17,15 @@ export const getNativeClock = (): NativeClockHandle | undefined =>
     ? (globalThis as Record<symbol, NativeClockHandle | undefined>)[Symbol.for(CLOCK_NATIVE_KEY)]
     : undefined
 
-const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   value !== null &&
   (typeof value === "object" || typeof value === "function") &&
   typeof (value as { readonly then?: unknown }).then === "function"
+
+export const thenOr = <A, B>(
+  value: A | Promise<A>,
+  fn: (a: A) => B | Promise<B>
+): B | Promise<B> => isThenable(value) ? (value as Promise<A>).then(fn) : fn(value as A)
 
 /**
  * Shared browser-side `MutationObserver` + exponential-backoff polling helper

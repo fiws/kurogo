@@ -4485,7 +4485,6 @@ export default Spec.suite("Locator & Evaluate", [
             return other === this
           }
         }
-
         class MockFile {
           readonly parts: ReadonlyArray<unknown>
           readonly name: string
@@ -4496,16 +4495,10 @@ export default Spec.suite("Locator & Evaluate", [
             this.type = opts?.type ?? ""
           }
         }
-
         class MockDataTransfer {
           readonly files: Array<MockFile> = []
-          readonly items = {
-            add: (file: MockFile) => {
-              this.files.push(file)
-            }
-          }
+          readonly items = { add: (file: MockFile) => void this.files.push(file) }
         }
-
         class MockEvent {
           readonly type: string
           constructor(type: string) {
@@ -4515,7 +4508,6 @@ export default Spec.suite("Locator & Evaluate", [
 
         const elementsBySelector = new Map<string, Array<any>>()
         let activeHitTarget: any = null
-
         const mockWin: any = {
           HTMLInputElement: MockHTMLInputElement,
           DataTransfer: MockDataTransfer,
@@ -4530,23 +4522,19 @@ export default Spec.suite("Locator & Evaluate", [
         }
         mockWin.window = mockWin
         mockWin.top = mockWin
-
         const mockDoc: any = {
           nodeType: 9,
           defaultView: mockWin,
           querySelectorAll: (sel: string) => elementsBySelector.get(sel) ?? [],
           elementFromPoint: () => activeHitTarget
         }
+        const makeInput = (opts: { type: string; multiple?: boolean; checked?: boolean; disabled?: boolean }) =>
+          Object.assign(new MockHTMLInputElement(opts), { ownerDocument: mockDoc })
 
-        const fileSingle = new MockHTMLInputElement({ type: "file", multiple: false })
-        fileSingle.ownerDocument = mockDoc
-        const fileMulti = new MockHTMLInputElement({ type: "file", multiple: true })
-        fileMulti.ownerDocument = mockDoc
-        const cbCheckedDisabled = new MockHTMLInputElement({ type: "checkbox", checked: true, disabled: true })
-        cbCheckedDisabled.ownerDocument = mockDoc
-        const cbUnchecked = new MockHTMLInputElement({ type: "checkbox", checked: false, disabled: false })
-        cbUnchecked.ownerDocument = mockDoc
-
+        const fileSingle = makeInput({ type: "file" })
+        const fileMulti = makeInput({ type: "file", multiple: true })
+        const cbCheckedDisabled = makeInput({ type: "checkbox", checked: true, disabled: true })
+        const cbUnchecked = makeInput({ type: "checkbox" })
         const plainDiv: any = {
           tagName: "DIV",
           isConnected: true,
@@ -4585,6 +4573,13 @@ export default Spec.suite("Locator & Evaluate", [
 
         // Isolated per-test realmGlobal avoids cross-worker globalThis pollution
         const realmGlobal: Record<PropertyKey, unknown> = {}
+        const evalInRealm = (decl: string, args: ReadonlyArray<unknown>) =>
+          (new Function("document", "window", "globalThis", `return (${decl})`)(
+            mockDoc,
+            mockWin,
+            realmGlobal
+          ) as (...callArgs: ReadonlyArray<unknown>) => unknown)(...args)
+
         let callCount = 0
         let resolveCount = 0
         let releaseDefectCount = 0
@@ -4594,27 +4589,15 @@ export default Spec.suite("Locator & Evaluate", [
         const driver: InternalLocator.LocatorDriver = {
           ensureOpen: Effect.void,
           isTransientError: () => false,
-          callFunction: <R>(functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+          callFunction: <R>(decl: string, args: ReadonlyArray<unknown>) =>
             Effect.promise(async () => {
               callCount += 1
-              const fn = new Function(
-                "document",
-                "window",
-                "globalThis",
-                `return (${functionDeclaration})`
-              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
-              return (await fn(...args)) as R
+              return (await evalInRealm(decl, args)) as R
             }),
-          resolveElementHandle: (functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+          resolveElementHandle: (decl: string, args: ReadonlyArray<unknown>) =>
             Effect.promise(async (): Promise<InternalLocator.ResolveElementHandleResult> => {
               resolveCount += 1
-              const fn = new Function(
-                "document",
-                "window",
-                "globalThis",
-                `return (${functionDeclaration})`
-              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
-              const resolved = await fn(...args)
+              const resolved = await evalInRealm(decl, args)
               if (typeof resolved === "string") {
                 return InternalLocator.decodeResolveHandleSentinel(resolved) ?? { _tag: "None" }
               }
@@ -4623,10 +4606,7 @@ export default Spec.suite("Locator & Evaluate", [
                 _tag: "Found",
                 handle: {
                   evaluate: () => Effect.succeed(undefined as never),
-                  setInputFiles: (paths) =>
-                    Effect.sync(() => {
-                      setInputFilePaths.push(paths)
-                    }),
+                  setInputFiles: (paths) => Effect.sync(() => void setInputFilePaths.push(paths)),
                   // Deliberately die to verify background release suppresses defects without unhandled errors
                   release: Effect.suspend(() => {
                     releaseDefectCount += 1
@@ -4635,10 +4615,7 @@ export default Spec.suite("Locator & Evaluate", [
                 }
               }
             }),
-          dispatchClick: (point) =>
-            Effect.sync(() => {
-              clickedPoints.push(point)
-            }),
+          dispatchClick: (point) => Effect.sync(() => void clickedPoints.push(point)),
           dispatchHover: () => Effect.void,
           keyboard: { press: () => Effect.void, type: () => Effect.void },
           captureScreenshot: () => Effect.succeed(new Uint8Array([1, 2, 3]))

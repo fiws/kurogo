@@ -1,20 +1,19 @@
-import type {
-  ActionPointResult,
-  BoundingBoxReadValue,
-  BrowserPoint,
-  FillActionResult,
-  InjectFilePayloadsResult,
-  LocatorOpMap,
-  LocatorOpName,
-  LocatorSpec,
-  LocatorWaitState,
-  SelectOptionCriterion,
-  SelectOptionResult,
-  SerializedFilePayload,
-  StrictReadResult,
-  WaitForResult
+import {
+  type ActionPointResult,
+  type BoundingBoxReadValue,
+  type BrowserPoint,
+  type FillActionResult,
+  injectFilePayloadsOnElement,
+  type LocatorOpMap,
+  type LocatorOpName,
+  type LocatorSpec,
+  type LocatorWaitState,
+  type SelectOptionCriterion,
+  type SelectOptionResult,
+  type StrictReadResult,
+  type WaitForResult
 } from "../../src/internal/browserProtocol.ts"
-import { waitUntil } from "../shared/waitUntil.ts"
+import { thenOr, waitUntil } from "../shared/waitUntil.ts"
 import {
   checkHitTarget,
   formatElementPreview,
@@ -30,54 +29,15 @@ import { resolve } from "./resolve.ts"
 const waitForProbe = <T>(
   probe: () => T | Promise<T | undefined> | undefined,
   fallback: () => T
-): T | Promise<T> => {
-  const res = waitUntil(probe)
-  if (
-    res !== null &&
-    (typeof res === "object" || typeof res === "function") &&
-    typeof (res as PromiseLike<T | undefined>).then === "function"
-  ) {
-    return (res as Promise<T | undefined>).then((v) => v !== undefined ? v : fallback())
-  }
-  return res !== undefined ? (res as T) : fallback()
-}
-
-const strictRead = <T>(
-  spec: LocatorSpec,
-  read: (el: Element) => T
-): StrictReadResult<T> | Promise<StrictReadResult<T>> =>
-  waitForProbe<StrictReadResult<T>>(
-    () => {
-      const els = resolve(document, spec)
-      if (els.length === 0) return undefined
-      if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
-      return { status: "ok", value: read(els[0]) }
-    },
-    () => ({ status: "none" })
-  )
+): T | Promise<T> => thenOr(waitUntil(probe), (v) => v !== undefined ? v : fallback())
 
 type StrictWaitResult =
   | { readonly status: "ok"; readonly element: Element }
   | { readonly status: "multiple"; readonly count: number; readonly matches: ReadonlyArray<string> }
   | { readonly status: "none" }
 
-export const strictEval = <T>(
-  spec: LocatorSpec,
-  fn: (el: Element) => T | Promise<T>
-): StrictReadResult<T> | Promise<StrictReadResult<T>> => {
-  const invoke = (found: StrictWaitResult): StrictReadResult<T> | Promise<StrictReadResult<T>> => {
-    if (found.status !== "ok") return found
-    const res = fn(found.element)
-    if (
-      res !== null &&
-      (typeof res === "object" || typeof res === "function") &&
-      typeof (res as PromiseLike<T>).then === "function"
-    ) {
-      return (res as Promise<T>).then((value) => ({ status: "ok", value }))
-    }
-    return { status: "ok", value: res as T }
-  }
-  const waited = waitForProbe<StrictWaitResult>(
+const strictWait = (spec: LocatorSpec): StrictWaitResult | Promise<StrictWaitResult> =>
+  waitForProbe<StrictWaitResult>(
     () => {
       const els = resolve(document, spec)
       if (els.length === 0) return undefined
@@ -86,65 +46,21 @@ export const strictEval = <T>(
     },
     () => ({ status: "none" })
   )
-  if (
-    waited !== null &&
-    (typeof waited === "object" || typeof waited === "function") &&
-    typeof (waited as PromiseLike<StrictWaitResult>).then === "function"
-  ) {
-    return (waited as Promise<StrictWaitResult>).then(invoke)
-  }
-  return invoke(waited as StrictWaitResult)
-}
 
-export const validateFileInput = (el: Element, fileCount: number): InjectFilePayloadsResult => {
-  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
-  const HTMLInput = win.HTMLInputElement || (globalThis as any).HTMLInputElement
-  if (
-    typeof HTMLInput !== "function" ||
-    !(el instanceof HTMLInput) ||
-    String((el as HTMLInputElement).type || "").toLowerCase() !== "file"
-  ) {
-    return { status: "not-file-input" }
-  }
-  if (fileCount > 1 && !(el as HTMLInputElement).multiple) {
-    return { status: "not-multiple" }
-  }
-  return { status: "ok" }
-}
+const strictRead = <T>(
+  spec: LocatorSpec,
+  read: (el: Element) => T
+): StrictReadResult<T> | Promise<StrictReadResult<T>> =>
+  thenOr(strictWait(spec), (found) => found.status === "ok" ? { status: "ok", value: read(found.element) } : found)
 
-const injectFilePayloadsOnElement = (
-  el: Element,
-  payloads: ReadonlyArray<SerializedFilePayload>
-): InjectFilePayloadsResult => {
-  const validation = validateFileInput(el, payloads.length)
-  if (validation.status !== "ok") return validation
-  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
-  const DataTransferCtor = win.DataTransfer || (globalThis as any).DataTransfer
-  const FileCtor = win.File || (globalThis as any).File
-  const EventCtor = win.Event || (globalThis as any).Event
-  const Uint8ArrayCtor = win.Uint8Array || (globalThis as any).Uint8Array
-  if (typeof DataTransferCtor !== "function" || typeof FileCtor !== "function") {
-    return {
-      status: "unsupported",
-      description: "DataTransfer or File constructor is unavailable in this browsing context"
-    }
-  }
-  const dt = new DataTransferCtor()
-  const decode = typeof win.atob === "function" ? win.atob.bind(win) : globalThis.atob
-  for (let i = 0; i < payloads.length; i++) {
-    const item = payloads[i]
-    const bin = decode(item.base64)
-    const bytes = new Uint8ArrayCtor(bin.length)
-    for (let j = 0; j < bin.length; j++) {
-      bytes[j] = bin.charCodeAt(j)
-    }
-    dt.items.add(new FileCtor([bytes], item.name, { type: item.mimeType || "" }))
-  }
-  ;(el as HTMLInputElement).files = dt.files
-  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
-  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
-  return { status: "ok" }
-}
+export const strictEval = <T>(
+  spec: LocatorSpec,
+  fn: (el: Element) => T | Promise<T>
+): StrictReadResult<T> | Promise<StrictReadResult<T>> =>
+  thenOr(strictWait(spec), (found) =>
+    found.status === "ok"
+      ? thenOr(fn(found.element), (value) => ({ status: "ok", value }))
+      : found)
 
 const isElementChecked = (el: Element): boolean =>
   Boolean((el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true")

@@ -1,5 +1,6 @@
 import {
   HELPER_GLOBAL_KEY,
+  type InjectFilePayloadsResult,
   type LocatorEnvelope,
   type LocatorOpMap,
   type LocatorOpName,
@@ -7,7 +8,7 @@ import {
   RESOLVE_HANDLE_SENTINEL_KEY,
   STRICT_MODE_ENVELOPE_TAG
 } from "../../src/internal/browserProtocol.ts"
-import { waitUntil } from "../shared/waitUntil.ts"
+import { isThenable, thenOr, waitUntil } from "../shared/waitUntil.ts"
 import {
   checkHitTarget,
   formatElementPreview,
@@ -18,7 +19,7 @@ import {
   isVisible
 } from "./dom.ts"
 import { viewportOffset, waitForStable } from "./geometry.ts"
-import { locatorOps, strictEval, validateFileInput } from "./ops.ts"
+import { locatorOps, strictEval } from "./ops.ts"
 import { isStrictModeFrameError, resolve, strictModeErr } from "./resolve.ts"
 
 const wrapValue = <T>(value: T): T | LocatorEnvelope<T> =>
@@ -41,14 +42,9 @@ const handleStrictError = (err: unknown): LocatorEnvelope<never> => {
 const run = <T>(fn: () => T | Promise<T>): T | LocatorEnvelope<T> | Promise<T | LocatorEnvelope<T>> => {
   try {
     const res = fn()
-    if (
-      res !== null &&
-      (typeof res === "object" || typeof res === "function") &&
-      typeof (res as PromiseLike<T>).then === "function"
-    ) {
-      return (res as Promise<T>).then(wrapValue, handleStrictError)
-    }
-    return wrapValue(res as T)
+    return isThenable(res)
+      ? (res as Promise<T>).then(wrapValue, handleStrictError)
+      : wrapValue(res as T)
   } catch (err) {
     return handleStrictError(err)
   }
@@ -79,50 +75,54 @@ export interface LocatorHelper {
   ) => unknown
 }
 
+const validateFileInput = (el: Element, fileCount: number): InjectFilePayloadsResult => {
+  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
+  const HTMLInput = win.HTMLInputElement || (globalThis as any).HTMLInputElement
+  if (
+    typeof HTMLInput !== "function" ||
+    !(el instanceof HTMLInput) ||
+    String((el as HTMLInputElement).type || "").toLowerCase() !== "file"
+  ) {
+    return { status: "not-file-input" }
+  }
+  if (fileCount > 1 && !(el as HTMLInputElement).multiple) {
+    return { status: "not-multiple" }
+  }
+  return { status: "ok" }
+}
+
 export const createLocatorHelper = (): LocatorHelper => {
+  const sentinel = (kind: string, extra?: Record<string, unknown>): string =>
+    JSON.stringify({ [RESOLVE_HANDLE_SENTINEL_KEY]: kind, ...extra })
+
   const resolveSingle = (
     spec: LocatorSpec,
     fileCount?: number | undefined
-  ): Element | string | null | Promise<Element | string | null> => {
-    const encodeMultiple = (count: number, matches?: ReadonlyArray<string> | undefined): string =>
-      JSON.stringify({
-        [RESOLVE_HANDLE_SENTINEL_KEY]: "multiple",
-        count,
-        ...(matches !== undefined ? { matches } : {})
-      })
-
-    const probe = (): Element | string | undefined => {
-      try {
-        const els = resolve(document, spec)
-        if (els.length === 0) return undefined
-        if (els.length > 1) return encodeMultiple(els.length, formatElementPreviews(els))
-        const el = els[0]
-        if (fileCount !== undefined) {
-          const validation = validateFileInput(el, fileCount)
-          if (validation.status !== "ok") {
-            return JSON.stringify({
-              [RESOLVE_HANDLE_SENTINEL_KEY]: "invalid",
-              status: validation.status
+  ): Element | string | null | Promise<Element | string | null> =>
+    thenOr(
+      waitUntil((): Element | string | undefined => {
+        try {
+          const els = resolve(document, spec)
+          if (els.length === 0) return undefined
+          if (els.length > 1) return sentinel("multiple", { count: els.length, matches: formatElementPreviews(els) })
+          const el = els[0]
+          if (fileCount !== undefined) {
+            const validation = validateFileInput(el, fileCount)
+            if (validation.status !== "ok") return sentinel("invalid", { status: validation.status })
+          }
+          return el
+        } catch (err) {
+          if (isStrictModeFrameError(err)) {
+            return sentinel("multiple", {
+              count: err.count,
+              ...(err.matches !== undefined ? { matches: err.matches } : {})
             })
           }
+          throw err
         }
-        return el
-      } catch (err) {
-        if (isStrictModeFrameError(err)) return encodeMultiple(err.count, err.matches)
-        throw err
-      }
-    }
-
-    const res = waitUntil(probe)
-    if (
-      res !== null &&
-      (typeof res === "object" || typeof res === "function") &&
-      typeof (res as PromiseLike<Element | string | undefined>).then === "function"
-    ) {
-      return (res as Promise<Element | string | undefined>).then((v) => v !== undefined ? v : null)
-    }
-    return res !== undefined ? (res as Element | string) : null
-  }
+      }),
+      (v) => v !== undefined ? v : null
+    )
 
   const call = <K extends LocatorOpName>(
     op: K,
