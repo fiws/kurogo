@@ -9,6 +9,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Redacted,
   Ref,
   Schedule,
   Schema,
@@ -3870,7 +3871,369 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
           threwNarrower = err instanceof TypeError
         }
         Assert.isTrue(threwNarrower)
-      }))
+      })),
+
+    Spec.test(
+      "captures Spec.annotate, Spec.withAnnotations, Spec.note, Spec.attach, Effect log annotations, and fixture annotations",
+      () =>
+        Effect.gen(function*() {
+          // 1. Outside a test run (fresh Effect runtime with no RunnerHooksRef), context helpers are safe no-ops
+          yield* Effect.promise(() =>
+            Effect.runPromise(
+              Effect.all([
+                Spec.annotate("outside", 1),
+                Spec.withAnnotations(Effect.void, "outsideKey", "v"),
+                Spec.note("outside note", { ignored: true }),
+                Spec.attach("outside.txt", "ignored")
+              ])
+            )
+          )
+
+          // 2. Shared suite fixture, test-tier fixture, attempt-tier beforeEach, overwrite in loop,
+          //    Redacted + circular value safety, Effect.annotateLogsScoped + Spec.forEach(Effect.annotateLogs),
+          //    chronological notes, and failure-gated attachments
+          const sharedFx = Fixture.suite(
+            "test/ctx/shared",
+            Layer.effectDiscard(Spec.annotate({ suiteHost: "http://127.0.0.1:4000", sharedOverride: "from-suite" }))
+          )
+          const perTestFx = Fixture.test(
+            "test/ctx/per-test",
+            Layer.effectDiscard(Spec.annotate("testFixture", "ready"))
+          )
+
+          let flakyAttempt = 0
+          const capturedArtifacts: Array<Reporter.CapturedArtifact> = []
+          const ctxSuite = Spec.suite("ctx", [
+            Spec.test("fails with merged annotations, notes, and attachments", () =>
+              Effect.gen(function*() {
+                yield* Effect.annotateLogsScoped({ fromLogScoped: "yes", logVsExplicit: "log" })
+                for (let i = 0; i < 3; i++) {
+                  yield* Spec.annotate("rowIndex", i)
+                }
+                const circular: Record<string, unknown> = { name: "loop" }
+                circular.self = circular
+                yield* Spec.annotate({
+                  sharedOverride: "from-test",
+                  logVsExplicit: "explicit",
+                  secret: Redacted.make("super-secret-token"),
+                  circular
+                })
+                yield* Spec.note("seeded cart", { items: 3 })
+                yield* Spec.note("calling checkout")
+                yield* Spec.attach("payload.json", { status: 402, ok: false })
+                yield* Spec.attach("raw.bin", new Uint8Array([1, 2, 3]))
+                Assert.strictEquals(402, 200)
+              })),
+
+            Spec.test("passing test discards default on-failure attachments", () =>
+              Effect.gen(function*() {
+                yield* Spec.annotate("userId", 77)
+                yield* Spec.attach("unused.txt", "should not flush")
+                Assert.strictEquals(1, 1)
+              })),
+
+            Spec.test("artifacts: always flushes Spec.attach on pass", () =>
+              Effect.gen(function*() {
+                yield* Spec.attach("always.json", { ok: true })
+                Assert.strictEquals(1, 1)
+              })).pipe(Spec.artifacts("always")),
+
+            Spec.test("artifacts: off suppresses Spec.attach on failure", () =>
+              Effect.gen(function*() {
+                yield* Spec.attach("suppressed.txt", "nope")
+                Assert.fail("no artifacts")
+              })).pipe(Spec.artifacts("off")),
+
+            Spec.test("isolates Spec.withAnnotations across concurrent fibers and pops on success", () =>
+              Effect.gen(function*() {
+                yield* Spec.annotate("base", "root")
+                yield* Effect.sync(() => 1).pipe(Spec.withAnnotations("transient", "should-pop"))
+                yield* Effect.all([
+                  Effect.gen(function*() {
+                    yield* Spec.annotate("branch", "winner-sleep")
+                    yield* Effect.sleep("80 millis")
+                  }).pipe(Spec.withAnnotations({ tenant: "acme" })),
+                  Effect.gen(function*() {
+                    yield* Spec.annotate("branch", "failing-branch")
+                    yield* Effect.sleep("10 millis")
+                    Assert.fail("branch boom")
+                  }).pipe(Spec.withAnnotations({ tenant: "globex", userId: 202 }))
+                ], { concurrency: "unbounded" })
+              })),
+
+            Spec.test("captures in-flight Spec.withAnnotations and log annotations on TimeoutFailure", () =>
+              Effect.gen(function*() {
+                yield* Effect.annotateLogsScoped("timeoutLog", "active")
+                return yield* Effect.never.pipe(Spec.withAnnotations("inflightTenant", "hang-corp"))
+              })).pipe(Spec.timeout("40 millis")),
+
+            Spec.test("records per-attempt annotations on priorFailures across retries", () =>
+              Effect.gen(function*() {
+                flakyAttempt += 1
+                yield* Spec.annotate("attemptTag", `try-${flakyAttempt}`)
+                yield* Spec.note(`attempt ${flakyAttempt} ran`)
+                Assert.isTrue(flakyAttempt >= 2)
+              })).pipe(Spec.retry(1)),
+
+            Spec.test("caps annotations at 64 entries and notes at 50 tail entries", () =>
+              Effect.gen(function*() {
+                for (let i = 0; i < 70; i++) {
+                  yield* Spec.annotate(`k${i}`, i)
+                }
+                for (let i = 0; i < 60; i++) {
+                  yield* Spec.note(`note-${i}`)
+                }
+                Assert.fail("cap check")
+              }))
+          ]).pipe(
+            Spec.beforeEach(Spec.annotate("beforeEachRan", true)),
+            Spec.forEach(Effect.annotateLogs({ forEachEnv: "staging" })),
+            Spec.provide(perTestFx),
+            Spec.provide(sharedFx)
+          )
+
+          const report = yield* Runner.run(Runner.plan({ specs: [ctxSuite] })).pipe(
+            Effect.provide(
+              Layer.succeed(
+                Reporter.TestReporter,
+                Reporter.TestReporter.of({
+                  onEvent: () => Effect.void,
+                  onArtifact: (art) =>
+                    Effect.sync(() => {
+                      capturedArtifacts.push(art)
+                    })
+                })
+              )
+            )
+          )
+
+          const byName = new Map(report.results.map((r) => [r.name, r]))
+
+          const failMerged = byName.get("fails with merged annotations, notes, and attachments")!
+          Assert.strictEquals(failMerged.status, "failed")
+          Assert.strictEquals(failMerged.annotations?.suiteHost, "http://127.0.0.1:4000")
+          Assert.strictEquals(failMerged.annotations?.testFixture, "ready")
+          Assert.strictEquals(failMerged.annotations?.beforeEachRan, "true")
+          Assert.strictEquals(failMerged.annotations?.forEachEnv, "staging")
+          Assert.strictEquals(failMerged.annotations?.fromLogScoped, "yes")
+          Assert.strictEquals(failMerged.annotations?.sharedOverride, "from-test")
+          Assert.strictEquals(failMerged.annotations?.logVsExplicit, "explicit")
+          Assert.strictEquals(failMerged.annotations?.rowIndex, "2")
+          Assert.strictEquals(failMerged.annotations?.secret, "<redacted>")
+          Assert.includes(failMerged.annotations?.circular ?? "", "[Circular]")
+          Assert.strictEquals(failMerged.notes?.length, 2)
+          Assert.strictEquals(failMerged.notes?.[0]?.message, "seeded cart")
+          Assert.strictEquals(failMerged.notes?.[0]?.data, "{\"items\":3}")
+          Assert.strictEquals(failMerged.notes?.[1]?.message, "calling checkout")
+          Assert.isUndefined(failMerged.notes?.[1]?.data)
+          Assert.equals(
+            failMerged.artifacts.map((a) => `${a.name}:${a.mediaType}`),
+            ["payload.json:application/json", "raw.bin:application/octet-stream"]
+          )
+          Assert.isTrue(capturedArtifacts.some((a) => a.artifact.name === "payload.json"))
+
+          const passDiscard = byName.get("passing test discards default on-failure attachments")!
+          Assert.strictEquals(passDiscard.status, "passed")
+          Assert.strictEquals(passDiscard.annotations?.suiteHost, "http://127.0.0.1:4000")
+          Assert.strictEquals(passDiscard.annotations?.userId, "77")
+          Assert.strictEquals(passDiscard.artifacts.length, 0)
+
+          const alwaysPass = byName.get("artifacts: always flushes Spec.attach on pass")!
+          Assert.strictEquals(alwaysPass.status, "passed")
+          Assert.equals(alwaysPass.artifacts.map((a) => a.name), ["always.json"])
+
+          const offFail = byName.get("artifacts: off suppresses Spec.attach on failure")!
+          Assert.strictEquals(offFail.status, "failed")
+          Assert.strictEquals(offFail.artifacts.length, 0)
+
+          const concurrentFail = byName.get(
+            "isolates Spec.withAnnotations across concurrent fibers and pops on success"
+          )!
+          Assert.strictEquals(concurrentFail.status, "failed")
+          Assert.strictEquals(concurrentFail.annotations?.base, "root")
+          Assert.strictEquals(concurrentFail.annotations?.tenant, "globex")
+          Assert.strictEquals(concurrentFail.annotations?.userId, "202")
+          Assert.strictEquals(concurrentFail.annotations?.branch, "failing-branch")
+          Assert.isUndefined(concurrentFail.annotations?.transient)
+
+          const timeoutRes = byName.get(
+            "captures in-flight Spec.withAnnotations and log annotations on TimeoutFailure"
+          )!
+          Assert.strictEquals(timeoutRes.status, "failed")
+          Assert.strictEquals(timeoutRes.failure?._tag, "TimeoutFailure")
+          Assert.strictEquals(timeoutRes.annotations?.timeoutLog, "active")
+          Assert.strictEquals(timeoutRes.annotations?.inflightTenant, "hang-corp")
+
+          const flakyRes = byName.get("records per-attempt annotations on priorFailures across retries")!
+          Assert.strictEquals(flakyRes.status, "passed")
+          Assert.strictEquals(flakyRes.flaky, true)
+          Assert.strictEquals(flakyRes.annotations?.attemptTag, "try-2")
+          Assert.strictEquals(flakyRes.priorFailures?.[0]?.annotations?.attemptTag, "try-1")
+          Assert.strictEquals(flakyRes.priorFailures?.[0]?.notes?.[0]?.message, "attempt 1 ran")
+
+          const cappedRes = byName.get("caps annotations at 64 entries and notes at 50 tail entries")!
+          Assert.strictEquals(cappedRes.status, "failed")
+          Assert.defined(cappedRes.annotations?.["…"])
+          Assert.strictEquals(cappedRes.notes?.length, 50)
+          Assert.strictEquals(cappedRes.notes?.[0]?.message, "note-10")
+          Assert.strictEquals(cappedRes.notes?.[49]?.message, "note-59")
+
+          // 3. Edge cases: Spec.prop shrinking isolation, caught Spec.withAnnotations,
+          //    Spec.forEach(Spec.withAnnotations), ArtifactPolicy="on-retry", popped overflow isolation,
+          //    cached failed fixture annotations, and control-char/multiline sanitization
+          let onRetryAttempt = 0
+          const failingSharedFx = Fixture.suite(
+            "test/ctx/failing-shared",
+            Layer.effectDiscard(
+              Effect.gen(function*() {
+                yield* Spec.annotate("brokenHost", "http://bad.local")
+                return yield* Effect.fail(new Error("boom-shared"))
+              })
+            )
+          )
+
+          const edgeSuite = Spec.suite("ctx-edges", [
+            Spec.prop("prop isolates shrinking annotations, notes, logs, and attachments", [Schema.Int], (n) =>
+              Effect.gen(function*() {
+                yield* Spec.annotate("candidate", n)
+                yield* Effect.annotateLogsScoped("scopedN", n)
+                yield* Spec.note(`probed ${n}`)
+                yield* Spec.attach("probe.json", { n })
+                yield* Effect.sync(() => {
+                  Assert.isTrue(n < 5)
+                }).pipe(Spec.withAnnotations("branchVal", n))
+              }), { runs: 40, seed: 42 }),
+
+            Spec.test("caught withAnnotations and step failures do not leak onto pass", () =>
+              Effect.gen(function*() {
+                yield* Effect.exit(
+                  Spec.step(
+                    "caught step",
+                    Effect.fail("expected-404")
+                  ).pipe(Spec.withAnnotations({ probe: "caught" }))
+                )
+                Assert.strictEquals(1, 1)
+              })),
+
+            Spec.test("caught withAnnotations does not mask a later real failure", () =>
+              Effect.gen(function*() {
+                yield* Effect.option(Effect.fail("miss").pipe(Spec.withAnnotations({ tenant: "stale" })))
+                return yield* Effect.sync(() =>
+                  Assert.fail("real boom")
+                ).pipe(
+                  Spec.withAnnotations({ tenant: "real", orderId: "ord_9" })
+                )
+              })),
+
+            Spec.test("succeeded overflowing withAnnotations does not leak overflow marker", () =>
+              Effect.gen(function*() {
+                yield* Spec.annotate("kept", "yes")
+                const huge: Record<string, number> = {}
+                for (let i = 0; i < 70; i++) {
+                  huge[`over_${i}`] = i
+                }
+                yield* Effect.void.pipe(Spec.withAnnotations(huge))
+                Assert.strictEquals(1, 1)
+              })),
+
+            Spec.test("on-retry skips Spec.attach on attempt 1 and flushes on attempt 2 failure", () =>
+              Effect.gen(function*() {
+                onRetryAttempt += 1
+                yield* Spec.attach(`try-${onRetryAttempt}.txt`, `attempt ${onRetryAttempt}`)
+                Assert.fail(`fail ${onRetryAttempt}`)
+              })).pipe(Spec.retry(1), Spec.artifacts("on-retry")),
+
+            Spec.test("sanitizes newlines and ANSI in keys, Error values, and notes", () =>
+              Effect.gen(function*() {
+                yield* Spec.annotate("bad\nkey\u001b[31m", new Error("line1\nline2\u001b[31m"))
+                yield* Spec.note("note1\nnote2\u001b[31m")
+                Assert.fail("sanitize check")
+              })),
+
+            Spec.suite("forEach-withAnnotations", [
+              Spec.test("keeps in-body Spec.annotate on pass", () =>
+                Effect.gen(function*() {
+                  yield* Spec.annotate("userId", 555)
+                  Assert.strictEquals(1, 1)
+                })),
+              Spec.test(
+                "keeps in-body Spec.annotate on post-body VacuousTest failure",
+                () =>
+                  Effect.gen(function*() {
+                    yield* Spec.annotate("userId", 666)
+                  }),
+                { allowZeroAssertions: false }
+              )
+            ]).pipe(Spec.forEach(Spec.withAnnotations({ service: "billing" }))),
+
+            Spec.suite("cached-failed-fx", [
+              Spec.test("first blocked", () =>
+                Effect.sync(() =>
+                  Assert.isTrue(true)
+                )),
+              Spec.test("second blocked", () => Effect.sync(() => Assert.isTrue(true)))
+            ]).pipe(Spec.provide(failingSharedFx))
+          ])
+
+          const edgeReport = yield* runSubPlan([edgeSuite])
+          const edgeByName = new Map(edgeReport.results.map((r) => [r.name, r]))
+
+          const propRes = edgeByName.get("prop isolates shrinking annotations, notes, logs, and attachments")!
+          Assert.strictEquals(propRes.status, "failed")
+          Assert.strictEquals(propRes.annotations?.candidate, "5")
+          Assert.strictEquals(propRes.annotations?.scopedN, "5")
+          Assert.strictEquals(propRes.annotations?.branchVal, "5")
+          Assert.strictEquals(propRes.notes?.length, 1)
+          Assert.strictEquals(propRes.notes?.[0]?.message, "probed 5")
+          Assert.strictEquals(propRes.artifacts.length, 1)
+          Assert.strictEquals(propRes.artifacts[0]?.name, "probe.json")
+
+          const caughtPass = edgeByName.get("caught withAnnotations and step failures do not leak onto pass")!
+          Assert.strictEquals(caughtPass.status, "passed")
+          Assert.isUndefined(caughtPass.annotations)
+
+          const caughtThenFail = edgeByName.get("caught withAnnotations does not mask a later real failure")!
+          Assert.strictEquals(caughtThenFail.status, "failed")
+          Assert.strictEquals(caughtThenFail.annotations?.tenant, "real")
+          Assert.strictEquals(caughtThenFail.annotations?.orderId, "ord_9")
+
+          const overflowPass = edgeByName.get("succeeded overflowing withAnnotations does not leak overflow marker")!
+          Assert.strictEquals(overflowPass.status, "passed")
+          Assert.strictEquals(overflowPass.annotations?.kept, "yes")
+          Assert.isUndefined(overflowPass.annotations?.["…"])
+
+          const onRetryRes = edgeByName.get("on-retry skips Spec.attach on attempt 1 and flushes on attempt 2 failure")!
+          Assert.strictEquals(onRetryRes.status, "failed")
+          Assert.strictEquals(onRetryRes.priorFailures?.[0]?.artifacts.length, 0)
+          Assert.equals(onRetryRes.artifacts.map((a) => a.name), ["try-2.txt"])
+
+          const sanitizedRes = edgeByName.get("sanitizes newlines and ANSI in keys, Error values, and notes")!
+          Assert.strictEquals(sanitizedRes.status, "failed")
+          const sanitizedEntries = Object.entries(sanitizedRes.annotations ?? {})
+          Assert.strictEquals(sanitizedEntries.length, 1)
+          Assert.strictEquals(sanitizedEntries[0]![0].includes("\n"), false)
+          Assert.strictEquals(sanitizedEntries[0]![0].includes("\u001b"), false)
+          Assert.strictEquals(sanitizedEntries[0]![1].includes("\n"), false)
+          Assert.strictEquals(sanitizedEntries[0]![1].includes("\u001b"), false)
+          Assert.strictEquals((sanitizedRes.notes?.[0]?.message ?? "").includes("\n"), false)
+          Assert.strictEquals((sanitizedRes.notes?.[0]?.message ?? "").includes("\u001b"), false)
+
+          const forEachPass = edgeByName.get("keeps in-body Spec.annotate on pass")!
+          Assert.strictEquals(forEachPass.status, "passed")
+          Assert.strictEquals(forEachPass.annotations?.service, "billing")
+          Assert.strictEquals(forEachPass.annotations?.userId, "555")
+
+          const forEachPostFail = edgeByName.get("keeps in-body Spec.annotate on post-body VacuousTest failure")!
+          Assert.strictEquals(forEachPostFail.status, "failed")
+          Assert.strictEquals(forEachPostFail.annotations?.service, "billing")
+          Assert.strictEquals(forEachPostFail.annotations?.userId, "666")
+
+          const blocked1 = edgeByName.get("first blocked")!
+          const blocked2 = edgeByName.get("second blocked")!
+          Assert.strictEquals(blocked1.annotations?.brokenHost, "http://bad.local")
+          Assert.strictEquals(blocked2.annotations?.brokenHost, "http://bad.local")
+        })
+    )
   ])
 ])
 

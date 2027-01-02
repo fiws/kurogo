@@ -160,7 +160,11 @@ describe("GithubActionsReporter", () => {
         )
 
         const suite = Spec.suite("ci", [
-          Spec.test("fails assertion", () => Effect.sync(() => Assert.strictEquals("actual", "expected"))),
+          Spec.test("fails assertion", () =>
+            Effect.gen(function*() {
+              yield* Spec.annotate({ userId: 123, role: "viewer" })
+              Assert.strictEquals("actual", "expected")
+            })),
           Spec.test("fails second", () => Effect.sync(() => Assert.fail("second failure"))),
           Spec.test("flaky retry", () =>
             Effect.sync(() => {
@@ -208,7 +212,12 @@ describe("GithubActionsReporter", () => {
         assert.include(writtenSummary, "<!-- prior summary -->")
         assert.include(writtenSummary, "### ❌ Kurogo Test Report")
         assert.include(writtenSummary, "https://reports.example.com/run/index.html#overview")
+        assert.isTrue(
+          errors.some((e) => e.includes("[userId=123, role=viewer]")),
+          `Expected context suffix in error annotation, got: ${errors.join("\n")}`
+        )
         assert.include(writtenSummary, "ci › fails assertion")
+        assert.include(writtenSummary, "[userId=123, role=viewer]")
         assert.include(writtenSummary, "auth/broken")
         assert.include(writtenSummary, "ci › flaky retry")
       }).pipe(Effect.provide(NodeServices.layer))

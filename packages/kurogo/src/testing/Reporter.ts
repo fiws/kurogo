@@ -149,6 +149,28 @@ export const StepNode: Schema.Codec<StepNode> = Schema.Struct({
 })
 
 /**
+ * Chronological diagnostic breadcrumb recorded via `Spec.note`.
+ *
+ * @stability experimental
+ * @category schemas
+ * @since 0.4.3
+ */
+export const TestNote = Schema.Struct({
+  atMs: Schema.Number,
+  message: Schema.String,
+  data: Schema.optional(Schema.String)
+})
+
+/**
+ * Type of {@link TestNote}.
+ *
+ * @stability experimental
+ * @category models
+ * @since 0.4.3
+ */
+export type TestNote = typeof TestNote.Type
+
+/**
  * Disjoint runtime invariant violation reasons enforced by the runner kernel.
  *
  * @stability experimental
@@ -316,7 +338,9 @@ export const FailedAttempt = Schema.Struct({
   durationMs: Schema.Number,
   failure: TestFailure,
   steps: Schema.Array(StepNode),
-  artifacts: Schema.Array(ArtifactRef)
+  artifacts: Schema.Array(ArtifactRef),
+  annotations: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  notes: Schema.optional(Schema.Array(TestNote))
 })
 
 /**
@@ -353,6 +377,8 @@ export const TestResult = Schema.Struct({
   priorFailures: Schema.optional(Schema.Array(FailedAttempt)),
   steps: Schema.Array(StepNode),
   artifacts: Schema.Array(ArtifactRef),
+  annotations: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  notes: Schema.optional(Schema.Array(TestNote)),
   workerId: Schema.optional(Schema.Int)
 })
 

@@ -1003,4 +1003,21 @@ describe("kurogo/testing compile-time guarantees", () => {
       Fixture.Fixture<Page.Page, any, BrowserPool.BrowserPool, "attempt", "live">
     >()
   })
+
+  it("preserves Effect channels on Spec.annotate, Spec.withAnnotations, Spec.note, and Spec.attach", () => {
+    expect(Spec.annotate("userId", 123)).type.toBe<Effect.Effect<void>>()
+    expect(Spec.annotate({ userId: 123, role: "admin" })).type.toBe<Effect.Effect<void>>()
+    expect(Spec.note("checkpoint")).type.toBe<Effect.Effect<void>>()
+    expect(Spec.note("checkpoint", { count: 3 })).type.toBe<Effect.Effect<void>>()
+    expect(Spec.attach("payload.json", { ok: true })).type.toBe<Effect.Effect<void>>()
+    expect(Spec.attach("raw.bin", new Uint8Array(), { mediaType: "application/octet-stream" })).type.toBe<
+      Effect.Effect<void>
+    >()
+
+    const typedEffect = null as unknown as Effect.Effect<number, "boom", Db>
+    expect(typedEffect.pipe(Spec.withAnnotations("userId", 123))).type.toBe<Effect.Effect<number, "boom", Db>>()
+    expect(typedEffect.pipe(Spec.withAnnotations({ userId: 123 }))).type.toBe<Effect.Effect<number, "boom", Db>>()
+    expect(Spec.withAnnotations(typedEffect, "userId", 123)).type.toBe<Effect.Effect<number, "boom", Db>>()
+    expect(Spec.withAnnotations(typedEffect, { userId: 123 })).type.toBe<Effect.Effect<number, "boom", Db>>()
+  })
 })

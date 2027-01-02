@@ -1237,6 +1237,8 @@ const buildFailureCard = (
     readonly steps?: ReadonlyArray<Reporter.StepNode> | undefined
     readonly priorFailures?: ReadonlyArray<Reporter.FailedAttempt> | undefined
     readonly artifacts?: ReadonlyArray<Reporter.ArtifactRef> | undefined
+    readonly annotations?: Readonly<Record<string, string>> | undefined
+    readonly notes?: ReadonlyArray<Reporter.TestNote> | undefined
   }
 ): TspNode => {
   const children: Array<TspNode> = []
@@ -1568,6 +1570,40 @@ const buildFailureCard = (
         break
       }
     }
+  }
+
+  // Test context annotations as a native Tern kv grid.
+  const annotationEntries = extras?.annotations !== undefined ? Object.entries(extras.annotations) : []
+  if (annotationEntries.length > 0) {
+    children.push({
+      id: `${id}.context`,
+      k: "kv",
+      p: {
+        layout: "grid",
+        items: annotationEntries.map(([k, v]): TspKvItem => ({ k, v: [{ t: v, s: "mono" }] }))
+      }
+    })
+  }
+
+  // Chronological breadcrumb notes as a native Tern rail trace.
+  if (extras?.notes !== undefined && extras.notes.length > 0) {
+    const noteLines: Array<TraceLine> = extras.notes.map((n, idx) => ({
+      id: `n${idx}`,
+      title: n.message,
+      ...(n.data !== undefined ? { detail: n.data } : {}),
+      status: "done",
+      took: Math.max(0, Math.round(n.atMs))
+    }))
+    children.push({
+      id: `${id}.notes`,
+      k: "trace",
+      p: {
+        variant: "rail",
+        title: "Notes",
+        status: "done",
+        lines: noteLines
+      }
+    })
   }
 
   // Execution steps as a native Tern rail trace.
@@ -2701,7 +2737,9 @@ export const layer = (
                 tags: r.tags,
                 steps: r.steps,
                 priorFailures: r.priorFailures,
-                artifacts: r.artifacts
+                artifacts: r.artifacts,
+                annotations: r.annotations,
+                notes: r.notes
               })
             }
 

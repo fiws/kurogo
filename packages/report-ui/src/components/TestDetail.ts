@@ -31,6 +31,8 @@ interface AttemptSnapshot {
   readonly failure: Reporter.TestFailure | undefined
   readonly steps: ReadonlyArray<Reporter.StepNode>
   readonly artifacts: ReadonlyArray<Reporter.ArtifactRef>
+  readonly annotations: Readonly<Record<string, string>> | undefined
+  readonly notes: ReadonlyArray<Reporter.TestNote> | undefined
 }
 
 const buildAttemptSnapshots = (result: Reporter.TestResult): Array<AttemptSnapshot> => {
@@ -42,7 +44,9 @@ const buildAttemptSnapshots = (result: Reporter.TestResult): Array<AttemptSnapsh
       durationMs: prior.durationMs,
       failure: prior.failure,
       steps: prior.steps,
-      artifacts: prior.artifacts
+      artifacts: prior.artifacts,
+      annotations: prior.annotations,
+      notes: prior.notes
     })
   }
   const finalAttemptNumber = result.attempts > 0 ? result.attempts : snapshots.length + 1
@@ -52,7 +56,9 @@ const buildAttemptSnapshots = (result: Reporter.TestResult): Array<AttemptSnapsh
     durationMs: result.durationMs,
     failure: result.failure,
     steps: result.steps,
-    artifacts: result.artifacts
+    artifacts: result.artifacts,
+    annotations: result.annotations,
+    notes: result.notes
   })
   return snapshots
 }
@@ -112,6 +118,8 @@ export const renderTestDetail = <M>(
   const activeAttempt = attempts[activeAttemptIdx]!
   const finalAttempt = attempts[attempts.length - 1]!
   const artifactEntries = toArtifactEntries(result, activeAttempt.attemptNumber, activeAttempt.artifacts)
+  const annotationEntries = activeAttempt.annotations !== undefined ? Object.entries(activeAttempt.annotations) : []
+  const noteEntries = activeAttempt.notes ?? []
 
   const activeFailure = activeAttempt.failure
   const rootFixtureFailure = activeFailure?._tag === "BlockedByFixture"
@@ -265,6 +273,60 @@ export const renderTestDetail = <M>(
             ? { onOpenRootFixture: () => options.onSelectInfra(matchingInfraIssue.id) }
             : {})
         })
+      )
+      : null,
+    annotationEntries.length > 0
+      ? h.section.class("detail-section").children(
+        h.h2.class("section-heading").children(
+          h.span.children("Context"),
+          h.span.class("mono-pill").children(String(annotationEntries.length))
+        ),
+        h.div.class("table-wrap").children(
+          h.table.class("data-table").children(
+            h.thead.children(
+              h.tr.children(
+                h.th.children("Key"),
+                h.th.children("Value")
+              )
+            ),
+            h.tbody.children(
+              annotationEntries.map(([k, v]) =>
+                h.tr.key(`ctx-${k}`).children(
+                  h.td.class("kv-label").children(k),
+                  h.td.children(h.code.class("inline-code").children(v))
+                )
+              )
+            )
+          )
+        )
+      )
+      : null,
+    noteEntries.length > 0
+      ? h.section.class("detail-section").children(
+        h.h2.class("section-heading").children(
+          h.span.children("Notes"),
+          h.span.class("mono-pill").children(String(noteEntries.length))
+        ),
+        h.div.class("table-wrap").children(
+          h.table.class("data-table").children(
+            h.thead.children(
+              h.tr.children(
+                h.th.children("Time"),
+                h.th.children("Message"),
+                h.th.children("Data")
+              )
+            ),
+            h.tbody.children(
+              noteEntries.map((n, idx) =>
+                h.tr.key(`note-${idx}`).children(
+                  h.td.class("kv-label").children(`+${formatDuration(n.atMs)}`),
+                  h.td.children(n.message),
+                  h.td.children(n.data !== undefined ? h.code.class("inline-code").children(n.data) : "")
+                )
+              )
+            )
+          )
+        )
       )
       : null,
     activeAttempt.steps.length > 0
