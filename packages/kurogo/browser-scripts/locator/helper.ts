@@ -4,19 +4,21 @@ import {
   type LocatorOpMap,
   type LocatorOpName,
   type LocatorSpec,
+  RESOLVE_HANDLE_SENTINEL_KEY,
   STRICT_MODE_ENVELOPE_TAG
 } from "../../src/internal/browserProtocol.ts"
 import { waitUntil } from "../shared/waitUntil.ts"
 import {
   checkHitTarget,
   formatElementPreview,
+  formatElementPreviews,
   isDisabled,
   isFillableControl,
   isHitUnobscured,
   isVisible
 } from "./dom.ts"
 import { viewportOffset, waitForStable } from "./geometry.ts"
-import { locatorOps } from "./ops.ts"
+import { locatorOps, strictEval, validateFileInput } from "./ops.ts"
 import { isStrictModeFrameError, resolve, strictModeErr } from "./resolve.ts"
 
 const wrapValue = <T>(value: T): T | LocatorEnvelope<T> =>
@@ -65,7 +67,11 @@ export interface LocatorHelper {
   readonly waitForStable: typeof waitForStable
   readonly run: typeof run
   readonly strictErr: typeof strictModeErr
-  readonly resolveSingle: (spec: LocatorSpec) => Element | null
+  readonly strictEval: typeof strictEval
+  readonly resolveSingle: (
+    spec: LocatorSpec,
+    fileCount?: number | undefined
+  ) => Element | string | null | Promise<Element | string | null>
   readonly call: <K extends LocatorOpName>(
     op: K,
     spec: LocatorSpec,
@@ -74,14 +80,48 @@ export interface LocatorHelper {
 }
 
 export const createLocatorHelper = (): LocatorHelper => {
-  const resolveSingle = (spec: LocatorSpec): Element | null => {
-    try {
-      const els = resolve(document, spec)
-      return els.length === 1 ? els[0] : null
-    } catch (err) {
-      if (isStrictModeFrameError(err)) return null
-      throw err
+  const resolveSingle = (
+    spec: LocatorSpec,
+    fileCount?: number | undefined
+  ): Element | string | null | Promise<Element | string | null> => {
+    const encodeMultiple = (count: number, matches?: ReadonlyArray<string> | undefined): string =>
+      JSON.stringify({
+        [RESOLVE_HANDLE_SENTINEL_KEY]: "multiple",
+        count,
+        ...(matches !== undefined ? { matches } : {})
+      })
+
+    const probe = (): Element | string | undefined => {
+      try {
+        const els = resolve(document, spec)
+        if (els.length === 0) return undefined
+        if (els.length > 1) return encodeMultiple(els.length, formatElementPreviews(els))
+        const el = els[0]
+        if (fileCount !== undefined) {
+          const validation = validateFileInput(el, fileCount)
+          if (validation.status !== "ok") {
+            return JSON.stringify({
+              [RESOLVE_HANDLE_SENTINEL_KEY]: "invalid",
+              status: validation.status
+            })
+          }
+        }
+        return el
+      } catch (err) {
+        if (isStrictModeFrameError(err)) return encodeMultiple(err.count, err.matches)
+        throw err
+      }
     }
+
+    const res = waitUntil(probe)
+    if (
+      res !== null &&
+      (typeof res === "object" || typeof res === "function") &&
+      typeof (res as PromiseLike<Element | string | undefined>).then === "function"
+    ) {
+      return (res as Promise<Element | string | undefined>).then((v) => v !== undefined ? v : null)
+    }
+    return res !== undefined ? (res as Element | string) : null
   }
 
   const call = <K extends LocatorOpName>(
@@ -106,6 +146,7 @@ export const createLocatorHelper = (): LocatorHelper => {
     waitForStable,
     run,
     strictErr: strictModeErr,
+    strictEval,
     resolveSingle,
     call
   }

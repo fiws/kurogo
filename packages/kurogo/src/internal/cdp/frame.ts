@@ -533,10 +533,18 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
           onStaleExecutionContext: state.onStaleExecutionContext,
           allowGlobalFallback,
           returnByValue: false,
-          awaitPromise: false
+          awaitPromise: true
         })
       ).pipe(
-        Effect.map((obj) => obj.objectId !== undefined ? makeCdpElementHandle(state.cdp, obj.objectId) : undefined)
+        Effect.map((obj): InternalLocator.ResolveElementHandleResult<CdpElementHandle> => {
+          if (obj.objectId !== undefined) {
+            return { _tag: "Found", handle: makeCdpElementHandle(state.cdp, obj.objectId) }
+          }
+          if (obj.type === "string") {
+            return InternalLocator.decodeResolveHandleSentinel(obj.value) ?? { _tag: "None" }
+          }
+          return { _tag: "None" }
+        })
       ),
     dispatchClick: CdpInput.dispatchClickAt(state.inputCdp ?? state.cdp),
     dispatchHover: CdpInput.dispatchHoverAt(state.inputCdp ?? state.cdp),

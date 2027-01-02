@@ -2,27 +2,16 @@ import * as Effect from "effect/Effect"
 import * as Base64 from "effect/encoding/Base64"
 import * as BrowserError from "../BrowserError.ts"
 import type * as Locator from "../Locator.ts"
+import type { InjectFilePayloadsResult, SerializedFilePayload } from "./browserProtocol.ts"
 import * as InternalErrors from "./errors.ts"
 import * as InternalJs from "./js.ts"
 
-/** @internal */
-export interface SerializedFilePayload {
-  readonly name: string
-  readonly mimeType: string
-  readonly base64: string
-}
+export type { SerializedFilePayload }
 
 /** @internal */
 export type NormalizedFileInput =
   | { readonly _tag: "Paths"; readonly paths: ReadonlyArray<string> }
   | { readonly _tag: "Payloads"; readonly payloads: ReadonlyArray<Locator.FilePayload> }
-
-/** @internal */
-export type InjectFilePayloadsResult =
-  | { readonly status: "ok" }
-  | { readonly status: "not-file-input" }
-  | { readonly status: "not-multiple" }
-  | { readonly status: "unsupported"; readonly description: string }
 
 /** @internal */
 export const isFilePayload = (u: unknown): u is Locator.FilePayload =>
@@ -128,32 +117,6 @@ export const serializeFilePayloads = (
   }))
 
 /**
- * Browser-side function for `ElementHandle.evaluate(fn, [fileCount])` that
- * validates the resolved element is an `<input type="file">` (and supports
- * `multiple` when `fileCount > 1`) in the element's own realm.
- *
- * @internal
- */
-export const validateFileInputElement = function(
-  el: Element,
-  fileCount: number
-): InjectFilePayloadsResult {
-  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
-  const HTMLInput = win.HTMLInputElement || (globalThis as any).HTMLInputElement
-  if (
-    typeof HTMLInput !== "function" ||
-    !(el instanceof HTMLInput) ||
-    String((el as HTMLInputElement).type || "").toLowerCase() !== "file"
-  ) {
-    return { status: "not-file-input" }
-  }
-  if (fileCount > 1 && !(el as HTMLInputElement).multiple) {
-    return { status: "not-multiple" }
-  }
-  return { status: "ok" }
-}
-
-/**
  * Browser-side function for `ElementHandle.evaluate(fn, [serialized])` where
  * the resolved element is passed as the first argument.
  *
@@ -163,7 +126,7 @@ export const validateFileInputElement = function(
  *
  * @internal
  */
-export const injectFilePayloadsOnElement = function(
+const injectFilePayloadsOnElement = function(
   el: Element,
   payloads: ReadonlyArray<SerializedFilePayload>
 ): InjectFilePayloadsResult {

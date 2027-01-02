@@ -11,6 +11,7 @@ import {
   getLocatorOpArgs,
   getLocatorSpec,
   makeCdpFrameTree,
+  makeControllableCdpBrowser,
   makeMockBrowser,
   okNum,
   okObj
@@ -224,6 +225,17 @@ export default Spec.suite("Locator & Evaluate", [
             }
           }
           if (decl.includes("user-card-one")) {
+            if (decl.includes("__h.strictEval(")) {
+              const suffix = String(args[1]?.value ?? "")
+              return {
+                result: {
+                  result: {
+                    type: "object",
+                    value: { status: "ok", value: { name: `Grace-${suffix}`, age: 42 } }
+                  }
+                }
+              }
+            }
             const suffix = String(args[0]?.value ?? "")
             return {
               result: {
@@ -247,12 +259,12 @@ export default Spec.suite("Locator & Evaluate", [
               }
             }
           }
-          if (decl.includes("(this, ...args)")) {
+          if (decl.includes("__h.strictEval(")) {
             return {
               result: {
                 result: {
-                  type: "string",
-                  value: `el:${String(args[0]?.value ?? "")}`
+                  type: "object",
+                  value: { status: "ok", value: `el:${String(args[1]?.value ?? "")}` }
                 }
               }
             }
@@ -492,14 +504,11 @@ export default Spec.suite("Locator & Evaluate", [
           if (op === "focus") {
             return { result: { result: { type: "object", value: { status: "ok", value: undefined } } } }
           }
-          if (decl.includes("__h.resolveSingle(spec)")) {
+          if (decl.includes("__h.resolveSingle(spec")) {
             return { result: { result: { type: "object", objectId: "el-obj-1" } } }
           }
-          if (decl.includes("not-multiple")) {
-            return { result: { result: { type: "object", value: { status: "ok" } } } }
-          }
-          if (decl.includes("(this, ...args)")) {
-            return { result: { result: { type: "string", value: "DIV" } } }
+          if (decl.includes("__h.strictEval(")) {
+            return { result: { result: { type: "object", value: { status: "ok", value: "DIV" } } } }
           }
         }
         return undefined
@@ -650,8 +659,9 @@ export default Spec.suite("Locator & Evaluate", [
           if (op === "count") {
             return okNum(1)
           }
-          if (decl.includes("__h.resolveSingle(spec)")) {
-            return { result: { result: { type: "object", objectId: "el-guard-1" } } }
+          if (decl.includes("__h.strictEval(")) {
+            evalDecls.push(decl)
+            return { result: { result: { type: "object", value: { status: "ok", value: 42 } } } }
           }
           evalDecls.push(decl)
           return { result: { result: { type: "number", value: 42 } } }
@@ -683,9 +693,14 @@ export default Spec.suite("Locator & Evaluate", [
       Assert.strictEquals(evalDecls.length, 3)
       const pageFn = new Function(`return (${evalDecls[0]})`)() as () => number
       Assert.strictEquals(pageFn(), 42)
-      const elFn = new Function(`return (${evalDecls[1]})`)() as (this: unknown) => number
-      Assert.strictEquals(elFn.call({ tagName: "DIV" }), 42)
       const mockDoc = { nodeType: 9, querySelectorAll: () => [{ tagName: "DIV" }] }
+      const elRealm: Record<PropertyKey, unknown> = {}
+      const elFn = new Function("document", "globalThis", `return (${evalDecls[1]})`)(mockDoc, elRealm) as (
+        spec: unknown
+      ) => { value?: { status?: string; value?: unknown } }
+      const elRes = elFn({ _tag: "Css", selector: ".badge" })
+      Assert.strictEquals(elRes?.value?.status, "ok")
+      Assert.strictEquals(elRes?.value?.value, 42)
       const allFn = new Function("document", "globalThis", `return (${evalDecls[2]})`)(mockDoc, {}) as (
         spec: unknown
       ) => number
@@ -3677,11 +3692,27 @@ export default Spec.suite("Locator & Evaluate", [
               matches: sevenMatches
             })
           }
-          if (op === "count" && spec?.selector === "button.handle-dup") {
-            return okNum(2)
+          const decl = String(cmd.params?.functionDeclaration ?? "")
+          if (decl.includes("__h.strictEval(") && spec?.selector === "button.handle-dup") {
+            return okObj({
+              status: "multiple",
+              count: 2,
+              matches: ["<button id=\"h1\">First</button>", "<button id=\"h2\">Second</button>"]
+            })
           }
-          if (op === "previews" && spec?.selector === "button.handle-dup") {
-            return okObj(["<button id=\"h1\">First</button>", "<button id=\"h2\">Second</button>"])
+          if (decl.includes("__h.resolveSingle(spec") && spec?.selector === "button.handle-dup") {
+            return {
+              result: {
+                result: {
+                  type: "string",
+                  value: JSON.stringify({
+                    __kurogo_resolve_handle__: "multiple",
+                    count: 2,
+                    matches: ["<button id=\"h1\">First</button>", "<button id=\"h2\">Second</button>"]
+                  })
+                }
+              }
+            }
           }
         }
         return undefined
@@ -3725,7 +3756,7 @@ export default Spec.suite("Locator & Evaluate", [
           "Custom strict description:\n  1) <button>A</button>\n  2) <button>B</button>\n  ... and 1 more"
         )
 
-        // withStrictHandle (evaluate) also collects previews when count > 1
+        // Single-shot evaluateElement and withStrictHandle (setInputFiles) both collect previews when count > 1
         const err3 = yield* page.evaluate(Locator.css("button.handle-dup"), (el) => el.tagName).pipe(
           expectBrowserReason("StrictModeError")
         )
@@ -3735,6 +3766,15 @@ export default Spec.suite("Locator & Evaluate", [
           "<button id=\"h2\">Second</button>"
         ])
         Assert.includes(err3.message, "1) <button id=\"h1\">First</button>")
+
+        const err4 = yield* page.setInputFiles(Locator.css("button.handle-dup"), "/tmp/a.txt").pipe(
+          expectBrowserReason("StrictModeError")
+        )
+        Assert.strictEquals(err4.count, 2)
+        Assert.equals(err4.matches, [
+          "<button id=\"h1\">First</button>",
+          "<button id=\"h2\">Second</button>"
+        ])
       }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
     })),
 
@@ -4086,7 +4126,7 @@ export default Spec.suite("Locator & Evaluate", [
               return (await fn(...args)) as R
             }),
           resolveElementHandle: (functionDeclaration: string, args: ReadonlyArray<unknown>) =>
-            Effect.sync(() => {
+            Effect.promise(async (): Promise<InternalLocator.ResolveElementHandleResult> => {
               resolveHandleCount += 1
               const fn = new Function(
                 "document",
@@ -4094,18 +4134,24 @@ export default Spec.suite("Locator & Evaluate", [
                 "globalThis",
                 `return (${functionDeclaration})`
               )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
-              const resolved = fn(...args)
-              if (resolved === null || resolved === undefined) return undefined
+              const resolved = await fn(...args)
+              if (typeof resolved === "string") {
+                return InternalLocator.decodeResolveHandleSentinel(resolved) ?? { _tag: "None" }
+              }
+              if (resolved === null || resolved === undefined) return { _tag: "None" }
               return {
-                evaluate: <Args extends ReadonlyArray<unknown>, R>(
-                  evalFn: (element: Element, ...evalArgs: Args) => R | Promise<R>,
-                  evalArgs: Args
-                ) =>
-                  Effect.promise(
-                    () => Promise.resolve(evalFn(resolved as Element, ...evalArgs)) as Promise<Awaited<R>>
-                  ),
-                setInputFiles: () => Effect.void,
-                release: Effect.void
+                _tag: "Found",
+                handle: {
+                  evaluate: <Args extends ReadonlyArray<unknown>, R>(
+                    evalFn: (element: Element, ...evalArgs: Args) => R | Promise<R>,
+                    evalArgs: Args
+                  ) =>
+                    Effect.promise(
+                      () => Promise.resolve(evalFn(resolved as Element, ...evalArgs)) as Promise<Awaited<R>>
+                    ),
+                  setInputFiles: () => Effect.void,
+                  release: Effect.void
+                }
               }
             }),
           dispatchClick: (point) =>
@@ -4167,14 +4213,26 @@ export default Spec.suite("Locator & Evaluate", [
         Assert.isFalse(optUs.selected)
         Assert.equals(delayedSelect.events, ["input", "change"])
 
-        // 5. withStrictHandle (evaluateElement)
+        // 5. evaluateElement (single-shot) and withStrictHandle (delayed handle resolution)
         callFunctionCount = 0
         resolveHandleCount = 0
         scheduleInsert("#delayed-el", makeEl("DIV", { textContent: "Ready" }), 300)
         const tag = yield* ops.evaluateElement(Locator.css("#delayed-el"), (el) => el.tagName)
         Assert.strictEquals(tag, "DIV")
         Assert.lessThanOrEqualTo(callFunctionCount, 2)
-        Assert.strictEquals(resolveHandleCount, 1)
+        Assert.strictEquals(resolveHandleCount, 0)
+
+        callFunctionCount = 0
+        resolveHandleCount = 0
+        scheduleInsert("#delayed-handle-el", makeEl("SECTION", { textContent: "Handle" }), 300)
+        const handleTag = yield* ops.withStrictHandle(
+          Locator.css("#delayed-handle-el"),
+          "testHandle",
+          (handle) => handle.evaluate((el) => el.tagName, [])
+        )
+        Assert.strictEquals(handleTag, "SECTION")
+        Assert.strictEquals(callFunctionCount, 0)
+        Assert.lessThanOrEqualTo(resolveHandleCount, 2)
 
         // 6. Repeated scrollIntoView guard: obscured element scrolls at most once per slice
         callFunctionCount = 0
@@ -4200,6 +4258,491 @@ export default Spec.suite("Locator & Evaluate", [
         yield* ops.textContent(Locator.css("#dup")).pipe(expectBrowserReason("StrictModeError"))
         Assert.strictEquals(callFunctionCount, 3)
         Assert.isTrue(Date.now() - t0 < 250)
+      })
+  ),
+
+  Spec.test(
+    "enforces target awaited RPC counts on ready elements and non-blocking handle release over CDP",
+    () =>
+      Effect.gen(function*() {
+        let releaseCalls = 0
+        const mock = yield* makeControllableCdpBrowser((cmd, { hold, reply }) => {
+          // Hold Runtime.releaseObject for element handles indefinitely to prove callers do not await it
+          if (cmd.method === "Runtime.releaseObject" && cmd.params?.objectId === "el-ready-handle") {
+            releaseCalls += 1
+            hold()
+            return true
+          }
+          if (cmd.method === "DOM.setFileInputFiles") {
+            reply({})
+            return true
+          }
+          if (cmd.method === "DOM.describeNode") {
+            reply({
+              node: {
+                nodeId: 1,
+                backendNodeId: 1,
+                nodeType: 1,
+                nodeName: "IFRAME",
+                localName: "iframe",
+                frameId: "child-frame-1"
+              }
+            })
+            return true
+          }
+          if (cmd.method === "Page.getFrameTree") {
+            reply(
+              makeCdpFrameTree(
+                {
+                  id: "frame-1",
+                  url: "https://example.com"
+                },
+                [
+                  {
+                    frame: {
+                      id: "child-frame-1",
+                      parentId: "frame-1",
+                      url: "https://example.com/child"
+                    }
+                  }
+                ]
+              )
+            )
+            return true
+          }
+          if (cmd.method === "Runtime.callFunctionOn") {
+            const decl = String(cmd.params?.functionDeclaration ?? "")
+            const op = getLocatorOp(cmd.params)
+            const spec = getLocatorSpec(cmd.params) as { readonly selector?: string } | undefined
+            if (decl.includes("__h.strictEval(")) {
+              reply({ result: { type: "object", value: { status: "ok", value: "DIV" } } })
+              return true
+            }
+            if (op === "injectFilePayloads") {
+              reply({ result: { type: "object", value: { status: "ok", value: { status: "ok" } } } })
+              return true
+            }
+            if (op === "actionPoint") {
+              if (spec?.selector === "#cb-checked") {
+                reply({ result: { type: "object", value: { status: "already-satisfied" } } })
+                return true
+              }
+              reply({ result: { type: "object", value: { status: "ok", point: { x: 25, y: 25 }, atTop: true } } })
+              return true
+            }
+            if (op === "boundingBox") {
+              reply({
+                result: {
+                  type: "object",
+                  value: {
+                    status: "ok",
+                    value: { x: 10, y: 20, width: 100, height: 50, atTop: true, scrollX: 0, scrollY: 0 }
+                  }
+                }
+              })
+              return true
+            }
+            if (decl.includes("__h.resolveSingle(spec")) {
+              reply({ result: { type: "object", objectId: "el-ready-handle" } })
+              return true
+            }
+          }
+        })
+
+        yield* Effect.gen(function*() {
+          const page = yield* Page.Page
+          const cdp = yield* Chromium.cdpSession(page)
+          mock.pushEvent(
+            "Runtime.executionContextCreated",
+            {
+              context: {
+                id: 1,
+                origin: "https://example.com",
+                name: "",
+                auxData: { isDefault: true, frameId: page.mainFrame.id }
+              }
+            },
+            cdp.sessionId
+          )
+          yield* Effect.yieldNow
+
+          let awaitedMethods: Array<string> = []
+          let tracking = false
+          const origSend = cdp.send.bind(cdp) as (
+            method: unknown,
+            params?: unknown
+          ) => Effect.Effect<unknown, unknown>
+          ;(cdp as { send: unknown }).send = (method: unknown, params?: unknown) =>
+            Effect.suspend(() =>
+              Effect.tap(
+                origSend(method, params),
+                () =>
+                  Effect.sync(() => {
+                    if (tracking) {
+                      awaitedMethods.push(
+                        typeof method === "string"
+                          ? method
+                          : (method as { readonly method: string }).method
+                      )
+                    }
+                  })
+              )
+            )
+
+          const measureAwaited = Effect.fnUntraced(function*<A, E>(eff: Effect.Effect<A, E>) {
+            awaitedMethods = []
+            tracking = true
+            const value = yield* eff
+            tracking = false
+            return { value, awaited: awaitedMethods.length, methods: awaitedMethods }
+          })
+
+          // Warm helper cache once
+          yield* page.evaluate(Locator.css("#target"), (el) => el.tagName)
+
+          const evalRes = yield* measureAwaited(page.evaluate(Locator.css("#target"), (el) => el.tagName))
+          Assert.strictEquals(evalRes.value, "DIV")
+          Assert.equals(evalRes.methods, ["Runtime.callFunctionOn"])
+
+          const bufRes = yield* measureAwaited(
+            page.setInputFiles(Locator.css("#file-buf"), {
+              name: "a.txt",
+              mimeType: "text/plain",
+              buffer: new TextEncoder().encode("hi")
+            })
+          )
+          Assert.equals(bufRes.methods, ["Runtime.callFunctionOn"])
+
+          const pathRes = yield* measureAwaited(page.setInputFiles(Locator.css("#file-path"), "/tmp/a.txt"))
+          Assert.equals(pathRes.methods, ["Runtime.callFunctionOn", "DOM.setFileInputFiles"])
+
+          const checkedAlreadyRes = yield* measureAwaited(page.check(Locator.css("#cb-checked")))
+          Assert.equals(checkedAlreadyRes.methods, ["Runtime.callFunctionOn"])
+
+          const checkToggleRes = yield* measureAwaited(page.check(Locator.css("#cb-unchecked")))
+          Assert.equals(checkToggleRes.methods, [
+            "Runtime.callFunctionOn",
+            "Input.dispatchMouseEvent",
+            "Input.dispatchMouseEvent",
+            "Input.dispatchMouseEvent"
+          ])
+
+          const clickRes = yield* measureAwaited(page.click(Locator.css("#btn")))
+          Assert.equals(clickRes.methods, [
+            "Runtime.callFunctionOn",
+            "Input.dispatchMouseEvent",
+            "Input.dispatchMouseEvent",
+            "Input.dispatchMouseEvent"
+          ])
+
+          const shotRes = yield* measureAwaited(page.screenshot(Locator.css("#box")))
+          Assert.equals(shotRes.methods, ["Runtime.callFunctionOn", "Page.captureScreenshot"])
+
+          const frameRes = yield* measureAwaited(page.frame(Locator.css("iframe#child")))
+          Assert.equals(frameRes.methods, ["Runtime.callFunctionOn", "DOM.describeNode"])
+
+          // Both handle-based calls (path setInputFiles + frame) dispatched background release without blocking
+          Assert.strictEquals(releaseCalls, 2)
+        }).pipe(Effect.provide(Page.layerIsolated()), Effect.provide(mock.layer))
+      })
+  ),
+
+  Spec.test(
+    "executes bundled single-shot evaluateElement, buffer setInputFiles, setChecked, screenshot, and resolveSingle with cache-miss recovery and defect-safe release",
+    () =>
+      Effect.gen(function*() {
+        class MockHTMLInputElement {
+          readonly tagName = "INPUT"
+          readonly type: string
+          readonly multiple: boolean
+          checked: boolean
+          disabled: boolean
+          files: unknown = null
+          readonly events: Array<string> = []
+          scrollCalls = 0
+          isConnected = true
+          ownerDocument: any
+          constructor(opts: { type: string; multiple?: boolean; checked?: boolean; disabled?: boolean }) {
+            this.type = opts.type
+            this.multiple = opts.multiple ?? false
+            this.checked = opts.checked ?? false
+            this.disabled = opts.disabled ?? false
+          }
+          getAttribute(name: string) {
+            return name === "disabled" && this.disabled ? "" : null
+          }
+          getBoundingClientRect() {
+            return { x: 10, y: 20, left: 10, top: 20, right: 50, bottom: 40, width: 40, height: 20 }
+          }
+          scrollIntoView() {
+            this.scrollCalls += 1
+          }
+          dispatchEvent(ev: { type: string }) {
+            this.events.push(ev.type)
+            return true
+          }
+          contains(other: unknown) {
+            return other === this
+          }
+        }
+
+        class MockFile {
+          readonly parts: ReadonlyArray<unknown>
+          readonly name: string
+          readonly type: string
+          constructor(parts: ReadonlyArray<unknown>, name: string, opts?: { type?: string }) {
+            this.parts = parts
+            this.name = name
+            this.type = opts?.type ?? ""
+          }
+        }
+
+        class MockDataTransfer {
+          readonly files: Array<MockFile> = []
+          readonly items = {
+            add: (file: MockFile) => {
+              this.files.push(file)
+            }
+          }
+        }
+
+        class MockEvent {
+          readonly type: string
+          constructor(type: string) {
+            this.type = type
+          }
+        }
+
+        const elementsBySelector = new Map<string, Array<any>>()
+        let activeHitTarget: any = null
+
+        const mockWin: any = {
+          HTMLInputElement: MockHTMLInputElement,
+          DataTransfer: MockDataTransfer,
+          File: MockFile,
+          Event: MockEvent,
+          Uint8Array,
+          atob: (s: string) => Buffer.from(s, "base64").toString("binary"),
+          scrollX: 0,
+          scrollY: 0,
+          getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+          requestAnimationFrame: (cb: (t: number) => void) => setTimeout(() => cb(Date.now()), 1)
+        }
+        mockWin.window = mockWin
+        mockWin.top = mockWin
+
+        const mockDoc: any = {
+          nodeType: 9,
+          defaultView: mockWin,
+          querySelectorAll: (sel: string) => elementsBySelector.get(sel) ?? [],
+          elementFromPoint: () => activeHitTarget
+        }
+
+        const fileSingle = new MockHTMLInputElement({ type: "file", multiple: false })
+        fileSingle.ownerDocument = mockDoc
+        const fileMulti = new MockHTMLInputElement({ type: "file", multiple: true })
+        fileMulti.ownerDocument = mockDoc
+        const cbCheckedDisabled = new MockHTMLInputElement({ type: "checkbox", checked: true, disabled: true })
+        cbCheckedDisabled.ownerDocument = mockDoc
+        const cbUnchecked = new MockHTMLInputElement({ type: "checkbox", checked: false, disabled: false })
+        cbUnchecked.ownerDocument = mockDoc
+
+        const plainDiv: any = {
+          tagName: "DIV",
+          isConnected: true,
+          ownerDocument: mockDoc,
+          scrollCalls: 0,
+          getAttribute: () => null,
+          getBoundingClientRect: () => ({
+            x: 5,
+            y: 15,
+            left: 5,
+            top: 15,
+            right: 105,
+            bottom: 65,
+            width: 100,
+            height: 50
+          }),
+          scrollIntoView() {
+            this.scrollCalls += 1
+          },
+          contains(other: unknown) {
+            return other === this
+          }
+        }
+        const zeroBoxDiv: any = {
+          ...plainDiv,
+          getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 })
+        }
+
+        elementsBySelector.set("#file-single", [fileSingle])
+        elementsBySelector.set("#file-multi", [fileMulti])
+        elementsBySelector.set("#cb-checked-disabled", [cbCheckedDisabled])
+        elementsBySelector.set("#cb-unchecked", [cbUnchecked])
+        elementsBySelector.set("#box", [plainDiv])
+        elementsBySelector.set("#zero-box", [zeroBoxDiv])
+        elementsBySelector.set("#dup", [plainDiv, plainDiv])
+
+        // Isolated per-test realmGlobal avoids cross-worker globalThis pollution
+        const realmGlobal: Record<PropertyKey, unknown> = {}
+        let callCount = 0
+        let resolveCount = 0
+        let releaseDefectCount = 0
+        const clickedPoints: Array<Locator.Point> = []
+        const setInputFilePaths: Array<ReadonlyArray<string>> = []
+
+        const driver: InternalLocator.LocatorDriver = {
+          ensureOpen: Effect.void,
+          isTransientError: () => false,
+          callFunction: <R>(functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+            Effect.promise(async () => {
+              callCount += 1
+              const fn = new Function(
+                "document",
+                "window",
+                "globalThis",
+                `return (${functionDeclaration})`
+              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
+              return (await fn(...args)) as R
+            }),
+          resolveElementHandle: (functionDeclaration: string, args: ReadonlyArray<unknown>) =>
+            Effect.promise(async (): Promise<InternalLocator.ResolveElementHandleResult> => {
+              resolveCount += 1
+              const fn = new Function(
+                "document",
+                "window",
+                "globalThis",
+                `return (${functionDeclaration})`
+              )(mockDoc, mockWin, realmGlobal) as (...callArgs: ReadonlyArray<unknown>) => unknown
+              const resolved = await fn(...args)
+              if (typeof resolved === "string") {
+                return InternalLocator.decodeResolveHandleSentinel(resolved) ?? { _tag: "None" }
+              }
+              if (resolved === null || resolved === undefined) return { _tag: "None" }
+              return {
+                _tag: "Found",
+                handle: {
+                  evaluate: () => Effect.succeed(undefined as never),
+                  setInputFiles: (paths) =>
+                    Effect.sync(() => {
+                      setInputFilePaths.push(paths)
+                    }),
+                  // Deliberately die to verify background release suppresses defects without unhandled errors
+                  release: Effect.suspend(() => {
+                    releaseDefectCount += 1
+                    return Effect.die("simulated closed session defect")
+                  })
+                }
+              }
+            }),
+          dispatchClick: (point) =>
+            Effect.sync(() => {
+              clickedPoints.push(point)
+            }),
+          dispatchHover: () => Effect.void,
+          keyboard: { press: () => Effect.void, type: () => Effect.void },
+          captureScreenshot: () => Effect.succeed(new Uint8Array([1, 2, 3]))
+        }
+
+        const ops = InternalLocator.makeFrameLocatorOps(driver)
+
+        // 1. evaluateElement: sync, async promise, strict mode in 1 RPC each
+        callCount = 0
+        const syncVal = yield* ops.evaluateElement(Locator.css("#box"), (el, n: number) => `${el.tagName}:${n}`, 7)
+        Assert.strictEquals(syncVal, "DIV:7")
+        Assert.strictEquals(callCount, 1)
+
+        callCount = 0
+        const asyncVal = yield* ops.evaluateElement(
+          Locator.css("#box"),
+          async (el) => await Promise.resolve(`async:${el.tagName}`)
+        )
+        Assert.strictEquals(asyncVal, "async:DIV")
+        Assert.strictEquals(callCount, 1)
+
+        callCount = 0
+        const dupEvalErr = yield* ops.evaluateElement(Locator.css("#dup"), (el) => el.tagName).pipe(
+          expectBrowserReason("StrictModeError")
+        )
+        Assert.strictEquals(dupEvalErr.count, 2)
+        Assert.strictEquals(callCount, 1)
+
+        // 2. setInputFiles (buffer): 1 RPC, realm-isolated DataTransfer/File/Event, validation errors
+        callCount = 0
+        yield* ops.setInputFiles(Locator.css("#file-multi"), [
+          { name: "a.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("hello") },
+          { name: "b.txt", mimeType: "text/plain", buffer: new TextEncoder().encode("world") }
+        ])
+        Assert.strictEquals(callCount, 1)
+        Assert.strictEquals((fileMulti.files as Array<MockFile>).length, 2)
+        Assert.equals(fileMulti.events, ["input", "change"])
+
+        callCount = 0
+        yield* ops.setInputFiles(Locator.css("#file-single"), [
+          { name: "a.txt", buffer: new Uint8Array([1]) },
+          { name: "b.txt", buffer: new Uint8Array([2]) }
+        ]).pipe(expectBrowserReason("ActionabilityError"))
+        Assert.strictEquals(callCount, 1)
+
+        callCount = 0
+        yield* ops.setInputFiles(Locator.css("#box"), { name: "a.txt", buffer: new Uint8Array([1]) }).pipe(
+          expectBrowserReason("ActionabilityError")
+        )
+        Assert.strictEquals(callCount, 1)
+
+        // 3. setChecked: already-checked (even disabled) returns in 1 RPC without clicking; toggling scrolls + clicks in 1 RPC
+        callCount = 0
+        yield* ops.check(Locator.css("#cb-checked-disabled"))
+        Assert.strictEquals(callCount, 1)
+        Assert.strictEquals(clickedPoints.length, 0)
+
+        callCount = 0
+        activeHitTarget = cbUnchecked
+        yield* ops.check(Locator.css("#cb-unchecked"))
+        Assert.strictEquals(callCount, 1)
+        Assert.strictEquals(clickedPoints.length, 1)
+        Assert.equals(clickedPoints[0], { x: 30, y: 30 })
+
+        // 4. screenshot: scrollIntoView + boundingBox in 1 callFunction RPC; zero-box fails with ActionabilityError
+        callCount = 0
+        plainDiv.scrollCalls = 0
+        const shot = yield* ops.screenshot(Locator.css("#box"))
+        Assert.strictEquals(shot.byteLength, 3)
+        Assert.strictEquals(callCount, 1)
+        Assert.strictEquals(plainDiv.scrollCalls, 1)
+
+        callCount = 0
+        yield* ops.screenshot(Locator.css("#zero-box")).pipe(expectBrowserReason("ActionabilityError"))
+        Assert.strictEquals(callCount, 1)
+
+        // 5. setInputFiles (path): folded file-input validation + cache-miss recovery + defect-safe background release
+        // Clear realmGlobal to force CacheMiss on cached resolveSingle and verify automatic fallback
+        for (const sym of Object.getOwnPropertySymbols(realmGlobal)) {
+          delete realmGlobal[sym]
+        }
+        resolveCount = 0
+        yield* ops.setInputFiles(Locator.css("#file-single"), "/tmp/a.txt")
+        Assert.strictEquals(resolveCount, 2) // 1 CacheMiss + 1 full re-prime
+        Assert.equals(setInputFilePaths, [["/tmp/a.txt"]])
+        Assert.strictEquals(releaseDefectCount, 1)
+
+        // Subsequent path upload hits primed cache in 1 resolveElementHandle RPC
+        resolveCount = 0
+        yield* ops.setInputFiles(Locator.css("#file-single"), "/tmp/b.txt")
+        Assert.strictEquals(resolveCount, 1)
+
+        // Folded validation errors fail immediately in 1 resolveElementHandle RPC
+        resolveCount = 0
+        yield* ops.setInputFiles(Locator.css("#file-single"), ["/tmp/a.txt", "/tmp/b.txt"]).pipe(
+          expectBrowserReason("ActionabilityError")
+        )
+        Assert.strictEquals(resolveCount, 1)
+
+        resolveCount = 0
+        yield* ops.setInputFiles(Locator.css("#box"), "/tmp/a.txt").pipe(
+          expectBrowserReason("ActionabilityError")
+        )
+        Assert.strictEquals(resolveCount, 1)
       })
   )
 ])

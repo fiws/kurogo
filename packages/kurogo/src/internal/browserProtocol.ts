@@ -10,7 +10,24 @@
 export const STRICT_MODE_ENVELOPE_TAG = "__kurogo_locator_envelope__" as const
 
 /** @internal */
+export const RESOLVE_HANDLE_SENTINEL_KEY = "__kurogo_resolve_handle__" as const
+
+/** @internal */
 export const HELPER_GLOBAL_KEY = "__kurogo_locator_v4" as const
+
+/** @internal */
+export interface SerializedFilePayload {
+  readonly name: string
+  readonly mimeType: string
+  readonly base64: string
+}
+
+/** @internal */
+export type InjectFilePayloadsResult =
+  | { readonly status: "ok" }
+  | { readonly status: "not-file-input" }
+  | { readonly status: "not-multiple" }
+  | { readonly status: "unsupported"; readonly description: string }
 
 /** @internal */
 export interface SerializedTextMatcher {
@@ -97,7 +114,15 @@ export interface WaitForResult {
 
 /** @internal */
 export interface ActionPointResult {
-  readonly status: "none" | "multiple" | "not-visible" | "disabled" | "obscured" | "unstable" | "ok"
+  readonly status:
+    | "none"
+    | "multiple"
+    | "not-visible"
+    | "disabled"
+    | "obscured"
+    | "unstable"
+    | "already-satisfied"
+    | "ok"
   readonly count?: number | undefined
   readonly matches?: ReadonlyArray<string> | undefined
   readonly preview?: string | undefined
@@ -165,7 +190,13 @@ export interface LocatorOpMap {
     readonly result: WaitForResult
   }
   readonly actionPoint: {
-    readonly args: readonly [force: boolean, requireEnabled: boolean, pos: BrowserPoint | null, toTop: boolean]
+    readonly args: readonly [
+      force: boolean,
+      requireEnabled: boolean,
+      pos: BrowserPoint | null,
+      toTop: boolean,
+      targetChecked?: boolean | undefined
+    ]
     readonly result: ActionPointResult
   }
   readonly fill: {
@@ -189,7 +220,7 @@ export interface LocatorOpMap {
     readonly result: StrictReadResult<boolean>
   }
   readonly boundingBox: {
-    readonly args: readonly []
+    readonly args: readonly [scroll?: true]
     readonly result: StrictReadResult<BoundingBoxReadValue | null>
   }
   readonly textContent: {
@@ -223,6 +254,10 @@ export interface LocatorOpMap {
   readonly scrollIntoView: {
     readonly args: readonly []
     readonly result: StrictReadResult<undefined>
+  }
+  readonly injectFilePayloads: {
+    readonly args: readonly [payloads: ReadonlyArray<SerializedFilePayload>]
+    readonly result: StrictReadResult<InjectFilePayloadsResult>
   }
 }
 

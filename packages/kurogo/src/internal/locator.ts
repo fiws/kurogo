@@ -17,6 +17,7 @@ import {
   type LocatorOpMap,
   type LocatorOpName,
   type LocatorSpec,
+  RESOLVE_HANDLE_SENTINEL_KEY,
   type SerializedRoleOptions,
   type SerializedTextMatcher,
   STRICT_MODE_ENVELOPE_TAG,
@@ -559,17 +560,69 @@ const CALL_OP_FULL_DECL =
 const CALL_OP_CACHED_DECL =
   `function(op, spec, args) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.call(op, spec, args) : { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; }`
 
+const RESOLVE_HANDLE_CACHE_MISS_SENTINEL = JSON.stringify({ [RESOLVE_HANDLE_SENTINEL_KEY]: "miss" })
+
 const RESOLVE_HANDLE_FULL_DECL =
   `function(spec) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); return __h.resolveSingle(spec); }`
 
 const RESOLVE_HANDLE_CACHED_DECL =
-  `function(spec) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.resolveSingle(spec) : null; }`
+  `function(spec) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.resolveSingle(spec) : ${
+    JSON.stringify(RESOLVE_HANDLE_CACHE_MISS_SENTINEL)
+  }; }`
+
+const RESOLVE_HANDLE_FILE_FULL_DECL =
+  `function(spec, fileCount) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); return __h.resolveSingle(spec, fileCount); }`
+
+const RESOLVE_HANDLE_FILE_CACHED_DECL =
+  `function(spec, fileCount) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; return __h ? __h.resolveSingle(spec, fileCount) : ${
+    JSON.stringify(RESOLVE_HANDLE_CACHE_MISS_SENTINEL)
+  }; }`
+
+const buildEvaluateElementFullDecl = (fn: (...args: Array<any>) => unknown): string =>
+  `function(spec, ...extra) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); ${InternalJs.BUNDLER_NAME_GUARD} return __h.run(() => __h.strictEval(spec, (el) => (${fn.toString()})(el, ...extra))); }`
+
+const buildEvaluateElementCachedDecl = (fn: (...args: Array<any>) => unknown): string =>
+  `function(spec, ...extra) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; if (!__h) return { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; ${InternalJs.BUNDLER_NAME_GUARD} return __h.run(() => __h.strictEval(spec, (el) => (${fn.toString()})(el, ...extra))); }`
 
 const buildEvaluateAllFullDecl = (fn: (...args: Array<any>) => unknown): string =>
   `function(spec, ...extra) { const __h = (${BrowserScripts.LOCATOR_HELPER_EXPR})(); ${InternalJs.BUNDLER_NAME_GUARD} return __h.run(() => { const els = __h.resolve(document, spec); return (${fn.toString()})(els, ...extra); }); }`
 
 const buildEvaluateAllCachedDecl = (fn: (...args: Array<any>) => unknown): string =>
   `function(spec, ...extra) { const __h = typeof globalThis !== "undefined" ? globalThis[Symbol.for("${HELPER_GLOBAL_KEY}")] : undefined; if (!__h) return { ${STRICT_MODE_ENVELOPE_TAG}: true, miss: true }; ${InternalJs.BUNDLER_NAME_GUARD} return __h.run(() => { const els = __h.resolve(document, spec); return (${fn.toString()})(els, ...extra); }); }`
+
+/** @internal */
+export type ResolveElementHandleResult<Handle extends ElementHandle = ElementHandle> =
+  | { readonly _tag: "Found"; readonly handle: Handle }
+  | { readonly _tag: "None" }
+  | { readonly _tag: "Multiple"; readonly count: number; readonly matches?: ReadonlyArray<string> | undefined }
+  | { readonly _tag: "CacheMiss" }
+  | { readonly _tag: "Invalid"; readonly status: string }
+
+/** @internal */
+export const decodeResolveHandleSentinel = (
+  value: unknown
+): ResolveElementHandleResult<never> | undefined => {
+  if (typeof value !== "string" || !value.includes(RESOLVE_HANDLE_SENTINEL_KEY)) return undefined
+  try {
+    const parsed = JSON.parse(value) as Record<string, unknown>
+    const kind = parsed[RESOLVE_HANDLE_SENTINEL_KEY]
+    if (kind === "miss") return { _tag: "CacheMiss" }
+    if (kind === "multiple") {
+      const matches = normalizeStrictModeMatches(parsed.matches)
+      return {
+        _tag: "Multiple",
+        count: Number(parsed.count ?? 2),
+        ...(matches !== undefined ? { matches } : {})
+      }
+    }
+    if (kind === "invalid" && typeof parsed.status === "string") {
+      return { _tag: "Invalid", status: parsed.status }
+    }
+  } catch {
+    // ignore non-sentinel strings
+  }
+  return undefined
+}
 
 /** @internal */
 export interface ElementHandle {
@@ -601,7 +654,7 @@ export interface LocatorDriver<Handle extends ElementHandle = ElementHandle> {
   readonly resolveElementHandle: (
     functionDeclaration: string,
     args: ReadonlyArray<unknown>
-  ) => Effect.Effect<Handle | undefined, BrowserError.BrowserError>
+  ) => Effect.Effect<ResolveElementHandleResult<Handle>, BrowserError.BrowserError>
   readonly dispatchClick: (
     point: Locator.Point,
     options?: {
@@ -967,58 +1020,106 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
   type StrictReadValue<K extends StrictReadOpName> = LocatorOpMap[K]["result"] extends StrictReadResult<infer T> ? T
     : never
 
-  const withStrictHandle = <A>(
+  const withStrictHandleInternal = <A>(
     locator: Locator.Locator,
     operation: string,
-    use: (handle: Handle) => Effect.Effect<A, BrowserError.BrowserError>
+    use: (handle: Handle) => Effect.Effect<A, BrowserError.BrowserError>,
+    validateFileInputCount?: number | undefined
   ): Effect.Effect<A, BrowserError.BrowserError> => {
     const spec = getSpec(locator)
+    const label = getDescription(locator)
     return Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
         let acquired: Handle | undefined = undefined
-        return yield* restore(
-          pollOp(locator, "count", [true], (matchedCount) =>
-            Effect.gen(function*() {
-              if (matchedCount > 1) {
-                const previews = yield* callOp(locator, "previews", []).pipe(
-                  Effect.catch(() => Effect.succeed(undefined))
-                )
-                return yield* makeStrictModeError(locator, matchedCount, previews)
+
+        const resolveOnce = (
+          useCache: boolean
+        ): Effect.Effect<ResolveElementHandleResult<Handle>, BrowserError.BrowserError> => {
+          const contextKey = driver.getContextKey?.()
+          const decl = validateFileInputCount !== undefined
+            ? (useCache ? RESOLVE_HANDLE_FILE_CACHED_DECL : RESOLVE_HANDLE_FILE_FULL_DECL)
+            : (useCache ? RESOLVE_HANDLE_CACHED_DECL : RESOLVE_HANDLE_FULL_DECL)
+          const callArgs = validateFileInputCount !== undefined ? [spec, validateFileInputCount] : [spec]
+          return driver.resolveElementHandle(decl, callArgs).pipe(
+            Effect.tap((res) =>
+              Effect.sync(() => {
+                if (!useCache && res._tag !== "CacheMiss") {
+                  markHelperPrimed(contextKey)
+                }
+                if (res._tag === "Found") {
+                  acquired = res.handle
+                }
+              })
+            ),
+            Effect.flatMap((res) => {
+              if (useCache && res._tag === "CacheMiss") {
+                helperPrimed = false
+                primedContextKey = undefined
+                return resolveOnce(false)
               }
-              if (matchedCount === 1) {
-                const handle = yield* Effect.uninterruptible(
-                  driver.resolveElementHandle(
-                    isHelperPrimed() ? RESOLVE_HANDLE_CACHED_DECL : RESOLVE_HANDLE_FULL_DECL,
-                    [spec]
-                  ).pipe(
-                    Effect.tap((resolved) =>
-                      Effect.sync(() => {
-                        if (resolved !== undefined) acquired = resolved
-                      })
-                    ),
-                    Effect.catch((error) =>
-                      driver.isTransientError(error)
-                        ? Effect.succeed(undefined)
-                        : Effect.fail(error)
-                    )
-                  )
-                )
-                if (handle !== undefined) return Option.some(handle)
-                yield* recordTimeoutDiagnostic("element detached before handle could be resolved")
-              } else {
-                yield* recordTimeoutDiagnostic("no matching element found")
-              }
-              return Option.none<Handle>()
-            })).pipe(
-              withLocatorTimeout(locator, operation),
-              Effect.flatMap(use)
+              return Effect.succeed(res)
+            }),
+            Effect.catch((error) =>
+              driver.isTransientError(error)
+                ? Effect.succeed<ResolveElementHandleResult<Handle>>({ _tag: "None" })
+                : Effect.fail(error)
             )
+          )
+        }
+
+        return yield* restore(
+          checkValid(locator, operation).pipe(
+            Effect.andThen(driver.ensureOpen),
+            Effect.andThen(
+              InternalJs.pollOption(
+                Effect.flatMap(
+                  Effect.suspend(() => resolveOnce(isHelperPrimed())),
+                  (res) => {
+                    switch (res._tag) {
+                      case "Found":
+                        return Effect.succeed(Option.some(res.handle))
+                      case "Multiple":
+                        return Effect.fail(makeStrictModeError(locator, res.count, res.matches))
+                      case "Invalid":
+                        return InternalFiles.interpretInjectResult(
+                          { status: res.status },
+                          locator.selector,
+                          operation,
+                          label
+                        ).pipe(Effect.as(Option.none<Handle>()))
+                      case "None":
+                      case "CacheMiss":
+                        return recordTimeoutDiagnostic("no matching element found").pipe(
+                          Effect.as(Option.none<Handle>())
+                        )
+                    }
+                  }
+                )
+              )
+            ),
+            withLocatorTimeout(locator, operation),
+            Effect.flatMap(use)
+          )
         ).pipe(
-          Effect.ensuring(Effect.suspend(() => acquired !== undefined ? acquired.release : Effect.void))
+          Effect.ensuring(
+            Effect.suspend(() =>
+              acquired !== undefined
+                ? Effect.forkDetach(acquired.release.pipe(Effect.ignoreCause), { startImmediately: true }).pipe(
+                  Effect.asVoid
+                )
+                : Effect.void
+            )
+          )
         )
       })
     )
   }
+
+  const withStrictHandle = <A>(
+    locator: Locator.Locator,
+    operation: string,
+    use: (handle: Handle) => Effect.Effect<A, BrowserError.BrowserError>
+  ): Effect.Effect<A, BrowserError.BrowserError> => withStrictHandleInternal(locator, operation, use)
 
   const waitFor = (
     locator: Locator.Locator,
@@ -1154,13 +1255,14 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     isCheckedUntimed(locator).pipe(withLocatorTimeout(locator, "isChecked"))
 
   const readBoundingBoxUntimed = (
-    locator: Locator.Locator
+    locator: Locator.Locator,
+    scroll?: boolean | undefined
   ): Effect.Effect<
     Option.Option<{ readonly box: Locator.BoundingBox; readonly scrollOffset?: Locator.Point | undefined }>,
     BrowserError.BrowserError
   > =>
     Effect.flatMap(
-      waitForStrictReadUntimed(locator, "boundingBox", []),
+      waitForStrictReadUntimed(locator, "boundingBox", scroll === true ? [true] : []),
       (
         raw
       ): Effect.Effect<
@@ -1344,14 +1446,37 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     action: string,
     options?: { readonly force?: boolean | undefined }
   ): Effect.fn.Return<void, BrowserError.BrowserError> {
-    const point = yield* Effect.gen(function*() {
-      const checked = yield* isCheckedUntimed(locator)
-      if (checked === targetState) return undefined
-      return yield* waitForActionPointUntimed(locator, {
-        force: options?.force,
-        requireEnabled: true
-      })
-    }).pipe(withLocatorTimeout(locator, action))
+    const force = options?.force === true
+    const toTop = driver.pointerCoordinateSpace !== "frame-viewport"
+    const point = yield* pollOp(
+      locator,
+      "actionPoint",
+      [force, true, null, toTop, targetState],
+      (res) =>
+        Effect.gen(function*() {
+          if (res.status === "multiple") {
+            return yield* makeStrictModeError(locator, res.count ?? 2, res.matches)
+          }
+          if (res.status === "already-satisfied") {
+            return Option.some<Locator.Point | undefined>(undefined)
+          }
+          if (res.status === "ok" && res.point !== undefined) {
+            if (toTop && res.atTop === false && driver.getFrameViewportOffset !== undefined) {
+              const frameOff = yield* driver.getFrameViewportOffset({
+                skipParents: res.hopsAboveWindow,
+                syncHitTest: true
+              })
+              return Option.some<Locator.Point | undefined>({
+                x: res.point.x + frameOff.x,
+                y: res.point.y + frameOff.y
+              })
+            }
+            return Option.some<Locator.Point | undefined>(res.point)
+          }
+          yield* recordStatusDiagnostic(res)
+          return Option.none<Locator.Point | undefined>()
+        })
+    ).pipe(withLocatorTimeout(locator, action))
     if (point !== undefined) {
       yield* driver.dispatchClick(point)
     }
@@ -1421,23 +1546,29 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     const label = getDescription(locator)
     return Effect.flatMap(
       InternalFiles.normalizeFileInput(files, locator.selector, "setInputFiles", label),
-      (normalized) =>
-        withStrictHandle(locator, "setInputFiles", (handle) => {
-          if (normalized._tag === "Paths") {
-            return handle.evaluate(InternalFiles.validateFileInputElement, [normalized.paths.length]).pipe(
-              Effect.flatMap((result) =>
-                InternalFiles.interpretInjectResult(result, locator.selector, "setInputFiles", label)
-              ),
-              Effect.andThen(handle.setInputFiles(normalized.paths))
-            )
-          }
+      (normalized) => {
+        if (normalized._tag === "Payloads") {
           const serialized = InternalFiles.serializeFilePayloads(normalized.payloads)
-          return handle.evaluate(InternalFiles.injectFilePayloadsOnElement, [serialized]).pipe(
-            Effect.flatMap((result) =>
-              InternalFiles.interpretInjectResult(result, locator.selector, "setInputFiles", label)
-            )
-          )
-        })
+          return pollOp(locator, "injectFilePayloads", [serialized], (result) =>
+            Effect.gen(function*() {
+              if (result.status === "multiple") {
+                return yield* makeStrictModeError(locator, result.count ?? 2, result.matches)
+              }
+              if (result.status === "ok") {
+                yield* InternalFiles.interpretInjectResult(result.value, locator.selector, "setInputFiles", label)
+                return Option.some(undefined)
+              }
+              yield* recordTimeoutDiagnostic("no matching element found")
+              return Option.none<void>()
+            })).pipe(withLocatorTimeout(locator, "setInputFiles"))
+        }
+        return withStrictHandleInternal(
+          locator,
+          "setInputFiles",
+          (handle) => handle.setInputFiles(normalized.paths),
+          normalized.paths.length
+        )
+      }
     )
   }
 
@@ -1455,10 +1586,9 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
       readonly omitBackground?: boolean | undefined
     }
   ): Effect.fn.Return<Uint8Array, BrowserError.BrowserError> {
-    const resolved = yield* Effect.gen(function*() {
-      yield* scrollIntoViewIfNeededUntimed(locator)
-      return yield* readBoundingBoxUntimed(locator)
-    }).pipe(withLocatorTimeout(locator, "screenshot"))
+    const resolved = yield* readBoundingBoxUntimed(locator, true).pipe(
+      withLocatorTimeout(locator, "screenshot")
+    )
     if (Option.isNone(resolved)) {
       return yield* makeActionabilityError(locator, "screenshot", "element has zero bounding box")
     }
@@ -1476,7 +1606,28 @@ export const makeFrameLocatorOps = <Handle extends ElementHandle = ElementHandle
     fn: (element: Element, ...args: Args) => R | Promise<R>,
     ...args: Args
   ): Effect.Effect<Awaited<R>, BrowserError.BrowserError> =>
-    withStrictHandle(locator, "evaluateElement", (handle) => handle.evaluate(fn, args))
+    InternalJs.pollOption(
+      Effect.flatMap(
+        retryTransient(
+          invokeHelper<StrictReadResult<Awaited<R>>>(
+            locator,
+            (useCache) => useCache ? buildEvaluateElementCachedDecl(fn) : buildEvaluateElementFullDecl(fn),
+            [getSpec(locator), ...args]
+          )
+        ),
+        (result) =>
+          Effect.gen(function*() {
+            if (result.status === "multiple") {
+              return yield* makeStrictModeError(locator, result.count ?? 2, result.matches)
+            }
+            if (result.status === "ok") {
+              return Option.some(result.value as Awaited<R>)
+            }
+            yield* recordTimeoutDiagnostic("no matching element found")
+            return Option.none<Awaited<R>>()
+          })
+      )
+    ).pipe(withLocatorTimeout(locator, "evaluateElement"))
 
   const evaluateElementSchema = <S extends Schema.Constraint, Args extends ReadonlyArray<unknown>>(
     locator: Locator.Locator,

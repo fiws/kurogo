@@ -741,12 +741,18 @@ export const makeFrame = (state: FrameState): Frame.Frame => {
             context: state.id,
             functionDeclaration,
             args: serializedArgs,
-            awaitPromise: false,
+            awaitPromise: true,
             resultOwnership: "root",
             serializationOptions: { maxDomDepth: 0 }
           })
         ),
-        Effect.map((remote) => makeBidiElementHandle(state.bidi, state.id, remote))
+        Effect.map((remote): InternalLocator.ResolveElementHandleResult<BidiElementHandle> => {
+          if (remote.type === "string") {
+            return InternalLocator.decodeResolveHandleSentinel(remote.value) ?? { _tag: "None" }
+          }
+          const handle = makeBidiElementHandle(state.bidi, state.id, remote)
+          return handle !== undefined ? { _tag: "Found", handle } : { _tag: "None" }
+        })
       ),
     pointerCoordinateSpace: "frame-viewport",
     getFrameViewportOffset: state.getFrameViewportOffset,

@@ -5,7 +5,6 @@ import { Browser, Locator, Page } from "kurogo"
 import { Fixture, Spec } from "kurogo/testing"
 import {
   expectBrowserReason,
-  getLocatorOp,
   getLocatorSpec,
   type HeldBidiReply,
   type HeldCdpReply,
@@ -297,28 +296,19 @@ export default Spec.suite("Mid-flight fiber interruption", [
       const mock = yield* makeControllableCdpBrowser((cmd, { hold, reply }) => {
         if (cmd.method === "Runtime.callFunctionOn") {
           const decl = String(cmd.params?.functionDeclaration ?? "")
-          const op = getLocatorOp(cmd.params)
           const selector = getLocatorSpec(cmd.params)?.selector
-          if (selector === ".never-appears" && op === "count") {
+          if (selector === ".never-appears" && decl.includes("__h.strictEval(")) {
             Deferred.doneUnsafe(pollEvalStarted, Effect.void)
-            reply({ result: { type: "number", value: 0 } })
+            reply({ result: { type: "object", value: { status: "none" } } })
             return true
           }
-          if (selector === ".never-appears-files" && op === "count") {
+          if (selector === ".never-appears-files" && decl.includes("__h.resolveSingle(spec")) {
             Deferred.doneUnsafe(pollFilesStarted, Effect.void)
-            reply({ result: { type: "number", value: 0 } })
+            reply({ result: { type: "object", subtype: "null", value: null } })
             return true
           }
-          if (selector === ".ready-el" && op === "count") {
-            reply({ result: { type: "number", value: 1 } })
-            return true
-          }
-          if (selector === ".ready-el" && decl.includes("__h.resolveSingle(spec)")) {
+          if (selector === ".ready-el" && decl.includes("__h.resolveSingle(spec")) {
             reply({ result: { type: "object", objectId: "el-handle-1" } })
-            return true
-          }
-          if (cmd.params?.objectId === "el-handle-1") {
-            Deferred.doneUnsafe(elEvalSent, Effect.succeed(hold()))
             return true
           }
           if (cmd.params?.objectId === "global-1" && decl.includes("hang-page-eval")) {
@@ -326,12 +316,16 @@ export default Spec.suite("Mid-flight fiber interruption", [
             return true
           }
         }
+        if (cmd.method === "DOM.setFileInputFiles" && cmd.params?.objectId === "el-handle-1") {
+          Deferred.doneUnsafe(elEvalSent, Effect.succeed(hold()))
+          return true
+        }
       })
 
       yield* Effect.gen(function*() {
         const page = yield* Page.Page
 
-        // 1. locator.evaluate polling loop must be interruptible (not stuck in uninterruptible acquire)
+        // 1. locator.evaluate polling loop must be interruptible
         const pollEvalFiber = yield* page.evaluate(Locator.css(".never-appears"), (el) => el.tagName).pipe(
           Effect.forkChild
         )
@@ -346,13 +340,13 @@ export default Spec.suite("Mid-flight fiber interruption", [
         yield* Deferred.await(pollFilesStarted)
         yield* interruptAndAssert(pollFilesFiber)
 
-        // 3. locator.evaluate interrupted while awaiting promise releases el-handle-1
-        const elEvalFiber = yield* page.evaluate(
+        // 3. withStrictHandle (setInputFiles) interrupted mid-flight releases el-handle-1
+        const elFilesFiber = yield* page.setInputFiles(
           Locator.css(".ready-el"),
-          () => new Promise<string>(() => {})
+          "/tmp/file.txt"
         ).pipe(Effect.forkChild)
         yield* Deferred.await(elEvalSent)
-        yield* interruptAndAssert(elEvalFiber)
+        yield* interruptAndAssert(elFilesFiber)
 
         // 4. page.evaluate interrupted while awaiting promise releases global-1
         const pageEvalFiber = yield* page.evaluate(() => {
@@ -377,28 +371,27 @@ export default Spec.suite("Mid-flight fiber interruption", [
       const elEvalSent = yield* Deferred.make<HeldBidiReply>()
 
       const mock = yield* makeControllableBidiBrowser((cmd, { hold, reply }) => {
+        if (cmd.method === "input.setFiles") {
+          Deferred.doneUnsafe(elEvalSent, Effect.succeed(hold()))
+          return true
+        }
         if (cmd.method === "script.callFunction") {
           const decl = String(cmd.params.functionDeclaration ?? "")
-          const thisArg = cmd.params.this as { readonly handle?: string } | undefined
-          if (thisArg?.handle === "bidi-el-1") {
-            Deferred.doneUnsafe(elEvalSent, Effect.succeed(hold()))
-            return true
-          }
-          if (getLocatorOp(cmd.params) === "count") {
-            const args = (cmd.params.arguments as Array<{ value?: Array<[string, { value?: string }]> }>) ?? []
-            const selectorEntry = args[1]?.value?.find(([k]) => k === "selector")
-            const count = selectorEntry?.[1]?.value === ".ready-el" ? 1 : 0
-            if (selectorEntry?.[1]?.value === ".missing") {
-              Deferred.doneUnsafe(pollStarted, Effect.void)
-            }
+          const args = (cmd.params.arguments as Array<{ value?: Array<[string, { value?: string }]> }>) ?? []
+          const selectorEntry = args[0]?.value?.find(([k]) => k === "selector")
+          if (decl.includes("__h.strictEval(") && selectorEntry?.[1]?.value === ".missing") {
+            Deferred.doneUnsafe(pollStarted, Effect.void)
             reply({
               type: "success",
               realm: "r1",
-              result: { type: "number", value: count }
+              result: {
+                type: "object",
+                value: [["status", { type: "string", value: "none" }]]
+              }
             })
             return true
           }
-          if (decl.includes("__h.resolveSingle(spec)")) {
+          if (decl.includes("__h.resolveSingle(spec")) {
             reply({
               type: "success",
               realm: "r1",
@@ -418,12 +411,12 @@ export default Spec.suite("Mid-flight fiber interruption", [
         yield* Deferred.await(pollStarted)
         yield* interruptAndAssert(pollFiber)
 
-        const evalFiber = yield* page.evaluate(
+        const filesFiber = yield* page.setInputFiles(
           Locator.css(".ready-el"),
-          () => new Promise<string>(() => {})
+          "/tmp/file.txt"
         ).pipe(Effect.forkChild)
         yield* Deferred.await(elEvalSent)
-        yield* interruptAndAssert(evalFiber)
+        yield* interruptAndAssert(filesFiber)
 
         const cmds = yield* mock.sentCommands
         const disown = cmds.find((c) => c.method === "script.disown")

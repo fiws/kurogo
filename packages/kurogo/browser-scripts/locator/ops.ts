@@ -3,12 +3,14 @@ import type {
   BoundingBoxReadValue,
   BrowserPoint,
   FillActionResult,
+  InjectFilePayloadsResult,
   LocatorOpMap,
   LocatorOpName,
   LocatorSpec,
   LocatorWaitState,
   SelectOptionCriterion,
   SelectOptionResult,
+  SerializedFilePayload,
   StrictReadResult,
   WaitForResult
 } from "../../src/internal/browserProtocol.ts"
@@ -53,6 +55,99 @@ const strictRead = <T>(
     },
     () => ({ status: "none" })
   )
+
+type StrictWaitResult =
+  | { readonly status: "ok"; readonly element: Element }
+  | { readonly status: "multiple"; readonly count: number; readonly matches: ReadonlyArray<string> }
+  | { readonly status: "none" }
+
+export const strictEval = <T>(
+  spec: LocatorSpec,
+  fn: (el: Element) => T | Promise<T>
+): StrictReadResult<T> | Promise<StrictReadResult<T>> => {
+  const invoke = (found: StrictWaitResult): StrictReadResult<T> | Promise<StrictReadResult<T>> => {
+    if (found.status !== "ok") return found
+    const res = fn(found.element)
+    if (
+      res !== null &&
+      (typeof res === "object" || typeof res === "function") &&
+      typeof (res as PromiseLike<T>).then === "function"
+    ) {
+      return (res as Promise<T>).then((value) => ({ status: "ok", value }))
+    }
+    return { status: "ok", value: res as T }
+  }
+  const waited = waitForProbe<StrictWaitResult>(
+    () => {
+      const els = resolve(document, spec)
+      if (els.length === 0) return undefined
+      if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
+      return { status: "ok", element: els[0] }
+    },
+    () => ({ status: "none" })
+  )
+  if (
+    waited !== null &&
+    (typeof waited === "object" || typeof waited === "function") &&
+    typeof (waited as PromiseLike<StrictWaitResult>).then === "function"
+  ) {
+    return (waited as Promise<StrictWaitResult>).then(invoke)
+  }
+  return invoke(waited as StrictWaitResult)
+}
+
+export const validateFileInput = (el: Element, fileCount: number): InjectFilePayloadsResult => {
+  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
+  const HTMLInput = win.HTMLInputElement || (globalThis as any).HTMLInputElement
+  if (
+    typeof HTMLInput !== "function" ||
+    !(el instanceof HTMLInput) ||
+    String((el as HTMLInputElement).type || "").toLowerCase() !== "file"
+  ) {
+    return { status: "not-file-input" }
+  }
+  if (fileCount > 1 && !(el as HTMLInputElement).multiple) {
+    return { status: "not-multiple" }
+  }
+  return { status: "ok" }
+}
+
+const injectFilePayloadsOnElement = (
+  el: Element,
+  payloads: ReadonlyArray<SerializedFilePayload>
+): InjectFilePayloadsResult => {
+  const validation = validateFileInput(el, payloads.length)
+  if (validation.status !== "ok") return validation
+  const win: any = (el && el.ownerDocument && el.ownerDocument.defaultView) || globalThis
+  const DataTransferCtor = win.DataTransfer || (globalThis as any).DataTransfer
+  const FileCtor = win.File || (globalThis as any).File
+  const EventCtor = win.Event || (globalThis as any).Event
+  const Uint8ArrayCtor = win.Uint8Array || (globalThis as any).Uint8Array
+  if (typeof DataTransferCtor !== "function" || typeof FileCtor !== "function") {
+    return {
+      status: "unsupported",
+      description: "DataTransfer or File constructor is unavailable in this browsing context"
+    }
+  }
+  const dt = new DataTransferCtor()
+  const decode = typeof win.atob === "function" ? win.atob.bind(win) : globalThis.atob
+  for (let i = 0; i < payloads.length; i++) {
+    const item = payloads[i]
+    const bin = decode(item.base64)
+    const bytes = new Uint8ArrayCtor(bin.length)
+    for (let j = 0; j < bin.length; j++) {
+      bytes[j] = bin.charCodeAt(j)
+    }
+    dt.items.add(new FileCtor([bytes], item.name, { type: item.mimeType || "" }))
+  }
+  ;(el as HTMLInputElement).files = dt.files
+  el.dispatchEvent(new EventCtor("input", { bubbles: true, composed: true }))
+  el.dispatchEvent(new EventCtor("change", { bubbles: true }))
+  return { status: "ok" }
+}
+
+const isElementChecked = (el: Element): boolean =>
+  Boolean((el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true")
 
 const waitForOp = (spec: LocatorSpec, targetState: LocatorWaitState): WaitForResult | Promise<WaitForResult> => {
   let lastCount = targetState === "detached" || targetState === "hidden" ? 1 : 0
@@ -108,7 +203,8 @@ const actionPointOp = (
   force: boolean,
   requireEnabled: boolean,
   pos: BrowserPoint | null,
-  toTop: boolean
+  toTop: boolean,
+  targetChecked?: boolean | undefined
 ): ActionPointResult | Promise<ActionPointResult> => {
   let lastFailure: ActionPointResult = { status: "none" }
   let scrolledEl: Element | null = null
@@ -124,6 +220,9 @@ const actionPointOp = (
     if (els.length > 1) return { status: "multiple", count: els.length, matches: formatElementPreviews(els) }
     const el = els[0]
     if (!el.isConnected) return record({ status: "none" })
+    if (targetChecked !== undefined && isElementChecked(el) === targetChecked) {
+      return { status: "already-satisfied" }
+    }
     const fail = (status: "not-visible" | "disabled"): ActionPointResult => ({
       status,
       preview: formatElementPreview(el)
@@ -153,6 +252,9 @@ const actionPointOp = (
           return { status: "multiple", count: curEls.length, matches: formatElementPreviews(curEls) }
         }
         if (curEls[0] !== el) return { status: "none" }
+        if (targetChecked !== undefined && isElementChecked(el) === targetChecked) {
+          return { status: "already-satisfied" }
+        }
         if (measured ? !hasVisibleStyle(el) : !isVisible(el)) return fail("not-visible")
         if (requireEnabled && isDisabled(el)) return fail("disabled")
       }
@@ -184,7 +286,12 @@ const actionPointOp = (
     if (force) return finish(false)
 
     const handleStableResult = (res: ActionPointResult): ActionPointResult | undefined => {
-      if (res.status === "ok" || res.status === "multiple" || res.status === "unstable") {
+      if (
+        res.status === "ok" ||
+        res.status === "already-satisfied" ||
+        res.status === "multiple" ||
+        res.status === "unstable"
+      ) {
         return res
       }
       return record(res)
@@ -351,9 +458,14 @@ export const locatorOps: OpHandlers = {
   selectOption: selectOptionOp,
   isEnabled: (spec) => strictRead(spec, (el) => !isDisabled(el)),
   isDisabled: (spec) => strictRead(spec, (el) => isDisabled(el)),
-  isChecked: (spec) =>
-    strictRead(spec, (el) => Boolean((el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true")),
-  boundingBox: (spec) => strictRead(spec, readBoundingBox),
+  isChecked: (spec) => strictRead(spec, isElementChecked),
+  boundingBox: (spec, scroll) =>
+    strictRead(spec, (el) => {
+      if (scroll === true && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
+      }
+      return readBoundingBox(el)
+    }),
   textContent: (spec) => strictRead(spec, (el) => el.textContent),
   innerText: (spec) => strictRead(spec, (el) => (el as HTMLElement).innerText ?? ""),
   innerHTML: (spec) => strictRead(spec, (el) => el.innerHTML),
@@ -377,5 +489,6 @@ export const locatorOps: OpHandlers = {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })
       }
       return undefined
-    })
+    }),
+  injectFilePayloads: (spec, payloads) => strictRead(spec, (el) => injectFilePayloadsOnElement(el, payloads))
 }

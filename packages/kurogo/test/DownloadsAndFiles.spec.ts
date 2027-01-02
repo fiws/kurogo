@@ -1246,17 +1246,17 @@ export default Spec.merge([
           if (cmd.method === "Runtime.callFunctionOn") {
             const decl = String(cmd.params?.functionDeclaration ?? "")
             const args = (cmd.params?.arguments as ReadonlyArray<{ readonly value?: unknown }>) ?? []
-            if (getLocatorOp(cmd.params) === "count") {
-              return { result: { result: { type: "number", value: 1 } } }
+            const op = getLocatorOp(cmd.params)
+            if (op === "injectFilePayloads") {
+              const opArgs = (args[2]?.value as ReadonlyArray<unknown>) ?? []
+              injectedCalls.push(opArgs[0])
+              return { result: { result: { type: "object", value: { status: "ok", value: { status: "ok" } } } } }
             }
-            if (decl.includes("__h.resolveSingle(spec)")) {
+            if (decl.includes("__h.resolveSingle(spec")) {
               return { result: { result: { type: "object", objectId: "file-input-obj-1" } } }
             }
             if (decl.includes("DataTransferCtor")) {
               injectedCalls.push(args[0]?.value)
-              return { result: { result: { type: "object", value: { status: "ok" } } } }
-            }
-            if (decl.includes("not-multiple")) {
               return { result: { result: { type: "object", value: { status: "ok" } } } }
             }
           }
@@ -1327,25 +1327,37 @@ export default Spec.merge([
       })),
     Spec.test("validates page.setInputFiles pre-check and interpretInjectResult error branches (not-file-input, not-multiple, unsupported, malformed)", () =>
       Effect.gen(function*() {
-        let nextRemoteResult: Record<string, unknown> = { type: "object", value: { status: "ok" } }
+        let nextRemoteValue: unknown = { status: "ok" }
+        let nextResolveInvalidStatus: string | undefined = undefined
         let setFileInputFilesCalled = 0
         let dataTransferInjectCalled = 0
 
         const mock = yield* makeMockBrowser((cmd) => {
           if (cmd.method === "Runtime.callFunctionOn") {
             const decl = String(cmd.params?.functionDeclaration ?? "")
-            if (getLocatorOp(cmd.params) === "count") {
-              return { result: { result: { type: "number", value: 1 } } }
+            if (getLocatorOp(cmd.params) === "injectFilePayloads") {
+              dataTransferInjectCalled++
+              return { result: { result: { type: "object", value: { status: "ok", value: nextRemoteValue } } } }
             }
-            if (decl.includes("__h.resolveSingle(spec)")) {
+            if (decl.includes("__h.resolveSingle(spec")) {
+              if (nextResolveInvalidStatus !== undefined) {
+                return {
+                  result: {
+                    result: {
+                      type: "string",
+                      value: JSON.stringify({
+                        __kurogo_resolve_handle__: "invalid",
+                        status: nextResolveInvalidStatus
+                      })
+                    }
+                  }
+                }
+              }
               return { result: { result: { type: "object", objectId: "target-obj-1" } } }
             }
             if (decl.includes("DataTransferCtor")) {
               dataTransferInjectCalled++
-              return { result: { result: nextRemoteResult } }
-            }
-            if (decl.includes("not-multiple")) {
-              return { result: { result: nextRemoteResult } }
+              return { result: { result: { type: "object", value: nextRemoteValue } } }
             }
           }
           if (cmd.method === "DOM.setFileInputFiles") {
@@ -1368,7 +1380,7 @@ export default Spec.merge([
             }
 
             // 1. Multi-file Paths on non-multiple input -> ActionabilityError (NOT ProtocolError)
-            nextRemoteResult = { type: "object", value: { status: "not-multiple" } }
+            nextResolveInvalidStatus = "not-multiple"
             const multiPathErr = yield* page.setInputFiles(singleInput, ["/a.txt", "/b.txt"]).pipe(
               expectBrowserReason("ActionabilityError")
             )
@@ -1378,7 +1390,7 @@ export default Spec.merge([
             Assert.strictEquals(setFileInputFilesCalled, 0)
 
             // 2. Empty [] clear on non-file element preserves both selector and [label] without calling DataTransfer injection
-            nextRemoteResult = { type: "object", value: { status: "not-file-input" } }
+            nextResolveInvalidStatus = "not-file-input"
             const nonFileClearErr = yield* page.setInputFiles(nonFileDiv, []).pipe(
               expectBrowserReason("ActionabilityError")
             )
@@ -1390,7 +1402,8 @@ export default Spec.merge([
 
             // 3. interpretInjectResult branches via FilePayload injection:
             //    not-file-input -> ActionabilityError
-            nextRemoteResult = { type: "object", value: { status: "not-file-input" } }
+            nextResolveInvalidStatus = undefined
+            nextRemoteValue = { status: "not-file-input" }
             const notFilePayloadErr = yield* page.setInputFiles(nonFileDiv, samplePayload).pipe(
               expectBrowserReason("ActionabilityError")
             )
@@ -1398,7 +1411,7 @@ export default Spec.merge([
             Assert.includes(notFilePayloadErr.description, "[non-file]")
 
             //    not-multiple -> ActionabilityError
-            nextRemoteResult = { type: "object", value: { status: "not-multiple" } }
+            nextRemoteValue = { status: "not-multiple" }
             const notMultiPayloadErr = yield* page.setInputFiles(singleInput, [samplePayload, samplePayload]).pipe(
               expectBrowserReason("ActionabilityError")
             )
@@ -1406,10 +1419,7 @@ export default Spec.merge([
             Assert.includes(notMultiPayloadErr.description, "[single input]")
 
             //    unsupported -> UnsupportedError
-            nextRemoteResult = {
-              type: "object",
-              value: { status: "unsupported", description: "No DataTransfer available" }
-            }
+            nextRemoteValue = { status: "unsupported", description: "No DataTransfer available" }
             const unsupportedErr = yield* page.setInputFiles(singleInput, samplePayload).pipe(
               expectBrowserReason("UnsupportedError")
             )
@@ -1418,14 +1428,14 @@ export default Spec.merge([
 
             //    malformed / unexpected remote results -> EvaluationError (never silent success or defect)
             for (
-              const badResult of [
-                { type: "object", subtype: "null", value: null },
-                { type: "string", value: "unexpected-string" },
-                { type: "object", value: { missingStatus: true } },
-                { type: "object", value: { status: "bogus-status" } }
+              const badValue of [
+                null,
+                "unexpected-string",
+                { missingStatus: true },
+                { status: "bogus-status" }
               ]
             ) {
-              nextRemoteResult = badResult
+              nextRemoteValue = badValue
               const evalErr = yield* page.setInputFiles(singleInput, samplePayload).pipe(
                 expectBrowserReason("EvaluationError")
               )
