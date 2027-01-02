@@ -11,33 +11,14 @@ import {
   type SuiteTreeNode,
   testSelectionKey
 } from "../domain/ReportTree.ts"
-import {
-  AlertIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  StatusBlockedIcon,
-  StatusFailIcon,
-  StatusFlakyIcon,
-  StatusPassIcon,
-  StatusSkippedIcon
-} from "./Icons.ts"
+import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "./Icons.ts"
+import { renderStatusGlyph } from "./Status.ts"
 
 const INFRA_GROUP_KEY = "__infrastructure__"
 
 const renderStatusIcon = <M>(h: Html.H<M>, result: Reporter.TestResult) => {
   const st = effectiveStatus(result)
-  switch (st) {
-    case "passed":
-      return h.span.class("status-icon is-passed").children(StatusPassIcon(h, 14))
-    case "flaky":
-      return h.span.class("status-icon is-flaky").children(StatusFlakyIcon(h, 14))
-    case "failed":
-      return h.span.class("status-icon is-failed").children(StatusFailIcon(h, 14))
-    case "blocked":
-      return h.span.class("status-icon is-blocked").children(StatusBlockedIcon(h, 14))
-    case "skipped":
-      return h.span.class("status-icon is-skipped").children(StatusSkippedIcon(h, 14))
-  }
+  return h.span.class(`status-icon is-${st}`).children(renderStatusGlyph(h, st, 14))
 }
 
 const renderTestRow = <M>(

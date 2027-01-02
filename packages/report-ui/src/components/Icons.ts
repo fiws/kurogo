@@ -171,3 +171,63 @@ export const SlidersIcon = <M>(h: Html.H<M>, size = 14) =>
   h.svg.class("icon").attrs(svgAttrs(size)).children(
     h.path.attr("d", "M4 6h16M7 12h10M10 18h4")
   )
+
+export const GitBranchIcon = <M>(h: Html.H<M>, size = 13) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.circle.attrs({ cx: "6", cy: "5", r: "2" }),
+    h.circle.attrs({ cx: "6", cy: "19", r: "2" }),
+    h.circle.attrs({ cx: "18", cy: "7", r: "2" }),
+    h.path.attr("d", "M6 7v10M18 9a9 9 0 0 1-9 9")
+  )
+
+export const GitCommitIcon = <M>(h: Html.H<M>, size = 13) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.circle.attrs({ cx: "12", cy: "12", r: "3" }),
+    h.path.attr("d", "M3 12h6M15 12h6")
+  )
+
+export const CalendarIcon = <M>(h: Html.H<M>, size = 13) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.rect.attrs({ width: "18", height: "18", x: "3", y: "4", rx: "2" }),
+    h.path.attr("d", "M16 2v4M8 2v4M3 10h18")
+  )
+
+export const FileIcon = <M>(h: Html.H<M>, size = 13) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.path.attr("d", "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"),
+    h.path.attr("d", "M14 2v4a2 2 0 0 0 2 2h4")
+  )
+
+export const CpuIcon = <M>(h: Html.H<M>, size = 13) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.rect.attrs({ width: "14", height: "14", x: "5", y: "5", rx: "2" }),
+    h.path.attr("d", "M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3")
+  )
+
+export const RepeatIcon = <M>(h: Html.H<M>, size = 13) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.path.attr("d", "m17 2 4 4-4 4"),
+    h.path.attr("d", "M3 11v-1a4 4 0 0 1 4-4h14"),
+    h.path.attr("d", "m7 22-4-4 4-4"),
+    h.path.attr("d", "M21 13v1a4 4 0 0 1-4 4H3")
+  )
+
+export const ListChecksIcon = <M>(h: Html.H<M>, size = 13) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.path.attr("d", "m3 7 2 2 4-4M3 17l2 2 4-4M13 6h8M13 12h8M13 18h8")
+  )
+
+export const GaugeIcon = <M>(h: Html.H<M>, size = 14) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.path.attr("d", "m12 14 4-4"),
+    h.path.attr("d", "M3.34 19a10 10 0 1 1 17.32 0")
+  )
+
+export const InboxIcon = <M>(h: Html.H<M>, size = 20) =>
+  h.svg.class("icon").attrs(svgAttrs(size)).children(
+    h.path.attr("d", "M22 12h-6l-2 3h-4l-2-3H2"),
+    h.path.attr(
+      "d",
+      "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"
+    )
+  )

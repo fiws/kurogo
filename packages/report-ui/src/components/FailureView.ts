@@ -128,7 +128,6 @@ export const renderFailureView = <M>(
 ) => {
   const tone = failure._tag === "BlockedByFixture" ? "blocked" : "failed"
   const metaPills: Array<View.Content<M> | null> = [
-    h.span.class(`mono-pill is-${tone}`).children(failure._tag),
     h.span.class("mono-pill").children(`phase: ${failure.phase}`)
   ]
 
@@ -192,9 +191,12 @@ export const renderFailureView = <M>(
 
   return h.section.class(`failure-panel is-${tone}`).children(
     h.div.class("failure-panel-header").children(
-      h.div.class("failure-panel-meta").children(
-        AlertIcon(h, 14),
-        ...metaPills
+      h.div.class("failure-panel-heading").children(
+        h.span.class("failure-panel-icon").attr("aria-hidden", "true").children(AlertIcon(h, 15)),
+        h.div.class("failure-panel-titles").children(
+          h.span.class("failure-panel-title").children(failure._tag),
+          h.div.class("failure-panel-meta").children(...metaPills)
+        )
       ),
       CopyButton(h, {
         key: `${keyPrefix}-copy-msg`,
