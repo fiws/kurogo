@@ -34,15 +34,96 @@ export const isStrictModeFrameError = (err: unknown): err is StrictModeFrameErro
   err !== null &&
   (err as { readonly [strictModeErr]?: unknown })[strictModeErr] === true
 
+const isShadowTextSource = (el: Element): boolean => {
+  if (el.shadowRoot) return true
+  const tag = el.tagName
+  if (!tag) return false
+  return tag.indexOf("-") !== -1 || (tag.length === 4 && (tag === "SLOT" || tag.toLowerCase() === "slot"))
+}
+
 export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
   const textCache = new WeakMap<Element, string>()
   const styleCache: StyleCache = new WeakMap<Element, CSSStyleDeclaration | null>()
+  const shadowAncestorsCache = new WeakMap<QueryRoot, Set<Node> | null>()
+
+  const getShadowAncestors = (scopeRoot: QueryRoot): Set<Node> | null => {
+    const cached = shadowAncestorsCache.get(scopeRoot)
+    if (cached !== undefined) return cached
+
+    let ancestors: Set<Node> | null = null
+    const markAncestors = (node: Node): void => {
+      if (ancestors === null) ancestors = new Set<Node>()
+      let cur: Node | null = node
+      while (cur && cur !== scopeRoot) {
+        if (ancestors.has(cur)) break
+        ancestors.add(cur)
+        cur = (cur as Element).assignedSlot || cur.parentNode || (cur as ShadowRoot).host || null
+      }
+    }
+
+    const walkShadow = (sr: ShadowRoot): void => {
+      const kids = sr.children
+      if (!kids) return
+      const stack: Array<Element> = []
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i])
+      while (stack.length > 0) {
+        const cur = stack.pop()
+        if (!cur) continue
+        if (isShadowTextSource(cur)) markAncestors(cur)
+        if (cur.shadowRoot) walkShadow(cur.shadowRoot)
+        const ch = cur.children
+        if (ch) {
+          for (let i = ch.length - 1; i >= 0; i--) stack.push(ch[i])
+        }
+      }
+    }
+
+    if ((scopeRoot as Element).shadowRoot) {
+      walkShadow((scopeRoot as Element).shadowRoot!)
+    }
+
+    let scannedViaTagName = false
+    if (typeof (scopeRoot as Document).getElementsByTagName === "function") {
+      const all = (scopeRoot as Document).getElementsByTagName("*")
+      if (all && all.length > 0) {
+        scannedViaTagName = true
+        for (let i = 0, n = all.length; i < n; i++) {
+          const el = all[i]
+          if (isShadowTextSource(el)) markAncestors(el)
+          if (el.shadowRoot) walkShadow(el.shadowRoot)
+        }
+      }
+    }
+
+    if (!scannedViaTagName) {
+      const startChildren = scopeRoot.nodeType === 9
+        ? ((scopeRoot as Document).documentElement ? [(scopeRoot as Document).documentElement] : null)
+        : (scopeRoot as Element | ShadowRoot).children
+      if (startChildren) {
+        const stack: Array<Element> = []
+        for (let i = startChildren.length - 1; i >= 0; i--) stack.push(startChildren[i])
+        while (stack.length > 0) {
+          const cur = stack.pop()
+          if (!cur) continue
+          if (isShadowTextSource(cur)) markAncestors(cur)
+          if (cur.shadowRoot) walkShadow(cur.shadowRoot)
+          const ch = cur.children
+          if (ch) {
+            for (let i = ch.length - 1; i >= 0; i--) stack.push(ch[i])
+          }
+        }
+      }
+    }
+
+    shadowAncestorsCache.set(scopeRoot, ancestors)
+    return ancestors
+  }
 
   const getElementText = (el: Element): string => {
     let cached = textCache.get(el)
     if (cached === undefined) {
-      const htmlEl = el as HTMLElement
-      const raw = htmlEl.innerText !== undefined ? htmlEl.innerText : (el.textContent || "")
+      const innerText = (el as HTMLElement).innerText
+      const raw = innerText !== undefined ? innerText : (el.textContent || "")
       cached = normalizeText(raw)
       textCache.set(el, cached)
     }
@@ -112,6 +193,7 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
       case "Text": {
         const m = compileMatcher(s.matcher)
         const nodes = queryAll(r, "*")
+        const shadowAncestors = nodes.length > 0 && m.needle !== null ? getShadowAncestors(r) : null
         const matches: Array<Element> = []
         const visibleFlags: Array<boolean> = []
         const hasVisibleDesc = new Set<Node>()
@@ -119,7 +201,7 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
         for (let i = 0; i < nodes.length; i++) {
           const el = nodes[i]
           if (isNonTextElement(el)) continue
-          if (!couldMatchText(el, m) || !m.testNorm(getElementText(el))) continue
+          if (!couldMatchText(el, m, shadowAncestors) || !m.testNorm(getElementText(el))) continue
           const elVisible = isVisible(el)
           matches.push(el)
           visibleFlags.push(elVisible)
@@ -271,17 +353,27 @@ export const resolve = (root: QueryRoot, spec: LocatorSpec): Array<Element> => {
         const base = resolveInner(r, s.base)
         const hasTextMatcher = s.hasText ? compileMatcher(s.hasText) : null
         const hasNotTextMatcher = s.hasNotText ? compileMatcher(s.hasNotText) : null
+        const needsShadowIndex = base.length > 0 &&
+          ((hasTextMatcher !== null && hasTextMatcher.needle !== null) ||
+            (hasNotTextMatcher !== null && hasNotTextMatcher.needle !== null))
+        const shadowAncestors = needsShadowIndex ? getShadowAncestors(r) : null
         const out: Array<Element> = []
         for (let i = 0; i < base.length; i++) {
           const el = base[i]
           if (s.has && resolveInner(el, s.has).length === 0) continue
           if (s.hasNot && resolveInner(el, s.hasNot).length > 0) continue
-          if (hasTextMatcher && (!couldMatchText(el, hasTextMatcher) || !hasTextMatcher.testNorm(getElementText(el)))) {
+          const elShadowAncestors = needsShadowIndex && el.ownerDocument && doc && el.ownerDocument !== doc
+            ? getShadowAncestors(el.ownerDocument)
+            : shadowAncestors
+          if (
+            hasTextMatcher &&
+            (!couldMatchText(el, hasTextMatcher, elShadowAncestors) || !hasTextMatcher.testNorm(getElementText(el)))
+          ) {
             continue
           }
           if (
             hasNotTextMatcher &&
-            couldMatchText(el, hasNotTextMatcher) &&
+            couldMatchText(el, hasNotTextMatcher, elShadowAncestors) &&
             hasNotTextMatcher.testNorm(getElementText(el))
           ) {
             continue
