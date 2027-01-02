@@ -2496,11 +2496,12 @@ export const runnerSelfSpec = Spec.suite("kurogo/testing runner kernel", [
             Spec.testSync("second", () => Assert.strictEquals(2, 2))
           ])
         })
+        const ansiRe = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g")
         const runCompactCli = Effect.fnUntraced(
           function*(argv: ReadonlyArray<string>) {
             yield* Runner.runCli(compactPlan, { argv, setExitCode: false })
             const lines = yield* TestConsole.logLines
-            return lines.map(String).join("\n")
+            return lines.map(String).join("\n").replace(ansiRe, "")
           },
           Effect.provide(TestConsole.layer)
         )
