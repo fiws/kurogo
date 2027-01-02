@@ -1058,14 +1058,14 @@ export default Spec.suite("Browser & BrowserContext", [
           ])
 
           const page = yield* ctx.newPage
-          // Both pending origin scripts are installed on the new page
-          Assert.strictEquals(addedScripts.length, 2)
+          // Both pending origins are coalesced into a single shared init script on the new page
+          Assert.strictEquals(addedScripts.length, 1)
           Assert.isTrue(addedScripts.some((s) => s.source.includes("https://app.example.com")))
           Assert.isTrue(addedScripts.some((s) => s.source.includes("https://unvisited.example.com")))
 
-          // Navigating to https://app.example.com removes one-shot script synchronously before goto returns
+          // Navigating to https://app.example.com removes it from pendingOrigins while keeping the shared script for unvisited.example.com
           yield* page.goto("https://app.example.com/alerts")
-          Assert.strictEquals(removedScriptIds.length, 1)
+          Assert.strictEquals(removedScriptIds.length, 0)
 
           // Snapshot now reflects live mutated localStorage for app.example.com while retaining unvisited origin
           const afterVisit = yield* ctx.storageState
@@ -1493,6 +1493,295 @@ export default Spec.suite("Browser & BrowserContext", [
 
           heldAdd!.respond({ identifier: "race-script-1" })
           yield* Fiber.join(applyFiber)
+        })
+      ).pipe(Effect.provide(mock.layer))
+    })),
+
+  Spec.test("coalesces pending origins into one init script and closes shared batch scope on full hydration or scope exit", () =>
+    Effect.gen(function*() {
+      const addedSources: Array<string> = []
+      let removeCount = 0
+      let scriptSeq = 0
+      const handleNavigate = makeCdpNavigationHandler()
+      const mock = yield* makeMockBrowser((cmd, pushEvent) => {
+        if (cmd.method === "Page.addScriptToEvaluateOnNewDocument") {
+          addedSources.push(String(cmd.params?.source ?? ""))
+          scriptSeq += 1
+          return { result: { identifier: `batch-script-${scriptSeq}` } }
+        }
+        if (cmd.method === "Page.removeScriptToEvaluateOnNewDocument") {
+          removeCount += 1
+          return { result: {} }
+        }
+        if (cmd.method === "Page.navigate") {
+          return handleNavigate(cmd, pushEvent)
+        }
+        return undefined
+      })
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const firstPage = yield* ctx.newPage
+          for (let i = 1; i < 5; i++) {
+            yield* ctx.newPage
+          }
+
+          const tenOrigins = Array.from({ length: 10 }, (_, i) => ({
+            origin: `https://pending-${i}.test`,
+            localStorage: [{ name: `k${i}`, value: `v${i}` }]
+          }))
+
+          // 1. Applying 10 pending origins across 5 open pages registers 1 shared script (5 page sync RPCs, not 50)
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* ctx.applyStorageState({ cookies: [], origins: tenOrigins })
+              Assert.strictEquals(addedSources.length, 5)
+              Assert.strictEquals(removeCount, 0)
+
+              // Partial hydration removes only the visited origin from pending snapshot, keeping the shared script installed
+              yield* firstPage.goto("https://pending-0.test/home")
+              Assert.strictEquals(removeCount, 0)
+              const afterOne = yield* ctx.storageState
+              Assert.strictEquals(afterOne.origins.some((o) => o.origin === "https://pending-0.test"), false)
+              Assert.strictEquals(afterOne.origins.length, 9)
+
+              // Hydrating origins 1..8 still keeps the shared script installed for origin 9
+              for (let i = 1; i < 9; i++) {
+                yield* firstPage.goto(`https://pending-${i}.test/home`)
+              }
+              Assert.strictEquals(removeCount, 0)
+
+              // Hydrating the final origin closes the shared batch scope immediately across all 5 pages
+              yield* firstPage.goto("https://pending-9.test/home")
+              Assert.strictEquals(removeCount, 5)
+            })
+          )
+
+          // 2. Closing the caller scope removes a partially hydrated shared batch script
+          const addedBeforeScopeTest = addedSources.length
+          const removedBeforeScopeTest = removeCount
+          yield* Effect.scoped(
+            Effect.gen(function*() {
+              yield* ctx.applyStorageState({
+                cookies: [],
+                origins: [
+                  { origin: "https://partial-a.test", localStorage: [{ name: "a", value: "1" }] },
+                  { origin: "https://partial-b.test", localStorage: [{ name: "b", value: "2" }] }
+                ]
+              })
+              Assert.strictEquals(addedSources.length, addedBeforeScopeTest + 5)
+              yield* firstPage.goto("https://partial-a.test/")
+              Assert.strictEquals(removeCount, removedBeforeScopeTest)
+            })
+          )
+          Assert.strictEquals(removeCount, removedBeforeScopeTest + 5)
+        })
+      ).pipe(Effect.provide(mock.layer))
+    })),
+
+  Spec.test("rolls back all pending origins intact when a multi-origin replacement addInitScript fails", () =>
+    Effect.gen(function*() {
+      let failAdd = false
+      let removeCount = 0
+      const handleNavigate = makeCdpNavigationHandler()
+      const mock = yield* makeMockBrowser((cmd, pushEvent) => {
+        if (cmd.method === "Page.addScriptToEvaluateOnNewDocument") {
+          if (failAdd) {
+            return { error: { code: -32000, message: "batch init script failed" } }
+          }
+          return { result: { identifier: `rb-${cmd.id}` } }
+        }
+        if (cmd.method === "Page.removeScriptToEvaluateOnNewDocument") {
+          removeCount += 1
+          return { result: {} }
+        }
+        if (cmd.method === "Page.navigate") {
+          return handleNavigate(cmd, pushEvent)
+        }
+        return undefined
+      })
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          const page = yield* ctx.newPage
+
+          yield* ctx.applyStorageState({
+            cookies: [],
+            origins: [
+              { origin: "https://keep-a.test", localStorage: [{ name: "k", value: "v1" }] },
+              { origin: "https://keep-b.test", localStorage: [{ name: "k", value: "v1" }] }
+            ]
+          })
+          const removedBefore = removeCount
+
+          failAdd = true
+          const err = yield* ctx.applyStorageState({
+            cookies: [],
+            origins: [
+              { origin: "https://keep-a.test", localStorage: [{ name: "k", value: "v2" }] },
+              { origin: "https://keep-b.test", localStorage: [{ name: "k", value: "v2" }] },
+              { origin: "https://new-c.test", localStorage: [{ name: "k", value: "v2" }] }
+            ]
+          }).pipe(expectBrowserReason("ProtocolError"))
+          Assert.strictEquals(err.code, -32000)
+
+          // Existing batch script must NOT be removed and prior origins must be restored intact
+          Assert.strictEquals(removeCount, removedBefore)
+          const snap = yield* ctx.storageState
+          Assert.equals(snap.origins, [
+            { origin: "https://keep-a.test", localStorage: [{ name: "k", value: "v1" }] },
+            { origin: "https://keep-b.test", localStorage: [{ name: "k", value: "v1" }] }
+          ])
+
+          // Existing batch still cleans up once both restored origins hydrate
+          yield* page.goto("https://keep-a.test/")
+          Assert.strictEquals(removeCount, removedBefore)
+          yield* page.goto("https://keep-b.test/")
+          Assert.strictEquals(removeCount, removedBefore + 1)
+        })
+      ).pipe(Effect.provide(mock.layer))
+    })),
+
+  Spec.test("runs storageState snapshot and live applyStorageState RPCs with bounded concurrency and deterministic ordering", () =>
+    Effect.gen(function*() {
+      const pageCount = 10
+      let holdRpc = false
+      let inFlight = 0
+      let maxInFlight = 0
+      const heldQueue: Array<
+        {
+          readonly cmd: {
+            readonly method: string
+            readonly sessionId?: string | undefined
+            readonly params?: Record<string, unknown> | undefined
+          }
+          readonly held: HeldCdpReply
+        }
+      > = []
+      const sessionToIndex = new Map<string, number>()
+      let nextSessionIndex = 0
+
+      const mock = yield* makeControllableCdpBrowser((cmd, { hold, reply }) => {
+        if (cmd.method === "Target.attachToTarget") {
+          return false
+        }
+        if (cmd.method === "Page.getFrameTree" && holdRpc) {
+          const idx = sessionToIndex.get(cmd.sessionId ?? "") ?? 0
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          heldQueue.push({ cmd, held: hold() })
+          void idx
+          return true
+        }
+        if (cmd.method === "Runtime.callFunctionOn" && holdRpc) {
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          heldQueue.push({ cmd, held: hold() })
+          return true
+        }
+        if (cmd.method === "Page.getFrameTree") {
+          const sid = cmd.sessionId ?? ""
+          let idx = sessionToIndex.get(sid)
+          if (idx === undefined) {
+            idx = nextSessionIndex++
+            sessionToIndex.set(sid, idx)
+          }
+          reply(makeCdpFrameTree({
+            id: `frame-${idx}`,
+            loaderId: `loader-${idx}`,
+            url: `https://origin-${idx}.test/`,
+            domainAndRegistry: `origin-${idx}.test`
+          }))
+          return true
+        }
+        return false
+      })
+
+      const drainReverse = Effect.gen(function*() {
+        while (true) {
+          yield* Effect.yieldNow
+          if (heldQueue.length === 0) break
+          const batch = heldQueue.splice(0, heldQueue.length).reverse()
+          for (const { cmd, held } of batch) {
+            inFlight -= 1
+            const idx = sessionToIndex.get(cmd.sessionId ?? "") ?? 0
+            if (cmd.method === "Page.getFrameTree") {
+              held.respond(makeCdpFrameTree({
+                id: `frame-${idx}`,
+                loaderId: `loader-${idx}`,
+                url: `https://origin-${idx}.test/`,
+                domainAndRegistry: `origin-${idx}.test`
+              }))
+            } else {
+              const fnDecl = String(cmd.params?.functionDeclaration ?? "")
+              if (fnDecl.includes("window.localStorage.setItem")) {
+                held.respond({ result: { type: "boolean", value: true } })
+              } else {
+                held.respond({
+                  result: {
+                    type: "object",
+                    value: {
+                      origin: `https://origin-${idx}.test`,
+                      localStorage: [{ name: `k${idx}`, value: `v${idx}` }]
+                    }
+                  }
+                })
+              }
+            }
+          }
+        }
+      })
+
+      yield* Effect.scoped(
+        Effect.gen(function*() {
+          const browser = yield* Browser.Browser
+          const ctx = yield* browser.newContext()
+          for (let i = 0; i < pageCount; i++) {
+            const page = yield* ctx.newPage
+            // Trigger frame tree lookup once to map sessionId -> index before enabling holdRpc
+            yield* page.url
+          }
+
+          // 1. Snapshot runs frame RPCs concurrently (> 1) and within bound (<= 8), with deterministic sorted output
+          holdRpc = true
+          inFlight = 0
+          maxInFlight = 0
+          const snapFiber = yield* ctx.storageState.pipe(Effect.forkChild)
+          for (let tick = 0; tick < 50; tick++) {
+            yield* drainReverse
+            if (snapFiber.pollUnsafe() !== undefined) break
+          }
+          const snap = yield* Fiber.join(snapFiber)
+          Assert.greaterThan(maxInFlight, 1)
+          Assert.lessThanOrEqualTo(maxInFlight, 8)
+          Assert.strictEquals(snap.origins.length, pageCount)
+          Assert.strictEquals(snap.origins[0]?.origin, "https://origin-0.test")
+          Assert.strictEquals(snap.origins[9]?.origin, "https://origin-9.test")
+
+          // 2. Live applyStorageState hydrates origins concurrently (> 1) and within bound (<= 8)
+          inFlight = 0
+          maxInFlight = 0
+          const applyFiber = yield* Effect.scoped(
+            ctx.applyStorageState({
+              cookies: [],
+              origins: Array.from({ length: pageCount }, (_, i) => ({
+                origin: `https://origin-${i}.test`,
+                localStorage: [{ name: `hydrated${i}`, value: `v${i}` }]
+              }))
+            })
+          ).pipe(Effect.forkChild)
+          for (let tick = 0; tick < 50; tick++) {
+            yield* drainReverse
+            if (applyFiber.pollUnsafe() !== undefined) break
+          }
+          yield* Fiber.join(applyFiber)
+          Assert.greaterThan(maxInFlight, 1)
+          Assert.lessThanOrEqualTo(maxInFlight, 8)
+          holdRpc = false
         })
       ).pipe(Effect.provide(mock.layer))
     })),

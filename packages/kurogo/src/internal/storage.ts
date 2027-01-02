@@ -9,6 +9,8 @@ import type * as Page from "../Page.ts"
 import * as InternalDrivers from "./drivers.ts"
 import * as InternalLifecycle from "./lifecycle.ts"
 
+const STORAGE_RPC_CONCURRENCY = 8
+
 const isFatalStorageError = (error: BrowserError.BrowserError): boolean =>
   error.reason._tag === "TransportError" ||
   (error.reason._tag === "ClosedError" &&
@@ -61,6 +63,23 @@ const writeOriginLocalStorage = (
   } catch {
     // Ignore opaque, sandboxed, or storage-restricted origins
     return false
+  }
+}
+
+const writePendingOriginsLocalStorage = (
+  entriesByOrigin: Readonly<Record<string, ReadonlyArray<{ readonly name: string; readonly value: string }>>>
+): void => {
+  try {
+    const origin = window.location.origin
+    if (!origin || origin === "null") return
+    if (!Object.prototype.hasOwnProperty.call(entriesByOrigin, origin)) return
+    const entries = entriesByOrigin[origin]
+    if (!entries) return
+    for (const entry of entries) {
+      window.localStorage.setItem(entry.name, entry.value)
+    }
+  } catch {
+    // Ignore opaque, sandboxed, or storage-restricted origins
   }
 }
 
@@ -141,10 +160,65 @@ const collectLiveFramesByOrigin = (
   targetOrigins: ReadonlyMap<string, unknown>
 ): Effect.Effect<Map<string, Array<InternalDrivers.FrameDriver>>, BrowserError.BrowserError> =>
   Effect.gen(function*() {
-    const byOrigin = new Map<string, Array<InternalDrivers.FrameDriver>>()
+    if (pages.length === 0) return new Map<string, Array<InternalDrivers.FrameDriver>>()
 
-    const addCandidateFrame = Effect.fnUntraced(function*(frameDriver: InternalDrivers.FrameDriver) {
-      const frameUrl = yield* frameDriver.url.pipe(fallbackOnNonFatal(""))
+    const pageDrivers = pages.map((page) => {
+      const pageDriver = InternalDrivers.getPageDriver(page)
+      const mainFrameDriver = InternalDrivers.getFrameDriver(pageDriver.mainFrame)
+      return { pageDriver, mainFrameDriver }
+    })
+
+    const mainUrls = new Array<string>(pageDrivers.length)
+    const subframesByPage = new Array<ReadonlyArray<InternalDrivers.FrameDriver>>(pageDrivers.length)
+
+    const initialTasks: Array<
+      | { readonly _tag: "mainUrl"; readonly pageIndex: number; readonly frameDriver: InternalDrivers.FrameDriver }
+      | {
+        readonly _tag: "subframes"
+        readonly pageIndex: number
+        readonly pageDriver: InternalDrivers.PageDriver
+        readonly mainFrameId: InternalDrivers.FrameDriver["id"]
+      }
+    > = []
+    for (let pageIndex = 0; pageIndex < pageDrivers.length; pageIndex++) {
+      const { mainFrameDriver, pageDriver } = pageDrivers[pageIndex]!
+      initialTasks.push({ _tag: "mainUrl", pageIndex, frameDriver: mainFrameDriver })
+      initialTasks.push({ _tag: "subframes", pageIndex, pageDriver, mainFrameId: mainFrameDriver.id })
+    }
+
+    yield* Effect.forEach(
+      initialTasks,
+      (task) =>
+        task._tag === "mainUrl"
+          ? task.frameDriver.url.pipe(
+            fallbackOnNonFatal(""),
+            Effect.map((url) => {
+              mainUrls[task.pageIndex] = url
+            })
+          )
+          : getSubframeDrivers(task.pageDriver, task.mainFrameId).pipe(
+            Effect.map((subframes) => {
+              subframesByPage[task.pageIndex] = subframes
+            })
+          ),
+      { concurrency: STORAGE_RPC_CONCURRENCY, discard: true }
+    )
+
+    const allSubframes: Array<InternalDrivers.FrameDriver> = []
+    for (let pageIndex = 0; pageIndex < pageDrivers.length; pageIndex++) {
+      allSubframes.push(...(subframesByPage[pageIndex] ?? []))
+    }
+
+    const subframeUrls = allSubframes.length === 0
+      ? []
+      : yield* Effect.forEach(
+        allSubframes,
+        (frameDriver) => frameDriver.url.pipe(fallbackOnNonFatal("")),
+        { concurrency: STORAGE_RPC_CONCURRENCY }
+      )
+
+    const byOrigin = new Map<string, Array<InternalDrivers.FrameDriver>>()
+    const addCandidate = (frameDriver: InternalDrivers.FrameDriver, frameUrl: string): void => {
       const frameOrigin = originFromUrl(frameUrl)
       if (frameOrigin === undefined || !targetOrigins.has(frameOrigin)) return
       let list = byOrigin.get(frameOrigin)
@@ -153,14 +227,14 @@ const collectLiveFramesByOrigin = (
         byOrigin.set(frameOrigin, list)
       }
       list.push(frameDriver)
-    })
+    }
 
-    for (const page of pages) {
-      const pageDriver = InternalDrivers.getPageDriver(page)
-      const mainFrameDriver = InternalDrivers.getFrameDriver(pageDriver.mainFrame)
-      yield* addCandidateFrame(mainFrameDriver)
-      for (const subframeDriver of yield* getSubframeDrivers(pageDriver, mainFrameDriver.id)) {
-        yield* addCandidateFrame(subframeDriver)
+    let subframeCursor = 0
+    for (let pageIndex = 0; pageIndex < pageDrivers.length; pageIndex++) {
+      addCandidate(pageDrivers[pageIndex]!.mainFrameDriver, mainUrls[pageIndex] ?? "")
+      const pageSubframes = subframesByPage[pageIndex] ?? []
+      for (let i = 0; i < pageSubframes.length; i++) {
+        addCandidate(pageSubframes[i]!, subframeUrls[subframeCursor++] ?? "")
       }
     }
 
@@ -194,9 +268,15 @@ export interface StorageStateController {
   readonly markOriginHydrated: (url: string) => Effect.Effect<void>
 }
 
+interface PendingBatch {
+  readonly scope: Scope.Closeable
+  readonly origins: Set<string>
+  closed: boolean
+}
+
 interface PendingOrigin {
   readonly entries: ReadonlyArray<BrowserContext.LocalStorageEntry>
-  readonly scope: Scope.Closeable
+  readonly batch: PendingBatch
   installing: boolean
   hydratedDuringInstall: boolean
 }
@@ -218,17 +298,21 @@ export const makeStorageStateController = (options: {
   const inflightRemovals = TxRef.makeUnsafe<ReadonlyMap<string, number>>(new Map())
   const applySemaphore = Semaphore.makeUnsafe(1)
 
-  const adjustInflightRemoval = (origin: string, delta: 1 | -1): Effect.Effect<void> =>
-    TxRef.update(inflightRemovals, (prev) => {
-      const next = new Map(prev)
-      const count = (next.get(origin) ?? 0) + delta
-      if (count <= 0) {
-        next.delete(origin)
-      } else {
-        next.set(origin, count)
-      }
-      return next
-    })
+  const adjustInflightRemovals = (origins: ReadonlyArray<string>, delta: 1 | -1): Effect.Effect<void> =>
+    origins.length === 0
+      ? Effect.void
+      : TxRef.update(inflightRemovals, (prev) => {
+        const next = new Map(prev)
+        for (const origin of origins) {
+          const count = (next.get(origin) ?? 0) + delta
+          if (count <= 0) {
+            next.delete(origin)
+          } else {
+            next.set(origin, count)
+          }
+        }
+        return next
+      })
 
   const awaitOriginRemovals = (origin: string): Effect.Effect<void> =>
     Effect.suspend(() =>
@@ -240,13 +324,45 @@ export const makeStorageStateController = (options: {
         )
     )
 
-  const closeOriginScopeTracked = (origin: string, scope: Scope.Closeable): Effect.Effect<void> =>
+  const closeOriginsScopeTracked = (
+    origins: ReadonlyArray<string>,
+    scope: Scope.Closeable
+  ): Effect.Effect<void> =>
     Effect.uninterruptible(
-      adjustInflightRemoval(origin, 1).pipe(
+      adjustInflightRemovals(origins, 1).pipe(
         Effect.andThen(Scope.close(scope, Exit.void)),
-        Effect.ensuring(adjustInflightRemoval(origin, -1))
+        Effect.ensuring(adjustInflightRemovals(origins, -1))
       )
     )
+
+  const releaseOriginsFromBatches = (
+    items: ReadonlyArray<{ readonly origin: string; readonly batch: PendingBatch }>
+  ): Effect.Effect<void> => {
+    if (items.length === 0) return Effect.void
+    const releasedByBatch = new Map<PendingBatch, Array<string>>()
+    for (const { batch, origin } of items) {
+      batch.origins.delete(origin)
+      let list = releasedByBatch.get(batch)
+      if (list === undefined) {
+        list = []
+        releasedByBatch.set(batch, list)
+      }
+      list.push(origin)
+    }
+    const toClose: Array<{ readonly batch: PendingBatch; readonly origins: ReadonlyArray<string> }> = []
+    for (const [batch, origins] of releasedByBatch) {
+      if (batch.origins.size === 0 && !batch.closed) {
+        batch.closed = true
+        toClose.push({ batch, origins })
+      }
+    }
+    if (toClose.length === 0) return Effect.void
+    return Effect.forEach(
+      toClose,
+      ({ batch, origins }) => closeOriginsScopeTracked(origins, batch.scope),
+      { concurrency: STORAGE_RPC_CONCURRENCY, discard: true }
+    )
+  }
 
   const replacePendingIfCurrent = (
     origin: string,
@@ -275,62 +391,107 @@ export const makeStorageStateController = (options: {
         return Effect.void
       }
       pendingOrigins.delete(origin)
-      return closeOriginScopeTracked(origin, entry.scope)
+      return releaseOriginsFromBatches([{ origin, batch: entry.batch }])
     })
 
-  // Pre-register the pending record BEFORE addInitScript so a racing navigation
-  // during registration sets `hydratedDuringInstall` instead of getting dropped,
-  // while restoring `existingPending` if registration fails or is interrupted.
-  const installPendingOrigin = (
+  // Pre-register all pending records BEFORE addInitScript so racing navigations
+  // during registration set `hydratedDuringInstall` instead of getting dropped,
+  // while restoring every `existingPending` intact if registration fails or is interrupted.
+  const installPendingBatch = (
     callerScope: Scope.Scope,
-    origin: string,
-    entries: ReadonlyArray<BrowserContext.LocalStorageEntry>
+    pendingItems: ReadonlyArray<{
+      readonly origin: string
+      readonly entries: ReadonlyArray<BrowserContext.LocalStorageEntry>
+    }>
   ): Effect.Effect<void, BrowserError.BrowserError> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function*() {
-        const originScope = yield* Scope.fork(callerScope)
-        const existingPending = pendingOrigins.get(origin)
-        const record: PendingOrigin = {
-          entries,
-          scope: originScope,
-          installing: true,
-          hydratedDuringInstall: false
+        const batchScope = yield* Scope.fork(callerScope)
+        const batch: PendingBatch = {
+          scope: batchScope,
+          origins: new Set(pendingItems.map((item) => item.origin)),
+          closed: false
         }
-        pendingOrigins.set(origin, record)
+
+        const staged: Array<{
+          readonly origin: string
+          readonly record: PendingOrigin
+          readonly existingPending: PendingOrigin | undefined
+        }> = []
+        const entriesByOrigin: Record<string, ReadonlyArray<BrowserContext.LocalStorageEntry>> = {}
+
+        for (const { entries, origin } of pendingItems) {
+          const existingPending = pendingOrigins.get(origin)
+          const record: PendingOrigin = {
+            entries,
+            batch,
+            installing: true,
+            hydratedDuringInstall: false
+          }
+          pendingOrigins.set(origin, record)
+          staged.push({ origin, record, existingPending })
+          entriesByOrigin[origin] = entries
+        }
 
         const exit = yield* Effect.exit(
           restore(
-            options.addInitScript(writeOriginLocalStorage, origin, entries).pipe(
-              Scope.provide(originScope)
+            options.addInitScript(writePendingOriginsLocalStorage, entriesByOrigin).pipe(
+              Scope.provide(batchScope)
             )
           )
         )
 
         if (Exit.isFailure(exit)) {
-          const rollbackTarget = record.hydratedDuringInstall ? undefined : existingPending
-          replacePendingIfCurrent(origin, record, rollbackTarget)
-          yield* Scope.close(originScope, Exit.void)
-          if (existingPending !== undefined && record.hydratedDuringInstall) {
-            yield* closeOriginScopeTracked(origin, existingPending.scope)
+          const hydratedExisting: Array<{ readonly origin: string; readonly batch: PendingBatch }> = []
+          for (const { existingPending, origin, record } of staged) {
+            const rollbackTarget = record.hydratedDuringInstall ? undefined : existingPending
+            replacePendingIfCurrent(origin, record, rollbackTarget)
+            if (existingPending !== undefined && record.hydratedDuringInstall) {
+              hydratedExisting.push({ origin, batch: existingPending.batch })
+            }
           }
+          batch.closed = true
+          batch.origins.clear()
+          yield* Scope.close(batchScope, Exit.void)
+          yield* releaseOriginsFromBatches(hydratedExisting)
           return yield* Effect.failCause(exit.cause)
         }
 
-        record.installing = false
+        const hydratedDuringInstallOrigins: Array<string> = []
+        const remainingRecords: Array<{ readonly origin: string; readonly record: PendingOrigin }> = []
+        const supersededExisting: Array<{ readonly origin: string; readonly batch: PendingBatch }> = []
 
-        if (record.hydratedDuringInstall) {
-          replacePendingIfCurrent(origin, record, undefined)
-          yield* closeOriginScopeTracked(origin, originScope)
+        for (const { existingPending, origin, record } of staged) {
+          record.installing = false
+          if (record.hydratedDuringInstall) {
+            replacePendingIfCurrent(origin, record, undefined)
+            batch.origins.delete(origin)
+            hydratedDuringInstallOrigins.push(origin)
+          } else {
+            remainingRecords.push({ origin, record })
+          }
+          if (existingPending !== undefined) {
+            supersededExisting.push({ origin, batch: existingPending.batch })
+          }
+        }
+
+        if (batch.origins.size === 0 && !batch.closed) {
+          batch.closed = true
+          yield* closeOriginsScopeTracked(hydratedDuringInstallOrigins, batchScope)
         } else {
           yield* Scope.addFinalizer(
-            originScope,
-            Effect.sync(() => replacePendingIfCurrent(origin, record, undefined))
+            batchScope,
+            Effect.sync(() => {
+              batch.closed = true
+              for (const { origin, record } of remainingRecords) {
+                replacePendingIfCurrent(origin, record, undefined)
+                batch.origins.delete(origin)
+              }
+            })
           )
         }
 
-        if (existingPending !== undefined) {
-          yield* closeOriginScopeTracked(origin, existingPending.scope)
-        }
+        yield* releaseOriginsFromBatches(supersededExisting)
       })
     )
 
@@ -353,20 +514,39 @@ export const makeStorageStateController = (options: {
           Effect.gen(function*() {
             const liveFramesByOrigin = yield* collectLiveFramesByOrigin(options.getPages(), normalizedOrigins)
 
-            for (const [origin, entries] of normalizedOrigins) {
-              yield* awaitOriginRemovals(origin)
+            const hydrationResults = yield* Effect.forEach(
+              Array.from(normalizedOrigins),
+              ([origin, entries]) =>
+                Effect.gen(function*() {
+                  yield* awaitOriginRemovals(origin)
+                  const hydratedLive = yield* tryHydrateLiveFrames(liveFramesByOrigin.get(origin), origin, entries)
+                  return { origin, entries, hydratedLive }
+                }),
+              { concurrency: STORAGE_RPC_CONCURRENCY }
+            )
 
-              const hydratedLive = yield* tryHydrateLiveFrames(liveFramesByOrigin.get(origin), origin, entries)
+            const hydratedExisting: Array<{ readonly origin: string; readonly batch: PendingBatch }> = []
+            const pendingToInstall: Array<{
+              readonly origin: string
+              readonly entries: ReadonlyArray<BrowserContext.LocalStorageEntry>
+            }> = []
+
+            for (const { entries, hydratedLive, origin } of hydrationResults) {
               if (hydratedLive) {
                 const existingPending = pendingOrigins.get(origin)
                 if (existingPending !== undefined) {
                   pendingOrigins.delete(origin)
-                  yield* closeOriginScopeTracked(origin, existingPending.scope)
+                  hydratedExisting.push({ origin, batch: existingPending.batch })
                 }
-                continue
+              } else {
+                pendingToInstall.push({ origin, entries })
               }
+            }
 
-              yield* installPendingOrigin(callerScope, origin, entries)
+            yield* releaseOriginsFromBatches(hydratedExisting)
+
+            if (pendingToInstall.length > 0) {
+              yield* installPendingBatch(callerScope, pendingToInstall)
             }
           })
         )
@@ -375,7 +555,74 @@ export const makeStorageStateController = (options: {
 
   const snapshot: Effect.Effect<BrowserContext.StorageState, BrowserError.BrowserError> = Effect.gen(function*() {
     yield* options.ensureOpen
-    const allCookies = yield* options.cookies()
+    const pages = options.getPages()
+
+    const inspectPages = Effect.gen(function*() {
+      if (pages.length === 0) {
+        return {
+          mainSnapshots: [] as ReadonlyArray<BrowserContext.OriginStorageState | undefined>,
+          subframeSnapshots: [] as ReadonlyArray<BrowserContext.OriginStorageState | undefined>
+        }
+      }
+
+      const pageDrivers = pages.map((page) => {
+        const pageDriver = InternalDrivers.getPageDriver(page)
+        const mainFrameDriver = InternalDrivers.getFrameDriver(pageDriver.mainFrame)
+        return { pageDriver, mainFrameDriver }
+      })
+
+      const mainSnapshots = new Array<BrowserContext.OriginStorageState | undefined>(pageDrivers.length)
+      const subframesByPage = new Array<ReadonlyArray<InternalDrivers.FrameDriver>>(pageDrivers.length)
+
+      const pageTasks: Array<
+        | { readonly _tag: "main"; readonly pageIndex: number; readonly frameDriver: InternalDrivers.FrameDriver }
+        | {
+          readonly _tag: "subframes"
+          readonly pageIndex: number
+          readonly pageDriver: InternalDrivers.PageDriver
+          readonly mainFrameId: InternalDrivers.FrameDriver["id"]
+        }
+      > = []
+      for (let pageIndex = 0; pageIndex < pageDrivers.length; pageIndex++) {
+        const { mainFrameDriver, pageDriver } = pageDrivers[pageIndex]!
+        pageTasks.push({ _tag: "main", pageIndex, frameDriver: mainFrameDriver })
+        pageTasks.push({ _tag: "subframes", pageIndex, pageDriver, mainFrameId: mainFrameDriver.id })
+      }
+
+      yield* Effect.forEach(
+        pageTasks,
+        (task) =>
+          task._tag === "main"
+            ? readFrameLocalStorage(task.frameDriver).pipe(
+              Effect.map((mainSnapshot) => {
+                mainSnapshots[task.pageIndex] = mainSnapshot
+              })
+            )
+            : getSubframeDrivers(task.pageDriver, task.mainFrameId).pipe(
+              Effect.map((subframes) => {
+                subframesByPage[task.pageIndex] = subframes
+              })
+            ),
+        { concurrency: STORAGE_RPC_CONCURRENCY, discard: true }
+      )
+
+      const subframes: Array<InternalDrivers.FrameDriver> = []
+      for (let pageIndex = 0; pageIndex < pageDrivers.length; pageIndex++) {
+        subframes.push(...(subframesByPage[pageIndex] ?? []))
+      }
+
+      const subframeSnapshots = subframes.length === 0
+        ? []
+        : yield* Effect.forEach(subframes, readFrameLocalStorage, { concurrency: STORAGE_RPC_CONCURRENCY })
+
+      return { mainSnapshots, subframeSnapshots }
+    })
+
+    const [allCookies, { mainSnapshots, subframeSnapshots }] = yield* Effect.all(
+      [options.cookies(), inspectPages],
+      { concurrency: 2 }
+    )
+
     const originMap = new Map<string, ReadonlyArray<BrowserContext.LocalStorageEntry>>()
     const seenMainOrigins = new Set<string>()
 
@@ -385,13 +632,8 @@ export const makeStorageStateController = (options: {
       }
     }
 
-    const subframes: Array<InternalDrivers.FrameDriver> = []
-
     // Evaluate main frames first (authoritative for top-level storage, including clears)
-    for (const page of options.getPages()) {
-      const pageDriver = InternalDrivers.getPageDriver(page)
-      const mainFrameDriver = InternalDrivers.getFrameDriver(pageDriver.mainFrame)
-      const mainSnapshot = yield* readFrameLocalStorage(mainFrameDriver)
+    for (const mainSnapshot of mainSnapshots) {
       if (mainSnapshot !== undefined) {
         seenMainOrigins.add(mainSnapshot.origin)
         if (mainSnapshot.localStorage.length > 0) {
@@ -400,13 +642,11 @@ export const makeStorageStateController = (options: {
           originMap.delete(mainSnapshot.origin)
         }
       }
-      subframes.push(...(yield* getSubframeDrivers(pageDriver, mainFrameDriver.id)))
     }
 
     // Subframes may contribute non-empty storage for origins not seen on any main frame,
     // but never overwrite or delete a top-level origin's storage (due to third-party storage partitioning).
-    for (const frameDriver of subframes) {
-      const frameSnapshot = yield* readFrameLocalStorage(frameDriver)
+    for (const frameSnapshot of subframeSnapshots) {
       if (frameSnapshot === undefined || frameSnapshot.localStorage.length === 0) continue
       if (seenMainOrigins.has(frameSnapshot.origin)) continue
       originMap.set(frameSnapshot.origin, frameSnapshot.localStorage)
