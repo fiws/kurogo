@@ -24,10 +24,10 @@ import {
   STRICT_MODE_ENVELOPE_TAG,
   type StrictReadResult
 } from "./browserProtocol.ts"
+import * as BrowserScripts from "./browserScripts.ts"
 import * as InternalEncoding from "./encoding.ts"
 import * as InternalErrors from "./errors.ts"
 import * as InternalFiles from "./files.ts"
-import * as BrowserScripts from "./generated/browserScripts.ts"
 import * as InternalJs from "./js.ts"
 
 /** @internal */

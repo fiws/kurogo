@@ -55,6 +55,11 @@ const minifyFlag = Flag.Boolean("minify").pipe(
   Flag.withDefault(false)
 )
 
+const formatFlag = Flag.Literals("format", ["ts", "esm"]).pipe(
+  Flag.withDescription("Output module format: ts (default) or esm"),
+  Flag.withDefault("ts")
+)
+
 const checkFlag = Flag.Boolean("check").pipe(
   Flag.withDescription("Write nothing; exit 1 if the generated file is missing or out of date"),
   Flag.withDefault(false)
@@ -95,9 +100,10 @@ const root = Command.make("scriptgen", {
   out: outFlag,
   tsconfig: tsconfigFlag,
   minify: minifyFlag,
+  format: formatFlag,
   check: checkFlag
 }).pipe(
-  Command.withDescription("Bundle browser-side TypeScript scripts with Rolldown into a generated TypeScript module."),
+  Command.withDescription("Bundle browser-side TypeScript scripts with Rolldown into a generated module."),
   Command.withHandler(Effect.fnUntraced(function*(flags) {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -108,10 +114,10 @@ const root = Command.make("scriptgen", {
     }
 
     const tsconfig = Option.isSome(flags.tsconfig) ? path.resolve(flags.tsconfig.value) : undefined
-    const generated = yield* Bundler.generateModule(entries, {
-      tsconfig,
-      minify: flags.minify
-    }).pipe(
+    const generate = flags.format === "esm"
+      ? Bundler.generateEsmModule(entries, { tsconfig, minify: flags.minify })
+      : Bundler.generateModule(entries, { tsconfig, minify: flags.minify })
+    const generated = yield* generate.pipe(
       Effect.mapError((error) => new ScriptBundlerCliError({ message: error.message }))
     )
 
@@ -122,7 +128,7 @@ const root = Command.make("scriptgen", {
       if (existing !== generated) {
         yield* Console.log(`out of date ${flags.out}`)
         return yield* new ScriptBundlerCliError({
-          message: `Generated browser scripts file "${flags.out}" is out of date. Run \`pnpm codegen:scripts\`.`
+          message: `Generated browser scripts file "${flags.out}" is out of date.`
         })
       }
       return
@@ -134,6 +140,10 @@ const root = Command.make("scriptgen", {
         new ScriptBundlerCliError({ message: `Failed to create output directory "${outDir}": ${error.message}` })
       )
     )
+
+    if (flags.format === "esm" && outFile.endsWith(".js")) {
+      yield* fs.remove(`${outFile}.map`, { force: true }).pipe(Effect.ignore)
+    }
 
     const existing = yield* readOptionalFile(fs, outFile)
     if (existing === generated) return

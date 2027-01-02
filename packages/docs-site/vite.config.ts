@@ -1,6 +1,7 @@
 import { plugin as htmlServer } from "effect/ui/html/HtmlServerVite"
 import * as path from "node:path"
 import { defineConfig } from "vite"
+import { browserScriptsPlugin } from "./vite/browserScriptsPlugin.ts"
 import { docsPlugin } from "./vite/docsPlugin.ts"
 import { tinybrowserWasmPlugin } from "./vite/tinybrowserWasmPlugin.ts"
 
@@ -11,6 +12,7 @@ export default defineConfig(() => {
   return {
     base,
     plugins: [
+      browserScriptsPlugin(repoRoot),
       docsPlugin(repoRoot),
       tinybrowserWasmPlugin(),
       htmlServer({
