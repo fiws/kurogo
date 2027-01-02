@@ -54,42 +54,20 @@ type FirstOverload<T> = T extends {
 } ? (...args: Args) => Return
   : never
 
+type SharedFrameDocumentOps = Pick<
+  Frame.FrameOps,
+  | "url"
+  | "title"
+  | "content"
+  | "goto"
+  | "setContent"
+  | "waitForLoadState"
+  | "waitForUrl"
+  | "waitForFunction"
+>
+
 /** @internal */
-export interface FrameDocumentOps {
-  // --- Metadata ---
-
-  readonly url: Effect.Effect<string, BrowserError.BrowserError>
-  readonly title: Effect.Effect<string, BrowserError.BrowserError>
-  readonly content: Effect.Effect<string, BrowserError.BrowserError>
-
-  // --- Navigation ---
-
-  readonly goto: (
-    url: string,
-    options?: {
-      readonly waitUntil?: Frame.WaitUntil | undefined
-      readonly referer?: string | undefined
-    }
-  ) => Effect.Effect<Option.Option<Frame.NavigationResponse>, BrowserError.BrowserError>
-
-  readonly setContent: (
-    html: string,
-    options?: {
-      readonly waitUntil?: Frame.WaitUntil | undefined
-    }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-
-  readonly waitForLoadState: (
-    state?: Frame.WaitUntil | undefined
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-
-  readonly waitForUrl: (
-    matcher: string | RegExp | ((url: URL) => boolean),
-    options?: {
-      readonly waitUntil?: Frame.WaitUntil | undefined
-    }
-  ) => Effect.Effect<string, BrowserError.BrowserError>
-
+export interface FrameDocumentOps extends SharedFrameDocumentOps {
   // --- Evaluation ---
 
   readonly evaluate: <Args extends ReadonlyArray<unknown>, R>(
@@ -102,12 +80,6 @@ export interface FrameDocumentOps {
     fn: (...args: Args) => unknown,
     ...args: Args
   ) => Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, S["DecodingServices"]>
-
-  readonly waitForFunction: <Args extends ReadonlyArray<unknown>, R>(
-    fn: (...args: Args) => R | Promise<R>,
-    ...args: Args
-    // oxlint-disable-next-line effect/no-bigint-literals -- type-level literal only
-  ) => Effect.Effect<NonNullable<Exclude<Awaited<R>, false | 0 | 0n | "">>, BrowserError.BrowserError>
 }
 
 /** @internal */

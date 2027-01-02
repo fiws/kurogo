@@ -10,6 +10,7 @@ import * as Predicate from "effect/Predicate"
 import type * as Redacted from "effect/Redacted"
 import type * as Schema from "effect/Schema"
 import * as BrowserError from "../BrowserError.ts"
+import type * as Frame from "../Frame.ts"
 import type * as Locator from "../Locator.ts"
 import {
   type AriaSnapshotOptions,
@@ -696,118 +697,49 @@ export interface LocatorDriver<Handle extends ElementHandle = ElementHandle> {
 
 const MAX_TRANSIENT_RETRIES = 20
 
+type SharedFrameLocatorOps = Pick<
+  Frame.FrameOps,
+  | "waitFor"
+  | "count"
+  | "all"
+  | "isVisible"
+  | "isHidden"
+  | "isEnabled"
+  | "isDisabled"
+  | "isChecked"
+  | "boundingBox"
+  | "textContent"
+  | "innerText"
+  | "innerHTML"
+  | "inputValue"
+  | "getAttribute"
+  | "allTextContents"
+  | "allInnerTexts"
+  | "click"
+  | "dblclick"
+  | "hover"
+  | "focus"
+  | "blur"
+  | "fill"
+  | "clear"
+  | "press"
+  | "pressSequentially"
+  | "check"
+  | "uncheck"
+  | "selectOption"
+  | "setInputFiles"
+  | "scrollIntoViewIfNeeded"
+  | "screenshot"
+  | "ariaSnapshot"
+>
+
 /** @internal */
-export interface FrameLocatorOps<Handle extends ElementHandle = ElementHandle> {
+export interface FrameLocatorOps<Handle extends ElementHandle = ElementHandle> extends SharedFrameLocatorOps {
   readonly withStrictHandle: <A>(
     locator: Locator.Locator,
     operation: string,
     use: (handle: Handle) => Effect.Effect<A, BrowserError.BrowserError>
   ) => Effect.Effect<A, BrowserError.BrowserError>
-  readonly waitFor: (
-    locator: Locator.Locator,
-    state?: Locator.WaitState | undefined
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly count: (locator: Locator.Locator) => Effect.Effect<number, BrowserError.BrowserError>
-  readonly all: (locator: Locator.Locator) => Effect.Effect<ReadonlyArray<Locator.Locator>, BrowserError.BrowserError>
-  readonly isVisible: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
-  readonly isHidden: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
-  readonly isEnabled: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
-  readonly isDisabled: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
-  readonly isChecked: (locator: Locator.Locator) => Effect.Effect<boolean, BrowserError.BrowserError>
-  readonly boundingBox: (
-    locator: Locator.Locator
-  ) => Effect.Effect<Option.Option<Locator.BoundingBox>, BrowserError.BrowserError>
-  readonly textContent: (
-    locator: Locator.Locator
-  ) => Effect.Effect<Option.Option<string>, BrowserError.BrowserError>
-  readonly innerText: (locator: Locator.Locator) => Effect.Effect<string, BrowserError.BrowserError>
-  readonly innerHTML: (locator: Locator.Locator) => Effect.Effect<string, BrowserError.BrowserError>
-  readonly inputValue: (locator: Locator.Locator) => Effect.Effect<string, BrowserError.BrowserError>
-  readonly getAttribute: (
-    locator: Locator.Locator,
-    name: string
-  ) => Effect.Effect<Option.Option<string>, BrowserError.BrowserError>
-  readonly allTextContents: (
-    locator: Locator.Locator
-  ) => Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError>
-  readonly allInnerTexts: (
-    locator: Locator.Locator
-  ) => Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError>
-  readonly click: (
-    locator: Locator.Locator,
-    options?: {
-      readonly button?: Locator.MouseButton | undefined
-      readonly clickCount?: number | undefined
-      readonly delay?: Duration.Input | undefined
-      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
-      readonly position?: Locator.Point | undefined
-      readonly force?: boolean | undefined
-    }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly dblclick: (
-    locator: Locator.Locator,
-    options?: {
-      readonly button?: Locator.MouseButton | undefined
-      readonly delay?: Duration.Input | undefined
-      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
-      readonly position?: Locator.Point | undefined
-      readonly force?: boolean | undefined
-    }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly hover: (
-    locator: Locator.Locator,
-    options?: {
-      readonly modifiers?: ReadonlyArray<Locator.Modifier> | undefined
-      readonly position?: Locator.Point | undefined
-      readonly force?: boolean | undefined
-    }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly focus: (locator: Locator.Locator) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly blur: (locator: Locator.Locator) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly fill: (
-    locator: Locator.Locator,
-    value: string | Redacted.Redacted<string>,
-    options?: { readonly force?: boolean | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly clear: (
-    locator: Locator.Locator,
-    options?: { readonly force?: boolean | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly press: (
-    locator: Locator.Locator,
-    key: string,
-    options?: { readonly delay?: Duration.Input | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly pressSequentially: (
-    locator: Locator.Locator,
-    text: string | Redacted.Redacted<string>,
-    options?: { readonly delay?: Duration.Input | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly check: (
-    locator: Locator.Locator,
-    options?: { readonly force?: boolean | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly uncheck: (
-    locator: Locator.Locator,
-    options?: { readonly force?: boolean | undefined }
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly selectOption: (
-    locator: Locator.Locator,
-    values: Locator.SelectOption | ReadonlyArray<Locator.SelectOption>
-  ) => Effect.Effect<ReadonlyArray<string>, BrowserError.BrowserError>
-  readonly setInputFiles: (
-    locator: Locator.Locator,
-    files: Locator.FileInput
-  ) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly scrollIntoViewIfNeeded: (locator: Locator.Locator) => Effect.Effect<void, BrowserError.BrowserError>
-  readonly screenshot: (
-    locator: Locator.Locator,
-    options?: {
-      readonly format?: "png" | "jpeg" | "webp" | undefined
-      readonly quality?: number | undefined
-      readonly omitBackground?: boolean | undefined
-    }
-  ) => Effect.Effect<Uint8Array, BrowserError.BrowserError>
   readonly evaluateElement: <Args extends ReadonlyArray<unknown>, R>(
     locator: Locator.Locator,
     fn: (element: Element, ...args: Args) => R | Promise<R>,
@@ -830,13 +762,6 @@ export interface FrameLocatorOps<Handle extends ElementHandle = ElementHandle> {
     fn: (elements: ReadonlyArray<Element>, ...args: Args) => unknown,
     ...args: Args
   ) => Effect.Effect<S["Type"], BrowserError.BrowserError | Schema.SchemaError, S["DecodingServices"]>
-  readonly ariaSnapshot: {
-    (options?: AriaSnapshotOptions | undefined): Effect.Effect<string, BrowserError.BrowserError>
-    (
-      locator: Locator.Locator,
-      options?: AriaSnapshotOptions | undefined
-    ): Effect.Effect<string, BrowserError.BrowserError>
-  }
 }
 
 /** @internal */
